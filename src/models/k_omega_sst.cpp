@@ -8,8 +8,8 @@
 // of the k and omega equations. All field work runs in device kernels.
 #include <algorithm>
 #include <cmath>
-#include <memory>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <string>
 

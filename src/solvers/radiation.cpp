@@ -604,8 +604,7 @@ void P1::calculate(bool finalIter) {
                   return fv::fvm::laplacian(gf, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
                                             schemes.grad("grad(G)"));
               }()
-            : fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
-                                 schemes.grad("grad(G)"));
+            : fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
     GEqn.negate();
     if (greyMean_)
         gSourceCellKernel(GEqn, T.internal().data(), aField_->internal().data(), emission(), sigma_);

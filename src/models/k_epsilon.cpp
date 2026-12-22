@@ -1465,8 +1465,8 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             list += (k ? ", " : "") + std::string(n);
             ++k;
         }
-        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
-                                                                       " is not implemented yet (" + list + " are)");
+        io::refuse("kineticTheory " + std::string(key) + " " + m,
+                   std::string(key) + " " + m + " is not implemented yet (" + list + " are)");
         return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");

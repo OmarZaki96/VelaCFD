@@ -5,8 +5,8 @@
 #include "vela/solvers/reacting_parcel.hpp"
 
 #include <algorithm>
-#include <functional>
 #include <filesystem>
+#include <functional>
 #include <ostream>
 #include <stdexcept>
 
@@ -14,8 +14,8 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
-#include "vela/models/ras.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/lagrangian.hpp"
@@ -120,18 +120,17 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     log_ << (spray                   ? "\nConstructing spray cloud\n"
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                                      : "\nConstructing reacting cloud\n");
-    cloud_ = std::make_unique<lagrangian::KinematicCloud>(spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
-                                                          : simple ? std::string("reactingCloud1")
-                                                          : coal   ? std::string("coalCloud1")
-                                                                   : cloudName(),
-                                                          case_, *trackMesh_, g_, log_, "", false,
-                                                          spray ? lagrangian::CloudKind::reacting
-                                                          : parcelFoam && heterogeneous()
-                                                              ? lagrangian::CloudKind::heterogeneous
-                                                          : foundation_ ? foundationCloudKind(case_, cloudName())
-                                                                        : lagrangian::CloudKind::reactingMultiphase,
-                                                          spray || (foundation_ && foundationCloudType(case_, cloudName()) ==
-                                                                                       "sprayCloud"));
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(
+        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
+        : simple ? std::string("reactingCloud1")
+        : coal   ? std::string("coalCloud1")
+                 : cloudName(),
+        case_, *trackMesh_, g_, log_, "", false,
+        spray                           ? lagrangian::CloudKind::reacting
+        : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
+        : foundation_                   ? foundationCloudKind(case_, cloudName())
+                                        : lagrangian::CloudKind::reactingMultiphase,
+        spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));
     if (coal) {
         log_ << "\nConstructing limestone cloud\n";
         limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",
@@ -305,8 +304,7 @@ void ReactingParcelSolver::evolveCloud() {
     if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
     const bool filmCloud = film_ && cloud_->surfaceFilmModel();
     const fv::FvContext& ctx = *ctx_;
-    const Patch* filmPatch =
-        filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
+    const Patch* filmPatch = filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
     if (filmCloud) {
         // ThermoSurfaceFilm: the film thickness (SurfaceFilmModel::inject
         // caches it before the injection) and the carrier velocity on the

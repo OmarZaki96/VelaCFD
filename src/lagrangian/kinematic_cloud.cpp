@@ -2492,9 +2492,9 @@ void KinematicCloud::readProperties() {
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         // The carrier viscosity's field name (thermo:mu for a thermo's mu;
         // OpenFOAM Foundation names it mu in every cloud).
-        const std::string mun = !muName_.empty() ? muName_
+        const std::string mun = !muName_.empty()                                                           ? muName_
                                 : reacting_.kind != CloudKind::kinematic && !(is && is->found("mu" + sfx)) ? "thermo:mu"
-                                                                                                        : "mu";
+                                                                                                           : "mu";
         interpMu_ = interpolationKind(is, mun + sfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
@@ -2598,10 +2598,12 @@ void KinematicCloud::readProperties() {
                 if (film_.parcelsPerSplash < 1 || film_.parcelsPerSplash > kMaxSplash)
                     refuse("parcelsPerSplash", rel + ": parcelsPerSplash must be 1 to " + std::to_string(kMaxSplash));
                 if (reacting_.liquids.liquids.empty())
-                    throw std::runtime_error(rel + ": splashBai needs the carrier's liquids (thermophysicalProperties)");
+                    throw std::runtime_error(rel +
+                                             ": splashBai needs the carrier's liquids (thermophysicalProperties)");
             }
         } else if (fm != "none") {
-            refuse("surfaceFilmModel", rel + ": surfaceFilmModel " + fm + " is not supported yet (none, thermoSurfaceFilm)");
+            refuse("surfaceFilmModel",
+                   rel + ": surfaceFilmModel " + fm + " is not supported yet (none, thermoSurfaceFilm)");
         }
     }
     noneModel("stochasticCollisionModel");
@@ -3223,7 +3225,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const bool filmK = film_.interaction >= 0 && film_.patch >= 0 && !correct;
     const bool filmSplash = filmK && film_.interaction == 2;
     const bool kids =
-        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) || filmSplash;
+        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) ||
+        filmSplash;
     const label childCap = kids ? n * (filmSplash ? film_.parcelsPerSplash : 1) + 256 : 0;
     if (kids) {
         childCount_.assign(std::vector<label>{0});
@@ -3875,12 +3878,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const double Wec = (dry ? fAdry : fAwet) * std::pow(La, -0.183);
                                     double mRatio = -1;
                                     if (dry) {
-                                        if (We < Wec)
-                                            {
+                                        if (We < Wec) {
                                             absorb = true;
                                             absorbM = scalar(mTot);
-                                        }
-                                        else
+                                        } else
                                             mRatio = 0.2 + 0.6 * rndD[0].sample01();
                                     } else if (We < 2) {
                                         {
@@ -3903,7 +3904,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     } else {
                                         mRatio = 0.2 + 0.9 * rndD[0].sample01();
                                     }
-                                                                        if (mRatio >= 0) {
+                                    if (mRatio >= 0) {
                                         // splashInteraction
                                         CloudRandom& rg = rndD[0];
                                         Vec3 t1{};
@@ -3942,9 +3943,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const double EKs = EKIn + ESigmaIn - ESigmaSec - Ed;
                                         if (EKs <= 0) {
                                             {
-                                            absorb = true;
-                                            absorbM = scalar(mTot);
-                                        }
+                                                absorb = true;
+                                                absorbM = scalar(mTot);
+                                            }
                                         } else {
                                             const double logD = std::log(double(d));
                                             const double coeff2 = std::log(dNew[0]) - logD + 1e-150;
@@ -3964,8 +3965,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 const double thetaSi = (rg.sample01() * (50 - 5) + 5) * kPiD / 180;
                                                 const scalar al = scalar(std::sin(thetaSi));
                                                 const scalar dc = scalar(std::cos(thetaSi));
-                                                const Vec3 nrm = al * (t1 * scalar(std::cos(phiSi)) +
-                                                                       t2 * scalar(std::sin(phiSi)));
+                                                const Vec3 nrm =
+                                                    al * (t1 * scalar(std::cos(phiSi)) + t2 * scalar(std::sin(phiSi)));
                                                 Vec3 dir = dc * nfm;
                                                 dir += nrm;
                                                 dir = dir / std::sqrt(dotOF(dir, dir));
@@ -3974,8 +3975,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 bool okc = true;
                                                 track(m, sc, fr * (posC - posCf), 0, okc);
                                                 if (!okc) ok = false;
-                                                Vec3 Uc2 = dir * scalar(magCfUt + magUns0 * (std::log(dNew[q]) - logD) /
-                                                                                       coeff2);
+                                                Vec3 Uc2 = dir * scalar(magCfUt +
+                                                                        magUns0 * (std::log(dNew[q]) - logD) / coeff2);
                                                 if (gd0 == -1 && nGD < 3) Uc2.x = 0;
                                                 if (gd1 == -1 && nGD < 3) Uc2.y = 0;
                                                 if (gd2 == -1 && nGD < 3) Uc2.z = 0;
@@ -4239,9 +4240,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                              2, maxCount(whN_)));
     if (vfN) accumulateTheta(n);
     if (pcN && maxCount(pcN_) > kCollectHits)
-        collectOver = slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
-                                                    std::to_string(kCollectHits) + " times in one move (not supported)",
-                                                3, maxCount(pcN_)));
+        collectOver =
+            slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
+                                          std::to_string(kCollectHits) + " times in one move (not supported)",
+                                      3, maxCount(pcN_)));
     if (whN && !wallOver) collectWallHits(n);
     if (pcN && !collectOver) collectCollectorHits(n);
     if (rndK) rnd_ = rndDevice_.toHost()[0];
@@ -4956,7 +4958,8 @@ void KinematicCloud::attachFilm(const std::string& patchName) {
 
 void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw) {
     if (film_.patch < 0) throw std::logic_error("cloud " + name_ + ": setFilmState before attachFilm");
-    if (delta.size() != static_cast<std::size_t>(filmNf_.size()) || Uw.size() != static_cast<std::size_t>(filmNf_.size()))
+    if (delta.size() != static_cast<std::size_t>(filmNf_.size()) ||
+        Uw.size() != static_cast<std::size_t>(filmNf_.size()))
         throw std::logic_error("cloud " + name_ + ": setFilmState: wrong patch size");
     filmDelta_.assign(delta);
     filmUw_.assign(Uw);
@@ -7096,7 +7099,8 @@ void KinematicCloud::steadyEvolve(double time) {
                     int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
                     for (int k = 0; k < 4; ++k)
                         if (k != kind && need[k] > 0)
-                            *slots[k] = static_cast<int>(std::max<long long>(2LL * *slots[k], (long long)need[k] * 3 / 2));
+                            *slots[k] =
+                                static_cast<int>(std::max<long long>(2LL * *slots[k], (long long)need[k] * 3 / 2));
                     throw SlotOverflow("cloud " + name_ + ": parcel hit slots overflowed", kind, (long long)need[kind]);
                 }
             }

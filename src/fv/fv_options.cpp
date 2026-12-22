@@ -17,13 +17,13 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
-#include "vela/parallel/comm.hpp"
-#include "vela/fv/mesh_motion.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
@@ -162,7 +162,6 @@ namespace {
 thread_local std::vector<CellSelection*>* movingSelectionsSlot = nullptr;
 std::vector<CellSelection*>*& currentMovingSelections() { return movingSelectionsSlot; }
 }  // namespace
-
 
 void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     mode = dict.get<std::string>("selectionMode");
@@ -951,15 +950,16 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         }
         currentMovingSelections() = nullptr;
         if (!moving.empty()) {
-            static const char* const movable[] = {
-                "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
-                "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
+            static const char* const movable[] = {"scalarSemiImplicitSource",     "vectorSemiImplicitSource",
+                                                  "symmTensorSemiImplicitSource", "scalarFixedValueConstraint",
+                                                  "vectorFixedValueConstraint",   "symmTensorFixedValueConstraint"};
             bool ok = false;
             for (const char* m : movable) ok = ok || type == m;
             if (!ok)
-                io::refuse("fvOptions", where + ": " + n + ": a moving geometric selection (solidBodyMotionFunction) "
-                                                     "is supported for semi-implicit sources and fixed-value "
-                                                     "constraints only");
+                io::refuse("fvOptions", where + ": " + n +
+                                            ": a moving geometric selection (solidBodyMotionFunction) "
+                                            "is supported for semi-implicit sources and fixed-value "
+                                            "constraints only");
             o->movingSelections() = std::move(moving);
         }
         options_.push_back(std::move(o));
