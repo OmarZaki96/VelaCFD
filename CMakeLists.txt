@@ -265,6 +265,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/buoyant_cloud.cpp
   src/solvers/radiation.cpp
   src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
