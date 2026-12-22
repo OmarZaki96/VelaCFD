@@ -1,1 +1,0 @@
-- `vela foamToEnsight` writes a case in EnSight Gold format (binary or ascii, field/patch selection, regions, polyhedra), matching OpenFOAM v1912's foamToEnsight log and output byte for byte.

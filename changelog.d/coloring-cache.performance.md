@@ -1,1 +1,0 @@
-- Moving meshes reuse the multicolour ordering of a matrix (and of each GAMG level) when its rows have the same structure as one coloured recently, instead of colouring it again after every move. Results are unchanged.
