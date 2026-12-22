@@ -555,6 +555,13 @@ script = "tests/io/foundation_isothermal_film_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFilmPanel"
+title = "OpenFOAM 13 film module coupled to a solid panel (foamMultiRun, coupledTemperature) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_panel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBlockedChannel"
 title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -643,7 +650,7 @@ name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
-estimate = 520
+estimate = 720
 
 [[gate]]
 name = "spray"
