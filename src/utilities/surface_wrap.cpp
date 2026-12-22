@@ -989,7 +989,9 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
             }
         std::vector<std::array<int, 3>> triNbr(out.size(), {-1, -1, -1});
         std::size_t nNonManifold = 0, nWrongOrient = 0;
-        for (const auto& [e, ts] : edgeOut) {
+        for (const auto& edgeAndTris : edgeOut) {
+            const auto& e = edgeAndTris.first;
+            const auto& ts = edgeAndTris.second;
             if (ts.size() != 2) {
                 ++nNonManifold;
                 continue;

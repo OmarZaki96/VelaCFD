@@ -3089,7 +3089,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 // both ways, within n cubes; a gap is two hits whose
                 // surfaces face each other (normals toward the cube centre
                 // for outside, away for inside, either for mixed).
-                for (const auto& [n, b] : boxes) {
+                for (const auto& nameAndBox : boxes) {
+                    const auto& b = nameAndBox.second;
                     if (b.gapCells <= 0 || level < b.gapMin || level >= b.gapMax || want > level) continue;
                     if (c[0] < b.lo[0] || c[0] > b.hi[0] || c[1] < b.lo[1] || c[1] > b.hi[1] || c[2] < b.lo[2] ||
                         c[2] > b.hi[2])

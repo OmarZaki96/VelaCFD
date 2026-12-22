@@ -843,7 +843,6 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
         std::string lastMissing;
         std::size_t lastDrop = static_cast<std::size_t>(-1);
         int sliverPass = 0;
-        std::size_t nMoved = 0;
         for (;; ++sliverPass) {
             int round = 0;
             for (;; ++round) {
@@ -1072,7 +1071,6 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                 if (drop.empty() || sliverPass == 10 || drop.size() >= lastDrop) break;
                 lastDrop = drop.size();
                 for (int i : drop) ipAlive[static_cast<std::size_t>(i)] = 0;
-                nMoved += drop.size();
                 std::cout << "Slivers: " << drop.size() << " interior points removed (pass " << sliverPass << ")\n";
             }
         }
