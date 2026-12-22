@@ -1,32 +1,40 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// `vela collapseEdges`: OpenFOAM v1912's collapseEdges without face
-// collapsing (polyMeshFilter::filterEdges with controlMeshQuality off).
-// Edges shorter than collapseEdgesCoeffs/minimumEdgeLength are collapsed
-// to one of their points, and points used by exactly two edges that are in
-// line to within maximumMergeAngle are merged away; collapses that would
-// collapse a cell or pinch a face are undone (edgeCollapser's
-// consistentCollapse), the points of each string of collapsed edges merge
-// into the lowest-numbered one, at the location of the string's
-// highest-priority (then lowest-numbered) master. This repeats on the new
-// mesh while it collapses fewer edges than the time before.
+// `vela collapseEdges`: OpenFOAM v1912's collapseEdges (polyMeshFilter
+// with edgeCollapser). Edges shorter than collapseEdgesCoeffs/
+// minimumEdgeLength are collapsed to one of their points, and points used
+// by exactly two edges that are in line to within maximumMergeAngle are
+// merged away; with -collapseFaces (or -collapseFaceSet <set>) small faces
+// collapse to a point and sliver faces to an edge along the minor axis of
+// their inertia tensor (collapseFacesCoeffs). Collapses that would collapse
+// a cell or pinch a face are undone (edgeCollapser's consistentCollapse),
+// the points of each string of collapsed edges merge into the lowest-
+// numbered one, at the location of the string's highest-priority (then
+// lowest-numbered) master. This repeats on the new mesh while it collapses
+// fewer edges than the time before. With controlMeshQuality on, the result
+// is checked with the meshQualityDict checks and the collapse lengths and
+// face factors around bad faces are reduced (and smoothed) for another
+// attempt from the original mesh, up to maximumIterations.
 //
 // Behaviour reproduced (v1912, black-box checked on the biconic25-55Run35
-// tutorial and synthetic meshes):
-//  - the edge filter factor printed is the per-edge minimum length (all
-//    minimumEdgeLength without mesh-quality control); "Face collapsing is
-//    on" is printed always (polyMeshFilterSettings adds
+// tutorial, synthetic meshes and the foamyHexMesh tutorials' collapse
+// steps on Vela's own foamy meshes):
+//  - the edge filter field is mapped to a new mesh by reading it at the old
+//    POINT labels of each new edge's ends, and the face filter loop starts
+//    its edge passes from the original mesh's edge field (as OpenFOAM);
+//  - "Face collapsing is on" is printed always (polyMeshFilterSettings adds
 //    initialFaceLengthFactor to the coefficients it then tests for
-//    emptiness);
+//    emptiness); complex eigenvalues of a face's inertia tensor print
+//    OpenFOAM's warning on the log;
 //  - point priorities come from <time>/pointPriority (labelMin when
 //    absent) and are written there with the mesh;
-//  - the faceSet indirectPatchFaces is read when present and written with
-//    the mesh in constant/polyMesh/sets; other sets in constant/polyMesh/sets
-//    are renumbered and rewritten in place after every change.
-// Refused: -collapseFaces, -collapseFaceSet, controlMeshQuality, time
-// options, meshes in time directories, zones, coupled patches, and changes
-// that OpenFOAM would print warnings for (pinched faces, collapsed cells).
+//  - the faceSet indirectPatchFaces (or the -collapseFaceSet set) is read
+//    when present and written with the mesh (constant/polyMesh/sets for a
+//    mesh in constant); other sets of the mesh's sets directory are
+//    renumbered and rewritten in place after every change; zones follow.
+// Refused: several selected times, coupled patches, and changes that
+// OpenFOAM would print warnings for (pinched faces, collapsed cells).
 
 #include "vela/utilities/collapse_edges.hpp"
 
@@ -47,12 +55,16 @@
 #include "edge_collapse.hpp"
 #include "field_files.hpp"
 #include "mesh_cutter.hpp"
+#include "mesh_quality.hpp"
+#include "time_selector.hpp"
 #include "topo_change.hpp"
+#include "vela/core/foam_eigen.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
 
@@ -146,12 +158,13 @@ struct SetFile {
     std::vector<label> labels;  // ascending
 };
 
-void writeSet(const fs::path& dir, const SetFile& s, const io::WriteOptions& wo) {
+void writeSet(const fs::path& dir, const SetFile& s, const io::WriteOptions& wo,
+              const std::string& location = "constant/polyMesh/sets") {
     std::error_code ec;
     fs::create_directories(dir, ec);
     io::WriteOptions so = wo;
     so.binary = false;  // OpenFOAM writes set labels as text
-    std::string text = io::fileHeader(s.cls.c_str(), "constant/polyMesh/sets", s.name, wo);
+    std::string text = io::fileHeader(s.cls.c_str(), location, s.name, wo);
     const std::size_t at = text.size();
     io::appendLabelList(text, s.labels.data(), s.labels.size(), so);
     // (v2412 HashSet::writeList: a long list after a blank line, a short one
@@ -176,22 +189,103 @@ void mapSet(SetFile& s, const std::vector<label>& reverseMap) {
     s.labels = std::move(out);
 }
 
+// Plain double vectors for the face geometry of OpenFOAM's face class.
+struct D3 {
+    double x = 0, y = 0, z = 0;
+};
+D3 d3(const Vec3& v) { return D3{static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)}; }
+D3 operator+(const D3& a, const D3& b) { return D3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator-(const D3& a, const D3& b) { return D3{a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator*(double s, const D3& a) { return D3{s * a.x, s * a.y, s * a.z}; }
+D3 operator/(const D3& a, double s) { return D3{a.x / s, a.y / s, a.z / s}; }
+double dot(const D3& a, const D3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+D3 cross(const D3& a, const D3& b) { return D3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double mag(const D3& a) { return std::sqrt(dot(a, a)); }
+
+constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150, kGreat = 1e15;
+
+// face::centre.
+D3 faceCentre(const PolyMesh& m, label f) {
+    const label n = m.faceSize(f);
+    const label* v = m.face(f);
+    auto p = [&](label i) { return d3(m.points[static_cast<std::size_t>(v[i])]); };
+    if (n == 3) return (1.0 / 3.0) * (p(0) + p(1) + p(2));
+    D3 c;
+    for (label i = 0; i < n; ++i) c = c + p(i);
+    c = c / static_cast<double>(n);
+    double sumA = 0;
+    D3 sumAc;
+    for (label i = 0; i < n; ++i) {
+        const D3 next = p((i + 1) % n);
+        const D3 ttc = p(i) + next + c;
+        const double ta = mag(cross(p(i) - c, next - c));
+        sumA += ta;
+        sumAc = sumAc + ta * ttc;
+    }
+    return sumA > kVSmall ? sumAc / (3.0 * sumA) : c;
+}
+
+// face::areaNormal.
+D3 faceAreaNormal(const PolyMesh& m, label f) {
+    const label n = m.faceSize(f);
+    const label* v = m.face(f);
+    auto p = [&](label i) { return d3(m.points[static_cast<std::size_t>(v[i])]); };
+    auto tri = [](const D3& a, const D3& b, const D3& c) { return 0.5 * cross(b - a, c - a); };
+    if (n == 3) return tri(p(0), p(1), p(2));
+    D3 c;
+    for (label i = 0; i < n; ++i) c = c + p(i);
+    c = c / static_cast<double>(n);
+    D3 a;
+    for (label i = 0; i < n; ++i) a = a + tri(p(i), p((i + 1) % n), c);
+    return a;
+}
+
+// triangle::inertia (density 1), added to J.
+void triInertia(const D3& a, const D3& b, const D3& c, const D3& ref, double J[3][3], bool add) {
+    const D3 ar = a - ref, br = b - ref, cr = c - ref;
+    const double V[3][3] = {{ar.x, ar.y, ar.z}, {br.x, br.y, br.z}, {cr.x, cr.y, cr.z}};
+    const double area = mag(cross(b - a, c - a));
+    double S[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) S[i][j] = (1 / 24.0) * (i == j ? 2.0 : 1.0);
+    double A[3][3], B[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) A[i][j] = V[0][i] * S[0][j] + V[1][i] * S[1][j] + V[2][i] * S[2][j];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) B[i][j] = A[i][0] * V[0][j] + A[i][1] * V[1][j] + A[i][2] * V[2][j];
+    const D3 sum = ar + br + cr;
+    const double sph = area / 24.0 * (dot(ar, ar) + dot(br, br) + dot(cr, cr) + dot(sum, sum));
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            const double t = i == j ? sph - area * B[i][j] : -(area * B[i][j]);
+            J[i][j] = add ? J[i][j] + t : t;
+        }
+}
+
+// The collapse settings of polyMeshFilterSettings and edgeCollapser.
 struct Settings {
     double minLen = 0, maxCos = 1;
+    // collapseFacesCoeffs
+    double guardFraction = 0, maxCollapseFaceToPointSideLengthCoeff = 0, allowEarlyCollapseCoeff = 0;
+    bool allowEarlyCollapseToPoint = true;
 };
 
 class Filter {
 public:
     Filter(PolyMesh mesh, std::vector<label> priority, const Settings& s, std::vector<SetFile>& fileSets,
-           SetFile& indirect, const fs::path& setsDir, const io::WriteOptions& wo, io::MeshExtras& zones)
-        : m_(std::move(mesh)),
-          zones_(zones),
+           SetFile& indirect, const fs::path& setsDir, const io::WriteOptions& wo,
+           const std::string& setsLocation = "constant/polyMesh/sets")
+        : setsLocation_(setsLocation),
+          m_(std::move(mesh)),
           prio_(std::move(priority)),
           s_(s),
           fileSets_(fileSets),
           indirect_(indirect),
           setsDir_(setsDir),
-          wo_(wo) {}
+          wo_(wo) {
+        origToCurrent_.resize(m_.points.size());
+        std::iota(origToCurrent_.begin(), origToCurrent_.end(), 0);
+    }
 
     PolyMesh& mesh() { return m_; }
 
@@ -207,12 +301,20 @@ public:
         apply(t, info);
     }
     const std::vector<label>& priority() const { return prio_; }
+    // Zones, renumbered with every change (polyTopoChange keeps them in
+    // ascending new order, faceZone flips with their faces).
+    io::MeshExtras zones;
+    // Original point -> current point (-1: removed).
+    std::vector<label>& origToCurrent() { return origToCurrent_; }
 
-    // One filterEdges pass; returns the number of edges collapsed.
-    label pass() {
+    // One polyMeshFilter::filterEdges pass with the per-edge minimum
+    // lengths (mapped to the new mesh as OpenFOAM does); returns the number
+    // of edges collapsed.
+    label edgePass(std::vector<double>& minLen) {
         const Topo t(m_);
         const std::size_t nE = t.edges.size();
         const std::size_t nP = static_cast<std::size_t>(m_.nPoints());
+        if (minLen.size() < nE) io::refuse(tool_, "an edge filter field shorter than the edge list");
         std::vector<char> collapse(nE, 0);
         std::map<label, Vec3> loc;  // collapsePointToLocation
 
@@ -221,7 +323,7 @@ public:
         for (std::size_t e = 0; e < nE; ++e) {
             if (collapse[e]) continue;
             const auto [a, b] = t.edges[e];
-            if (magOf(pt(b) - pt(a)) < s_.minLen) {
+            if (magOf(pt(b) - pt(a)) < minLen[e]) {
                 collapse[e] = 1;
                 const label pa = prio_[static_cast<std::size_t>(a)], pb = prio_[static_cast<std::size_t>(b)];
                 const label master = pa >= pb ? a : b;
@@ -309,11 +411,254 @@ public:
         if (nCollapse == 0) return 0;
 
         apply(t, info);
+        // mapOldMeshEdgeFieldToNewMesh: the old edge field is read at the
+        // old POINT labels of each new edge's ends.
+        {
+            const Topo nt(m_);
+            std::vector<double> tmp(nt.edges.size());
+            for (std::size_t e = 0; e < nt.edges.size(); ++e) {
+                const std::size_t a =
+                    static_cast<std::size_t>(lastPointMap_[static_cast<std::size_t>(nt.edges[e].first)]);
+                const std::size_t b =
+                    static_cast<std::size_t>(lastPointMap_[static_cast<std::size_t>(nt.edges[e].second)]);
+                if (a >= minLen.size() || b >= minLen.size())
+                    io::refuse(tool_, "a mesh with more points than edges (OpenFOAM reads past its edge list)");
+                tmp[e] = std::min(minLen[a], minLen[b]);
+            }
+            minLen.swap(tmp);
+        }
+        updateOrigToCurrent();
+        return nCollapse;
+    }
+
+    // One polyMeshFilter::filterFaces pass (markSmallSliverFaces with the
+    // per-face filter factors); returns the number of edges collapsed.
+    label facePass(std::vector<double>& factor) {
+        const Topo t(m_);
+        const std::size_t nE = t.edges.size();
+        const label nF = m_.nFaces();
+        if (static_cast<label>(factor.size()) < nF) io::refuse(tool_, "a face filter field shorter than the face list");
+        std::vector<char> collapse(nE, 0);
+        std::map<label, Vec3> loc;
+        // calcTargetFaceSizes
+        const MeshGeometry g = computeGeometry(m_);
+        std::vector<double> target(static_cast<std::size_t>(nF));
+        for (label f = 0; f < nF; ++f) {
+            const double vo = std::cbrt(std::max(
+                0.0,
+                static_cast<double>(g.cellVolumes[static_cast<std::size_t>(m_.owner[static_cast<std::size_t>(f)])])));
+            if (f < m_.nInternalFaces()) {
+                const double vn = std::cbrt(std::max(
+                    0.0, static_cast<double>(
+                             g.cellVolumes[static_cast<std::size_t>(m_.neighbour[static_cast<std::size_t>(f)])])));
+                target[static_cast<std::size_t>(f)] = 0.5 * (vo + vn);
+            } else {
+                target[static_cast<std::size_t>(f)] = vo;
+            }
+        }
+        label nToPoint = 0, nToEdge = 0;
+        for (label f = 0; f < nF; ++f) {
+            if (factor[static_cast<std::size_t>(f)] <= 0) continue;
+            const int type = collapseFace(t, f, target[static_cast<std::size_t>(f)],
+                                          factor[static_cast<std::size_t>(f)], collapse, loc);
+            if (type == 1) ++nToPoint;
+            if (type == 2) ++nToEdge;
+        }
+        std::cout << spaces(2) << "Collapsing " << nToPoint + nToEdge << " faces (to point = " << nToPoint
+                  << ", to edge = " << nToEdge << ")\n";
+        if (nToPoint + nToEdge == 0) return 0;
+
+        std::vector<PointInfo> info;
+        consistentCollapse(t, loc, collapse, info);
+        label nCollapse = 0;
+        for (char c : collapse) nCollapse += c ? 1 : 0;
+        std::cout << "\n"
+                  << spaces(2) << "Collapsing " << nCollapse << " edges after synchronisation and PointEdgeWave\n";
+        if (nCollapse == 0) return 0;
+
+        apply(t, info);
+        // mapOldMeshFaceFieldToNewMesh
+        std::vector<double> tmp(lastFaceMap_.size());
+        for (std::size_t f = 0; f < lastFaceMap_.size(); ++f)
+            tmp[f] = factor[static_cast<std::size_t>(lastFaceMap_[f])];
+        factor.swap(tmp);
+        updateOrigToCurrent();
         return nCollapse;
     }
 
 private:
     const Vec3& pt(label p) const { return m_.points[static_cast<std::size_t>(p)]; }
+
+    void updateOrigToCurrent() {
+        for (label& o : origToCurrent_)
+            if (o != -1) o = lastReversePointMap_[static_cast<std::size_t>(o)];
+    }
+
+    // edgeCollapser::collapseFace: 0 no collapse, 1 to a point, 2 to an edge.
+    int collapseFace(const Topo& t, label f, double targetFaceSize, double collapseSizeLimitCoeff,
+                     std::vector<char>& collapse, std::map<label, Vec3>& loc) const {
+        const label n = m_.faceSize(f);
+        const label* v = m_.face(f);
+        std::vector<label> facePts(v, v + n);
+        const D3 fC = faceCentre(m_, f);
+        const double fA = mag(faceAreaNormal(m_, f));
+        // faceCollapseAxisAndAspectRatio
+        D3 axis;
+        double aspectRatio = 1.0;
+        {
+            double J[3][3];
+            if (n == 3) {
+                triInertia(d3(pt(v[0])), d3(pt(v[1])), d3(pt(v[2])), fC, J, false);
+            } else {
+                // J = Zero, then J += each triangle's (so -0 becomes +0).
+                const D3 ctr = faceCentre(m_, f);
+                for (auto& row : J)
+                    for (double& x : row) x = 0;
+                for (label i = 0; i < n; ++i) triInertia(d3(pt(v[i])), d3(pt(v[(i + 1) % n])), ctr, fC, J, true);
+            }
+            double ms = 0;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) ms += J[i][j] * J[i][j];
+            const double magJ = std::sqrt(ms);
+            double detJ = kSmall;
+            if (magJ > kVSmall) {
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) J[i][j] /= magJ;
+                const double det = J[0][0] * J[1][1] * J[2][2] + J[0][1] * J[1][2] * J[2][0] +
+                                   J[0][2] * J[1][0] * J[2][1] - J[0][0] * J[1][2] * J[2][1] -
+                                   J[0][1] * J[1][0] * J[2][2] - J[0][2] * J[1][1] * J[2][0];
+                detJ = std::max(det, kSmall);
+            }
+            auto longestEdgeDir = [&]() {
+                label best = -1;
+                double bestLen = -kSmall;
+                for (label i = 0; i < n; ++i) {
+                    const double l = mag(d3(pt(v[(i + 1) % n])) - d3(pt(v[i])));
+                    if (l > bestLen) {
+                        best = i;
+                        bestLen = l;
+                    }
+                }
+                const D3 e = d3(pt(v[(best + 1) % n])) - d3(pt(v[best]));
+                const double s = mag(e);
+                return s < kRootVSmall ? D3{} : e / s;
+            };
+            if (detJ < 1e-5) {
+                axis = longestEdgeDir();
+                aspectRatio = std::sqrt(0.35 / detJ);
+            } else {
+                scalar Js[3][3], l[3];
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) Js[i][j] = static_cast<scalar>(J[i][j]);
+                const int nComplex = foamEigen::eigenValues(Js, l);
+                for (int k = 0; k < nComplex; ++k) {
+                    // OpenFOAM's warning (on Info's stream, at its precision).
+                    std::cout << "--> FOAM Warning : \n    From function Foam::vector Foam::eigenValues(const "
+                                 "tensor&)\n    in file primitives/Tensor/tensor/tensor.C at line 102\n    Complex "
+                                 "eigenvalues detected for tensor: (";
+                    for (int i = 0; i < 9; ++i)
+                        std::cout << (i ? " " : "") << num(J[i / 3][i % 3], static_cast<int>(std::cout.precision()));
+                    std::cout << ")\n";
+                }
+                if (std::abs(l[1] - l[0]) < 100 * kSmall) {
+                    axis = longestEdgeDir();
+                    aspectRatio = 1.0;
+                } else {
+                    scalar E[3][3];
+                    foamEigen::eigenVectors(Js, l, E);
+                    axis = D3{E[0][0], E[0][1], E[0][2]};
+                    aspectRatio = std::sqrt(static_cast<double>(l[1]) / std::max(static_cast<double>(l[0]), kSmall));
+                }
+            }
+        }
+        std::vector<double> d(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) d[static_cast<std::size_t>(i)] = dot(axis, d3(pt(v[i])) - fC);
+        {
+            std::vector<label> order(static_cast<std::size_t>(n));
+            std::iota(order.begin(), order.end(), 0);
+            std::stable_sort(order.begin(), order.end(), [&](label a, label b) {
+                return d[static_cast<std::size_t>(a)] < d[static_cast<std::size_t>(b)];
+            });
+            std::vector<double> ds(d.size());
+            std::vector<label> ps(d.size());
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                ds[k] = d[static_cast<std::size_t>(order[k])];
+                ps[k] = facePts[static_cast<std::size_t>(order[k])];
+            }
+            d.swap(ds);
+            facePts.swap(ps);
+        }
+        const double dShift = -0.5 * (d.front() + d.back());
+        for (double& x : d) x += dShift;
+        std::size_t middle = d.size();
+        for (std::size_t k = 0; k < d.size(); ++k)
+            if (d[k] > 0) {
+                middle = k;
+                break;
+            }
+        if (middle == d.size()) return 0;
+        if (middle == 0) io::refuse(tool_, "a face with all points on one side of its centre (OpenFOAM warns)");
+        int type = 0;
+        if (dot(axis, axis) < kVSmall) {
+            type = 1;
+        } else if (fA < aspectRatio *
+                            ((targetFaceSize * collapseSizeLimitCoeff) * (targetFaceSize * collapseSizeLimitCoeff))) {
+            const double span = d.back() - d.front();
+            if (s_.allowEarlyCollapseToPoint &&
+                span < targetFaceSize * s_.allowEarlyCollapseCoeff * s_.maxCollapseFaceToPointSideLengthCoeff) {
+                type = 1;
+            } else if (d[middle - 1] < s_.guardFraction * d[0] && d[middle] > s_.guardFraction * d.back()) {
+                type = 2;
+            } else if (span < targetFaceSize * s_.maxCollapseFaceToPointSideLengthCoeff) {
+                type = 1;
+            }
+        }
+        // The average of the highest-priority points of a list.
+        auto average = [&](std::size_t from, std::size_t to, const D3& fallback) {
+            label maxPrio = kLabelMin;
+            std::vector<label> best;
+            for (std::size_t k = from; k < to; ++k) {
+                const label p = facePts[k];
+                const label pr = prio_[static_cast<std::size_t>(p)];
+                if (pr > maxPrio) {
+                    maxPrio = pr;
+                    best.assign(1, p);
+                } else if (pr == maxPrio) {
+                    best.push_back(p);
+                }
+            }
+            if (best.empty()) return fallback;
+            D3 sum;
+            for (label p : best) sum = sum + d3(pt(p));
+            return sum / static_cast<double>(best.size());
+        };
+        auto toVec = [](const D3& a) {
+            return Vec3{static_cast<scalar>(a.x), static_cast<scalar>(a.y), static_cast<scalar>(a.z)};
+        };
+        const auto& fe = t.faceEdges[static_cast<std::size_t>(f)];
+        if (type == 1) {
+            const Vec3 c = toVec(average(0, facePts.size(), fC));
+            for (label e : fe) collapse[static_cast<std::size_t>(e)] = 1;
+            for (label i = 0; i < n; ++i) loc[v[i]] = c;
+        } else if (type == 2) {
+            for (int half = 0; half < 2; ++half) {
+                const std::size_t from = half == 0 ? 0 : middle, to = half == 0 ? middle : facePts.size();
+                const Vec3 c = toVec(average(from, to, D3{kGreat, kGreat, kGreat}));
+                // edgesFromPoints: face edges with both ends in the half.
+                for (label e : fe) {
+                    const auto& ed = t.edges[static_cast<std::size_t>(e)];
+                    int match = 0;
+                    for (std::size_t k = from; k < to; ++k) {
+                        if (ed.first == facePts[k]) ++match;
+                        if (ed.second == facePts[k]) ++match;
+                    }
+                    if (match == 2) collapse[static_cast<std::size_t>(e)] = 1;
+                }
+                for (std::size_t k = from; k < to; ++k) loc[facePts[k]] = c;
+            }
+        }
+        return type;
+    }
 
     static Vec3 normalised(const Vec3& v) {
         const double s = magOf(v);
@@ -583,11 +928,28 @@ private:
             reversePointMap[static_cast<std::size_t>(r.pointMap[p])] = static_cast<label>(p);
         for (std::size_t c = 0; c < r.cellMap.size(); ++c)
             reverseCellMap[static_cast<std::size_t>(r.cellMap[c])] = static_cast<label>(c);
-        // mapOldMeshEdgeFieldToNewMesh reads the edge field at point labels.
-        if (filterMode_)
-            for (label p : r.pointMap)
-                if (p >= static_cast<label>(t.edges.size()))
-                    io::refuse(tool_, "a mesh with more points than edges (OpenFOAM reads past its edge list)");
+        lastPointMap_ = r.pointMap;
+        lastFaceMap_ = r.faceMap;
+        lastReversePointMap_ = reversePointMap;
+        auto mapZone = [](io::Zone& z, const std::vector<label>& rev) {
+            std::vector<std::pair<label, bool>> nz;
+            for (std::size_t k = 0; k < z.labels.size(); ++k) {
+                const label o = z.labels[k];
+                const label n = o >= 0 && o < static_cast<label>(rev.size()) ? rev[static_cast<std::size_t>(o)] : -1;
+                if (n >= 0) nz.push_back({n, k < z.flipMap.size() && z.flipMap[k]});
+            }
+            std::sort(nz.begin(), nz.end());
+            z.labels.clear();
+            const bool flips = !z.flipMap.empty() || z.type == "faceZone";
+            z.flipMap.clear();
+            for (const auto& [n, fl] : nz) {
+                z.labels.push_back(n);
+                if (flips) z.flipMap.push_back(fl);
+            }
+        };
+        for (io::Zone& z : zones.faceZones) mapZone(z, r.reverseFaceMap);
+        for (io::Zone& z : zones.cellZones) mapZone(z, reverseCellMap);
+        for (io::Zone& z : zones.pointZones) mapZone(z, reversePointMap);
         auto mapOne = [&](SetFile& s) {
             if (s.cls == "faceSet")
                 mapSet(s, r.reverseFaceMap);
@@ -597,43 +959,22 @@ private:
                 mapSet(s, reversePointMap);
         };
         mapOne(indirect_);
-        // Zones: polyTopoChange keeps each element's zone (and face flip)
-        // and rebuilds every zone in new label order.
-        auto mapZones = [](std::vector<io::Zone>& zl, const std::vector<label>& rev) {
-            for (io::Zone& z : zl) {
-                std::vector<std::pair<label, bool>> v;
-                for (std::size_t i = 0; i < z.labels.size(); ++i) {
-                    const label n = rev[static_cast<std::size_t>(z.labels[i])];
-                    if (n >= 0) v.emplace_back(n, i < z.flipMap.size() && z.flipMap[i]);
-                }
-                std::sort(v.begin(), v.end());
-                const bool hasFlip = !z.flipMap.empty();
-                z.labels.clear();
-                z.flipMap.clear();
-                for (const auto& [l, fl] : v) {
-                    z.labels.push_back(l);
-                    if (hasFlip) z.flipMap.push_back(fl);
-                }
-            }
-        };
-        mapZones(zones_.cellZones, reverseCellMap);
-        mapZones(zones_.faceZones, r.reverseFaceMap);
-        mapZones(zones_.pointZones, reversePointMap);
         // (v2412 leaves the set files as they are.)
         if (io::foundationDialect() || io::esiVersion() < 2412)
             for (SetFile& s : fileSets_) {
                 mapOne(s);
-                writeSet(setsDir_, s, wo_);
+                writeSet(setsDir_, s, wo_, setsLocation_);
             }
         m_ = r.mesh;
         prio_ = std::move(newPrio);
     }
 
+    std::string setsLocation_;
     const char* tool_ = kTool;
+    std::vector<label> origToCurrent_, lastPointMap_, lastFaceMap_, lastReversePointMap_;
     int indent_ = 2;
     bool filterMode_ = true;
     PolyMesh m_;
-    io::MeshExtras& zones_;
     std::vector<label> prio_;
     Settings s_;
     std::vector<SetFile>& fileSets_;
@@ -648,9 +989,8 @@ PolyMesh collapseGivenEdges(const PolyMesh& mesh, const std::map<label, Vec3>& c
                             const std::vector<char>& collapseEdge, int indent, const char* tool) {
     std::vector<SetFile> noSets;
     SetFile noIndirect;
-    io::MeshExtras noZones;  // the callers keep their own zones
     Filter flt(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0), Settings{}, noSets, noIndirect,
-               fs::path(), io::WriteOptions{}, noZones);
+               fs::path(), io::WriteOptions{});
     flt.collapseGiven(collapsePointToLocation, collapseEdge, indent, tool);
     return flt.mesh();
 }
@@ -665,11 +1005,322 @@ double lookupScalar(const io::Dictionary& d, const std::string& key) {
     return e->stream()[0].number();
 }
 
+// The mesh-quality side of polyMeshFilterSettings.
+struct Control {
+    bool controlMeshQuality = false;
+    std::string controlWord = "false";  // Switch::c_str()
+    double edgeReduction = -1, faceReduction = -1, initialFace = -1;
+    label maxIterations = 1, maxSmoothIters = 0, maxPointErrorCount = 0;
+    const io::Dictionary* qualityDict = nullptr;
+};
+
+// polyMeshFilter: the outer loops of filterEdges and filterFacesLoop on the
+// current mesh, with OpenFOAM's mesh-quality controlled relaxation.
+class MeshFilter {
+public:
+    MeshFilter(const Settings& s, const Control& c, std::vector<SetFile>& fileSets, const fs::path& setsDir,
+               const std::string& setsLocation, const io::WriteOptions& wo)
+        : s_(s), c_(c), fileSets_(fileSets), setsDir_(setsDir), setsLocation_(setsLocation), wo_(wo) {}
+
+    PolyMesh mesh;
+    std::vector<label> prio;
+    SetFile indirect;
+    io::MeshExtras zones;
+
+    void writeSettings() const {
+        const int pr = wo_.precision;
+        std::cout << "Merging:\n    edges with length less than " << num(s_.minLen, pr)
+                  << " metres\n    edges split by a point with edges in line to within "
+                  << num(std::acos(s_.maxCos) * 180.0 / kPi, pr)
+                  << " degrees\n    Minimum edge length reduction factor = " << num(c_.edgeReduction, pr)
+                  << "\n\nFace collapsing is on\n    Initial face length factor = " << num(c_.initialFace, pr)
+                  << "\nControl mesh quality = " << c_.controlWord << "\n";
+        if (c_.controlMeshQuality)
+            std::cout << "    Minimum edge length reduction factor = " << num(c_.edgeReduction, pr)
+                      << "\n    Minimum face area reduction factor = " << num(c_.faceReduction, pr)
+                      << "\n    Maximum number of collapse iterations = " << c_.maxIterations
+                      << "\n    Maximum number of edge/face reduction factor smoothing iterations = "
+                      << c_.maxSmoothIters
+                      << "\n    Maximum number of times a point can contribute to bad faces across \n"
+                         "    collapse iterations = "
+                      << c_.maxPointErrorCount << "\n";
+        std::cout << "Selectively disabling wanted collapses until resulting quality satisfies constraints in "
+                     "system/meshQualityDict\n\n";
+    }
+
+    // polyMeshFilter::filterEdges(nOriginalBadFaces).
+    label filterEdges(label nOriginalBadFaces) {
+        label nBadFaces = kLabelMax / 2, nPrevious = kLabelMax;
+        label nOuter = 0;
+        std::vector<double> minEdgeLen(Topo(mesh).edges.size(), s_.minLen);
+        const Topo t0(mesh);
+        std::vector<label> pointErrorCount(mesh.points.size(), 0);
+        PolyMesh result = mesh;
+        std::vector<label> resultPrio = prio;
+        SetFile resultSet = indirect;
+        io::MeshExtras resultZones = zones;
+        while (nOuter < c_.maxIterations && nBadFaces > nOriginalBadFaces && nBadFaces < nPrevious) {
+            std::cout << "\nOuter Iteration = " << nOuter++ << "\n\n";
+            printStats("Edge Filter Factor", minEdgeLen);
+            nPrevious = nBadFaces;
+            SetFile set = indirect;
+            Filter flt(mesh, prio, s_, fileSets_, set, setsDir_, wo_, setsLocation_);
+            flt.zones = zones;
+            std::vector<double> len = minEdgeLen;
+            innerLoop([&]() { return flt.edgePass(len); });
+            result = flt.mesh();
+            resultPrio = flt.priority();
+            resultSet = set;
+            resultZones = flt.zones;
+            if (!c_.controlMeshQuality) {
+                nBadFaces = -1;
+                break;
+            }
+            std::vector<char> isErrorPoint;
+            nBadFaces = checkQuality(flt.mesh(), isErrorPoint);
+            label nMarked = 0;
+            for (char x : isErrorPoint) nMarked += x ? 1 : 0;
+            std::cout << "\n    Number of bad faces     : " << nBadFaces
+                      << "\n    Number of marked points : " << nMarked << "\n";
+            updatePointErrorCount(isErrorPoint, flt.origToCurrent(), pointErrorCount);
+            relaxEdges(t0, flt.origToCurrent(), isErrorPoint, pointErrorCount, minEdgeLen);
+        }
+        mesh = std::move(result);
+        prio = std::move(resultPrio);
+        indirect = std::move(resultSet);
+        zones = std::move(resultZones);
+        return nBadFaces;
+    }
+
+    // polyMeshFilter::filter(nOriginalBadFaces) / filter(faceSet):
+    // filterFacesLoop. `inSet` (when given) limits the faces collapsed.
+    label filterFaces(label nOriginalBadFaces, const std::vector<label>* inSet) {
+        (void)nOriginalBadFaces;
+        const Topo t0(mesh);
+        std::vector<double> minEdgeLen(t0.edges.size(), s_.minLen);
+        std::vector<double> faceFilter(static_cast<std::size_t>(mesh.nFaces()), c_.initialFace);
+        if (inSet) {
+            std::vector<char> in(faceFilter.size(), 0);
+            for (label f : *inSet)
+                if (f >= 0 && f < static_cast<label>(in.size())) in[static_cast<std::size_t>(f)] = 1;
+            for (std::size_t f = 0; f < faceFilter.size(); ++f)
+                if (!in[f]) faceFilter[f] = -1;
+        }
+        std::vector<std::vector<label>> edgeFaces(t0.edges.size());
+        for (label f = 0; f < mesh.nFaces(); ++f)
+            for (label e : t0.faceEdges[static_cast<std::size_t>(f)])
+                edgeFaces[static_cast<std::size_t>(e)].push_back(f);
+        std::vector<label> pointErrorCount(mesh.points.size(), 0);
+        std::vector<char> newErrorPoint;
+        checkQuality(mesh, newErrorPoint);
+        label nBadFaces = kLabelMax, nOuter = 0;
+        bool newBadFaces = true;
+        PolyMesh result = mesh;
+        std::vector<label> resultPrio = prio;
+        SetFile resultSet = indirect;
+        io::MeshExtras resultZones = zones;
+        while (nOuter < c_.maxIterations && newBadFaces) {
+            std::cout << "\nOuter Iteration = " << nOuter++ << "\n\n";
+            printStats("Edge Filter Factor", minEdgeLen);
+            printStats("Face Filter Factor", faceFilter);
+            SetFile set = indirect;
+            Filter flt(mesh, prio, s_, fileSets_, set, setsDir_, wo_, setsLocation_);
+            flt.zones = zones;
+            std::vector<double> ff = faceFilter;
+            innerLoop([&]() { return flt.facePass(ff); });
+            std::vector<double> len = minEdgeLen;
+            innerLoop([&]() { return flt.edgePass(len); });
+            result = flt.mesh();
+            resultPrio = flt.priority();
+            resultSet = set;
+            resultZones = flt.zones;
+            if (!c_.controlMeshQuality) {
+                nBadFaces = -1;
+                break;
+            }
+            std::vector<char> isErrorPoint;
+            nBadFaces = checkQuality(flt.mesh(), isErrorPoint);
+            label nMarked = 0;
+            for (char x : isErrorPoint) nMarked += x ? 1 : 0;
+            std::cout << "\n    Number of bad faces     : " << nBadFaces
+                      << "\n    Number of marked points : " << nMarked << "\n";
+            const std::vector<label>& o2c = flt.origToCurrent();
+            updatePointErrorCount(isErrorPoint, o2c, pointErrorCount);
+            relaxEdges(t0, o2c, isErrorPoint, pointErrorCount, minEdgeLen);
+            relaxFaces(t0, edgeFaces, o2c, isErrorPoint, pointErrorCount, faceFilter);
+            newBadFaces = false;
+            for (std::size_t p = 0; p < o2c.size() && !newBadFaces; ++p) {
+                const label q = o2c[p];
+                if (q >= 0 && isErrorPoint[static_cast<std::size_t>(q)] && !newErrorPoint[p]) newBadFaces = true;
+            }
+        }
+        mesh = std::move(result);
+        prio = std::move(resultPrio);
+        indirect = std::move(resultSet);
+        zones = std::move(resultZones);
+        return nBadFaces;
+    }
+
+private:
+    static constexpr double kPi = 3.14159265358979323846;
+
+    template <class Pass>
+    static void innerLoop(Pass pass) {
+        label prev = kLabelMax;
+        for (int it = 0;; ++it) {
+            std::cout << "\n" << spaces(1) << "Inner iteration = " << it << "\n\n";
+            const label n = pass();
+            if (n >= prev || n == 0) break;
+            prev = n;
+        }
+    }
+
+    void printStats(const std::string& desc, const std::vector<double>& fld) const {
+        double sum = 0, mn = kGreat, mx = -kGreat, valid = 0;
+        for (double x : fld)
+            if (x >= 0) {
+                sum += x;
+                if (x < mn) mn = x;
+                if (x > mx) mx = x;
+                valid++;
+            }
+        const int pr = wo_.precision;
+        std::cout << spaces(1) << "\"" << desc << "\": min = " << num(mn, pr)
+                  << " av = " << num(sum / (valid + kSmall), pr) << " max = " << num(mx, pr) << "\n"
+                  << spaces(1) << "    " << num(valid, pr) << " / " << fld.size() << " elements used\n";
+    }
+
+    // edgeCollapser::checkMeshQuality: the bad faces of motionSmoother's
+    // checks (faces with area above SMALL), their points marked.
+    label checkQuality(const PolyMesh& m, std::vector<char>& isErrorPoint) const {
+        if (!c_.qualityDict)
+            throw std::runtime_error("Entry 'maxNonOrtho' not found in dictionary controlMeshQualityCoeffs");
+        const quality::Controls qc = quality::readControls(*c_.qualityDict);
+        const MeshGeometry g = computeGeometry(m);
+        std::vector<label> checkFaces;
+        for (label f = 0; f < m.nFaces(); ++f)
+            if (magOf(g.faceAreas[static_cast<std::size_t>(f)]) > kSmall) checkFaces.push_back(f);
+        std::cout << "\n";
+        std::vector<char> wrong;
+        std::string log;
+        const label nBad =
+            quality::checkMesh(m, g, quality::cellFaces(m), qc, checkFaces, {}, wrong, log, nullptr, false);
+        std::cout << log;
+        isErrorPoint.assign(m.points.size(), 0);
+        for (label f = 0; f < m.nFaces(); ++f)
+            if (wrong[static_cast<std::size_t>(f)])
+                for (label i = 0; i < m.faceSize(f); ++i) isErrorPoint[static_cast<std::size_t>(m.face(f)[i])] = 1;
+        return nBad;
+    }
+
+    static bool errorAt(const std::vector<char>& isErrorPoint, label q) {
+        return q >= 0 && q < static_cast<label>(isErrorPoint.size()) && isErrorPoint[static_cast<std::size_t>(q)];
+    }
+
+    static void updatePointErrorCount(const std::vector<char>& isErrorPoint, const std::vector<label>& o2c,
+                                      std::vector<label>& count) {
+        for (std::size_t p = 0; p < count.size(); ++p)
+            if (errorAt(isErrorPoint, o2c[p])) ++count[p];
+    }
+
+    // checkMeshEdgesAndRelaxEdges (on the original mesh's edges).
+    void relaxEdges(const Topo& t0, const std::vector<label>& o2c, const std::vector<char>& isErrorPoint,
+                    const std::vector<label>& count, std::vector<double>& minEdgeLen) const {
+        for (std::size_t e = 0; e < t0.edges.size(); ++e) {
+            const label a = t0.edges[e].first, b = t0.edges[e].second;
+            if (count[static_cast<std::size_t>(a)] >= c_.maxPointErrorCount ||
+                count[static_cast<std::size_t>(b)] >= c_.maxPointErrorCount)
+                minEdgeLen[e] = -1;
+            if (errorAt(isErrorPoint, o2c[static_cast<std::size_t>(a)]) ||
+                errorAt(isErrorPoint, o2c[static_cast<std::size_t>(b)]))
+                minEdgeLen[e] *= c_.edgeReduction;
+        }
+        for (label it = 0; it < c_.maxSmoothIters; ++it)
+            for (std::size_t e = 0; e < t0.edges.size(); ++e) {
+                double sum = 0;
+                label n = 0;
+                for (label p : {t0.edges[e].first, t0.edges[e].second})
+                    for (label pe : t0.pointEdges[static_cast<std::size_t>(p)]) {
+                        sum += minEdgeLen[static_cast<std::size_t>(pe)];
+                        n++;
+                    }
+                minEdgeLen[e] = std::min(minEdgeLen[e], sum / static_cast<double>(n));
+            }
+    }
+
+    // checkMeshFacesAndRelaxEdges (on the original mesh's faces).
+    void relaxFaces(const Topo& t0, const std::vector<std::vector<label>>& edgeFaces, const std::vector<label>& o2c,
+                    const std::vector<char>& isErrorPoint, const std::vector<label>& count,
+                    std::vector<double>& faceFilter) const {
+        const label nF = mesh.nFaces();
+        for (label f = 0; f < nF; ++f) {
+            const label* v = mesh.face(f);
+            for (label i = 0; i < mesh.faceSize(f); ++i) {
+                if (count[static_cast<std::size_t>(v[i])] >= c_.maxPointErrorCount)
+                    faceFilter[static_cast<std::size_t>(f)] = -1;
+                if (errorAt(isErrorPoint, o2c[static_cast<std::size_t>(v[i])])) {
+                    faceFilter[static_cast<std::size_t>(f)] *= c_.faceReduction;
+                    break;
+                }
+            }
+        }
+        for (label it = 0; it < c_.maxSmoothIters; ++it)
+            for (label f = 0; f < nF; ++f) {
+                double sum = 0;
+                label n = 0;
+                bool skip = true;
+                for (label e : t0.faceEdges[static_cast<std::size_t>(f)])
+                    for (label ef : edgeFaces[static_cast<std::size_t>(e)]) {
+                        const label* v = mesh.face(ef);
+                        for (label i = 0; i < mesh.faceSize(ef); ++i)
+                            if (errorAt(isErrorPoint, o2c[static_cast<std::size_t>(v[i])])) {
+                                skip = false;
+                                break;
+                            }
+                        if (ef != f) {
+                            sum += faceFilter[static_cast<std::size_t>(ef)];
+                            n++;
+                        }
+                    }
+                if (skip) continue;
+                faceFilter[static_cast<std::size_t>(f)] =
+                    std::min(faceFilter[static_cast<std::size_t>(f)], sum / static_cast<double>(n));
+            }
+    }
+
+    Settings s_;
+    Control c_;
+    std::vector<SetFile>& fileSets_;
+    fs::path setsDir_;
+    std::string setsLocation_;
+    io::WriteOptions wo_;
+};
+
+bool switchValue(const io::Entry* e, std::string& word) {
+    if (!e) return false;
+    if (!e->isStream() || e->stream().size() != 1) throw std::runtime_error("bad Switch entry " + e->keyword());
+    const io::Token& t = e->stream()[0];
+    if (t.isNumber()) {
+        word = t.number() != 0 ? "true" : "false";
+        return t.number() != 0;
+    }
+    static const char* names[][2] = {{"false", "0"}, {"true", "1"}, {"off", "0"},  {"on", "1"},
+                                     {"no", "0"},    {"yes", "1"},  {"n", "0"},    {"y", "1"},
+                                     {"f", "0"},     {"t", "1"},    {"none", "0"}, {"any", "1"}};
+    for (const auto& nm : names)
+        if (t.text == nm[0]) {
+            word = t.text;
+            return nm[1][0] == '1';
+        }
+    throw std::runtime_error("Bad bool specification " + t.text);
+}
+
 }  // namespace
 
 int runCollapseEdges(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictFile;
-    bool overwrite = false;
+    std::string caseDir = ".", dictFile, faceSetName = "indirectPatchFaces";
+    bool overwrite = false, collapseFaces = false, collapseFaceSet = false;
+    TimeOptions topt;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -679,35 +1330,54 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 dictFile = argv[++i];
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-collapseFaces") {
+                collapseFaces = true;
+            } else if (s == "-collapseFaceSet" && i + 1 < argv.size()) {
+                collapseFaceSet = true;
+                faceSetName = argv[++i];
+            } else if (s == "-latestTime") {
+                topt.latest = true;
+            } else if (s == "-time" && i + 1 < argv.size()) {
+                topt.time = true;
+                topt.ranges = argv[++i];
+            } else if (s == "-noZero") {
+                topt.noZero = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>]\n"
-                             "Collapses small edges to a point, as OpenFOAM's collapseEdges does.\n";
+                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>] [-collapseFaces]\n"
+                             "       [-collapseFaceSet <faceSet>] [-latestTime] [-time <ranges>] [-noZero]\n"
+                             "Collapses small edges (and small or sliver faces) as OpenFOAM's collapseEdges does.\n";
                 return 0;
-            } else if (s == "-collapseFaces" || s == "-collapseFaceSet") {
-                io::refuse(kTool, s + " (face collapsing)");
             } else {
                 io::refuse(kTool, s + " is not supported yet");
             }
         }
+        if (collapseFaces && collapseFaceSet)
+            throw std::runtime_error(
+                "Both face zone collapsing and face collapsing have beenselected. Choose only one "
+                "of:\n    -collapseFaces\n    -collapseFaceSet <faceSet>");
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // polyMesh::write at writePrecision
+        // timeSelector::selectIfPresent: the mesh is read at the first
+        // selected time (the start time without time options).
         const StartTime start = startTimeOf(control, caseDir);
-        const std::string startName = start.name;
-        std::error_code ec;
-        for (const auto& e : fs::directory_iterator(root, ec)) {
-            if (!e.is_directory()) continue;
-            const std::string n = e.path().filename().string();
-            if (n == "constant" || n == "system") continue;
-            if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
-                io::refuse(kTool, "a mesh in time directory " + n);
+        std::string timeName = start.name;
+        double timeValue = start.value;
+        if (topt.latest || topt.time || topt.noZero) {
+            const std::vector<io::TimeDir> sel = selectTimeDirs(caseDir, topt, &std::cout);
+            if (sel.empty()) io::refuse(kTool, "a time selection that selects no time directory (constant)");
+            if (sel.size() > 1) io::refuse(kTool, "several selected times (OpenFOAM keeps the first time's mesh)");
+            timeName = sel.front().name;
+            timeValue = sel.front().value;
         }
         std::cout.precision(wo.precision);
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, kTool);
-        std::cout << "Create mesh for time = " << startName << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir);
+        std::cout << "Create mesh for time = " << timeName << "\n\n";
+        const std::string pmDir = io::meshInstanceDir(caseDir, "", timeName);
+        const std::string instance = fs::path(pmDir).parent_path().filename().string();
+        const bool inConstant = instance == "constant";
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (const Patch& p : mesh.patches)
@@ -715,24 +1385,6 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "cyclicPeriodicAMI" ||
                 p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
-        // polyTopoChange keeps one zone per element (whichZone): elements in
-        // two zones of a kind would lose one.
-        {
-            const std::size_t sizes[3] = {static_cast<std::size_t>(mesh.nCells),
-                                          static_cast<std::size_t>(mesh.nFaces()), mesh.points.size()};
-            const std::vector<io::Zone>* lists[3] = {&extras.cellZones, &extras.faceZones, &extras.pointZones};
-            for (int k = 0; k < 3; ++k) {
-                std::vector<char> in(sizes[k], 0);
-                for (const io::Zone& z : *lists[k])
-                    for (label l : z.labels) {
-                        if (l < 0 || static_cast<std::size_t>(l) >= sizes[k])
-                            throw std::runtime_error("zone " + z.name + ": label " + std::to_string(l) +
-                                                     " out of range");
-                        if (in[static_cast<std::size_t>(l)]++)
-                            io::refuse(kTool, "an element in more than one zone (zone " + z.name + ")");
-                    }
-            }
-        }
 
         const fs::path dictPath = dictFile.empty()                   ? root / "system" / "collapseDict"
                                   : fs::path(dictFile).is_absolute() ? fs::path(dictFile)
@@ -741,13 +1393,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
         io::ParseOptions po;
         po.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictPath.string(), po);
-        if (const io::Entry* e = dict.findEntry("controlMeshQuality", false, false)) {
-            const std::string v = e->isStream() && !e->stream().empty() ? e->stream()[0].text : "";
-            const bool on =
-                v == "true" || v == "on" || v == "yes" || v == "y" || v == "t" ||
-                (e->isStream() && !e->stream().empty() && e->stream()[0].isNumber() && e->stream()[0].number() != 0);
-            if (on) io::refuse(kTool, "controlMeshQuality (mesh-quality controlled collapsing)");
-        }
+        Control ctl;
+        ctl.controlMeshQuality = switchValue(dict.findEntry("controlMeshQuality", false, false), ctl.controlWord);
         const io::Dictionary* ce = dict.findDict("collapseEdgesCoeffs");
         if (!ce)
             throw std::runtime_error("keyword collapseEdgesCoeffs is undefined in dictionary " + dictPath.string());
@@ -755,17 +1402,31 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
         st.minLen = lookupScalar(*ce, "minimumEdgeLength");
         const double pi = 3.14159265358979323846;
         st.maxCos = std::cos(lookupScalar(*ce, "maximumMergeAngle") * pi / 180.0);
-        double initialFace = -1, edgeReduction = -1;
-        if (const io::Dictionary* cf = dict.findDict("collapseFacesCoeffs"))
-            if (cf->findEntry("initialFaceLengthFactor", false, false))
-                initialFace = lookupScalar(*cf, "initialFaceLengthFactor");
-        if (const io::Dictionary* mq = dict.findDict("controlMeshQualityCoeffs"))
-            if (mq->findEntry("edgeReductionFactor", false, false))
-                edgeReduction = lookupScalar(*mq, "edgeReductionFactor");
+        const io::Dictionary* cf = dict.findDict("collapseFacesCoeffs");
+        const io::Dictionary* mq = dict.findDict("controlMeshQualityCoeffs");
+        auto opt = [](const io::Dictionary* d, const char* key, double def) {
+            return d && d->findEntry(key, false, false) ? lookupScalar(*d, key) : def;
+        };
+        ctl.initialFace = opt(cf, "initialFaceLengthFactor", -1);
+        ctl.edgeReduction = opt(mq, "edgeReductionFactor", -1);
+        ctl.faceReduction = opt(mq, "faceReductionFactor", -1);
+        ctl.maxIterations = static_cast<label>(opt(mq, "maximumIterations", 1));
+        ctl.maxSmoothIters = static_cast<label>(opt(mq, "maximumSmoothingIterations", 0));
+        ctl.maxPointErrorCount = static_cast<label>(opt(mq, "maxPointErrorCount", 0));
+        ctl.qualityDict = mq;
+        st.guardFraction = opt(cf, "guardFraction", 0);
+        st.maxCollapseFaceToPointSideLengthCoeff = opt(cf, "maxCollapseFaceToPointSideLengthCoeff", 0);
+        st.allowEarlyCollapseCoeff = opt(cf, "allowEarlyCollapseCoeff", 0);
+        if (cf) {
+            std::string w;
+            if (const io::Entry* e = cf->findEntry("allowEarlyCollapseToPoint", false, false))
+                st.allowEarlyCollapseToPoint = switchValue(e, w);
+        }
 
         const label nPoints = mesh.nPoints();
         std::vector<label> priority(static_cast<std::size_t>(nPoints), kLabelMin);
-        const fs::path prioPath = root / startName / "pointPriority";
+        std::error_code ec;
+        const fs::path prioPath = root / timeName / "pointPriority";
         if (fs::exists(prioPath, ec) || fs::exists(prioPath.string() + ".gz", ec)) {
             priority = io::readSetLabels(prioPath.string());
             if (static_cast<label>(priority.size()) != nPoints)
@@ -773,9 +1434,11 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                                          std::to_string(nPoints) + " points");
         }
 
-        // Sets of constant/polyMesh/sets.
+        // Sets of <instance>/polyMesh/sets.
         const fs::path setsDir = fs::path(pmDir) / "sets";
-        SetFile indirect{"indirectPatchFaces", "faceSet", {}};
+        const std::string setsLocation = instance + "/polyMesh/sets";
+        SetFile indirect{faceSetName, "faceSet", {}};
+        bool indirectFound = false;
         std::vector<SetFile> fileSets;
         if (fs::is_directory(setsDir, ec)) {
             std::vector<std::string> names;
@@ -799,24 +1462,20 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 SetFile s{n, cls, io::readSetLabels((setsDir / n).string())};
                 std::sort(s.labels.begin(), s.labels.end());
                 s.labels.erase(std::unique(s.labels.begin(), s.labels.end()), s.labels.end());
-                if (n == "indirectPatchFaces") {
-                    if (cls != "faceSet") io::refuse(kTool, "a set indirectPatchFaces that is not a faceSet");
+                if (n == faceSetName) {
+                    if (cls != "faceSet") io::refuse(kTool, "a set " + n + " that is not a faceSet");
                     indirect = s;
+                    indirectFound = true;
                 } else {
                     fileSets.push_back(std::move(s));
                 }
             }
         }
+        if (collapseFaceSet && !indirectFound)
+            throw std::runtime_error("cannot find file \"" + (setsDir / faceSetName).string() + "\"");
 
-        std::cout << "Time = " << startName << "\n";
-        std::cout << "Read faceSet indirectPatchFaces with " << indirect.labels.size() << " faces\n";
-        std::cout << "Merging:\n    edges with length less than " << num(st.minLen, wo.precision)
-                  << " metres\n    edges split by a point with edges in line to within "
-                  << num(std::acos(st.maxCos) * 180.0 / pi, wo.precision)
-                  << " degrees\n    Minimum edge length reduction factor = " << num(edgeReduction, wo.precision)
-                  << "\n\nFace collapsing is on\n    Initial face length factor = " << num(initialFace, wo.precision)
-                  << "\nControl mesh quality = false\nSelectively disabling wanted collapses until resulting quality "
-                     "satisfies constraints in system/meshQualityDict\n\n";
+        std::cout << "Time = " << timeName << "\n";
+        std::cout << "Read faceSet " << faceSetName << " with " << indirect.labels.size() << " faces\n";
 
         // copyMesh: polyTopoChange of the unchanged mesh.
         {
@@ -825,53 +1484,58 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                            std::vector<char>(mesh.points.size(), 0));
             bool same = r.mesh.points.size() == mesh.points.size() && r.mesh.nFaces() == mesh.nFaces();
             for (label f = 0; same && f < mesh.nFaces(); ++f) same = r.faceMap[static_cast<std::size_t>(f)] == f;
+            for (std::size_t p = 0; same && p < r.pointMap.size(); ++p) same = r.pointMap[p] == static_cast<label>(p);
             if (!same) io::refuse(kTool, "a mesh whose faces are not in OpenFOAM's order (polyTopoChange reorders it)");
         }
+        if (st.minLen < 0) io::refuse(kTool, "a negative minimumEdgeLength");
 
-        const std::size_t nEdges0 = Topo(mesh).edges.size();
-        {
-            double sum = 0;
-            for (std::size_t e = 0; e < nEdges0; ++e) sum += st.minLen;
-            const double n = static_cast<double>(nEdges0);
-            std::cout << "\nOuter Iteration = 0\n\n"
-                      << spaces(1) << "\"Edge Filter Factor\": min = " << num(nEdges0 ? st.minLen : 1e15, wo.precision)
-                      << " av = " << num(sum / (n + 1e-15), wo.precision)
-                      << " max = " << num(nEdges0 ? st.minLen : -1e15, wo.precision) << "\n"
-                      << spaces(1) << "    " << num(n, wo.precision) << " / " << nEdges0 << " elements used\n";
-            if (st.minLen < 0) io::refuse(kTool, "a negative minimumEdgeLength");
+        MeshFilter mf(st, ctl, fileSets, setsDir, setsLocation, wo);
+        mf.mesh = std::move(mesh);
+        mf.prio = priority;
+        mf.indirect = indirect;
+        mf.zones = extras;
+        mf.writeSettings();
+        const label nBadFaces = mf.filterEdges(0);
+        if (collapseFaceSet) {
+            mf.writeSettings();
+            const std::vector<label> in = mf.indirect.labels;
+            mf.filterFaces(0, &in);
+        }
+        if (collapseFaces) {
+            mf.writeSettings();
+            mf.filterFaces(nBadFaces, nullptr);
         }
 
-        io::MeshExtras ox = extras;
-        Filter filter(mesh, priority, st, fileSets, indirect, setsDir, wo, ox);
-        label prev = kLabelMax;
-        for (int it = 0;; ++it) {
-            std::cout << "\n" << spaces(1) << "Inner iteration = " << it << "\n\n";
-            const label n = filter.pass();
-            if (n >= prev || n == 0) break;
-            prev = n;
-        }
-
-        const std::string outTime = overwrite ? startName : io::timeName(start.value + control.deltaT, control);
+        const std::string outTime = overwrite ? timeName : io::timeName(timeValue + control.deltaT, control);
         std::cout << "\nWriting collapsed mesh to time " << outTime << "\n\n";
         fs::path outDir;
         std::string location;
         if (overwrite) {
             outDir = pmDir;
-            location = "constant/polyMesh";
+            location = instance + "/polyMesh";
         } else {
             outDir = root / outTime / "polyMesh";
             location = outTime + "/polyMesh";
         }
-        io::writePolyMesh(filter.mesh(), outDir.string(), wo, &ox, location);
+        io::MeshExtras ox = extras;
+        ox.cellZones = mf.zones.cellZones;
+        ox.faceZones = mf.zones.faceZones;
+        ox.pointZones = mf.zones.pointZones;
+        io::writePolyMesh(mf.mesh, outDir.string(), wo, &ox, location);
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
         if (ox.faceZones.empty())
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
         if (ox.pointZones.empty())
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-        writeSet(setsDir, indirect, wo);
+        // The set held in memory goes with the mesh (constant meshes keep
+        // it in constant/polyMesh/sets).
+        if (inConstant)
+            writeSet(setsDir, mf.indirect, wo);
+        else
+            writeSet(outDir / "sets", mf.indirect, wo, location + "/sets");
         {
-            const std::vector<label>& pr = filter.priority();
+            const std::vector<label>& pr = mf.prio;
             std::string text = io::fileHeader("labelList", outTime, "pointPriority", wo);
             if (!wo.binary && pr.size() > 1 && std::all_of(pr.begin(), pr.end(), [&](label x) { return x == pr[0]; }))
                 // uniform list (v2412: ended at its bracket)

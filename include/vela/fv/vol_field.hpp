@@ -180,6 +180,19 @@ public:
     std::vector<T> internalToHost() const;
     std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
 
+    // OpenFOAM's processor patch values are those of the field's last
+    // evaluation: changes to the cells since (a wall function setting its
+    // cells) reach the neighbouring processor only at the next evaluation.
+    // freezeGhosts(slots) fills the ghosts once and keeps these ghost slots
+    // (the processor ones) at their current values in every later fill
+    // until thawGhosts().
+    void freezeGhosts(const Array<label>& slots);
+    void thawGhosts() {
+        frozenSlots_ = Array<label>();
+        frozenValues_ = Array<T>();
+    }
+    bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
+
 private:
     // Applies op to every patch: runs of plain mixed patches in one kernel
     // (mixedBatch), any other patch through single(patch), in patch order.
@@ -193,6 +206,8 @@ private:
     Array<T> internal_, boundary_;
     std::vector<std::unique_ptr<PatchField<T>>> patches_;
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
+    Array<label> frozenSlots_;       // freezeGhosts
+    Array<T> frozenValues_;
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     Array<T> restartOld_, restartOldB_;

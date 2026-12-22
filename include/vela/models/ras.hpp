@@ -179,7 +179,16 @@ public:
     fv::volScalarField scaledDiffusivity(const std::string& name, scalar s) const;
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
-    fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // procD: decomposed runs, the diffusivity's processor-patch values (one
+    // per face of KOmegaSST-style procFaces, FvMesh numbering) taking the
+    // neighbour cell's value in the linear face interpolation.
+    // The ghost slots of the processor faces (empty in serial runs and
+    // with VELA_PROCESSOR_V1912=0): freezeGhosts() of a field whose
+    // processor values v1912 leaves stale.
+    Array<label> processorGhostSlots() const;
+    fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D,
+                                       const Array<label>* procFaces = nullptr,
+                                       const Array<scalar>* procD = nullptr) const;
     // psi's boundary coefficients updated as OpenFOAM's fvMatrix
     // constructor does (once per time level). v1912's equations build their
     // right-hand-side matrices (fvOptions, fvm::Sp) first, so the explicit
@@ -666,6 +675,23 @@ protected:
     io::FieldData kData_, omegaData_;
     fv::volScalarField k_, omega_;
     Array<scalar> yCells_, yBoundary_;
+    // Decomposed runs: the processor-patch faces (FvMesh numbering) and the
+    // wall distance there (v1912 meshWave patchDistance: the face's own
+    // distance, which F1's processor-patch value uses).
+    Array<label> procFaces_;
+    Array<scalar> procY_;
+    void setProcessorWallDistance(const WallDistance& wd);
+
+public:  // device lambdas
+    // DkEff/DomegaEff processor-patch values: alpha(F1p) nut + nu from the
+    // neighbour cell's k, omega, CDkOmega, nut and nu with the face's y.
+    // omegaP, cdP: omega's and CDkOmega's processor-patch values.
+    void processorDiffusivity(const Array<scalar>& omegaP, const Array<scalar>& cdP, scalar a1, scalar a2,
+                              Array<scalar>& out) const;
+    // A field's ghost values at procFaces_ (updateGhosts first).
+    void ghostValues(const fv::volScalarField& f, Array<scalar>& out) const;
+
+protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;

@@ -234,6 +234,13 @@ patch.
 on the wall patches, or on `patches` when given; `wallShearStress.dat`
 holds the component-wise minimum and maximum per patch.
 
+The Debian OpenFOAM v1912 build computes this product with its defective
+`vector & symmTensor` (the result written into the vector's storage, so on
+every odd face of a patch y uses the new x, and z the new x and y). With
+`VELA_EMULATE_V1912_ALIASING` set, for validation only, Vela repeats that;
+the turbulentFlatPlate gate (`tests/solvers/turbulent_flat_plate_validation.sh`)
+compares against that build this way.
+
 In compressible solvers (rhoSimpleFoam, rhoPimpleFoam) nu is the wall's
 mu/rho and nuEff = mu/rho + nut, and `wallShearStress` is in Pa: (mu + rho
 nut) (n & dev(twoSymm(grad(U)))), as OpenFOAM v1912.

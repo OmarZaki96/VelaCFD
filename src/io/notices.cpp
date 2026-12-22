@@ -371,7 +371,9 @@ bool knownLibraries(const Entry& e) {
                                                     "turbulenceModelSchemes",
                                                     "OpenFOAM",
                                                     "finiteVolume",
-                                                    "fvOptions"};
+                                                    "fvOptions",
+                                                    "laserDTRM",  // laserDTRM reflection needs both
+                                                    "IncompressibleMultiphaseSystems"};
         if (known.count(lib) == 0) allKnown = false;
     }
     return allKnown;

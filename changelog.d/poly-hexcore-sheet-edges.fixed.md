@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh` extends thin sheets past their free edges by half a cube (`sheetEdgeExtension`, default 0.5), making up for the rim that the cubes at the edge cannot hold: a test plate keeps 98.5% of its area instead of 87%, and motorBike's Cd drops from 0.427 to 0.422 (snappyHexMesh tutorial mesh 0.414).
