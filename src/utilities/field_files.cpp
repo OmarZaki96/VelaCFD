@@ -1847,7 +1847,10 @@ std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label r
         while (c < static_cast<std::size_t>(n)) c *= 2;
         return c;
     };
-    std::size_t cap = canonical(requested);
+    // (An unsized table: v1912 grows it to 8 buckets on the first insert,
+    // v2412 imposes 128.)
+    std::size_t cap =
+        requested < 1 && !io::foundationDialect() && io::esiVersion() >= 2412 ? 128 : canonical(requested);
     std::vector<std::vector<label>> table(cap);
     std::set<label> seen;
     auto rehash = [&](std::size_t newCap) {
@@ -2365,8 +2368,11 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 continue;
             }
             // Lagrangian types live in libraries no utility links.
+            // (shortEdgeFilter2D: in foamyQuadMesh's library.)
             static const std::set<std::string> lagrangian = {"particle", "MUCSheterogeneousRate"};
-            if (!e->isDict() && lagrangian.count(e->keyword()) && !control.dict.findEntry("libs")) {
+            if (!e->isDict() && !control.dict.findEntry("libs") &&
+                (lagrangian.count(e->keyword()) ||
+                 (e->keyword() == "shortEdgeFilter2D" && std::string(tool) != "foamyQuadMesh"))) {
                 std::cout << "    " << e->keyword() << " (unregistered)\n";
                 continue;
             }

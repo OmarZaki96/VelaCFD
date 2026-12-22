@@ -152,7 +152,14 @@ void writeSet(const fs::path& dir, const SetFile& s, const io::WriteOptions& wo)
     io::WriteOptions so = wo;
     so.binary = false;  // OpenFOAM writes set labels as text
     std::string text = io::fileHeader(s.cls.c_str(), "constant/polyMesh/sets", s.name, wo);
+    const std::size_t at = text.size();
     io::appendLabelList(text, s.labels.data(), s.labels.size(), so);
+    // (v2412 HashSet::writeList: a long list after a blank line, a short one
+    // ended at its bracket.)
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        io::foundationListGap(text, at, false);
+        if (s.labels.size() <= 10 && text.back() == '\n') text.pop_back();
+    }
     text += io::fileFooter();
     io::writeFileContents((dir / s.name).string(), text, wo.compress);
 }
@@ -612,10 +619,12 @@ private:
         mapZones(zones_.cellZones, reverseCellMap);
         mapZones(zones_.faceZones, r.reverseFaceMap);
         mapZones(zones_.pointZones, reversePointMap);
-        for (SetFile& s : fileSets_) {
-            mapOne(s);
-            writeSet(setsDir_, s, wo_);
-        }
+        // (v2412 leaves the set files as they are.)
+        if (io::foundationDialect() || io::esiVersion() < 2412)
+            for (SetFile& s : fileSets_) {
+                mapOne(s);
+                writeSet(setsDir_, s, wo_);
+            }
         m_ = r.mesh;
         prio_ = std::move(newPrio);
     }
@@ -865,7 +874,11 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             const std::vector<label>& pr = filter.priority();
             std::string text = io::fileHeader("labelList", outTime, "pointPriority", wo);
             if (!wo.binary && pr.size() > 1 && std::all_of(pr.begin(), pr.end(), [&](label x) { return x == pr[0]; }))
-                text += std::to_string(pr.size()) + "{" + std::to_string(pr[0]) + "}\n";  // uniform list
+                // uniform list (v2412: ended at its bracket)
+                text += std::to_string(pr.size()) + "{" + std::to_string(pr[0]) + "}" +
+                        (!io::foundationDialect() && io::esiVersion() >= 2412 ? "" : "\n");
+            else if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::appendLabelIOList(text, pr.data(), pr.size(), wo);  // (a blank line before the size)
             else
                 io::appendLabelList(text, pr.data(), pr.size(), wo);
             text += io::fileFooter();

@@ -692,7 +692,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         if (om == "uniform")
             if (const Entry* e = in.findEntry("offset", false, false); e && e->isStream())
                 for (const Token& t : e->stream())
-                    if (t.isNumber() && t.number() != 0) zero = false;
+                    // (A word stands for text put in later: not zero.)
+                    if ((t.isNumber() && t.number() != 0) || t.isWord()) zero = false;
         if (!(om == "uniform" && zero && mode == "nearestPatchFace")) {
             d.setText("offsetMode", om);
             const char* key = om == "nonuniform" ? "offsets" : om == "normal" ? "distance" : "offset";

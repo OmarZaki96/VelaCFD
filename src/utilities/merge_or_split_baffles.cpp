@@ -230,7 +230,14 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
                 std::string s = io::fileHeader("faceSet", loc, "duplicateFaces", wo);
                 io::WriteOptions so = wo;
                 so.binary = false;  // OpenFOAM writes set labels as text
+                const std::size_t ats = s.size();
                 io::appendLabelList(s, order.data(), order.size(), so);
+                // (v2412 HashSet::writeList: a long list after a blank line, a
+                // short one ended at its bracket.)
+                if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+                    io::foundationListGap(s, ats, false);
+                    if (order.size() <= 10 && s.back() == '\n') s.pop_back();
+                }
                 s += io::fileFooter();
                 io::writeFileContents((setsDir / "duplicateFaces").string(), s, wo.compress);
             }
@@ -428,7 +435,14 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
             std::string st = io::fileHeader("pointSet", location + "/sets", "duplicatedPoints", wo);
             io::WriteOptions so = wo;
             so.binary = false;  // OpenFOAM writes set labels as text
+            const std::size_t atst = st.size();
             io::appendLabelList(st, order.data(), order.size(), so);
+            // (v2412 HashSet::writeList: a long list after a blank line, a
+            // short one ended at its bracket.)
+            if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+                io::foundationListGap(st, atst, false);
+                if (order.size() <= 10 && st.back() == '\n') st.pop_back();
+            }
             st += io::fileFooter();
             io::writeFileContents((outDir / "sets" / "duplicatedPoints").string(), st, wo.compress);
         }

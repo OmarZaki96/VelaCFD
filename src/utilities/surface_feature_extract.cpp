@@ -64,6 +64,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -949,7 +950,9 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
         Fmt fmt;
         fmt.binary = wo.binary;
         fmt.precision = wo.precision > 0 ? wo.precision : 6;
-        std::cout << "Create time\n\n\nNote: Feature line extraction only valid on closed manifold surfaces\n\n"
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "\nNote: Feature line extraction only valid on closed manifold surfaces\n\n"
                      "Reading surfaceFeatureExtractDict\n\n";
         io::ParseOptions po;
         po.caseDir = caseDir;
@@ -1033,19 +1036,32 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                         hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
                     }
                 std::ostringstream st;
-                st << std::setprecision(6) << "Statistics:\nTriangles    : " << surf.faces.size() << " in "
+                // (Info writes at the write precision.)
+                st << std::setprecision(fmt.precision) << "Statistics:\nTriangles    : " << surf.faces.size() << " in "
                    << surf.regionNames.size() << " region(s)\nVertices     : " << nUsed << "\nBounding Box : (" << lo.x
                    << ' ' << lo.y << ' ' << lo.z << ") (" << hi.x << ' ' << hi.y << ' ' << hi.z << ")\n\n";
                 std::cout << st.str();
             }
             std::cout << "Constructing feature set from included angle " << opt.includedAngle
                       << "\nSelecting edges based purely on geometric tests: no\n";
+            // (trimFeatures first, then subsetFeatures.)
+            if (opt.minLen > 0) std::cout << "Removing features of length < " << opt.minLen << "\n";
+            if (opt.minElem > 0) std::cout << "Removing features with number of edges < " << opt.minElem << "\n";
             if (!opt.nonManifoldEdges)
                 std::cout << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
                              "multiple regions\n";
             if (!opt.openEdges) std::cout << "Removing all open edges (edges with 1 connected face)\n";
-            if (opt.minElem > 0) std::cout << "Removing features with number of edges < " << opt.minElem << "\n";
-            if (opt.minLen > 0) std::cout << "Removing features of length < " << opt.minLen << "\n";
+            if (opt.hasPlane) {
+                // (plane: the unit normal.)
+                const D3& pn = opt.planeNormal;
+                const double m = std::sqrt(pn.x * pn.x + pn.y * pn.y + pn.z * pn.z);
+                std::ostringstream pl;
+                pl << std::setprecision(fmt.precision)
+                   << "Only include feature edges that intersect the plane with normal (" << opt.planeNormal.x / m
+                   << ' ' << opt.planeNormal.y / m << ' ' << opt.planeNormal.z / m << ") and origin ("
+                   << opt.planeBase.x << ' ' << opt.planeBase.y << ' ' << opt.planeBase.z << ")\n";
+                std::cout << pl.str();
+            }
 
             Result R;
             processSurface(surf, opt, key, R);
@@ -1053,8 +1069,19 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                       << "\n    edges  : " << R.nInitRegion + R.nInitExternal + R.nInitInternal
                       << "\n    of which\n        region edges   : " << R.nInitRegion
                       << "\n        external edges : " << R.nInitExternal
-                      << "\n        internal edges : " << R.nInitInternal
-                      << "\n\nFinal Feature set:\n    points : " << R.points.size() << "\n    of which\n"
+                      << "\n        internal edges : " << R.nInitInternal << "\n";
+            {
+                // The surface regions named in `baffles`, in region order.
+                std::string names;
+                std::size_t n = 0;
+                for (const std::string& rn : surf.regionNames)
+                    if (std::find(opt.baffles.begin(), opt.baffles.end(), rn) != opt.baffles.end()) {
+                        names += " " + rn;
+                        ++n;
+                    }
+                if (n) std::cout << "Adding " << n << " baffle regions: (" << names << " )\n\n";
+            }
+            std::cout << "\nFinal Feature set:\n    points : " << R.points.size() << "\n    of which\n"
                       << "        convex             : " << R.nConvex << "\n        concave            : " << R.nConcave
                       << "\n        mixed              : " << R.nMixed << "\n        non-feature        : "
                       << R.points.size() - static_cast<std::size_t>(R.nConvex + R.nConcave + R.nMixed)

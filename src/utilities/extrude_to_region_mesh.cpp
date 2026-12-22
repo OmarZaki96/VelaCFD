@@ -48,6 +48,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -244,7 +245,11 @@ std::vector<P3> readPointsDouble(const fs::path& dir) {
 void writeLabels(const fs::path& path, const std::string& object, const std::string& location, const std::string& note,
                  const std::vector<label>& v, const io::WriteOptions& opts) {
     std::string s = io::fileHeader("labelList", location, object, opts, note);
-    io::appendLabelList(s, v.data(), v.size(), opts);
+    // (v2412 writes a labelIOList: a blank line before the size.)
+    if (!io::foundationDialect() && io::esiVersion() >= 2412)
+        io::appendLabelIOList(s, v.data(), v.size(), opts);
+    else
+        io::appendLabelList(s, v.data(), v.size(), opts);
     s += io::fileFooter();
     io::writeFileContents(path.string(), s, opts.compress);
 }
@@ -292,8 +297,10 @@ std::string rawPlaceholder(std::string text) {
     return "@@VELA_RAW_" + std::to_string(gRawValues.size() - 1) + "@@";
 }
 
+// (`uniformOffset`: OpenFOAM v2412 writes a mappedWall whose offsets agree
+// to round-off with their average as that uniform offset.)
 io::PatchInfo entryFor(const OutPatch& p, const std::string& sampleRegion, const std::string& sampleMode,
-                       const std::vector<P3>* offsets, int precision, bool binary) {
+                       const std::vector<P3>* offsets, int precision, bool binary, const P3* uniformOffset = nullptr) {
     if (p.cloned) {
         io::Dictionary d = p.dict;
         d.setText("type", p.type);
@@ -309,6 +316,21 @@ io::PatchInfo entryFor(const OutPatch& p, const std::string& sampleRegion, const
         info.dict.setText("sampleMode", sampleMode);
         info.dict.setText("sampleRegion", sampleRegion);
         info.dict.setText("samplePatch", p.name);
+        // (v2412: a constructed mappedWall is in the wall group only.)
+        info.constructed = io::esiVersion() >= 2412;
+        if (uniformOffset) {
+            info.dict.setText("offsetMode", "uniform");
+            std::string v = "(";
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (k) v += ' ';
+                io::appendScalar(v, (*uniformOffset)[k], precision);
+            }
+            // (At the write precision: the boundary writer would reformat it.)
+            io::TokenList one;
+            one.push_back(io::Token::makeWord(rawPlaceholder(v + ")"), 0));
+            info.dict.set("offset", std::move(one));
+            return info;
+        }
         info.dict.setText("offsetMode", "nonuniform");
         io::TokenList one;
         one.push_back(io::Token::makeWord(
@@ -394,7 +416,8 @@ void writeMesh(const OutMesh& m, const std::vector<io::PatchInfo>& entries, cons
         for (const P3& x : m.pts) xyz.insert(xyz.end(), x.begin(), x.end());
         const std::size_t at = s.size();
         io::appendScalarList(s, xyz.data(), m.pts.size(), 3, wo);
-        if (of13) io::foundationListGap(s, at, wo.binary);
+        // (OpenFOAM 13 and v2412 put a blank line before the size.)
+        if (of13 || io::esiVersion() >= 2412) io::foundationListGap(s, at, wo.binary);
         s += io::fileFooter();
         io::writeFileContents((meshDir / "points").string(), s, wo.compress);
     }
@@ -1375,6 +1398,20 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
         const io::Dictionary& coeffs = cptr ? *cptr : dict;
         std::cout << "Create time\n\nCreate mesh for time = " << io::timeName(control.startTime, control)
                   << "\n\nSelecting extrudeModel " << model << "\n";
+        const bool esi2412 = io::esiVersion() >= 2412;
+        if (esi2412) {
+            // (extrudeModel's DebugInfo: on in v2412's etc/controlDict.)
+            if (const io::Dictionary* ds =
+                    io::readDictionary((root / "system" / "controlDict").string(), po).findDict("DebugSwitches"))
+                if (ds->found("extrudeModel")) io::refuse(kTool, "DebugSwitches extrudeModel");
+            io::Dictionary shown = coeffs;
+            spaceDictEntries(shown, control.writeOptions(), false);
+            std::string t;
+            io::writeDictionary(t, shown, 4, control.writeOptions());
+            std::cout << "Selected extrudeModel for " << (model == "wedge" ? std::string("sector") : model)
+                      << " using coeffs \n{\n"
+                      << t << "}\n\n";
+        }
         if (nLayers < 1) throw std::runtime_error("nLayers should be at least 1");
         auto sumThickness = [&](label layer) {
             if (std::abs(1.0 - ratio) < 1e-15) return static_cast<double>(layer) / static_cast<double>(nLayers);
@@ -1479,11 +1516,12 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
             fs::create_directories(sysDir, ec);
             if (!fs::exists(sysDir / "fvSchemes")) {
                 std::cout << "Writing dummy \"" << shell << "/fvSchemes\"\n";
-                io::Dictionary d;
-                for (const char* k : {"divSchemes", "gradSchemes", "laplacianSchemes"}) d.set(k, io::Dictionary());
                 std::string text =
                     io::fileHeader("dictionary", (fs::path("system") / regionDir / shell).string(), "fvSchemes", wo);
-                io::writeDictionary(text, d, 0, wo);
+                // (v2412 puts a blank line between the dictionaries.)
+                const char* sep = io::esiVersion() >= 2412 ? "\n" : "";
+                text +=
+                    std::string("divSchemes\n{\n}\n") + sep + "gradSchemes\n{\n}\n" + sep + "laplacianSchemes\n{\n}\n";
                 text += io::fileFooter();
                 io::writeFileContents((sysDir / "fvSchemes").string(), text, false);
             }
@@ -1754,15 +1792,86 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
                 offsets[p].push_back(sub(pc, faceCentreMesh(rm.faces[rf], rm.pts)));
             }
         }
+        // v2412: a mappedWall whose offsets all lie within 10*SMALL of the
+        // region patch's bounding-box span from their average (gAverage)
+        // gets that uniform offset; top patches of every zone first, then
+        // the bottom ones, logged per mesh.
+        std::vector<char> uniform(regionPatches.size(), 0);
+        std::vector<P3> avgOffset(regionPatches.size(), P3{0, 0, 0});
+        auto offsetText = [&](const P3& v) {
+            std::string t = "(";
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (k) t += ' ';
+                io::appendScalar(t, v[k], wo.precision);
+            }
+            return t + ")";
+        };
+        // (gAverage of sign*offsets: the sum starts at +0.)
+        auto averageOf = [](const std::vector<P3>& o, double sign) {
+            P3 sum{0, 0, 0};
+            for (const P3& x : o)
+                for (std::size_t k = 0; k < 3; ++k) sum[k] += sign * x[k];
+            P3 avg;
+            for (std::size_t k = 0; k < 3; ++k) avg[k] = sum[k] / static_cast<double>(o.size());
+            return avg;
+        };
+        if (esi2412) {
+            for (std::size_t p = 0; p < regionPatches.size(); ++p) {
+                if (regionPatches[p].type != "mappedWall" || regionPatches[p].cloned) continue;
+                const std::vector<P3>& o = offsets[p];
+                if (o.empty()) io::refuse(kTool, "an empty coupling patch " + regionPatches[p].name);
+                const P3 avg = averageOf(o, 1.0);
+                double merge = 0;
+                for (const P3& x : o) {
+                    const P3 d = sub(x, avg);
+                    merge = std::max(merge, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                }
+                P3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                for (label i = 0; i < rSize[p]; ++i)
+                    for (label v : rm.faces[static_cast<std::size_t>(rStart[p] + i)])
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            lo[k] = std::min(lo[k], rm.pts[static_cast<std::size_t>(v)][k]);
+                            hi[k] = std::max(hi[k], rm.pts[static_cast<std::size_t>(v)][k]);
+                        }
+                double tol = 0;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const double c = 10 * 1e-15 * (hi[k] - lo[k]);
+                    tol += c * c;
+                }
+                uniform[p] = merge < tol;
+                avgOffset[p] = avg;
+            }
+            auto logMesh = [&](const std::string& meshName, const std::vector<OutPatch>& list,
+                               const std::vector<label>& top, const std::vector<label>& bottom, double sign) {
+                for (const std::vector<label>* side : {&top, &bottom})
+                    for (label q : *side) {
+                        if (q < 0) continue;
+                        const OutPatch& op = list[static_cast<std::size_t>(q)];
+                        if (op.type != "mappedWall") continue;
+                        std::size_t rp = 0;
+                        while (rp < regionPatches.size() && regionPatches[rp].name != op.name) ++rp;
+                        if (rp == regionPatches.size()) continue;
+                        std::cout << "Adding on " << meshName << " coupling patch " << op.name << " with ";
+                        if (uniform[rp])
+                            std::cout << "uniform offset " << offsetText(averageOf(offsets[rp], sign)) << "\n";
+                        else
+                            std::cout << "non-uniform offset\n";
+                    }
+            };
+            logMesh(shell, regionPatches, regionTop, regionBottom, 1.0);
+            for (std::size_t p = 0; p < regionPatches.size(); ++p)
+                if (rSize[p] == 0) std::cout << "Deleting patch " << p << " name:" << regionPatches[p].name << "\n";
+            if (adaptMesh) logMesh(regionName, meshPatches, meshTop, meshBottom, -1.0);
+        }
         // Drop empty patches and write the region mesh.
         std::vector<io::PatchInfo> rEntries;
         for (std::size_t p = 0; p < regionPatches.size(); ++p) {
             if (rSize[p] == 0) {
-                std::cout << "Deleting patch " << p << " name:" << regionPatches[p].name << "\n";
+                if (!esi2412) std::cout << "Deleting patch " << p << " name:" << regionPatches[p].name << "\n";
                 continue;
             }
-            rEntries.push_back(
-                entryFor(regionPatches[p], regionName, sampleMode, &offsets[p], wo.precision, wo.binary));
+            rEntries.push_back(entryFor(regionPatches[p], regionName, sampleMode, &offsets[p], wo.precision, wo.binary,
+                                        uniform[p] ? &avgOffset[p] : nullptr));
             rm.patchStart.push_back(rStart[p]);
             rm.patchSize.push_back(rSize[p]);
         }
@@ -1902,7 +2011,13 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
                     std::cout << "Deleting patch " << p << " name:" << meshPatches[p].name << "\n";
                     continue;
                 }
-                mEntries.push_back(entryFor(meshPatches[p], shell, sampleMode, &mOffsets[p], wo.precision, wo.binary));
+                std::size_t rp = 0;
+                while (rp < regionPatches.size() && regionPatches[rp].name != meshPatches[p].name) ++rp;
+                const bool uni = rp < regionPatches.size() && uniform[rp] && meshPatches[p].type == "mappedWall" &&
+                                 !meshPatches[p].cloned;
+                const P3 mAvg = uni ? averageOf(offsets[rp], -1.0) : P3{0, 0, 0};
+                mEntries.push_back(entryFor(meshPatches[p], shell, sampleMode, &mOffsets[p], wo.precision, wo.binary,
+                                            uni ? &mAvg : nullptr));
                 mm.patchStart.push_back(mStart[p]);
                 mm.patchSize.push_back(mSize[p]);
             }

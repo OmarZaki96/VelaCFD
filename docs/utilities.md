@@ -1801,6 +1801,13 @@ patches), with its own must-fail control, and the tutorial calls with
 `-split` (annularCombustorTurbine, annularThermalMixer, mixerVesselAMI)
 are replayed too.
 
+### OpenFOAM v2412 cases
+
+On v2412 cases the faceSet `duplicateFaces` and pointSet `duplicatedPoints`
+are written as v2412's HashSet writes them (a long list after a blank line,
+a short one ended at its bracket). Gate `meshTidy2412` compares both modes
+with stored v2412 output on a synthetic case.
+
 ## splitBaffles
 
 ```bash
@@ -2778,6 +2785,15 @@ about are refused. The log and every written file match OpenFOAM's.
 Validated in the `collapseEdges` section of
 `tests/utilities/openfoam_validation.sh`.
 
+### OpenFOAM v2412 cases
+
+On v2412 cases `vela collapseEdges` leaves the set files as they are (v2412
+does not map them; only `indirectPatchFaces` is written), writes
+`pointPriority` with a blank line before the size, and orders the moved
+points as v2412's retired-point hash set does (128 buckets from the first
+insert). Gate `meshTidy2412` compares a degenerate-edge case with stored
+v2412 output.
+
 ## combinePatchFaces
 
 ```bash
@@ -3193,6 +3209,18 @@ box: an internal plane in both orientations, two adjacent zones, an inner
 patch of it, part of a wall, oneD with nonManifold and firstCellThickness,
 linearDirection without adaptMesh, a new time directory and `-region`. A
 must-fail control changes the thickness by 0.5%.
+
+### OpenFOAM v2412 cases
+
+On v2412 cases `vela extrudeToRegionMesh` prints the extrudeModel
+coefficients (`Selected extrudeModel for ... using coeffs`), writes a
+coupling mappedWall whose face offsets all agree with their average to
+within 10*SMALL of the patch bounding box as a uniform `offset` (logging
+`Adding on <mesh> coupling patch <name> with uniform offset ...` or
+`non-uniform offset`), puts constructed mappedWall patches in the wall group
+only, and writes points and addressing files with a blank line before the
+size. Gate `meshTidy2412`; the fireFoam panel and reactingParcelFoam film
+tutorials give identical logs and meshes.
 
 ## createExternalCoupledPatchGeometry
 
@@ -3775,6 +3803,14 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+### OpenFOAM v2412 cases
+
+The v2412 tutorials give identical logs and files: switch overrides from
+the controlDict are printed after `Create time`, the bounding box is
+written at the controlDict's writePrecision, and the `plane` subset and
+`baffles` regions are logged (`Only include feature edges that intersect
+the plane ...`, `Adding N baffle regions: ( ... )`), as v1912 also does.
 
 ## zeroDimensionalMesh
 
