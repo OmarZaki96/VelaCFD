@@ -209,10 +209,19 @@ void VolBSplinesBox::boundMovement(Vec3* mv) const {
 }
 
 // NURBS3DVolume::coordinates and volumeDerivativeU/V/W, with OpenFOAM's
-// product order (cp * basisU * (basisW * basisV)) so that the Newton
-// mapping onto the box rounds the same way.
+// product order so that the Newton mapping onto the box rounds the same
+// way: v2412 cp * basisU * (basisW * basisV), v1912 ((cp * basisU) *
+// basisV) * basisW.
 Vec3 VolBSplinesBox::coordinates(const Vec3& u) const {
     Vec3 x{};
+    if (!io::v2412Dialect()) {
+        for (label k = 0; k < bw_.nCPs(); ++k)
+            for (label j = 0; j < bv_.nCPs(); ++j)
+                for (label i = 0; i < bu_.nCPs(); ++i)
+                    x += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
+                         bw_.value(k, bw_.degree(), u.z);
+        return x;
+    }
     for (label k = 0; k < bw_.nCPs(); ++k) {
         const scalar bw = bw_.value(k, bw_.degree(), u.z);
         for (label j = 0; j < bv_.nCPs(); ++j) {
@@ -227,6 +236,18 @@ Tensor VolBSplinesBox::jacobian(const Vec3& u) const {
     Vec3 du{}, dv{}, dw{};
     const label nU = bu_.nCPs(), nV = bv_.nCPs(), nW = bw_.nCPs();
     const label pU = bu_.degree(), pV = bv_.degree(), pW = bw_.degree();
+    if (!io::v2412Dialect()) {
+        for (label k = 0; k < nW; ++k)
+            for (label j = 0; j < nV; ++j)
+                for (label i = 0; i < nU; ++i) {
+                    const Vec3& c = cps_[cpId(i, j, k)];
+                    const scalar bu = bu_.value(i, pU, u.x), bv = bv_.value(j, pV, u.y), bw = bw_.value(k, pW, u.z);
+                    du += c * bu_.derivative(i, pU, u.x) * bv * bw;
+                    dv += c * bu * bv_.derivative(j, pV, u.y) * bw;
+                    dw += c * bu * bv * bw_.derivative(k, pW, u.z);
+                }
+        return Tensor{du.x, dv.x, dw.x, du.y, dv.y, dw.y, du.z, dv.z, dw.z};
+    }
     for (label k = 0; k < nW; ++k) {
         const scalar bw = bw_.value(k, pW, u.z), dbw = bw_.derivative(k, pW, u.z);
         for (label j = 0; j < nV; ++j) {
