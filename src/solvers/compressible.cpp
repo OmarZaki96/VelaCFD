@@ -3311,6 +3311,24 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     // readEngineTimeControls.H).
     const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 foamRun setDeltaT/adjustDeltaT with fluidSolver's
+        // maxDeltaT: min(maxDeltaT, maxCo/Co dt), growth at most
+        // deltaTFactor (1.2); at the start only a reduction.
+        double lim = maxDeltaT;
+        if (co > std::numeric_limits<double>::epsilon()) lim = std::min(lim, maxCo / co * dt);
+        if (lim >= 1e150) {
+            if (!initial) log_ << "deltaT = " << num(dt) << "\n";
+            return;
+        }
+        if (initial) {
+            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, lim));
+            return;
+        }
+        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        return;
+    }
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;

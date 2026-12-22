@@ -204,6 +204,10 @@ void WaveSurfacePressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
         copyVec(size_, zeta_.data(), zeta0_.data());
         copyVec(size_, zeta_.data(), zeta00_.data());
         haveOld_ = true;
+        // OpenFOAM 13: the first boundaryFieldRef() of a step stores the
+        // old time and sets the time index (no second store in the run's
+        // first step).
+        if (io::foundationDialect()) timeIndex_ = reg.timeIndex();
     } else if (timeIndex_ != reg.timeIndex()) {
         std::swap(zeta0_, zeta00_);
         copyVec(size_, zeta_.data(), zeta0_.data());

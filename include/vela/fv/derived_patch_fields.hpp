@@ -1421,6 +1421,11 @@ public:
     bool assignable() const override { return true; }
     void assign(const Vec3* values, Vec3* boundary) const override { PatchField<Vec3>::assign(values, boundary); }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // OpenFOAM's mixed snGrad comes from the coefficients, also between an
+    // update and the next evaluation (the face value is then stale: e.g.
+    // the stress gradient of a momentum equation when the flux at a face
+    // has just turned inward).
+    bool snGradFromValue() const override { return false; }
 
 private:
     std::string phiName_, rhoName_;
