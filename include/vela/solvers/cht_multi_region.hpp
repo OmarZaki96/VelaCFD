@@ -61,6 +61,13 @@ public:
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
     void refreshFilmKappa(Region& r);
+    // Face centres a patch is mapped by (film surfaces: their wall faces).
+    std::vector<Vec3> mappingCentres(Region& r, label patchi) const;
+    // OpenFOAM 13 film surfaces next to fluid regions: filmSurfaceVelocity,
+    // mappedFilmPressure and the fluid's mappedValue velocity.
+    void setUpFilmSurfaces();
+    struct FilmSurfaceLink;
+    std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);

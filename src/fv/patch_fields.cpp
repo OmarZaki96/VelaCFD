@@ -647,6 +647,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "MRFnoSlip (OpenFOAM Foundation)",
             "filmContactAngle (OpenFOAM Foundation isothermalFilm)",
             "alphaOne (OpenFOAM Foundation isothermalFilm)",
+            "filmSurfaceVelocity (OpenFOAM Foundation film regions)",
+            "mappedFilmPressure (OpenFOAM Foundation film regions)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
             "rotatingWallVelocity",
@@ -943,6 +945,28 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         } else {
             return std::make_unique<MappedInternalValuePatchField<T>>(ctx, patchi, spec,
                                                                       t == "mappedFixedPushedInternalValue");
+        }
+    }
+    // OpenFOAM 13 film/fluid region coupling: conditions a multi-region
+    // solver updates from the other region (RegionHookPatchField).
+    if (regionCoupling && io::foundationDialect()) {
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (t == "filmSurfaceVelocity") {
+                // As OpenFOAM 13: the file's value, refValue/refGrad 0,
+                // value fraction 0 until the first update.
+                spec.refValue = {FieldTraits<T>::uniform(0)};
+                spec.refGradient = {FieldTraits<T>::uniform(0)};
+                spec.valueFraction = {scalar(0)};
+                if (spec.dict)
+                    if (const io::Entry* e = spec.dict->findEntry("Cs")) e->markUsed();
+                return std::make_unique<RegionHookPatchField<T>>(ctx, patchi, K::mixed, spec, t);
+            }
+            if (t == "mappedValue" && !p.mapping.sampleRegion.empty())
+                return std::make_unique<RegionHookPatchField<T>>(ctx, patchi, K::fixedValue, spec, t);
+        }
+        if constexpr (std::is_same_v<T, scalar>) {
+            // The film solver maps the fluid's pressure (patch and face cells).
+            if (t == "mappedFilmPressure") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
         }
     }
     // OpenFOAM Foundation (v10+) names v1912's mapped condition mappedValue.
