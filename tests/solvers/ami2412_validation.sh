@@ -6,7 +6,8 @@
 # banner selects: the v2412 cyclicAMI walk (advancingFrontAMI +
 # faceAreaWeightAMI: projected face areas, bounding-box-centre seeds, the
 # 0.95 restart from each vertex) and the near-wall distance over all wall
-# patches together (cellDistFuncs useCombinedWallPatch). OpenFOAM v1912,
+# patches together (cellDistFuncs useCombinedWallPatch), and the
+# AMIWeights function object's writeFields VTK files. OpenFOAM v1912,
 # which CI installs, has neither, so the results are compared with what
 # OpenFOAM v2412 computed for the same case, stored in
 # tests/solvers/data/ami2412 (17 digits).
@@ -69,6 +70,9 @@ startFrom startTime; startTime 0; stopAt endTime; endTime 0.006; deltaT 0.002;
 writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;
 writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
 EOD
+      if [ "$ver" = v2412 ]; then
+          echo 'functions { AMIWeights1 { type AMIWeights; libs (fieldFunctionObjects); writeFields true; writeControl writeTime; } }'
+      fi
     } > "$c/system/controlDict"
     python3 - "$c/system/blockMeshDict" <<'PY'
 import math, sys
@@ -177,6 +181,9 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         mkdir -p "$REF/$t"
         for f in $FIELDS_LIST; do gzip -9n -c "$WORK/ref/$t/$f" > "$REF/$t/$f.gz"; done
     done
+    mkdir -p "$REF/AMIWeights"
+    cp "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI1_src.vtp" "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI2_tgt.vtp" \
+        "$REF/AMIWeights/"
     echo "reference written to $REF"
     exit 0
 fi
@@ -202,6 +209,36 @@ compare() {
 run v2412 v2412
 echo "== v2412 banner (must PASS)"
 compare v2412 || { echo "FAIL: ami2412"; exit 1; }
+# AMIWeights writeFields (v2412): the weight-sum VTK files at the last
+# time, the text identical, the base64 blocks' size headers and integer
+# arrays identical, the Float32 values within 1e-6.
+for f in AMI1_src.vtp AMI2_tgt.vtp; do
+    python3 - "$WORK/v2412/postProcessing/AMIWeights1/0.006/$f" "$REF/AMIWeights/$f" <<'PY' || { echo "FAIL: ami2412 ($f)"; exit 1; }
+import base64, re, struct, sys
+def parse(path):
+    s = open(path).read()
+    blocks = re.findall(r"<DataArray type='(\w+)' Name='(\w+)'[^>]*>\s*([A-Za-z0-9+/=]+)\s*</DataArray>", s)
+    out = []
+    for kind, name, b64 in blocks:
+        raw = base64.b64decode(b64)
+        head, body = struct.unpack("<Q", raw[:8])[0], raw[8:]
+        vals = struct.unpack("<" + ("f" if kind == "Float32" else "i") * (len(body) // 4), body)
+        out.append((name, head, vals))
+    return re.sub(r">\s*[A-Za-z0-9+/=]+\s*<", "><", s), out
+ta, a = parse(sys.argv[1])
+tb, b = parse(sys.argv[2])
+ok = ta == tb and len(a) == len(b)
+for (na, ha, va), (nb, hb, vb) in zip(a, b):
+    good = na == nb and ha == hb and len(va) == len(vb)
+    if good and isinstance(vb[0], float):
+        good = max(abs(x - y) for x, y in zip(va, vb)) <= 1e-6 * max(abs(y) for y in vb)
+    elif good:
+        good = va == vb
+    ok = ok and good
+print("  %s: %s" % (sys.argv[1].split("/")[-1], "ok" if ok else "DIFFERS"))
+sys.exit(0 if ok else 1)
+PY
+done
 run v1912 v1912
 echo "== v1912 banner, v1912 AMI walk and wall distance (must FAIL)"
 if compare v1912; then

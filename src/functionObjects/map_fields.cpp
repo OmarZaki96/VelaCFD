@@ -14,6 +14,7 @@
 
 #include "types.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
@@ -22,6 +23,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vtp_surface.hpp"
 
 namespace vela::functionObjects {
 
@@ -441,9 +443,11 @@ namespace vela::functionObjects {
 
 AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (dict.getOrDefault<bool>("writeFields", false)) {
-        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (the weight-sum VTK files)");
-    }
+    writeFields_ = dict.getOrDefault<bool>("writeFields", false);
+    if (writeFields_ && !io::v2412Dialect())
+        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (v1912's weight-sum VTK files)");
+    if (writeFields_ && parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes in a decomposed run");
     const PolyMesh& m = host.polyMesh();
     for (std::size_t i = 0; i < m.patches.size(); ++i) {
         const Patch& p = m.patches[i];
@@ -456,6 +460,32 @@ AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
             if (m.patches[j].name == p.coupling.neighbourPatch && j > i)
                 pairs_.push_back({static_cast<label>(i), static_cast<label>(j)});
     }
+}
+
+void AMIWeights::writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const {
+    // v2412 AMIWeights::writeWeightField (serial): the patch's local points
+    // (in order of first use by its faces) and faces, the sums as cell data.
+    const PolyMesh& m = host_.polyMesh();
+    const Patch& pp = m.patches[static_cast<std::size_t>(patch)];
+    std::vector<label> local(static_cast<std::size_t>(m.nPoints()), -1);
+    std::vector<Vec3> pts;
+    std::vector<label> conn, offsets;
+    for (label f = pp.start; f < pp.start + pp.size; ++f) {
+        for (const label* q = m.face(f); q != m.face(f) + m.faceSize(f); ++q) {
+            label& l = local[static_cast<std::size_t>(*q)];
+            if (l < 0) {
+                l = static_cast<label>(pts.size());
+                pts.push_back(m.points[static_cast<std::size_t>(*q)]);
+            }
+            conn.push_back(l);
+        }
+        offsets.push_back(static_cast<label>(conn.size()));
+    }
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    fs::create_directories(dir);
+    writeVtp(dir / (pp.name + "_" + side + ".vtp"), host_.timeName(), host_.time(),
+             host_.caseRef().control().writePrecision, false, pts, conn, offsets, false,
+             {VtpArray{"weightsSum", 1, weightSum}}, 4);
 }
 
 void AMIWeights::write() {
@@ -494,6 +524,10 @@ void AMIWeights::write() {
         } else {
             st[0] = amiFaceStats(m, g, a);
             st[1] = amiFaceStats(m, g, b);
+            if (writeFields_) {
+                writeWeightField(a, st[0].weightSum, "src");
+                writeWeightField(b, st[1].weightSum, "tgt");
+            }
         }
         struct Summary {
             double wMin, wMax, wAve, nAve;

@@ -1676,7 +1676,7 @@ void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) 
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,
               const std::vector<Vec3>& points, const std::vector<label>& conn, const std::vector<label>& offsets,
-              bool pointData, const std::vector<VtpArray>& arrays) {
+              bool pointData, const std::vector<VtpArray>& arrays, std::uint64_t connSizeFactor) {
     std::ofstream os(path);
     const char* fmt = ascii ? "ascii" : "binary";
     auto open = [&](const char* indent, const char* type, const std::string& name, std::size_t nc) {
@@ -1704,7 +1704,7 @@ void writeVtp(const fs::path& path, const std::string& timeName, double time, in
     writeVtpData(os, xyz, ascii, P);
     os << "        </DataArray>\n      </Points>\n      <Polys>\n";
     open("        ", "Int32", "connectivity", 1);
-    writeVtpData(os, std::vector<std::int32_t>(conn.begin(), conn.end()), ascii, P);
+    vtkxml::writeData(os, std::vector<std::int32_t>(conn.begin(), conn.end()), ascii, P, connSizeFactor);
     os << "        </DataArray>\n";
     open("        ", "Int32", "offsets", 1);
     writeVtpData(os, std::vector<std::int32_t>(offsets.begin(), offsets.end()), ascii, P);

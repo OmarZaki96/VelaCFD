@@ -1284,6 +1284,10 @@ public:
 private:
     std::vector<std::pair<label, label>> pairs_;
     DatFile* file_ = nullptr;
+    // v2412 writeFields: <patch>_src.vtp / <nbr>_tgt.vtp with the weight
+    // sums of each face, in postProcessing/<name>/<time>/.
+    bool writeFields_ = false;
+    void writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const;
 };
 
 // sixDoFRigidBodyState (OpenFOAM's sixDoFRigidBodyState library): at each

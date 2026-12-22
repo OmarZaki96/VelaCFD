@@ -77,6 +77,9 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.
+- **AMIWeights `writeFields true`**: the weight sums of each face of both
+  sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
+  `postProcessing/<name>/<time>/` (serial runs), as v2412.
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
