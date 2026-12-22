@@ -381,10 +381,13 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         return a;
     }();
     std::string surfShown = surfName;
-    if (esi2412)
-        for (const auto& [tag, dir] :
-             {std::pair<std::string, std::string>{"<case>", ""}, {"<constant>", "/constant"}, {"<system>", "/system"}})
-            if (surfName.rfind(tag, 0) == 0) surfName = surfShown = caseAbs + dir + surfName.substr(tag.size());
+    if (esi2412) {
+        static const char* const tags[3][2] = {{"<case>", ""}, {"<constant>", "/constant"}, {"<system>", "/system"}};
+        for (const auto& t : tags) {
+            const std::string tag = t[0];
+            if (surfName.rfind(tag, 0) == 0) surfName = surfShown = caseAbs + t[1] + surfName.substr(tag.size());
+        }
+    }
     for (const std::string v : {"$FOAM_CASE", "${FOAM_CASE}"})
         if (surfName.rfind(v, 0) == 0) surfName = caseDir + surfName.substr(v.size());
     if (surfName.find('$') != std::string::npos) io::refuse(kTool, "surface name with variables: " + surfName);

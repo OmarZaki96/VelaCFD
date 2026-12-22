@@ -545,9 +545,15 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     }
     const auto pts = utilities::readMeshPointsDouble(polyDir);
     fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
-    // v2412's layout: constant/finite-area/faMesh.
-    if (io::esiVersion() >= 2412 && fs::exists(fs::path(caseDir) / "constant" / "finite-area" / "faMesh"))
-        faDir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
+    // v2412's layout: constant/finite-area/faMesh (chosen by the files
+    // present, as a case of the system/finite-area layout has no banner
+    // to tell; constant/faMesh wins when both exist with v1912 banners).
+    {
+        const fs::path v2412Dir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
+        if (fs::exists(v2412Dir / "faceLabels") &&
+            (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
+            faDir = v2412Dir;
+    }
     if (!fs::exists(faDir / "faceLabels"))
         throw std::runtime_error("finiteArea: " + (faDir / "faceLabels").string() + " not found (run makeFaMesh)");
     std::vector<label> labels = readFaceLabels((faDir / "faceLabels").string());
