@@ -3573,6 +3573,22 @@ patch type and a quoted field name; then replays every tutorial Allrun
 that calls setAlphaField (6 calls identical). Values must agree to 1e-10
 relative. A must-fail control uses another radius.
 
+In the OpenFOAM v2412 dialect it is v2412's setAlphaField: the implicit
+functions `plane` (`origin`, `normal`), `sphere`, `cylinder` (direction
+normalised, optional `scale`), `sin` (optional `phase`),
+`ellipsoidImplicitFunction` (v2412's name for the ellipsoid, `semiAxis`),
+`paraboloid` (`coeffs`) and `composedFunction` (`mode` add, subtract,
+intersect or minDist over the functions of its `composedFunction`
+dictionary), with v2412's cutCellIso/cutFaceIso arithmetic so the values
+match to the last bit. Uncut cells get 0 or 1, every boundary face gets
+its inside area fraction, `invert true` flips the field (fixedValue
+patches keep their values, as in v2412), and the log is v2412's.
+`writeOBJ` is refused. The `setAlphaField2412` gate
+(`tests/utilities/set_alpha_field2412_validation.sh`) compares files and
+logs with stored v2412 output for every function and mode on a graded mesh
+with cyclics; all 8 setAlphaField calls of the v2412 tutorials are
+identical.
+
 ## surfaceFeatureExtract
 
 ```bash
