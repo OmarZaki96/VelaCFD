@@ -274,6 +274,8 @@ std::string fmtG(double x, int prec) {
 
 AdjointOptimisationSolver::AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log)
     : SimpleSolver(caseDir, log) {
+    // Time::readDict (v1912 and v2412): no compression of binary output.
+    if (case_.control().writeFormat == "binary") case_.setWriteCompression(false);
     readOptimisationDict();
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         activateAdjoint(k);
