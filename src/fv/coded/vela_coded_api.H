@@ -236,7 +236,10 @@ private:
     }
     std::string fmt(scalar s) const {
         char b[48];
-        std::snprintf(b, sizeof b, "%.*g", precision_, s);
+        int p = precision_;
+        if (!sink_)
+            if (VelaCodedContext* c = detail::context(); c && c->infoPrecision > 0) p = c->infoPrecision;
+        std::snprintf(b, sizeof b, "%.*g", p, s);
         return b;
     }
     bool masterOnly_;
@@ -631,6 +634,13 @@ public:
         if (!c_->setDeltaT) throw std::runtime_error("setDeltaT: only function objects can change the time step");
         c_->setDeltaT(c_->host, dt);
         dt_ = dt;
+    }
+    // Function objects: writes the run's fields and ends it after this
+    // time step. Code calls it through const_cast<Time&>.
+    bool writeAndEnd() {
+        if (!c_->writeAndEnd) throw std::runtime_error("writeAndEnd: only function objects can end the run");
+        c_->writeAndEnd(c_->host);
+        return true;
     }
 
 private:
@@ -1275,6 +1285,27 @@ template <class T>
 word volField<T>::objectPath() const {
     VelaCodedContext* c = detail::context();
     return word(c && c->timeName ? c->timeName : "") + "/" + name_;
+}
+
+// max/min of a volume field: over its cells and boundary values, on all
+// processes (OpenFOAM's max(GeometricField), a dimensioned value).
+template <class T>
+dimensioned<T> max(const volField<T>& f) {
+    T m = f.empty() ? uniformValue<T>(-VGREAT) : max(static_cast<const Field<T>&>(f));
+    const auto& b = f.boundaryField();
+    for (label i = 0; i < b.size(); ++i)
+        if (!b[i].empty()) m = max(m, max(b[i]));
+    detail::reduce(m, 2);
+    return dimensioned<T>("max(" + f.name() + ")", f.dimensions(), m);
+}
+template <class T>
+dimensioned<T> min(const volField<T>& f) {
+    T m = f.empty() ? uniformValue<T>(VGREAT) : min(static_cast<const Field<T>&>(f));
+    const auto& b = f.boundaryField();
+    for (label i = 0; i < b.size(); ++i)
+        if (!b[i].empty()) m = min(m, min(b[i]));
+    detail::reduce(m, 1);
+    return dimensioned<T>("min(" + f.name() + ")", f.dimensions(), m);
 }
 
 // ------------------------------------------------ volume field arithmetic

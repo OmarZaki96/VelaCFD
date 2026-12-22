@@ -386,6 +386,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
+    if (functionsModule_ && control.dict.found("subSolverTime") &&
+        std::abs(control.dict.get<double>("subSolverTime") - t0.value) > 1e-12 * std::max(1.0, std::abs(t0.value)))
+        io::refuse("functionsModule", "system/controlDict: subSolverTime other than the start time (" + t0.name +
+                                          ") is not supported yet");
+    if (functionsModule_)  // read by the sub-solver, which solves nothing here
+        if (const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE"))
+            for (const io::Entry* e : pd->entries()) e->markUsed();
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
     double restartDt = 0, restartDt0 = 0;
@@ -2036,7 +2044,8 @@ void IncompressibleSolver::writeFields() {
     mem::synchronize();
     case_.setTimePrecision(time_->control().timePrecision);
     const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<io::FieldData> data = collectFieldData(false);
+    // OpenFOAM 13 functions module: the solver's fields are NO_WRITE.
+    const std::vector<io::FieldData> data = functionsModule_ ? std::vector<io::FieldData>() : collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());

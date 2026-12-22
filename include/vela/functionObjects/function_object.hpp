@@ -374,6 +374,10 @@ public:
     virtual void write() {}
     // Called once after the last time step.
     virtual void end() {}
+    // OpenFOAM 13 also executes and writes a function object once at the
+    // start (functionObject::executeAtStart, default yes): the types that
+    // follow that rule in VelaCFD (coded) return true.
+    virtual bool foundationExecuteAtStart() const { return false; }
     // Called after every completed time step, once all objects have
     // executed and written (old-time levels of ddt).
     virtual void afterStep() {}

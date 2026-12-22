@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -155,6 +156,8 @@ void CodedFunctionObject::setDeltaTCb(void* host, double dt) {
     if (!self(host)->host_.setDeltaT(dt))
         throw std::runtime_error("setDeltaT: this run does not let function objects set the time step");
 }
+
+void CodedFunctionObject::writeAndEndCb(void* host) { self(host)->host_.requestStop(Host::StopAt::now); }
 
 double CodedFunctionObject::userTimeCb(void* host, double t, int toUser) {
     const Host& h = self(host)->host_;
@@ -390,6 +393,8 @@ void CodedFunctionObject::call(int kind) {
     c.cellZoneStart = zoneStart_.data();
     c.cellZoneCells = zoneCells_.data();
     c.registerField = &CodedFunctionObject::registerFieldCb;
+    c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
+    if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
         fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(), host_.deltaT(),

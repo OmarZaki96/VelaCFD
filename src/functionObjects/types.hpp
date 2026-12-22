@@ -2187,6 +2187,7 @@ public:
     ~CodedFunctionObject() override;
     std::string type() const override { return "coded"; }
     void execute() override;
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     void end() override;
 
@@ -2203,6 +2204,7 @@ private:
     static int storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary);
     int store(const char* name, int nc, const double* cells, double* boundary);
     static void setDeltaTCb(void* host, double dt);
+    static void writeAndEndCb(void* host);
     static double userTimeCb(void* host, double t, int toUser);
     static const char* dictEntryCb(void* host, const char* key);
     static int registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,

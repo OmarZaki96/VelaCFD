@@ -60,9 +60,27 @@ prints the mapping:
 | `shockFluid` | `rhoCentralFoam` |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
+| `functions` (`subSolver incompressibleFluid`) | `pimpleFoam` running only the function objects (below) |
 
 Other modules are refused; `-solver <application>` picks an application
 by hand.
+
+`solver functions;` (OpenFOAM 13's functions module, the
+pitzDailyScalarTransport tutorial) reads the fields of `subSolver` and
+keeps them: no equation of the flow is solved, the mesh still moves
+(dynamicMeshDict), only the function objects run, and only what they make
+is written (with `uniform/time`). `subSolver incompressibleFluid` is
+supported; `subSolverTime` must be the start time. For these cases:
+
+- `#includeFunc scalarTransport(<field>, ...)` expands OpenFOAM 13's
+  template (diffusivity viscosity, alphal 1, alphat 1, written at write
+  times) with the arguments given.
+- Coded function objects execute and write once at the start, as OpenFOAM
+  13's functionObject::executeAtStart; `Info` prints scalars at
+  writePrecision digits; `max(volField)` / `min(volField)` (cells and
+  boundary values, a dimensioned value) and `Time::writeAndEnd()` (through
+  `const_cast<Time&>(mesh().time())`) are available.
+- Other function object types do not execute at the start yet.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or

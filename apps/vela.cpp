@@ -688,6 +688,20 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     } catch (const std::exception&) {
     }
     namespace fs = std::filesystem;
+    if (module == "functions") {
+        // Only the function objects run, on the fields of subSolver (read
+        // and kept, the mesh moving).
+        std::string sub;
+        try {
+            io::readControlDict(caseDir).dict.readIfPresent("subSolver", sub);
+        } catch (const std::exception&) {
+        }
+        if (sub != "incompressibleFluid")
+            io::refuse("foundationDialect", caseDir + "/system/controlDict: solver functions with subSolver " +
+                                                (sub.empty() ? std::string("(none)") : sub) +
+                                                " (incompressibleFluid only, for now)");
+        return "pimpleFoam";
+    }
     const bool hasG = fs::exists(caseDir + "/constant/g");
     if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
     if (module == "fluid" || module == "isothermalFluid") {

@@ -850,6 +850,15 @@ protected:
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
 
+public:
+    // OpenFOAM 13 `solver functions` (subSolver incompressibleFluid): the
+    // flow is read and kept, the mesh moves, only the function objects run
+    // and only what they make is written (plus uniform/time).
+    bool functionsModule() const { return functionsModule_; }
+
+protected:
+    bool functionsModule_ = false;
+
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;

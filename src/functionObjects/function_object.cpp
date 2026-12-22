@@ -396,6 +396,7 @@ struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
+    bool atStart = false;  // OpenFOAM 13 executeAtStart
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
@@ -499,8 +500,16 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             }
         }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
+        item->atStart = io::foundationDialect() && item->fo->foundationExecuteAtStart() &&
+                        d.getOrDefault<bool>("executeAtStart", true);
         items_.push_back(std::move(item));
     }
+    // OpenFOAM 13 functionObjectList::start: execute and write once.
+    for (auto& it : items_)
+        if (it->atStart) {
+            it->fo->execute();
+            it->fo->write();
+        }
 }
 
 FunctionObjectList::~FunctionObjectList() {

@@ -121,6 +121,12 @@ struct VelaCodedContext {
     // field of that name exists or the type is not supported.
     int (*registerField)(void* host, const char* name, int nComponents, const double* cells, const double* dims,
                          const char* patchType);
+    // Function objects: ends the run after this time step, writing
+    // (OpenFOAM's Time::writeAndEnd).
+    void (*writeAndEnd)(void* host);
+    // Digits of scalars in Info/Pout (0: 6). OpenFOAM 13 prints at
+    // writePrecision.
+    int infoPrecision;
 };
 }
-#define VELA_CODED_ABI 5
+#define VELA_CODED_ABI 6

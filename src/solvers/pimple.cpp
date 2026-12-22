@@ -63,6 +63,14 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
 void PimpleSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    if (functionsModule_) {
+        // OpenFOAM 13 functions module: the mesh moves, nothing is solved.
+        if (meshMoving()) {
+            moveMesh(false, true);
+            profileMark("mesh motion");
+        }
+        return;
+    }
     const io::Dictionary& d = dict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
@@ -133,14 +141,16 @@ int PimpleSolver::run() {
             // A solver rebuilt on a refined mesh continues this time step.
             resuming_ = false;
         } else {
-            courantNumber(mean, co);
-            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            if (!functionsModule_) {  // OpenFOAM 13 functions: once, at the start
+                courantNumber(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            }
             setDeltaT(false, co);
             time_->increment();
             ctx_->registry().setTime(time_->value());
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
-            if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
+            if (algorithm_ == "PIMPLE" && !functionsModule_) log_ << "PIMPLE: iteration 1\n";
             if (refineMesh() || changeLayerTopology()) return 0;  // rebuilt on the new mesh
         }
         profileMark("other (logging, time control)");

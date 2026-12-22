@@ -381,6 +381,30 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         for (const auto& f : positional) text += " \"" + f + "\" { mean yes; prime2Mean no; }";
         return text + " );\n}\n";
     }
+    if (directive == "includeFunc" && name == "scalarTransport" && positional.size() <= 1) {
+        // etc/caseDicts/functions/solvers/scalarTransport: the field is the
+        // positional argument (or field=...), viscosity diffusivity.
+        std::vector<std::pair<std::string, std::string>> entries = {{"type", "scalarTransport"},
+                                                                    {"field", "<fieldName>"},
+                                                                    {"diffusivity", "viscosity"},
+                                                                    {"alphal", "1"},
+                                                                    {"alphat", "1"},
+                                                                    {"writeControl", "writeTime"}};
+        if (!positional.empty()) entries[1].second = positional[0];
+        for (const auto& [k, v] : named) {
+            bool found = false;
+            for (auto& [ek, ev] : entries)
+                if (ek == k) {
+                    ev = v;
+                    found = true;
+                }
+            if (!found) entries.emplace_back(k, v);
+        }
+        if (entries[1].second == "<fieldName>") return "";
+        std::string text = key + "schemesField " + entries[1].second + ";\n";
+        for (const auto& [k, v] : entries) text += k + " " + v + ";\n";
+        return text + "}\n";
+    }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;
     std::string type;
