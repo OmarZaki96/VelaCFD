@@ -664,7 +664,11 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         Item it;
         it.field = f;
         it.dims.exponents = {d->second[0], d->second[1], d->second[2], 0, 0, 0, 0};
-        if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
+        // A model without a nut field (laminar): OpenFOAM's zero nut is a
+        // calculated field.
+        if (f == "nut" && !model.findField("nut")) {
+            // calculated
+        } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
         } else if (f == "omega" || f == "nuTilda") {
             it.typesOf = hasEps ? "epsilon" : "omega";
@@ -698,6 +702,18 @@ void TurbulenceFields::execute() {
     values(model.findField("omega"), omega[0], omega[1]);
     values(model.findField("nut"), nut[0], nut[1]);
     values(&model.nuEff(), nuEff[0], nuEff[1]);
+    // Fields a model does not have are zero, as OpenFOAM's (laminar
+    // models' nut; the other fields of models without them are refused or
+    // ignored above).
+    for (int w = 0; w < 2; ++w) {
+        const std::size_t n = w == 0 ? static_cast<std::size_t>(ctx.mesh().nCells()) : nuEff[1].size();
+        for (std::vector<double>* f : {&k[w], &nut[w]})
+            if (f->empty()) f->assign(n, 0.0);
+        if (eps[w].empty() && omega[w].empty()) {
+            eps[w].assign(n, 0.0);
+            omega[w].assign(n, 0.0);
+        }
+    }
     for (int w = 0; w < 2; ++w) {
         if (eps[w].empty() && !omega[w].empty()) {
             for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(Cmu * k[w][i] * omega[w][i]);
