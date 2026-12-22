@@ -3396,8 +3396,19 @@ v1912 does, and writes the mesh with `cellLevel`, `pointLevel`,
 `level0Edge` and `refinementHistory` (in OpenFOAM's compacted order) to
 constant (`-overwrite`) or the next time; the written mesh's `sets` are
 removed. Cells that are not hexahedra may be present but not refined.
-Refused: `-minSet`, meshes that are already refined, zones, and fields in
-the start time (OpenFOAM would map them).
+Cell zones are kept (a new cell joins its parent's zone). Refused:
+`-minSet`, meshes that are already refined, face and point zones, and
+fields in the start time (OpenFOAM would map them).
+
+### OpenFOAM v2412 cases
+
+On a v2412 case (the controlDict banner) the log starts with `Create time`,
+the controlDict switch overrides and `Create mesh for time = T`, and a
+`pointBoundaryMesh` debug switch prints the patch list OpenFOAM logs when
+hexRef8 builds its point mesh. `cellLevel` and `pointLevel` are written as
+v2412 labelIOLists (a blank line before the size), `level0Edge` with v2412's
+spacing, and in binary cases the `refinementHistory` and `level0Edge` are
+binary as v2412 writes them.
 
 ### Validation
 
@@ -3406,6 +3417,12 @@ compares the mesh files with OpenFOAM v1912 for pipeCyclic (as its Allrun,
 with cyclic patches and prism cells), the 2-D cavity (in place and to a new
 time) and a skewed, graded 3-D box. A must-fail control drops a cell from
 VelaCFD's cellSet.
+
+`tests/utilities/refine_hex_mesh2412_validation.sh` (gate `refineHexMesh2412`)
+compares every file and the log with stored v2412 output for a synthetic
+graded case with two cellZones: a box of cells in place with the
+`pointBoundaryMesh` debug switch, one cell into the next time, and the box
+in binary. A must-fail control moves one vertex by 0.01.
 
 ## mergeMeshes
 
@@ -3510,7 +3527,39 @@ OpenFOAM v1912 leaves them in the merged mesh with their faces, which is
 not a usable mesh; keep cyclics on one processor (`preservePatches` in
 decomposeParDict) or join the original mesh with `vela reconstructPar`.
 
+### OpenFOAM v2412 cases
+
+On a v2412 case (the controlDict banner) `vela reconstructParMesh` follows
+v2412's default merge (no `-fullMatch`/`-procMatch`), which assumes the
+processor patches match face for face:
+
+- a pair of processor patches is matched face by face, vertex 0 against
+  vertex 0 with the neighbour's face walked backwards; each shared point
+  keeps the lowest of its global numbers (processor offset plus local
+  label); the points that keep their own number are the merged mesh's,
+  processor by processor in local order;
+- all meshes are added at once: cells processor by processor, and per
+  processor its internal faces, its processor faces towards higher
+  processors, then its other boundary faces; then the internal faces in
+  upper-triangular order and the boundary faces patch by patch;
+- patches and zones are processor0's (zone members sorted, all three zone
+  files written); `boundaryProcAddressing` is -1 for processor patches.
+
+The log is v2412's (warning text, each processor database with the
+controlDict switch overrides, `Reconstructing addressing ...`, one block
+per processor). Refused on v2412 cases: `-fullMatch`, `-procMatch`,
+`-cellDist`, `-region`, processorCyclic patches (v2412 crashes on them) and
+elements in more than one zone. Bit-identical with v2412 on the
+gap_detection, turbineSiting, blob, flange and mixerVessel tutorials.
+
 ### Validation
+
+`tests/utilities/reconstruct_par_mesh2412_validation.sh` (gate
+`reconstructParMesh2412`) compares the log, the merged mesh and every
+processor's addressing with stored v2412 output for two synthetic cases
+split by `vela decomposePar` (ASCII on 4 processors with cyclics kept
+together; binary with zones, hexRef8 files and cellSets). A must-fail
+control moves one vertex by 0.01.
 
 The `reconstructParMesh` section of `tests/utilities/openfoam_validation.sh`
 reconstructs a sheared, graded box with cell, face (flipped) and point

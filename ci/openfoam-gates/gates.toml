@@ -541,6 +541,20 @@ script = "tests/utilities/refine_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "refineHexMesh2412"
+title = "refineHexMesh on an OpenFOAM v2412 case (cellLevel/pointLevel IOLists, cellZones, binary history and level0Edge, pointBoundaryMesh debug log) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/refine_hex_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructParMesh2412"
+title = "reconstructParMesh on OpenFOAM v2412 cases (v2412's default all-at-once merge of matched processor patches, zones, addressing) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "stitchMesh2412"
 title = "stitchMesh on OpenFOAM v2412 cases (Side0/Side1 zones, meshPhi, meshModifiers, uniform/time layouts) against stored v2412 output"
 shard = "utilities"

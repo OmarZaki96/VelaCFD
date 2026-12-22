@@ -11,11 +11,12 @@
 //    refinementHistory to constant (-overwrite) or the next time, and
 //    removes polyMesh/sets;
 //  - cells that are not hexahedra may be present but not refined;
-//  - refused: meshes already refined (cellLevel present), zones, and
+//  - refused: meshes already refined (cellLevel present), face/point zones, and
 //    fields in the start time (OpenFOAM maps and rewrites them).
 #include "vela/utilities/refine_hex_mesh.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,6 +25,8 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
+#include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -31,7 +34,6 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
-#include "hex_refinement_faces.hpp"
 
 namespace vela::utilities {
 
@@ -45,9 +47,14 @@ void writeLabelListFile(const fs::path& path, const std::string& location, const
                         const std::vector<label>& values, const io::WriteOptions& opts) {
     io::WriteOptions o = opts;
     std::string s = io::fileHeader("labelList", location, object, o);
-    s += "\n";
-    io::appendLabelList(s, values.data(), values.size(), o);
-    s += "\n" + io::fileFooter();
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        io::appendLabelIOList(s, values.data(), values.size(), o);  // (a blank line before the size)
+    } else {
+        s += "\n";
+        io::appendLabelList(s, values.data(), values.size(), o);
+        s += "\n";
+    }
+    s += io::fileFooter();
     io::writeFileContents(path.string(), s, false);
 }
 
@@ -95,19 +102,35 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
                 if (!z.labels.empty()) return true;
             return false;
         };
-        if (nonEmpty(extras.cellZones) || nonEmpty(extras.faceZones) || nonEmpty(extras.pointZones))
-            io::refuse(kTool, "meshes with zones");
+        if (nonEmpty(extras.faceZones) || nonEmpty(extras.pointZones))
+            io::refuse(kTool, "meshes with face or point zones");
         io::TimeDir td{control.startTime, io::timeName(control.startTime, control)};
         if (!io::listTimes(caseDir).empty()) td = io::startTimeDir(caseDir, control);
         if (fs::is_directory(root / td.name / regionDir))
             for (const auto& e : fs::directory_iterator(root / td.name / regionDir))
                 if (e.is_regular_file()) io::refuse(kTool, "fields in the start time (" + e.path().string() + ")");
 
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << td.name << "\n\n";
         std::cout << "Reading cells to refine from cellSet " << setName << "\n\n";
         const std::vector<label> set = io::readSetLabels((meshDir / "sets" / setName).string());
         std::cout << "Read " << set.size() << " cells to refine from cellSet " << setName << "\n\n";
 
         HexRefinement hex(mesh);
+        // (pointBoundaryMesh debug: hexRef8 constructs the pointMesh.)
+        if (const io::Dictionary* ds = control.dict.findDict("DebugSwitches"))
+            if (ds->found("pointBoundaryMesh") && ds->get<label>("pointBoundaryMesh") != 0) {
+                std::cout << "pointBoundaryMesh::pointBoundaryMesh(const pointMesh&, const polyBoundaryMesh&): "
+                             "constructed pointBoundaryMesh:\n";
+                for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+                    const std::string& t = mesh.patches[q].type;
+                    if (t != "patch" && t != "wall" && t != "empty" && t != "symmetry" && t != "symmetryPlane" &&
+                        t != "wedge")
+                        io::refuse(kTool, "pointBoundaryMesh debug output with a " + t + " patch");
+                    std::cout << "    index:" << q << " patch:" << mesh.patches[q].name << " type:" << t << "\n";
+                }
+            }
         std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces()
                   << "\n    points:" << mesh.nPoints() << "\n    cellLevel : min:0 max:0\n"
                   << "    pointLevel : min:0 max:0\n\n";
@@ -130,11 +153,20 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
         std::vector<label> cellMids;
         if (!cells.empty()) {
             const MeshGeometry g = computeGeometry(hex.mesh());
-            hex.refine(cells, g.cellCentres, g.faceCentres);
+            const HexRefinementMap map = hex.refine(cells, g.cellCentres, g.faceCentres);
             refined = hex.mesh();
-            cellMids = orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
-                                               std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), cells,
-                                               refined);
+            // Cell zones: a cell follows its parent, in new cell order.
+            std::vector<label> oldZone(static_cast<std::size_t>(mesh.nCells), -1);
+            for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                for (label c : extras.cellZones[z].labels) oldZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+            for (io::Zone& z : extras.cellZones) z.labels.clear();
+            for (label c = 0; c < refined.nCells; ++c) {
+                const label z = oldZone[static_cast<std::size_t>(map.cellMap[static_cast<std::size_t>(c)])];
+                if (z >= 0) extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(c);
+            }
+            cellMids =
+                orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
+                                        std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), cells, refined);
         }
         std::cout << "Refined from " << mesh.nCells << " to " << hex.mesh().nCells << " cells.\n\n";
 
@@ -218,22 +250,50 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
             }
             io::WriteOptions ascii = wo;
             ascii.binary = false;
+            // (v2412 writes the history and level0Edge in the binary
+            // format when asked: the split entries as text, their child
+            // lists and the visible cells as binary label lists.)
+            const bool bin = wo.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
+            const io::WriteOptions& ho = bin ? wo : ascii;
+            const auto binaryList = [](std::ostringstream& o, const std::vector<label>& v) {
+                o << "\n" << v.size() << "\n";
+                if (v.empty()) return;
+                o << "(";
+                for (label x : v) {
+                    const std::int32_t y = static_cast<std::int32_t>(x);
+                    o.write(reinterpret_cast<const char*>(&y), sizeof y);
+                }
+                o << ")";
+            };
             std::ostringstream os;
-            os << io::fileHeader("refinementHistory", location, "refinementHistory", ascii);
-            os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
-            for (const auto& [parent, children] : splitCells) {
-                os << parent << " " << children.size() << "(";
-                for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
-                os << ")\n";
+            os << io::fileHeader("refinementHistory", location, "refinementHistory", ho);
+            if (bin && splitCells.size() > 1) {
+                os << "// splitCells\n\n" << splitCells.size() << "\n(";
+                for (const auto& [parent, children] : splitCells) {
+                    os << "\n" << parent << " ";
+                    binaryList(os, children);
+                }
+                os << "\n)\n\n// visibleCells\n";
+                binaryList(os, visible);
+                os << io::fileFooter();
+            } else {
+                if (bin) io::refuse(kTool, "a binary refinementHistory of fewer than two entries");
+                os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
+                for (const auto& [parent, children] : splitCells) {
+                    os << parent << " " << children.size() << "(";
+                    for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
+                    os << ")\n";
+                }
+                os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
+                for (label v : visible) os << v << "\n";
+                os << ")\n" << io::fileFooter();
             }
-            os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
-            for (label v : visible) os << v << "\n";
-            os << ")\n" << io::fileFooter();
             std::ofstream((outDir / "refinementHistory").string()) << os.str();
             std::ostringstream ls;
-            ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", ascii);
+            ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", ho);
             ls.precision(control.writePrecision);
-            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n" << io::fileFooter();
+            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
+               << (!io::foundationDialect() && io::esiVersion() >= 2412 ? "\n" : "") << io::fileFooter();
             std::ofstream((outDir / "level0Edge").string()) << ls.str();
         }
         for (const char* z : {"cellZones", "faceZones", "pointZones"})
