@@ -1,0 +1,1 @@
+- Adaptive mesh refinement builds each cell's point list once per update as flat arrays (it was built twice, as one vector per cell). damBreakWithObstacle at 258k-458k cells: 15.2 s -> 11.9 s for 4 steps on 4 CPU cores; results unchanged.
