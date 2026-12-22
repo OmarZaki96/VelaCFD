@@ -65,7 +65,8 @@ Other modules are refused; `-solver <application>` picks an application
 by hand.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
-solid; }` in controlDict) run as `chtMultiRegionFoam`, or
+solid; }` in controlDict; also `compressibleVoF`, `multicomponentFluid` and
+`film` regions, below) run as `chtMultiRegionFoam`, or
 `chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
 `steadyState`; regionSolvers stands in for `constant/regionProperties`.
 A transient `multicomponentFluid` region is a fluid region that also
@@ -353,6 +354,23 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 - `prghEntrainmentPressure` (the entrainment total pressure under
   `p_rgh`) and solid-body `rotatingMotion` with a `scale` omega whose scale
   or value is constant (OpenFOAM 13 integrates those; v1912 cannot).
+- With two incompressible phases (`rhoConst`, `incompressiblePerfectGas`,
+  `icoPolynomial`, `Boussinesq` or `liquid`) and no fvModel adding to a
+  phase density, the phase-fraction equation has no sources and no
+  divergence term, as OpenFOAM 13's `compressibleVoF::divergent()`.
+- In every Foundation case these equations of state carry the flow work in
+  the enthalpy as OpenFOAM 13 does (`h = ... + p/rho`; `(p - pRef)/rho` for
+  incompressiblePerfectGas, `p/rho - Pstd/rho(Pstd)` for perfectFluid), so
+  `e = h - p/rho` holds no pressure term (v1912's departure is 0).
+- `compressibleVoF` regions of `foamMultiRun` (multiRegion/CHT/
+  VoFcoolingCylinder2D): the region runs by the module's stages in
+  foamMultiRun's order (all regions' phase fractions, momentum, the
+  temperatures `nEnergyCorrectors` times, the pressure correctors), and
+  `coupledTemperature` walls see `kappaEff = sum alpha_i (kappa_i + rho_i
+  Cp_i nut)`. Static meshes, serial. VoFcoolingCylinder2D matches OpenFOAM
+  13 to 1e-8 over 5 ms (adjustable time step, tight tolerances); gate
+  foundationVoFRegion. Function objects of a multi-region case still run
+  only as before (scalarTransport, externalCoupled).
 - `simulationType twoPhaseTransport` (the compressibleVoF climbingRod
   tutorial): each phase reads `constant/momentumTransport.<phase>` and is
   laminar `Stokes` (OpenFOAM 13's interpolated `alpha rho nu`) or

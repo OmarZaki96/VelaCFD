@@ -140,7 +140,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     if (foundationVoF_) {
         // OpenFOAM 13 VoFCavitation: a divergent flow (alpha, p_rgh and
         // momentum sources).
-        readVoFCavitation(io::foundationFvOptions(case_.dir()).vofCavitation, vofCavitation_);
+        readVoFCavitation(io::foundationFvOptions(case_.dir(), case_.region()).vofCavitation, vofCavitation_);
         if (vofCavitation_.model >= 0) {
             if (meshMoving() || overset)
                 io::refuse("VoFCavitation", "VoFCavitation on a moving mesh is not implemented yet");
@@ -152,7 +152,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
                                    " must be Euler with VoFCavitation (others are not implemented yet)");
             momentumSp_ = &vofCavContErr_;
         }
-    } else if (io::foundationDialect() && !io::foundationFvOptions(case_.dir()).vofCavitation.empty()) {
+    } else if (io::foundationDialect() && !io::foundationFvOptions(case_.dir(), case_.region()).vofCavitation.empty()) {
         io::refuse("VoFCavitation", "VoFCavitation needs OpenFOAM 13's incompressibleVoF forms (not VELA_V1912_FORMS)");
     }
     initFields();
@@ -206,6 +206,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
           s.pressureReference = d.pressureReference;
           s.movingMesh = d.movingMesh;
           s.refiningMesh = d.refiningMesh;
+          s.region = d.region;
           return s;
       }()),
       mrfUse_(d.mrf) {

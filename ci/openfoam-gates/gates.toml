@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationVoFRegion"
+title = "OpenFOAM 13 compressibleVoF region beside a solid (foamMultiRun)"
+shard = "heat-b"
+script = "tests/cht/foundation_vof_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFluid"
 title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
 shard = "heat-a"
