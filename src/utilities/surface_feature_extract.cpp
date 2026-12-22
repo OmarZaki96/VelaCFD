@@ -1389,18 +1389,11 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 for (int k = 0; k < 8; ++k)
                     ob << "v " << ((k & 1) ? hi.x : lo.x) << ' ' << ((k & 2) ? hi.y : lo.y) << ' '
                        << ((k & 4) ? hi.z : lo.z) << "\n";
-                for (const auto& [e0, e1] : {std::pair{0, 1},
-                                             {1, 3},
-                                             {2, 3},
-                                             {0, 2},
-                                             {4, 5},
-                                             {5, 7},
-                                             {6, 7},
-                                             {4, 6},
-                                             {0, 4},
-                                             {1, 5},
-                                             {3, 7},
-                                             {2, 6}})
+                // An explicit array: nvcc 12.6 cannot deduce a braced list
+                // of pairs in a range-for.
+                static const std::pair<int, int> boxEdges[] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}, {4, 5}, {5, 7},
+                                                               {6, 7}, {4, 6}, {0, 4}, {1, 5}, {3, 7}, {2, 6}};
+                for (const auto& [e0, e1] : boxEdges)
                     ob << "l " << e0 + 1 << ' ' << e1 + 1 << "\n";
                 io::writeFileContents(objName, ob.str(), false);
             }
