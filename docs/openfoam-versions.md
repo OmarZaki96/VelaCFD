@@ -27,7 +27,13 @@ below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
 stops); MPPIC damping and packing corrections applied inside each tracking
 step from fields built before the injection, the normal size distribution
 (`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
-point's random draws in v2412's order; and
+point's random draws in v2412's order; DSMC's random points in a tet
+(dsmcInitialise) and on an inflow face drawn in order (s, t, u); `hConst`
+and `eConst` with Tref = Tstd (298.15 K) when `Tref` is absent; fvDOM's
+2-D rays with the 3-D solid angle of theta = pi/2, dTheta = pi;
+reactingEulerFoam's phase-fraction clamp to [SMALL, 1 - SMALL], its
+internal-energy pressure work with `- contErr/rho` and its kinetic energy K
+kept between steps (boundary values from its first use); and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 

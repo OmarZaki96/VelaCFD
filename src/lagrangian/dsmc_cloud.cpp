@@ -80,6 +80,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       case_(c),
       mesh_(mesh),
       view_(mesh.hostView()),
+      v2412_(io::v2412Dialect()),
       log_(log),
       startTime_(startTime),
       initialiseOnly_(initialise) {
@@ -465,11 +466,18 @@ void DsmcCloud::initialise(const io::Dictionary& dict) {
                     label nInsert = static_cast<label>(particlesRequired);
                     if (particlesRequired - double(nInsert) > rnd_.sample01()) ++nInsert;
                     for (label pI = 0; pI < nInsert; ++pI) {
-                        // barycentric01(s, t, u): the arguments are drawn
-                        // right to left (GCC).
-                        double u = rnd_.sample01();
-                        double t = rnd_.sample01();
-                        double s = rnd_.sample01();
+                        // barycentric01(s, t, u): v1912 draws the arguments
+                        // right to left (GCC); v2412 draws s, t, u in order.
+                        double s = 0, t = 0, u = 0;
+                        if (v2412_) {
+                            s = rnd_.sample01();
+                            t = rnd_.sample01();
+                            u = rnd_.sample01();
+                        } else {
+                            u = rnd_.sample01();
+                            t = rnd_.sample01();
+                            s = rnd_.sample01();
+                        }
                         if (s + t > 1) {
                             s = 1 - s;
                             t = 1 - t;
@@ -616,9 +624,15 @@ void DsmcCloud::inflow(double deltaT) {
                         if (cTri[tr] >= triSelection) break;
                     }
                     // triangle::randomPoint: barycentric2D01(s, t), drawn
-                    // right to left.
-                    double t = rnd_.sample01();
-                    double s = rnd_.sample01();
+                    // right to left in v1912, s then t in v2412.
+                    double s = 0, t = 0;
+                    if (v2412_) {
+                        s = rnd_.sample01();
+                        t = rnd_.sample01();
+                    } else {
+                        t = rnd_.sample01();
+                        s = rnd_.sample01();
+                    }
                     if (s + t > 1) {
                         s = 1 - s;
                         t = 1 - t;

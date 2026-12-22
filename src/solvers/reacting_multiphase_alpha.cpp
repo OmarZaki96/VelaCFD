@@ -20,6 +20,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mules.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
@@ -101,9 +102,13 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
             ph.alpha0B = ph.alpha->boundary().clone();
             ph.hasAlpha0 = true;
         }
-        // clip(0, 1), boundary values included.
+        // clip(0, 1), boundary values included (OpenFOAM v2412:
+        // clamp_range(SMALL, 1 - SMALL)).
         const SW a = wr(*ph.alpha);
-        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), scalar(1)); });
+        const bool v2412 = !io::foundationDialect() && io::v2412Dialect();
+        const scalar lo = v2412 ? scalar(1e-15) : scalar(0);  // SMALL
+        const scalar hi = v2412 ? scalar(1) - scalar(1e-15) : scalar(1);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), lo), hi); });
     }
     (void)nb;
     profileMark("alpha equation");

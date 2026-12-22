@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM v2412's reactingEulerFoam forms, used for cases
+# whose controlDict banner names v2412 (io::v2412Dialect()): the phase
+# fractions are clamped to [SMALL, 1 - SMALL] (v1912: [0, 1]); the pressure
+# work of an internal-energy phase is div(alphaPhi, p) + (ddt(alpha) -
+# contErr/rho) p (v1912: + p ddt(alpha)); and each phase keeps its kinetic
+# energy K, built (boundary included) at its first use and then updated in
+# the cells only, with the previous step's K as its old level (v1912
+# rebuilds K at every use).
+#
+# The case is the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial,
+# 2 steps. Where a phase is absent (alpha = SMALL) its temperature and
+# velocity are left to round-off (T.water 1e-2 K, U.water 2e-6 there, 1e-10
+# where water is present), which also reaches T.air and U.air in the air
+# above the column, so alpha.air and p_rgh are compared, at TOL 1e-6. OpenFOAM v1912, which CI installs, has
+# no v2412, so the fields are compared with what OpenFOAM v2412 computed for
+# the same case, stored gzipped in tests/multiphase/data/v2412Euler (15
+# digits), every linear solver converged to 1e-12. Checks: the log names the
+# v2412 forms; the same case with a v1912 banner must FAIL (2e-2 off).
+#
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
+# (with FOAM_TUTORIALS pointing at the v1912 tutorials, the cases CI runs).
+#
+# Usage: tests/compressible/v2412_euler_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "v2412_euler_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: v2412_euler_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/v2412Euler"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=1e-6
+[ -n "$MAKE_REFERENCE" ] || [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+export VELA_SOLVER_SELECTION=exact OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn" ]; then
+        TUT=$d
+        break
+    fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+
+declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn)
+declare -A STEPS=([bubbleColumn]=2)
+declare -A CMP=([bubbleColumn]="alpha.air p_rgh")
+
+# makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
+# run length, ascii output and converged solvers, and meshes it with the
+# OpenFOAM utilities (also used by the VelaCFD runs).
+makeCase() {
+    local name=$1 c=$2
+    rm -rf "${c:?}"
+    cp -r "$TUT/${SRC[$name]}" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh"
+    python3 - "$c" "$name" "$3" "${STEPS[$name]}" <<'PY'
+import re, sys
+c, name, release, steps = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+def edit(p, f):
+    s = open(p).read(); s2 = f(s)
+    if s2 == s:
+        sys.exit("edit had no effect on " + p)
+    open(p, "w").write(s2)
+def setk(s, k, v):
+    if re.search(r"^\s*" + k + r"\s", s, re.M):
+        return re.sub(r"^(\s*" + k + r"\s+)[^;]+;", lambda m: m.group(1) + v + ";", s, count=1, flags=re.M)
+    return s + "\n" + k + " " + v + ";\n"
+def control(s):
+    s = re.sub(r"Version:  v[0-9]+", "Version:  " + release, s, count=1)
+    dt = re.search(r"^\s*deltaT\s+([^;]+);", s, re.M).group(1).strip()
+    end = repr(float(dt) * steps)
+    for k, v in (("endTime", end), ("writeControl", "timeStep"), ("writeInterval", str(steps)),
+                 ("adjustTimeStep", "no"), ("writeFormat", "ascii"), ("writePrecision", "15"),
+                 ("writeCompression", "off")):
+        s = setk(s, k, v)
+    return s
+edit(c + "/system/controlDict", control)
+def solution(t):
+    t = re.sub(r"(\brelTol\s+)[^;]+;", r"\g<1>0;", t)
+    t = re.sub(r"(\btolerance\s+)[^;(]+;", r"\g<1>1e-12;", t)
+    return re.sub(r"(\bmaxIter\s+)[^;]+;", r"\g<1>2000;", t)
+edit(c + "/system/fvSolution", solution)
+PY
+    grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in $c/system/controlDict"; exit 1; }
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $c"; exit 1; }
+    (cd "$c" && setFields > log.setFields 2>&1) || { echo "setFields failed in $c"; exit 1; }
+}
+
+endTime() {  # <case dir>: the last time directory
+    (cd "$1" && ls -d [0-9]* | sort -g | tail -1)
+}
+
+if [ -n "$MAKE_REFERENCE" ]; then
+    rm -rf "${REF:?}"
+    for n in bubbleColumn; do
+        c="$WORK/$n.of"
+        makeCase "$n" "$c" v2412
+        app=$(sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' "$c/system/controlDict")
+        (cd "$c" && $app > log.$app 2>&1) || { echo "$app failed in $c"; exit 1; }
+        t=$(endTime "$c")
+        mkdir -p "$REF/$n"
+        for f in ${CMP[$n]}; do gzip -9 -c "$c/$t/$f" > "$REF/$n/$f.gz"; done
+    done
+    echo "references written to $REF"
+    exit 0
+fi
+
+fail=0
+for n in bubbleColumn; do
+    ref="$WORK/$n.ref"
+    rm -rf "${ref:?}"
+    mkdir -p "$ref"
+    for f in ${CMP[$n]}; do gunzip -c "$REF/$n/$f.gz" > "$ref/$f"; done
+    for rel in v2412 v1912; do
+        c="$WORK/$n.$rel"
+        makeCase "$n" "$c" $rel
+        (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed in $c"; tail -5 "$c/log.vela"; exit 1; }
+        t=$(endTime "$c")
+        if [ $rel = v2412 ]; then
+            echo "== $n, v2412 banner: fields at $t against OpenFOAM v2412"
+            grep -q "^OpenFOAM v2412 forms (controlDict header)" "$c/log.vela" ||
+                { echo "  log does not name the v2412 forms  FAILED"; fail=1; }
+            python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]} || fail=1
+        elif python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]} > /dev/null; then
+            echo "  $n, v1912 banner: the fields match the v2412 reference  FAILED"; fail=1
+        else
+            echo "  $n, v1912 banner: the fields differ from the v2412 reference, as they should"
+        fi
+    done
+done
+
+[ $fail -eq 0 ] && echo "v2412 reactingEulerFoam forms: match OpenFOAM v2412" || { echo "v2412 reactingEulerFoam forms: FAILED"; exit 1; }

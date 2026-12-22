@@ -115,6 +115,7 @@ private:
     const io::Case& case_;
     const TrackMesh& mesh_;
     TrackMeshView view_;
+    bool v2412_ = false;  // OpenFOAM v2412 random draw order
     std::ostream& log_;
     std::string propsFile_, startTime_;
     std::vector<std::string> typeIdList_;
