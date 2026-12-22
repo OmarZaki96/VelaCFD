@@ -258,6 +258,20 @@ Foundation files that are read:
   `foundationMultiphaseVoF`). `alphaContactAngle` with
   `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
   drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+- `div(phi,alpha) Gauss MPLIC` and `Gauss PLIC <scheme>` (incompressibleVoF,
+  compressibleVoF): in each
+  interface cell the point-interpolated phase fraction is cut by the
+  iso-surface whose submerged volume matches the cell's (a cubic fit over
+  the cell's point values; PLIC a single cut, MPLIC also multiple cuts and
+  a tetrahedral fallback), and the cell's outflow faces take the submerged
+  fraction of their area; the other faces keep upwind (MPLIC) or
+  `<scheme>`'s values. OpenFOAM 13's quirks are kept so the results agree to
+  round-off (gate `foundationPlic`, 1e-14). Serial, static or refining
+  meshes only (moving meshes and cyclic patches are refused); the
+  velocity-weighted `MPLICU`/`PLICU` are refused. The schemes branch on
+  round-off-level tests, so OpenFOAM 13 compared with itself drifts:
+  damBreak3D (refiner, 10 steps) differs by 1.7e-2 in U between pressure
+  tolerances 1e-14 and 1e-15; Vela matches its first 4 steps to 1e-12.
 - `compressibleMultiphaseVoF` reads `constant/phaseProperties` (`phases`,
   `sigmas`) with one `constant/physicalProperties.<phase>` thermophysical
   dictionary per phase (no `pMin`), and follows OpenFOAM 13 where it

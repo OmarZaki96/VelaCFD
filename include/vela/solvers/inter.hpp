@@ -28,11 +28,16 @@
 #include <vector>
 
 #include "vela/fv/function1.hpp"
+#include "vela/fv/mplic.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
+
+namespace vela::functionObjects {
+class CellPointInterpolation;
+}
 
 namespace vela::solvers {
 
@@ -312,6 +317,15 @@ protected:
     bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
     fv::DivScheme foundationAlphaScheme_;
+    // OpenFOAM 13 div(phi,alpha) Gauss MPLIC (1) or PLIC <scheme> (2): the
+    // base face values (upwind, or <scheme> as above) corrected in the cut
+    // cells (vela/fv/mplic.hpp), point values as volPointInterpolation.
+    int foundationPlic_ = 0;
+    const PolyMesh* plicMesh_ = nullptr;
+    std::unique_ptr<functionObjects::CellPointInterpolation> plicPoints_;
+    std::unique_ptr<fv::Mplic> plicCutter_;
+    void plicCorrect(const fv::volScalarField& alpha, const fv::surfaceScalarField& phi,
+                     fv::surfaceScalarField& faceAlpha);
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
