@@ -2701,18 +2701,29 @@ void KinematicCloud::readProperties() {
                 postFns_.push_back(std::move(f));
                 continue;
             }
-            if (type == "ReynoldsNumber" || type == "WeberNumber") {
-                // KinematicReynoldsNumber / KinematicWeberNumber; the thermo
-                // and reacting clouds' versions use other carrier values.
-                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || !transient_)
+            if (type == "ReynoldsNumber" || type == "WeberNumber" || type == "NusseltNumber" ||
+                type == "HeatTransferCoeff") {
+                // Kinematic clouds: KinematicReynoldsNumber/WeberNumber;
+                // thermo clouds: ThermoReynoldsNumber, NusseltNumber and
+                // HeatTransferCoeff, and KinematicWeberNumber (thermo only)
+                // or ReactingWeberNumber (reacting and spray clouds).
+                const CloudKind k = reacting_.kind;
+                const bool thermoK = k != CloudKind::kinematic;
+                if (mppicCloud_ || !transient_ || k == CloudKind::reactingMultiphase || k == CloudKind::heterogeneous ||
+                    (!thermoK && (type == "NusseltNumber" || type == "HeatTransferCoeff")))
                     refuse("cloudFunctions", rel + ": cloud function " + type +
-                                                 " of a thermo, reacting, MPPIC or steady cloud is not "
-                                                 "supported yet");
+                                                 " of this cloud type (multiphase, heterogeneous, MPPIC or steady "
+                                                 "clouds; Nusselt numbers and heat transfer coefficients of "
+                                                 "kinematic clouds) is not supported yet");
                 if (type == "ReynoldsNumber") {
                     reOn_ = true;
+                } else if (type == "NusseltNumber") {
+                    nuOn_ = true;
+                } else if (type == "HeatTransferCoeff") {
+                    htcOn_ = true;
                 } else {
                     weOn_ = true;
-                    weSigma_ = fd->get<double>("sigma");
+                    if (k == CloudKind::kinematic || k == CloudKind::thermo) weSigma_ = fd->get<double>("sigma");
                 }
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
@@ -3208,13 +3219,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const char* wFix = wallVel ? wallFix_.data() : nullptr;
     label* wHit = wallVel ? wallHit_.data() : nullptr;
     const scalar meshDt = static_cast<scalar>(meshDeltaT_);
-    // ReynoldsNumber/WeberNumber: each parcel's last carrier values.
+    // ReynoldsNumber/WeberNumber/...: each parcel's last carrier values.
     scalar* lcP = nullptr;
-    if ((reOn_ || weOn_) && !correct && !thermoCloud) {
-        lastCarrier_.resize(6 * n);
+    if (numbersOn() && !correct) {
+        lastCarrier_.resize(kLastCarrier * n);
         if (n > 0) {
             scalar* l = lastCarrier_.data();
-            parallel_for(n, VELA_LAMBDA(label i) { l[6 * i + 5] = 0; });
+            parallel_for(n, VELA_LAMBDA(label i) { l[kLastCarrier * i + kLastCarrier - 1] = 0; });
             lcP = l;
         }
     }
@@ -3586,14 +3597,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         // (KinematicParcel)
                         if (cvsc && !thermoCloud) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
-                        if (lcP) {
-                            scalar* l = lcP + 6 * i;
+                        if (lcP && !thermoCloud) {
+                            scalar* l = lcP + kLastCarrier * i;
                             l[0] = rhoc;
                             l[1] = Uc.x;
                             l[2] = Uc.y;
                             l[3] = Uc.z;
                             l[4] = muc;
-                            l[5] = 1;
+                            l[5] = 0;
+                            l[6] = 0;
+                            l[7] = 1;
                         }
                         if (thermoCloud) {
                             // ReactingParcel::cellValueSourceCorrection: only
@@ -3643,6 +3656,21 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     KC.TcCorr = TcK;
                                     KC.CpcCorr = Cpc;
                                 }
+                            }
+                            if (lcP) {
+                                // The trackingData after setCellValues and
+                                // cellValueSourceCorrection.
+                                scalar* l = lcP + kLastCarrier * i;
+                                double TcL = KC.corrected ? KC.TcCorr : double(RK.Tc[s.cell]);
+                                if (!KC.corrected && TcL < RK.TMin) TcL = RK.TMin;
+                                l[0] = rhoc;
+                                l[1] = Uc.x;
+                                l[2] = Uc.y;
+                                l[3] = Uc.z;
+                                l[4] = muc;
+                                l[5] = scalar(TcL);
+                                l[6] = scalar(KC.corrected ? KC.CpcCorr : double(RK.Cpc[s.cell]));
+                                l[7] = 1;
                             }
                             ReactingSources src;
                             const int geomD[4] = {gd0, gd1, gd2, nGD};
@@ -5871,8 +5899,12 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         const io::Dictionary& rd = sd.subDict("RosinRammlerDistribution");
         in.minValue = rd.get<double>("minValue");
         in.maxValue = rd.get<double>("maxValue");
-        in.rrD = rd.get<double>("d");
+        // v2412: lambda (or d), sampled by its own formula.
+        in.rrV2412 = io::v2412Dialect() || rd.found("lambda");
+        in.rrD = rd.found("lambda") ? rd.get<double>("lambda") : rd.get<double>("d");
         in.rrN = rd.get<double>("n");
+        if (in.rrV2412 && (in.rrD < 1e-300 || in.rrN < 1e-300))
+            throw std::runtime_error(rel + ": " + key + ": RosinRammler needs lambda > 0 and n > 0");
         if (in.minValue < 0 || in.maxValue < in.minValue)
             throw std::runtime_error(rel + ": " + key + ": RosinRammler needs 0 <= minValue <= maxValue");
     } else if (st == "general") {
@@ -6302,6 +6334,15 @@ double KinematicCloud::sampleSize(const Injector& in) {
     }
     if (in.sizeDist == 3) {
         // distributionModels::RosinRammler::sample
+        if (in.rrV2412) {
+            // v2412: the distribution truncated to [min, max] by its
+            // cumulative values.
+            const double u = rnd_.sample01();
+            const double qMin = std::pow(in.minValue / in.rrD, in.rrN);
+            const double qMax = std::pow(in.maxValue / in.rrD, in.rrN);
+            const double r = 1.0 - std::exp(-qMax + qMin);
+            return in.rrD * std::pow(qMin - std::log(1.0 - u * r), 1.0 / in.rrN);
+        }
         const double K = 1.0 - std::exp(-std::pow((in.maxValue - in.minValue) / in.rrD, in.rrN));
         const double y = rnd_.sample01();
         return in.minValue + in.rrD * std::pow(-std::log(1.0 - y * K), 1.0 / in.rrN);
@@ -7430,7 +7471,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     curTime_ = time;
     // A new trackingData each evolve: zero carrier values until a parcel
     // sets them.
-    tdRhoc_ = tdMuc_ = 0;
+    tdRhoc_ = tdMuc_ = tdTc_ = tdCpc_ = 0;
     tdUc_ = Vec3{0, 0, 0};
     if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
     if (reacting_.spray && reacting_.atomization != 0 && pc_) {
@@ -7526,7 +7567,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     info();
     if (voidFraction_) finishTheta();
-    if (reOn_ || weOn_) dimensionlessNumbers();
+    if (numbersOn() && writeTime) dimensionlessNumbers();
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
 }
@@ -7537,16 +7578,22 @@ void KinematicCloud::captureLastCarrier(label n) {
     if (n <= 0) return;
     const auto l = lastCarrier_.toHost();
     for (label i = n - 1; i >= 0; --i) {
-        const std::size_t k = 6 * static_cast<std::size_t>(i);
-        if (l[k + 5] == 0) continue;
+        const std::size_t k = kLastCarrier * static_cast<std::size_t>(i);
+        if (l[k + kLastCarrier - 1] == 0) continue;
         tdRhoc_ = l[k];
         tdUc_ = Vec3{l[k + 1], l[k + 2], l[k + 3]};
         tdMuc_ = l[k + 4];
+        tdTc_ = l[k + 5];
+        tdCpc_ = l[k + 6];
         return;
     }
 }
 
 void KinematicCloud::dimensionlessNumbers() {
+    if (reacting_.kind != CloudKind::kinematic) {
+        thermoNumbers();
+        return;
+    }
     // KinematicParcel::Re = rhoc |U - Uc| d / max(muc, ROOTVSMALL) and
     // We = rhoc |U - Uc|^2 d / max(sigma, ROOTVSMALL), with the
     // trackingData's carrier values (shared by all parcels).
@@ -7560,6 +7607,86 @@ void KinematicCloud::dimensionlessNumbers() {
         const scalar m2 = dotOF(dU, dU);
         reField_[k] = static_cast<scalar>(tdRhoc_ * std::sqrt(m2) * d[k] / std::max<double>(tdMuc_, rootVSmall));
         weField_[k] = static_cast<scalar>(tdRhoc_ * m2 * d[k] / std::max(weSigma_, rootVSmall));
+    }
+}
+
+void KinematicCloud::thermoNumbers() {
+    // ThermoReynoldsNumber, NusseltNumber, HeatTransferCoeff: the parcel's
+    // surface values (ThermoParcel::calcSurfaceValues) from the
+    // trackingData's Tc, rhoc and Cpc and the carrier viscosity and
+    // conductivity in the parcel's cell (cell interpolation), Re with the
+    // trackingData's Uc; RanzMarshall Nu = 2 + 0.6 Re^(1/2) Pr^(1/3) (no
+    // heat transfer model: 0), htc = Nu kappas/d (no Bird correction).
+    // WeberNumber: reacting clouds rhoc |U - Uc|^2 d / sigma with the
+    // carrier interpolated at the parcel and the liquids' sigma at
+    // max(p, pMin) and the parcel's T and composition; thermo clouds the
+    // kinematic form.
+    const ReactingSettings& r = reacting_;
+    const auto U = parcels_.U.toHost();
+    const auto d = parcels_.d.toHost();
+    const auto T = parcels_.T.toHost();
+    const auto st = parcels_.state.toHost();
+    const std::size_t n = U.size();
+    reField_.assign(n, 0);
+    weField_.assign(n, 0);
+    nuField_.assign(n, 0);
+    htcField_.assign(n, 0);
+    if (n == 0) return;
+    const auto mu = mu_->toHost();
+    const auto kappa = kappac_->toHost();
+    const double rootVSmall = 1e-150;
+    const double tc = tdTc_, rhoc = tdRhoc_, cpc = tdCpc_;
+    for (std::size_t k = 0; k < n; ++k) {
+        const label c = st[k].cell;
+        const SurfaceValues sv = surfaceValues(double(T[k]), tc, rhoc, double(mu[static_cast<std::size_t>(c)]),
+                                               double(kappa[static_cast<std::size_t>(c)]), cpc, r.TMin);
+        const Vec3 dU = U[k] - tdUc_;
+        const double Re = sv.rhos * std::sqrt(double(dotOF(dU, dU))) * double(d[k]) / std::max(sv.mus, rootVSmall);
+        reField_[k] = static_cast<scalar>(Re);
+        const double Nu = r.heatTransfer ? 2.0 + 0.6 * std::pow(Re, 0.5) * std::pow(sv.Pr, 1.0 / 3.0) : 0.0;
+        nuField_[k] = static_cast<scalar>(Nu);
+        htcField_[k] = static_cast<scalar>(Nu * sv.kappas / double(d[k]));
+    }
+    if (!weOn_) return;
+    if (r.kind == CloudKind::thermo) {
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vec3 dU = U[k] - tdUc_;
+            weField_[k] =
+                static_cast<scalar>(rhoc * double(dotOF(dU, dU)) * double(d[k]) / std::max(weSigma_, rootVSmall));
+        }
+        return;
+    }
+    if (r.liquids.names.empty())
+        throw std::runtime_error("cloud " + name_ + ": WeberNumber needs the liquids' properties");
+    const auto rho = rho_->toHost();
+    const auto Uc = U_->toHost();
+    const auto p = pc_->toHost();
+    std::vector<Vec3> Up;
+    if (interpU_ == 1) Up = UP_->toHost();
+    const auto Y = parcels_.Y.toHost();
+    const std::size_t nY = Y.size() / n;
+    const TrackMeshView m = mesh_.hostView();
+    const thermo::LiquidMixtureView lv = thermo::mixtureView(r.liquids);
+    const std::size_t nL = r.phases[0].Y0.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        const TrackState& s = st[k];
+        const auto c = static_cast<std::size_t>(s.cell);
+        Vec3 Ui = Uc[c];
+        if (interpU_ == 1) {
+            label tri[3];
+            faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
+            const Bary& y = s.y;
+            Ui = ((Uc[c] * y.a + Up[static_cast<std::size_t>(tri[0])] * y.b) +
+                  Up[static_cast<std::size_t>(tri[1])] * y.c) +
+                 Up[static_cast<std::size_t>(tri[2])] * y.d;
+        }
+        const double pc = std::max(double(p[c]), r.pMin);
+        double Yl[thermo::kMaxLiquids] = {}, X[thermo::kMaxLiquids] = {};
+        for (std::size_t i = 0; i < nL; ++i) Yl[i] = double(Y[k * nY + i]);
+        lv.X(Yl, X);
+        const double sigma = lv.sigma(pc, double(T[k]), X);
+        const Vec3 dU = U[k] - Ui;
+        weField_[k] = static_cast<scalar>(double(rho[c]) * double(dotOF(dU, dU)) * double(d[k]) / sigma);
     }
 }
 
@@ -9613,6 +9740,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     writeList(out + "/UTurb", "vectorField", loc, "UTurb", parcels_.UTurb.toHost(), vec);
     if (reOn_ && reField_.size() == U.size()) writeList(out + "/Re", "scalarField", loc, "Re", reField_, sc);
     if (weOn_ && weField_.size() == U.size()) writeList(out + "/We", "scalarField", loc, "We", weField_, sc);
+    if (nuOn_ && nuField_.size() == U.size()) writeList(out + "/Nu", "scalarField", loc, "Nu", nuField_, sc);
+    if (htcOn_ && htcField_.size() == U.size()) writeList(out + "/htc", "scalarField", loc, "htc", htcField_, sc);
     writeList(out + "/origId", "labelField", loc, "origId", oid, lb);
     writeList(out + "/origProcId", "labelField", loc, "origProcId", opr, lb);
     writeList(out + "/typeId", "labelField", loc, "typeId", tid, lb);

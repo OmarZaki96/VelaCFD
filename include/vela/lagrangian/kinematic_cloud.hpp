@@ -693,6 +693,7 @@ private:
         int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
         std::vector<double> generalX, generalY, generalIntegral;
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
+        bool rrV2412 = false;  // RosinRammler: v2412's lambda form
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
         // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
         // direction and two tangents (drawn at construction), the cell of a
@@ -923,18 +924,25 @@ private:
     // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
-    // v2412 ReynoldsNumber / WeberNumber (kinematic clouds): every parcel's
-    // Re or We from the carrier values its evolve's trackingData holds at
-    // the end, those of the last parcel moved (setCellValues of its last
-    // sub-step); written as <time>/lagrangian/<cloud>/Re|We.
-    bool reOn_ = false, weOn_ = false;
+    // v2412 ReynoldsNumber / WeberNumber / NusseltNumber / HeatTransferCoeff:
+    // every parcel's number from the carrier values its evolve's
+    // trackingData holds at the end, those of the last parcel moved
+    // (setCellValues and cellValueSourceCorrection of its last sub-step),
+    // and, for thermo clouds, the carrier viscosity and conductivity at the
+    // parcel; reacting clouds' WeberNumber uses the carrier interpolated at
+    // the parcel and the liquids' surface tension. Written at write times as
+    // <time>/lagrangian/<cloud>/Re|We|Nu|htc.
+    bool reOn_ = false, weOn_ = false, nuOn_ = false, htcOn_ = false;
     double weSigma_ = 0;
-    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, set flag
-    scalar tdRhoc_ = 0, tdMuc_ = 0;
+    static constexpr int kLastCarrier = 8;
+    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, Tc, Cpc, set flag
+    scalar tdRhoc_ = 0, tdMuc_ = 0, tdTc_ = 0, tdCpc_ = 0;
     Vec3 tdUc_{0, 0, 0};
-    std::vector<scalar> reField_, weField_;
+    std::vector<scalar> reField_, weField_, nuField_, htcField_;
+    bool numbersOn() const { return reOn_ || weOn_ || nuOn_ || htcOn_; }
     void captureLastCarrier(label n);
     void dimensionlessNumbers();
+    void thermoNumbers();
     bool voidFraction_ = false, thetaValid_ = false;
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;

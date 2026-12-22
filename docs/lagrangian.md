@@ -197,7 +197,14 @@ v2412, every parcel's number uses the carrier density, velocity and
 viscosity left in the evolve's tracking data, which are those of the last
 parcel moved, not its own (with collisions: the last parcel moved in the
 last move-collide sub-cycle's linear track). Thermo, reacting, spray and
-MPPIC clouds refuse them for now. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+MPPIC clouds refuse them for now. Thermo, reacting and spray clouds use
+v2412's thermo forms: `ReynoldsNumber` with the parcel's surface values
+(the trackingData's temperature, density and heat capacity, the viscosity
+and conductivity in the parcel's cell), `NusseltNumber` (RanzMarshall) and
+`HeatTransferCoeff` (`Nu kappas/d`), and, in reacting and spray clouds,
+`WeberNumber` with the carrier interpolated at the parcel and the liquids'
+surface tension (`tests/lagrangian/spray_numbers_v2412_validation.sh`).
+Multiphase and heterogeneous clouds refuse them. `tests/lagrangian/cloud_functions_v2412_validation.sh`
 compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
@@ -798,7 +805,8 @@ parcel state):
   their number at a random angle in the cone), as in hotBoxes;
 - `coneNozzleInjection` (`injectionMethod disc` or `point`, `flowType
   constantVelocity` or `flowRateAndDischarge`),
-  with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,
+  with a `table` flow rate profile, `RosinRammler` (v1912's `d`, or v2412's
+  `lambda` sampled by v2412's formula; or `uniform`, `normal`,
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
   mass, as OpenFOAM;
