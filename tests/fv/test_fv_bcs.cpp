@@ -242,6 +242,11 @@ void testPressureConditions() {
                      s.specs<scalar>("xMax", "type fixedMean; meanValue 2; value uniform 0;"));
     z.correctBoundaryConditions();
     for (scalar v : s.patchValues(z, "xMax")) CHECK_NEAR(v, 2, vela::test::tol(1e-12, 1e-5));
+    // ... and, without a value entry, evaluated at construction (OpenFOAM
+    // 13): the face values are the scaled cell values before any update.
+    volScalarField w(*s.c.ctx, "w", std::vector<scalar>(s.c.mesh->nCells(), 3),
+                     s.specs<scalar>("xMax", "type fixedMean; meanValue constant 1;"));
+    for (scalar v : s.patchValues(w, "xMax")) CHECK_NEAR(v, 1, vela::test::tol(1e-12, 1e-5));
 
     // pressureInletOutletVelocity: zero gradient on outflow, normal
     // component only on inflow.

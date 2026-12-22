@@ -2874,6 +2874,7 @@ FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, 
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs meanValue");
     meanValue_ = Function1<T>::New("meanValue", d);
     area_ = patchArea(ctx, patchi);
+    evaluateAtStart_ = !outletInlet && spec.value.empty();
 }
 
 template <class T>

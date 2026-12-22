@@ -1076,11 +1076,15 @@ class FixedMeanPatchField : public MixedPatchField<T> {
 public:
     FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
     bool initialValueFromFile() const override { return true; }
+    // fixedMean without a "value" entry is evaluated at construction
+    // (OpenFOAM 13; v1912 requires the entry).
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     std::unique_ptr<Function1<T>> meanValue_;
     scalar area_ = 0;
     bool outletInlet_ = false;
+    bool evaluateAtStart_ = false;
 };
 
 // uniformFixedGradient: fixed gradient uniformGradient(t), a Function1 of
