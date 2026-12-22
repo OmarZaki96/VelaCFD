@@ -1,0 +1,1 @@
+- OpenFOAM 13's `refiner` topology changer with its own rules (cell-value candidates, buffer layers before refining, no refinement on a run's first step, unrefinement of split points with no candidate cell, Uf re-interpolated on the faces a change touched), matching OpenFOAM 13 to 1e-11 on a 3-D dam break; gate `foundationRefiner`.

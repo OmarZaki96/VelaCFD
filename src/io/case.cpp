@@ -792,9 +792,11 @@ void Case::reloadSystem() {
                 a->set("SIMPLErho", sr->stream());
             }
         }
-        // compressibleVoF reads the Foundation alpha controls and
-        // interfaceCompression scheme itself (its own MULES and compression).
-        if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")
+        // compressibleVoF and incompressibleVoF read the Foundation alpha
+        // controls and interfaceCompression scheme themselves
+        // (twoPhaseSolver's MULES and interfaceCompressionNew).
+        const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        if (module != "compressibleVoF" && module != "incompressibleVoF")
             translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant

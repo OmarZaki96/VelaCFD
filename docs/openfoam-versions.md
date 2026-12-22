@@ -238,10 +238,13 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. `div(phi,alpha) Gauss interfaceCompression
-  <scheme> <c>` runs as v1912's `<scheme>` flux plus its compression flux
-  with `cAlpha <c>` (`div(phirb,alpha) Gauss linear`), reported as an
-  approximation; a plain scheme or `noInterfaceCompression` is `cAlpha 0`.
+  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`)
+  `div(phi,alpha) Gauss interfaceCompression <scheme> <c>` is OpenFOAM
+  13's own: the `<scheme>` face value plus c sign(phi) a(1-a) along the
+  interface normal, clipped to [0, 1]. In the other VoF modules it runs as
+  v1912's `<scheme>` flux plus its compression flux with `cAlpha <c>`
+  (`div(phirb,alpha) Gauss linear`), reported as an approximation; a
+  plain scheme or `noInterfaceCompression` is `cAlpha 0`.
   The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
   nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
@@ -381,12 +384,26 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  without a mover (dynamicRefineFvMesh). The Foundation solid-body
+  without a mover, with OpenFOAM 13's rules (below). The Foundation solid-body
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
   its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
   `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+- The `refiner` topology changer follows OpenFOAM 13, which differs from
+  v1912's dynamicRefineFvMesh: no refinement on the first step of a run,
+  then every `refineInterval` steps counted before the time step advances;
+  candidates are the cells whose own value lies between
+  `lowerRefineLevel` and `upperRefineLevel` (no averaging to points),
+  grown by `nBufferLayers` before refining; over `maxCells` whole levels
+  are dropped; a split point is unrefined only when none of its cells was
+  a candidate (no `unrefineLevel`). After a change the face velocity Uf
+  is re-interpolated from the mapped U on the faces the change touched
+  (new faces, split faces and the faces hexRef8 takes the new internal
+  faces from; on unrefinement the faces that used a removed point next to
+  a removed split point), then phi = Sf.Uf, correctPhi and the interface
+  correction. A 3-D dam break with refinement and unrefinement matches
+  OpenFOAM 13 to 1e-11 (gate `foundationRefiner`).
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.

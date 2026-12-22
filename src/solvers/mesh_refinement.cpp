@@ -325,6 +325,106 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
     }
 }
 
+// OpenFOAM.org's refiner (refineUfs/unrefineUfs): after a change the face
+// velocity Uf of the faces it touched is the linear interpolate of the
+// mapped U on the new mesh. A refinement touches the parts of split faces,
+// the new faces inside refined cells and their master faces; an
+// unrefinement the faces that used a removed point next (along an edge) to
+// a removed split point.
+void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, const MeshGeometry& g) {
+    io::FieldData* U = nullptr;
+    io::FieldData* Uf = nullptr;
+    for (io::FieldData& f : data) {
+        if (f.name == "U" && f.className == "volVectorField") U = &f;
+        if (f.name == "Uf" && f.className == "surfaceVectorField") Uf = &f;
+    }
+    if (!U || !Uf) return;
+    const PolyMesh& om = *ch.oldMesh;
+    const PolyMesh& nm = *ch.newMesh;
+    const HexRefinementMap& map = *ch.map;
+    const label nF = nm.nFaces(), nI = nm.nInternalFaces();
+    std::vector<char> touched(static_cast<std::size_t>(nF), 0);
+    if (map.splitPoints.empty()) {
+        std::vector<label> uses(static_cast<std::size_t>(om.nFaces()), 0);
+        for (label fi = 0; fi < nF; ++fi)
+            if (map.faceKind[fi] == HexRefinementMap::FaceKind::copy) ++uses[static_cast<std::size_t>(map.faceMap[fi])];
+        // The master faces of new faces inside refined cells too
+        // (OpenFOAM's reverseFaceMap test sees them added from it).
+        std::vector<char> master(static_cast<std::size_t>(om.nFaces()), 0);
+        for (label g : map.masterFaces) master[static_cast<std::size_t>(g)] = 1;
+        for (label fi = 0; fi < nF; ++fi) {
+            if (map.faceKind[fi] == HexRefinementMap::FaceKind::newInternal) {
+                touched[fi] = 1;
+            } else if (map.faceKind[fi] == HexRefinementMap::FaceKind::copy) {
+                const auto g = static_cast<std::size_t>(map.faceMap[fi]);
+                if (uses[g] > 1 || master[g]) touched[fi] = 1;
+            }
+        }
+    } else {
+        // A face counts through a point next to a split point that the
+        // unrefinement removed too (a face middle of a merged face).
+        std::vector<char> split(om.points.size(), 0), near(om.points.size(), 0), kept(om.points.size(), 0);
+        for (label p : map.splitPoints) split[static_cast<std::size_t>(p)] = 1;
+        for (label p : map.pointMap)
+            if (p >= 0) kept[static_cast<std::size_t>(p)] = 1;
+        for (label f = 0; f < om.nFaces(); ++f) {
+            const label* v = om.face(f);
+            const label n = om.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                const label a = v[k], b = v[(k + 1) % n];
+                if (split[a] && !kept[b]) near[b] = 1;
+                if (split[b] && !kept[a]) near[a] = 1;
+            }
+        }
+        std::vector<char> oldTouched(static_cast<std::size_t>(om.nFaces()), 0);
+        for (label f = 0; f < om.nFaces(); ++f) {
+            const label* v = om.face(f);
+            for (label k = 0; k < om.faceSize(f); ++k)
+                if (near[v[k]]) oldTouched[f] = 1;
+        }
+        for (label fi = 0; fi < nF; ++fi) {
+            if (map.faceKind[fi] == HexRefinementMap::FaceKind::copy) {
+                touched[fi] = oldTouched[static_cast<std::size_t>(map.faceMap[fi])];
+            } else if (map.faceKind[fi] == HexRefinementMap::FaceKind::merged) {
+                for (label o : map.faceSources[fi]) touched[fi] = touched[fi] || oldTouched[static_cast<std::size_t>(o)];
+            }
+        }
+    }
+    const std::vector<double> u = U->internalValues(static_cast<std::size_t>(nm.nCells));
+    std::vector<double> ufi = Uf->internalValues(static_cast<std::size_t>(nI));
+    for (label fi = 0; fi < nI; ++fi) {
+        if (!touched[fi]) continue;
+        const label o = nm.owner[fi], n = nm.neighbour[fi];
+        const Vec3& Sf = g.faceAreas[fi];
+        const Vec3& Cf = g.faceCentres[fi];
+        const scalar dOwn = std::abs(dot(Sf, Cf - g.cellCentres[o]));
+        const scalar dNei = std::abs(dot(Sf, g.cellCentres[n] - Cf));
+        const scalar w = dNei / (dOwn + dNei);
+        for (int k = 0; k < 3; ++k)
+            ufi[static_cast<std::size_t>(fi) * 3 + k] =
+                w * u[static_cast<std::size_t>(o) * 3 + k] + (1 - w) * u[static_cast<std::size_t>(n) * 3 + k];
+    }
+    Uf->internalUniform = false;
+    Uf->internal = std::move(ufi);
+    for (std::size_t pi = 0; pi < nm.patches.size() && pi < Uf->patches.size() && pi < U->patches.size(); ++pi) {
+        const Patch& p = nm.patches[pi];
+        io::PatchFieldData& pd = Uf->patches[pi];
+        if (!pd.hasValue) continue;
+        std::vector<double> pv = Uf->patchValues(pi, static_cast<std::size_t>(p.size));
+        const std::vector<double> up = U->patchValues(pi, static_cast<std::size_t>(p.size));
+        if (pv.empty() || up.empty()) continue;
+        bool any = false;
+        for (label i = 0; i < p.size; ++i) {
+            if (!touched[static_cast<std::size_t>(p.start + i)]) continue;
+            for (int k = 0; k < 3; ++k) pv[static_cast<std::size_t>(i) * 3 + k] = up[static_cast<std::size_t>(i) * 3 + k];
+            any = true;
+        }
+        if (!any) continue;
+        pd.valueUniform = false;
+        pd.value = std::move(pv);
+    }
+}
+
 // A topology change of the engine's (undecomposed) mesh seen from one
 // processor: the processor's cells, faces and points before (o*) and after
 // (n*) as engine labels.
@@ -776,6 +876,7 @@ void IncompressibleSolver::createRefinement() {
     c.maxRefinement = d.get<label>("maxRefinement");
     c.maxCells = d.get<label>("maxCells");
     c.dumpLevel = d.getOrDefault<bool>("dumpLevel", false);
+    c.foundation = io::foundationDialect();
     if (const io::Entry* e = d.findEntry("correctFluxes")) {
         // ((phi none) (nHatf none) ...)
         const io::TokenList& t = e->stream();
@@ -1025,7 +1126,15 @@ scalar IncompressibleSolver::startValue(const std::string& name, scalar value) {
 bool IncompressibleSolver::refineMesh() {
     if (!refinement_) return false;
     const DynamicRefinementControls& c = refinement_->controls;
-    if (c.refineInterval <= 0 || time_->timeIndex() % c.refineInterval != 0) return false;
+    if (c.refineInterval <= 0) return false;
+    if (c.foundation) {
+        // OpenFOAM.org refines before the time increment, from the second
+        // time step of the run on (the time index of the step before).
+        const label index = time_->timeIndex() - 1;
+        if (index <= 0 || index % c.refineInterval != 0) return false;
+    } else if (time_->timeIndex() % c.refineInterval != 0) {
+        return false;
+    }
     const fv::volScalarField* field = refinementField(c.field);
     if (!field) throw std::runtime_error("dynamicRefineFvMesh: no field " + c.field);
     mem::synchronize();
@@ -1097,7 +1206,15 @@ bool IncompressibleSolver::refineMesh() {
             mapField(f, ch, oldVolumes[i], &newGeometry[i]);
         }
     };
-    for (io::FieldData& f : data) map(f);
+    if (c.foundation) {
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
+            for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &newGeometry[i]);
+            foundationRemapUf(data, ch, newGeometry[i]);
+        }
+    } else {
+        for (io::FieldData& f : data) map(f);
+    }
     const std::string& dir = refinement_->snapshotDir;
     {
         std::error_code ec;

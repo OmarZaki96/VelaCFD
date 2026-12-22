@@ -57,6 +57,11 @@ struct HexRefinementMap {
     std::vector<char> addedCell;
     // New point -> old point (-1 for a new point).
     std::vector<label> pointMap;
+    // An unrefinement: the split points removed (old labels).
+    std::vector<label> splitPoints;
+    // A refinement: the old internal faces OpenFOAM's hexRef8 names as the
+    // master of a new face inside a refined cell (sorted).
+    std::vector<label> masterFaces;
 };
 
 class HexRefinement {
@@ -195,6 +200,8 @@ private:
     std::vector<std::array<label, 8>> anchors_;                 // per cell (unused for protected cells)
     std::vector<label> frozen_;                                 // per cell: index in frozenFaces_, -1 for a hex
     std::vector<std::vector<std::vector<label>>> frozenFaces_;  // protected cells: corners of each face, outward
+    std::vector<label> internalFaceMasters(const std::vector<label>& cells) const;
+
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)

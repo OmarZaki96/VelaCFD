@@ -964,6 +964,106 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     }
 }
 
+// OpenFOAM's hexRef8::createInternalFaces gives each new face inside a
+// refined cell a master face for its mapping: the cell face whose visit (the
+// cell's faces in cells() order: owned faces, then neighbour faces, each by
+// label; per face its anchors in face order, the edge after and the edge
+// before each) completes the two anchors and the two face middles of the
+// parent edge the new face stands on. Internal master faces only (a boundary
+// one adds the face from nothing). Old face labels, sorted.
+std::vector<label> HexRefinement::internalFaceMasters(const std::vector<label>& cells) const {
+    const PolyMesh& m = mesh_;
+    std::unordered_map<label, std::size_t> slot;
+    for (std::size_t i = 0; i < cells.size(); ++i) slot[cells[i]] = i;
+    std::vector<std::vector<label>> own(cells.size()), nbr(cells.size());
+    for (label f = 0; f < m.nFaces(); ++f) {
+        if (auto it = slot.find(m.owner[f]); it != slot.end()) own[it->second].push_back(f);
+        if (f < m.nInternalFaces())
+            if (auto it = slot.find(m.neighbour[f]); it != slot.end()) nbr[it->second].push_back(f);
+    }
+    std::vector<label> masters;
+    // Keys: an unsplit parent edge (its two anchors) or an existing edge
+    // middle (point, -1); a face middle: an existing point, or -(face + 2)
+    // for a face that gets its middle now.
+    using Key = std::pair<label, label>;
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const {
+            return std::hash<std::uint64_t>()((static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.first)) << 32) |
+                                              static_cast<std::uint32_t>(k.second));
+        }
+    };
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const label c = cells[i];
+        const label cLevel = cellLevel_[c];
+        std::vector<label> cFaces = own[i];
+        cFaces.insert(cFaces.end(), nbr[i].begin(), nbr[i].end());
+        std::unordered_map<Key, std::array<label, 2>, KeyHash> anchorsOf, midsOf;
+        for (label f : cFaces) {
+            const label n = m.faceSize(f);
+            const label* v = m.face(f);
+            const auto lev = [&](label fp) { return pointLevel_[v[((fp % n) + n) % n]]; };
+            const auto at = [&](label fp) { return v[((fp % n) + n) % n]; };
+            label nAnchors = 0, anchorFp = -1;
+            for (label fp = 0; fp < n; ++fp) {
+                if (lev(fp) <= cLevel) {
+                    ++nAnchors;
+                    if (anchorFp < 0) anchorFp = fp;
+                }
+            }
+            label faceMid = -(f + 2);
+            if (nAnchors == 1) {
+                // The second level cLevel+1 point after the anchor.
+                label fp = anchorFp + 1, found = 0;
+                for (label k = 0; k < n; ++k, ++fp) {
+                    if (lev(fp) == cLevel + 1 && ++found == 2) {
+                        faceMid = at(fp);
+                        break;
+                    }
+                }
+            }
+            const auto store = [&](const Key& e, label anchor, label fm) {
+                bool changed = false, twoAnchors = false, twoMids = false;
+                if (auto it = anchorsOf.find(e); it == anchorsOf.end()) {
+                    anchorsOf[e] = {anchor, -1};
+                } else {
+                    auto& a = it->second;
+                    if (anchor != a[0] && a[1] == -1) {
+                        a[1] = anchor;
+                        changed = true;
+                    }
+                    twoAnchors = a[0] != -1 && a[1] != -1;
+                }
+                if (auto it = midsOf.find(e); it == midsOf.end()) {
+                    midsOf[e] = {fm, -1};
+                } else {
+                    auto& a = it->second;
+                    if (fm != a[0] && a[1] == -1) {
+                        a[1] = fm;
+                        changed = true;
+                    }
+                    twoMids = a[0] != -1 && a[1] != -1;
+                }
+                if (changed && twoAnchors && twoMids && f < m.nInternalFaces()) masters.push_back(f);
+            };
+            const auto edgeKey = [&](label fp0, label step) {
+                const label a = at(fp0), b = at(fp0 + step);
+                if (lev(fp0 + step) <= cLevel) return Key{std::min(a, b), std::max(a, b)};
+                for (label k = 1; k < n; ++k)
+                    if (lev(fp0 + step * k) == cLevel + 1) return Key{at(fp0 + step * k), -1};
+                return Key{-1, -1};
+            };
+            for (label fp0 = 0; fp0 < n; ++fp0) {
+                if (lev(fp0) > cLevel) continue;
+                store(edgeKey(fp0, 1), at(fp0), faceMid);
+                store(edgeKey(fp0, -1), at(fp0), faceMid);
+            }
+        }
+    }
+    std::sort(masters.begin(), masters.end());
+    masters.erase(std::unique(masters.begin(), masters.end()), masters.end());
+    return masters;
+}
+
 HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const std::vector<Vec3>& cellCentres,
                                        const std::vector<Vec3>& faceCentres) {
     std::vector<label> cells = cellsIn;
@@ -974,6 +1074,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     const label nOldFaces = mesh_.nFaces();
     const label nOldInternal = mesh_.nInternalFaces();
     const label nOldPoints = static_cast<label>(mesh_.points.size());
+    const std::vector<label> masterFaces = internalFaceMasters(cells);
 
     const auto addPoint = [&](const Vec3& x, label level) {
         mesh_.points.push_back(x);
@@ -1091,6 +1192,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         faceParent_.reserve(faceParent_.size() + 4 * nSplitFaces);
     }
     HexRefinementMap map;
+    map.masterFaces = masterFaces;
     map.cellMap.reserve(static_cast<std::size_t>(nOldCells) + 7 * cells.size());
     map.addedCell.reserve(static_cast<std::size_t>(nOldCells) + 7 * cells.size());
     map.cellMap.resize(static_cast<std::size_t>(nOldCells));

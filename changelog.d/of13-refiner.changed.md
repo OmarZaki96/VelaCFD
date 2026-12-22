@@ -1,0 +1,1 @@
+- OpenFOAM 13 `incompressibleVoF` cases use OpenFOAM 13's own interface compression (as `compressibleVoF` already did) instead of v1912's `cAlpha` compression flux; the two differ where the compressed face value is clipped to [0, 1].

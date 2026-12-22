@@ -127,6 +127,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           s.overset = overset;
           return s;
       }()) {
+    // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and
+    // interface compression (interfaceCompressionNew), as compressibleVoF.
+    foundationVoF_ = io::foundationDialect();
     checkSupport();
     readProperties();
     initFields();
