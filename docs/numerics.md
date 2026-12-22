@@ -380,7 +380,9 @@ OpenFOAM v1912 unless noted:
   are re-evaluated in patch order, which a patch sampling a later patch can
   see. A `field` entry naming another field of the same type samples that
   field's current values (wallBoiling1D_3phase's `U.gas2` inlet samples
-  `U.gas`). Other sample modes, regions and
+  `U.gas`). A patch sampling a surface film region (`nearestPatchFace`)
+  takes the film's `Tsf` or `Usf` (see
+  [surface films](lagrangian.md#surface-films)). Other sample modes, regions and
   interpolation schemes are refused (`[mappedSampleMode]`,
   `[mappedSampleRegion]`, `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
   cell of another processor: the sample points are shared once at

@@ -83,6 +83,16 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         rhoMin_ = std::numeric_limits<scalar>::lowest();
         rhoMax_ = std::numeric_limits<scalar>::max();
     } else if (!region.empty() && transient_) {
+        // An OpenFOAM 13 multicomponentFluid region of foamMultiRun.
+        if (io::foundationDialect())
+            if (const io::Dictionary* rs = case_.control().dict.findDict("regionSolvers"))
+                foundationMulticomponent_ = rs->getOrDefault<std::string>(region, "") == "multicomponentFluid";
+        if (foundationMulticomponent_ && !thermo_->multiComponent())
+            io::refuse("thermophysicalProperties", "region " + region +
+                                                       ": multicomponentFluid needs a multi-component mixture");
+        // unityLewisFourier / unityLewisEddyDiffusivity: the species diffuse
+        // with kappa/Cp (+ alphat).
+        if (foundationMulticomponent_) alphaEffDiffusion_ = true;
         if (thermo_->multiComponent())
             setupSpecies(true, false);
         else
@@ -658,7 +668,10 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         // OpenFOAM 13 isothermalFluid::correctBuoyantPressure: correctRho,
         // rhoEqn (rho kept until the step's end), then p from p_rgh with
         // that density; no closed-volume level correction in transient runs.
-        const bool constrained = limitPressure();
+        // fvConstraints().constrain(p) is true only when limitPressure
+        // clipped p.
+        bool constrained = false;
+        limitPressure(&constrained);
         correctThermoRho(*psip0);
         if (constrained) rhoFromThermo();
         solveContinuity();
@@ -784,7 +797,9 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
     if (reacting_)
         solveSpecies(true, false);
     else if (hasSpecies())
-        solveSpecies(false, final);
+        // OpenFOAM 13 multicomponentFluid: one multivariate scheme
+        // (div(phi,Yi_h)) for the species and the energy.
+        solveSpecies(foundationMulticomponent_, final);
     solveEnergy(final);
     heConvectionWeights_ = nullptr;
     heConvectionScheme_ = nullptr;
@@ -812,7 +827,9 @@ void BuoyantPimpleSolver::foundationEnergy(bool final) {
     if (reacting_)
         solveSpecies(true, false);
     else if (hasSpecies())
-        solveSpecies(false, final);
+        // OpenFOAM 13 multicomponentFluid: one multivariate scheme
+        // (div(phi,Yi_h)) for the species and the energy.
+        solveSpecies(foundationMulticomponent_, final);
     solveEnergy(final);
     heConvectionWeights_ = nullptr;
     heConvectionScheme_ = nullptr;

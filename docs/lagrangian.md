@@ -17,7 +17,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `DPMDyMFoam` | done (laminar continuous phase): DPMFoam on a moving mesh (`dynamicMeshDict`), with the face velocity `Ucf`, CorrectPhi and the mesh-relative flux; validated on the Goldschmidt bed translating (with and without pair collisions) and rotating |
 | `vela` | `MPPICDyMFoam` | done (laminar): MPPICFoam on a moving mesh with averaging and isotropy models; packing and damping models are refused on moving meshes, as in OpenFOAM v1912; validated on the MPPICFoam Goldschmidt tutorial translating |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox, filter and rivuletPanel tutorials; local time stepping (counterFlowFlame2DLTS) |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox, filter, rivuletPanel, splashPanel and hotBoxes tutorials; local time stepping (counterFlowFlame2DLTS) |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
@@ -107,7 +107,12 @@ moves through it. Supported:
   injection and patch-interaction state) is read back, and VelaCFD writes
   the same files OpenFOAM does (the collision fields `f`, `torque`,
   `angularMomentum` and the collision records included), so either code
-  can continue the other's run.
+  can continue the other's run. With `writeFormat binary` the parcel files
+  are binary as in OpenFOAM (collision records as compact offset-and-value
+  lists, `<type>FieldCompactField`; in ASCII as lists of lists), and
+  binary clouds are read back. With `pairCollision` the
+  `uniform/lagrangian/referredParticleCloud/cloudProperties` of v1912's
+  referred-parcel cloud is written too.
 
 cellPoint interpolation of a vector carrier field applies volPointInterpolation's
 point constraints: on symmetry and symmetryPlane patches a point value is
@@ -316,9 +321,12 @@ velocity of the kept faces; a referred parcel is located in the first tet
 of the first nearby cell as v1912 does (its position goes through that
 tet's barycentric coordinates), and its contacts with real parcels follow
 their real-real contacts. Collision records hold the other parcel's
-`origProc` and `origId`. As in v1912 each processor counts its own
-sub-cycles; a run whose processors need different counts is refused
-(v1912 then pairs up exchanges of different sub-cycles).
+`origProc` and `origId`. The number of move-collide sub-cycles is the
+largest any processor needs (v1912 reduces the pair and wall models'
+counts with max). The cells near each cell are listed in the order v1912's
+octree search returns them (a hash table sized for a hundredth of the
+cells), so parcels meet their partners, and the collision records come out,
+in v1912's order on every processor.
 
 Refused: other pair and wall models, cohesion between parcels, a `U`
 field name other than the solver's carrier velocity (`U`, or `U.air` in
@@ -527,7 +535,9 @@ A liquid film on walls (`constant/surfaceFilmProperties`, OpenFOAM v1912's
 step, on its own region mesh: a single layer of cells made by
 `extrudeToRegionMesh` from the wall patches, each cell coupled through a
 `mappedWall` patch (`sampleMode nearestPatchFace`) to the primary face it
-was extruded from. Supported so far:
+was extruded from. A film may cover several wall patches (one coupled
+patch each, as hotBoxes' boxes and floor; serial runs only). Supported so
+far:
 
 - `surfaceFilmModel kinematicSingleLayer`: film continuity, momentum with
   the film's own pressure (primary `p` minus the surface tension term
@@ -542,7 +552,17 @@ was extruded from. Supported so far:
   liquid` and `filmViscosityModel liquid` (the primary
   `thermophysicalProperties` liquid, `useReferenceValues`), `deltaWet` or
   `hydrophilic` wetting, `constant` heat transfer coefficients to the gas
-  and the wall, no radiation;
+  and the wall, no radiation; to the gas also
+  `mappedConvectiveHeatTransfer`: the gas field `htcConv` (read from the
+  start time, written with the gas fields) is `convectiveHeatTransfer` on
+  the film patches (`L`; Re = rho |U_cell - U_wall| L/mu, Pr = mu Cp/kappaEff,
+  0.664 Re^1/2 Pr^1/3 kappaEff/L below Re 5e5, 0.037 Re^0.8 Pr^1/3
+  kappaEff/L above), recomputed at each film step and taken by the film
+  cells;
+- the gas `T` and `U` on the film patches `mapped` from the film region
+  (`field Tsf` and `Usf`, `sampleMode nearestPatchFace`): the film's
+  surface temperature and laminar surface velocity sqrt(2) Uf of its last
+  step (before the film's first step the coupled faces' `Tf` and `Uf`);
 - `phaseChangeModel standardPhaseChange` (thermo films; `deltaMin`, `L`,
   `TbFactor`, `YInfZero`): evaporation into the gas next to the wall by a
   laminar Sherwood-number correlation over the length `L` (the vapour is
@@ -593,8 +613,9 @@ the `standardPhaseChange` `phaseChangeMass` and the `transferModelList`
 `rho` (and `T`, `thermo:mu` and the vapour) next to the wall and gives
 back only the evaporated mass. Refused for now: other film
 models, other injection models, transfer models, other phase change models, film radiation, other
-film turbulence models and forces, `zeroForcePatches`, more than one
-coupled patch and decomposed runs.
+film turbulence models and forces, `zeroForcePatches`, decomposed runs
+(and, with more than one coupled patch, `mappedField` temperatures and
+`VoFPatchTransfer`).
 
 Parcels and the film (`subModels surfaceFilmModel thermoSurfaceFilm` in a
 reacting or reacting multiphase cloud of reactingParcelFoam, OpenFOAM's
@@ -738,6 +759,10 @@ The cloud (`sprayCloud`) is a two-way coupled `SprayCloud` of one liquid
 phase (the reacting cloud of reactingParcelFoam, above, with the spray
 parcel state):
 
+- `coneInjection` (OpenFOAM v1912's, in reacting clouds too: `positionAxis`
+  points and axes, `parcelsPerInjector`, `flowRateProfile`, `Umag`,
+  `thetaInner`/`thetaOuter`; parcel i of a step leaves injector i modulo
+  their number at a random angle in the cone), as in hotBoxes;
 - `coneNozzleInjection` (`injectionMethod disc` or `point`, `flowType
   constantVelocity` or `flowRateAndDischarge`),
   with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/case.hpp"
 
+#include "vela/io/file_handler.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -720,7 +722,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
     dataDir_ =
-        parallel::active() ? (fs::path(dir_) / ("processor" + std::to_string(parallel::myRank()))).string() : dir_;
+        parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
     parse_.caseDir = dir_;
     notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);
@@ -783,6 +785,14 @@ void Case::reloadSystem() {
             if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
+        }
+        // ... and for v1912's SIMPLErho.
+        if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {
+            const Entry* sr = a->findEntry("simpleRho");
+            if (sr && sr->isStream() && !a->found("SIMPLErho")) {
+                sr->markUsed();
+                a->set("SIMPLErho", sr->stream());
+            }
         }
         // compressibleVoF reads the Foundation alpha controls and
         // interfaceCompression scheme itself (its own MULES and compression).

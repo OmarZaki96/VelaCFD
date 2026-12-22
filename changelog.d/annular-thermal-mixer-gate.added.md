@@ -1,0 +1,1 @@
+- OpenFOAM gate `annularThermalMixer`: the rhoPimpleFoam tutorial (rotating cellZone behind cyclicAMI baffles) on a 35k-cell version of its snappyHexMesh mesh, 10 adjustable steps.

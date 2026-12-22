@@ -1,0 +1,1 @@
+- Overset donor search finds the cell holding a point through a grid of bins instead of scanning every cell of the donor zone, with the same first hit. simpleRotor refined to 100k cells: 21 s -> 1.8 s per time step on 4 CPU cores; results unchanged.

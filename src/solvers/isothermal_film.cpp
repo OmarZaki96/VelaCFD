@@ -175,16 +175,22 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
         const io::Dictionary* cd = pd.dict.findDict("contactAngle");
         if (!cd) throw std::runtime_error("delta: patch " + pd.name + ": filmContactAngle needs a contactAngle dictionary");
         const std::string type = cd->get<std::string>("type");
-        if (type != "gravitational")
+        if (type != "gravitational" && type != "constant")
             io::refuse("isothermalFilm", "delta: patch " + pd.name + ": filmContactAngle contactAngle type " + type +
-                                             " is not supported yet (gravitational)");
+                                             " is not supported yet (constant, gravitational)");
         const scalar deg = kPi / scalar(180);
         ContactAngle ca;
         ca.patch = pi;
         ca.theta0 = deg * fv::options_detail::readDimensionedScalar(*cd, "theta0");
-        ca.thetaAdv = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaAdv");
-        ca.thetaRec = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaRec");
-        ca.gTheta = fv::options_detail::readDimensionedScalar(*cd, "gTheta");
+        if (type == "constant") {
+            // cos(theta0) everywhere: no advancing or receding change.
+            ca.thetaAdv = ca.thetaRec = ca.theta0;
+            ca.gTheta = 1;
+        } else {
+            ca.thetaAdv = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaAdv");
+            ca.thetaRec = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaRec");
+            ca.gTheta = fv::options_detail::readDimensionedScalar(*cd, "gTheta");
+        }
         contactAngles_.push_back(ca);
     }
     const label nc = ctx.nCells();

@@ -777,6 +777,37 @@ void IncompressibleSolver::clearSolverRecords() {
     solverPerf_.clear();
 }
 
+bool IncompressibleSolver::outerCorrectorConverged(const io::Dictionary* control,
+                                                   std::map<std::string, std::size_t>& solveIndex) {
+    if (!control) return false;
+    // The largest component's initial residual of one solve.
+    const auto residual = [](const std::vector<linalg::SolverPerformance>& solve) {
+        scalar r = 0;
+        for (const auto& p : solve) r = std::max(r, p.initialResidual);
+        return static_cast<double>(r);
+    };
+    bool checked = false, achieved = true;
+    for (const auto& [name, solves] : solverPerf_) {
+        const io::Entry* e = control->findEntry(name);
+        if (!e || solves.empty()) continue;
+        if (!e->isDict()) {
+            throw std::runtime_error(control->path() + "/" + name +
+                                     ": corrector convergence criteria are dictionaries with tolerance and relTol");
+        }
+        const auto it = solveIndex.find(name);
+        const std::size_t i = it == solveIndex.end() ? 0 : it->second;
+        if (i >= solves.size()) continue;
+        const double r0 = residual(solves.front()), r = residual(solves[i]);
+        const double tol = e->dict().get<double>("tolerance"), relTol = e->dict().get<double>("relTol");
+        checked = true;
+        achieved = achieved && (r < tol || r / (r0 + 1e-150) < relTol);
+    }
+    for (const auto& [name, solves] : solverPerf_) solveIndex[name] = solves.size();
+    const bool converged = checked && achieved;
+    if (converged) log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
+    return converged;
+}
+
 bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     if (name == U_->name()) return true;
     // Transported turbulence fields (not the eddy viscosity).
