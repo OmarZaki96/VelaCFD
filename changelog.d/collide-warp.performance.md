@@ -1,0 +1,1 @@
+- DPM pair collisions on the GPU first list each parcel's overlapping neighbours with a whole warp (32 candidates at a time); the per-parcel collision pass then visits only those, in the same order, so results are unchanged.

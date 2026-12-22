@@ -1068,6 +1068,12 @@ void PairCollision::meshMoved() {
     buildInteractionLists();
 }
 
+#if defined(VELA_ENABLE_CUDA)
+// Neighbour hits listed per parcel by collide()'s warp scan; more overflow
+// to the serial scan.
+constexpr label kHitCap = 32;
+#endif
+
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {
     const label n = P.size();
     if (n == 0 && !par_) return;
@@ -1166,6 +1172,108 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const Vec3* AU = allU_.data();
     const scalar* AA = allAge_.data();
     const long long* AK = allKey_.data();
+#if defined(VELA_ENABLE_CUDA)
+    // The candidates that may overlap, by a warp per parcel (32 at a time),
+    // in the order the serial scan below visits them. The test here is a
+    // little looser than the scan's, which repeats it exactly, so the list
+    // holds every pair the scan would evaluate and the results stay the same.
+    if (hitList_.size() < n * kHitCap) hitList_ = Array<label>(n * kHitCap);
+    if (hitCount_.size() < n) hitCount_ = Array<label>(n);
+    label* hl = hitList_.data();
+    label* hc = hitCount_.data();
+    parallel_for(
+        n * 32, VELA_LAMBDA(label t) {
+            const label me = t / 32;
+            const int lane = static_cast<int>(t - me * 32);
+            const label cell = st[me].cell;
+            const Vec3 xMe = xs[me];
+            const scalar dEffMe = de[me];
+            const label nA = rOff[cell + 1] - rOff[cell];
+            const label nC = dOff[cell + 1] - dOff[cell];
+            const label nE = par ? riOff[cell + 1] - riOff[cell] : 0;
+            label own = occOff[cell];
+            while (own < occOff[cell + 1] && occ[own] < me) ++own;
+            const label after = own < occOff[cell + 1] && occ[own] == me ? own + 1 : own;
+            const label nSeg = nA + 1 + nC + 1 + nE;
+            // Segment q of the stream: [sb, se) of occ, or of the referred
+            // parcels n + j when ref.
+            auto segment = [&](label q, label& sb, label& se, bool& ref) {
+                ref = false;
+                if (q < nA) {
+                    const label c = rl[rOff[cell] + q];
+                    sb = occOff[c];
+                    se = occOff[c + 1];
+                } else if (q == nA) {
+                    sb = occOff[cell];
+                    se = own;
+                } else if (q < nA + 1 + nC) {
+                    const label c = dl[dOff[cell] + (q - nA - 1)];
+                    sb = occOff[c];
+                    se = occOff[c + 1];
+                } else if (q == nA + 1 + nC) {
+                    sb = after;
+                    se = occOff[cell + 1];
+                } else {
+                    const label rc = ri[riOff[cell] + (q - nA - 2 - nC)];
+                    sb = rOffP[rc];
+                    se = rOffP[rc + 1];
+                    ref = true;
+                }
+            };
+            label count = 0;
+            label q = 0, at = 0;  // the warp's place in the stream
+            while (q < nSeg) {
+                label o = -1;
+                {
+                    label lq = q, la = at + lane;
+                    while (lq < nSeg) {
+                        label sb, se;
+                        bool ref;
+                        segment(lq, sb, se, ref);
+                        if (la < se - sb) {
+                            o = ref ? n + sb + la : occ[sb + la];
+                            break;
+                        }
+                        la -= se - sb;
+                        ++lq;
+                    }
+                }
+                bool hit = false;
+                if (o >= 0) {
+                    const scalar sum = scalar(0.5) * (dEffMe + de[o]);
+                    hit = sum - mag(xMe - xs[o]) > scalar(-1e-6) * sum;
+                }
+#if defined(__CUDA_ARCH__)
+                const unsigned m = __ballot_sync(0xffffffffu, hit);
+                if (hit) {
+                    const label at2 = count + __popc(m & ((1u << lane) - 1u));
+                    if (at2 < kHitCap) hl[me * kHitCap + at2] = o;
+                }
+                count += __popc(m);
+#else
+                if (hit) {
+                    if (count < kHitCap) hl[me * kHitCap + count] = o;
+                    ++count;
+                }
+#endif
+                label adv = 32;
+                while (q < nSeg) {
+                    label sb, se;
+                    bool ref;
+                    segment(q, sb, se, ref);
+                    const label rem = (se - sb) - at;
+                    if (adv < rem) {
+                        at += adv;
+                        break;
+                    }
+                    adv -= rem;
+                    ++q;
+                    at = 0;
+                }
+            }
+            if (lane == 0) hc[me] = count;
+        });
+#endif
     parallel_for(
         n, VELA_LAMBDA(label me) {
             Records R;
@@ -1234,29 +1342,38 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                     T += crossOF(dEffMe / 2 * -rHat, fT);
                 }
             };
-            // 1. Pairs evaluated before this parcel's own turn: parcels of
-            // earlier cells whose interaction list holds this cell, then
-            // earlier parcels of the same cell.
-            for (label k = rOff[cell]; k < rOff[cell + 1]; ++k) {
-                const label c = rl[k];
-                for (label j = occOff[c]; j < occOff[c + 1]; ++j) pair(occ[j]);
-            }
-            for (label j = occOff[cell]; j < occOff[cell + 1] && occ[j] < me; ++j) pair(occ[j]);
-            // 2. Its own turn: the cells of its interaction list, then the
-            // later parcels of its cell.
-            for (label k = dOff[cell]; k < dOff[cell + 1]; ++k) {
-                const label c = dl[k];
-                for (label j = occOff[c]; j < occOff[c + 1]; ++j) pair(occ[j]);
-            }
-            for (label j = occOff[cell]; j < occOff[cell + 1]; ++j)
-                if (occ[j] > me) pair(occ[j]);
-            // 2b. Referred parcels (realReferredInteraction: by referred
-            // cell, then its parcels in order).
-            if (par)
-                for (label k = riOff[cell]; k < riOff[cell + 1]; ++k) {
-                    const label rc = ri[k];
-                    for (label j = rOffP[rc]; j < rOffP[rc + 1]; ++j) pair(n + j);
+#if defined(VELA_ENABLE_CUDA)
+            // The listed candidates, in scan order (pair() repeats the test).
+            const label nHits = hc[me];
+            if (nHits <= kHitCap) {
+                for (label h = 0; h < nHits; ++h) pair(hl[me * kHitCap + h]);
+            } else
+#endif
+            {
+                // 1. Pairs evaluated before this parcel's own turn: parcels of
+                // earlier cells whose interaction list holds this cell, then
+                // earlier parcels of the same cell.
+                for (label k = rOff[cell]; k < rOff[cell + 1]; ++k) {
+                    const label c = rl[k];
+                    for (label j = occOff[c]; j < occOff[c + 1]; ++j) pair(occ[j]);
                 }
+                for (label j = occOff[cell]; j < occOff[cell + 1] && occ[j] < me; ++j) pair(occ[j]);
+                // 2. Its own turn: the cells of its interaction list, then the
+                // later parcels of its cell.
+                for (label k = dOff[cell]; k < dOff[cell + 1]; ++k) {
+                    const label c = dl[k];
+                    for (label j = occOff[c]; j < occOff[c + 1]; ++j) pair(occ[j]);
+                }
+                for (label j = occOff[cell]; j < occOff[cell + 1]; ++j)
+                    if (occ[j] > me) pair(occ[j]);
+                // 2b. Referred parcels (realReferredInteraction: by referred
+                // cell, then its parcels in order).
+                if (par)
+                    for (label k = riOff[cell]; k < riOff[cell + 1]; ++k) {
+                        const label rc = ri[k];
+                        for (label j = rOffP[rc]; j < rOffP[rc + 1]; ++j) pair(n + j);
+                    }
+            }
 
             // 3. Walls (PairCollision::wallInteraction).
             scalar r = dMe / 2;

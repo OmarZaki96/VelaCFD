@@ -123,6 +123,8 @@ private:
     Array<Vec3> allU_;
     Array<scalar> allAge_;
     Array<long long> allKey_;
+    // Neighbour hit lists of collide() (CUDA): per parcel, then counts.
+    Array<label> hitList_, hitCount_;
 
     // Decomposed runs. Referred cells (from lower ranks first, each rank's
     // in its sending order): the parcels of a referred cell, the real
