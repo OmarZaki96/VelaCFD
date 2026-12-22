@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/schemes.hpp"
 
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -62,6 +64,19 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->sigmaMin = toScalar(t[j + 4], entry);
     d->sigmaMax = toScalar(t[j + 5], entry);
     d->OmegaLim = toScalar(t[j + 6], entry);
+    // v2412 reads an optional eighth number, the nut limiter (v1912 stops
+    // after OmegaLim and leaves it unread). v2412 takes it as a floating
+    // token: an integer (10, not 10.0) reads as 0, which leaves nut as it
+    // is, like no limiter.
+    if (io::v2412Dialect() && j + 7 < t.size()) {
+        const std::string& w = t[j + 7];
+        char* end = nullptr;
+        const double v = std::strtod(w.c_str(), &end);
+        if (!w.empty() && end == w.c_str() + w.size()) {
+            const bool floating = w.find_first_of(".eE") != std::string::npos;
+            d->nutLim = floating ? static_cast<scalar>(v) : scalar(0);
+        }
+    }
     // OpenFOAM's checks.
     if (d->U0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid U0 coefficient must be > 0");
     if (d->L0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid L0 coefficient must be > 0");

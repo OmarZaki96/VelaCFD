@@ -104,17 +104,49 @@ VELA_HD inline scalar sigmaStrain(const Tensor& T, scalar coeff) {
     return coeff * s3 * (s1 - s2) * (s2 - s3) / maxS(s1 * s1, small);
 }
 
+// |curl(t)| = |2 *skew(t)|: the Hodge dual (yz, -xz, xy) of the skew part.
+VELA_HD inline scalar magCurlOf(const Tensor& t) {
+    const scalar sx = scalar(0.5) * (t.yz - t.zy);
+    const scalar sy = -(scalar(0.5) * (t.xz - t.zx));
+    const scalar sz = scalar(0.5) * (t.xy - t.yx);
+    const Vec3 v{scalar(2.0) * sx, scalar(2.0) * sy, scalar(2.0) * sz};
+    return std::sqrt(magSqr(v));
+}
+
+// SpalartAllmarasDDES fd for one cell: the standard shielding, and with
+// ZDES2020 (v2412) reduced where the wall-normal gradient of nuTilda (gn)
+// is large and kept where the vorticity magnitude falls away from the wall
+// (gw = grad(|curl U|) . n): fd *= 1 - (1 - fd(G_nuTilda)) fR(G_Omega).
+VELA_HD inline scalar ddesFd(const SpalartAllmarasDES::DesCoeffs& d, scalar nuEff, scalar magGradU, scalar kappa,
+                             scalar y, scalar nuTilda, scalar gn, scalar gw) {
+    const scalar small = detail::kSmall;
+    const scalar rd = minS(nuEff / (maxS(magGradU, small) * sqr(kappa * y)), scalar(10));
+    scalar fd = 1 - std::tanh(std::pow(d.Cd1 * rd, d.Cd2));
+    if (!d.zdes) return fd;
+    const scalar G = d.Cd3 * maxS(gn, scalar(0)) / (maxS(magGradU, small) * kappa * y);
+    scalar fdG = 1 - std::tanh(std::pow(d.Cd1 * G, d.Cd2));
+    const scalar GO = -gw * std::sqrt(nuTilda / maxS(pow3(magGradU), small));
+    const scalar a = (scalar(7.0 / 6.0) * d.Cd4 - GO) / (d.Cd4 / scalar(6.0));
+    const scalar step = scalar(1.0) / (1 + std::exp(minS(-6 * a / maxS(1 - sqr(a), small), scalar(50))));
+    const scalar fR = (d.Cd4 - GO > 0 ? scalar(1) : scalar(0)) +
+                      step * (4 * d.Cd4 / scalar(3.0) - GO > 0 ? scalar(1) : scalar(0)) *
+                          (GO - d.Cd4 > 0 ? scalar(1) : scalar(0));
+    if (d.usefP2) fdG *= (1 - std::tanh(std::pow(d.Cd1 * d.betaZDES * rd, d.Cd2))) / maxS(fd, small);
+    fd *= 1 - (1 - fdG) * fR;
+    return fd;
+}
+
 // SpalartAllmaras DES length scale dTilda (y where RAS) for one cell.
 VELA_HD inline scalar saDTilda(const SpalartAllmaras::Coeffs& c, const SpalartAllmarasDES::DesCoeffs& d, scalar nu,
                                scalar f1, scalar f2, scalar ft2, scalar y, scalar delta, scalar hmax, scalar nut,
-                               scalar magGradU, scalar nuEff) {
+                               scalar magGradU, scalar nuEff, scalar nuTilda, scalar gn, scalar gw) {
     const scalar small = detail::kSmall;
     // Low-Reynolds-number correction of the LES length scale.
     const scalar psi = saPsi(c, d, f1, f2, ft2);
     const scalar lLES = psi * d.CDES * delta;
     if (d.mode == DesMode::IDDES) return iddesLength(y, lLES, psi, y, hmax, nut, nu, magGradU, c.kappa, d.iddes);
     if (d.mode == DesMode::DDES) {
-        const scalar fd = shieldFd(nuEff, magGradU, c.kappa, y, d.Cd1, d.Cd2);
+        const scalar fd = ddesFd(d, nuEff, magGradU, c.kappa, y, nuTilda, gn, gw);
         return maxS(y - fd * maxS(y - lLES, scalar(0)), small);
     }
     return minS(lLES, y);
@@ -181,10 +213,13 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         if (mode == DesMode::IDDES) d_.iddes.fe = c.getOrDefault<bool>("fe", true);
         if (delayed) {
             const std::string shielding = c.getOrDefault<std::string>("shielding", "standard");
-            if (shielding != "standard")
+            if (shielding != "standard" && shielding != "ZDES2020")
                 io::refuse("LESModel", type() + ": shielding " + shielding + " is not implemented");
-            for (const char* k : {"Cd3", "Cd4", "betaZDES"}) coeff(c, k, scalar(0));
-            c.getOrDefault<bool>("usefP2", false);
+            d_.zdes = shielding == "ZDES2020";
+            d_.Cd3 = coeff(c, "Cd3", d_.Cd3);
+            d_.Cd4 = coeff(c, "Cd4", d_.Cd4);
+            d_.betaZDES = coeff(c, "betaZDES", d_.betaZDES);
+            d_.usefP2 = c.getOrDefault<bool>("usefP2", false);
         }
     }
     if (!nutkPatches_.empty())
@@ -198,6 +233,8 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         vortDelta_ = std::make_unique<VorticityDelta>(mc, les_, type());
         if (vortDelta_->computedAtConstruction()) updateVorticityDelta();
     }
+    // wallDist n (the nearest wall's unit normal) for the ZDES2020 shielding.
+    if (d_.zdes) wallN_.assign(caseWallDistance(mc, "SpalartAllmaras", true).normals);
 }
 
 SpalartAllmarasDES::~SpalartAllmarasDES() = default;
@@ -216,6 +253,40 @@ void SpalartAllmarasDES::meshMoved() {
         vortDelta_ = std::make_unique<VorticityDelta>(mc_, les_, type());
         updateVorticityDelta();
     }
+    if (d_.zdes) wallN_.assign(caseWallDistance(mc_, "SpalartAllmaras", true).normals);
+}
+
+void SpalartAllmarasDES::zdesTerms(Array<scalar>& gn, Array<scalar>& gw) const {
+    // v2412 SpalartAllmarasDDES::fd (ZDES2020): fvc::grad(nuTilda) & n and
+    // fvc::grad(mag(fvc::curl(U))) & n, where curl(U) = 2 *skew(grad(U))
+    // (the gradient under the scheme name curl(U)) on cells and patches.
+    const fv::FvContext& ctx = nuTilda_.context();
+    const label nc = ctx.nCells();
+    gn.resize(nc);
+    gw.resize(nc);
+    const auto gNt = fv::fvc::grad(nuTilda_, schemes_.grad("grad(" + nuTilda_.name() + ")"));
+    const auto gU = fv::fvc::grad(U_, schemes_.grad("curl(" + U_.name() + ")"));
+    const std::string curlName = "curl(" + U_.name() + ")";
+    fv::volScalarField magCurl(ctx, "mag(" + curlName + ")", scalar(0), "calculated");
+    {
+        const Tensor* gi = gU.internal().data();
+        const Tensor* gb = gU.boundary().data();
+        scalar* mi = magCurl.internal().data();
+        scalar* mb = magCurl.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = magCurlOf(gi[i]); });
+        parallel_for(magCurl.boundary().size(), VELA_LAMBDA(label b) { mb[b] = magCurlOf(gb[b]); });
+    }
+    const auto gM = fv::fvc::grad(magCurl, schemes_.grad("grad(" + magCurl.name() + ")"));
+    const Vec3* n = wallN_.data();
+    const Vec3* a = gNt.internal().data();
+    const Vec3* w = gM.internal().data();
+    scalar* gnp = gn.data();
+    scalar* gwp = gw.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            gnp[i] = dot(a[i], n[i]);
+            gwp[i] = dot(w[i], n[i]);
+        });
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
@@ -231,6 +302,12 @@ void SpalartAllmarasDES::correct(bool finalIter) {
     const scalar* vf = nuFaces();
 
     Array<scalar> sp(nc), su(nc);
+    // ZDES2020: OpenFOAM computes dTilda (and its fd) before building the
+    // equation, from the boundary values of the last evaluation.
+    Array<scalar> zgn, zgw;
+    if (d.zdes) zdesTerms(zgn, zgw);
+    const scalar* zn = d.zdes ? zgn.data() : nullptr;
+    const scalar* zw = d.zdes ? zgw.data() : nullptr;
     // OpenFOAM's right-hand side (fvOptions, fvm::Sp) is built first: grad(nuTilda)
     // and DnuTildaEff see the updated boundary values.
     updateBoundaryCoeffs(nuTilda_);
@@ -259,7 +336,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
                 const scalar Omega = std::sqrt(scalar(2)) * std::sqrt(magSqr(detail::skew(gu[i])));
                 const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
-                                               std::sqrt(magSqr(gu[i])), ne[i]);
+                                               std::sqrt(magSqr(gu[i])), ne[i], nt, zn ? zn[i] : scalar(0),
+                                               zw ? zw[i] : scalar(0));
                 const scalar kd2 = sqr(c.kappa * dTilda);
                 scalar Sdes = Omega;
                 if (d.useSigma) {
@@ -267,7 +345,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                     const scalar Ss = sigmaStrain(gu[i], d.Ctrans);
                     if (d.mode == DesMode::DDES) {
                         const scalar lLES = saPsi(c, d, f1, f2, ft2) * d.CDES * dl[i];
-                        const scalar fd = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], d.Cd1, d.Cd2);
+                        const scalar fd = ddesFd(d, ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], nt, zn ? zn[i] : scalar(0), zw ? zw[i] : scalar(0));
                         Sdes = Omega - fd * (y[i] - lLES > 0 ? scalar(1) : scalar(0)) * (Omega - Ss);
                     } else {
                         const scalar p = dTilda - y[i] > 0 ? scalar(1) : scalar(0);
@@ -314,6 +392,10 @@ bool SpalartAllmarasDES::lesRegion(scalar* out) const {
     const DesCoeffs d = d_;
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
+    Array<scalar> zgn, zgw;
+    if (d.zdes) zdesTerms(zgn, zgw);
+    const scalar* zn = d.zdes ? zgn.data() : nullptr;
+    const scalar* zw = d.zdes ? zgw.data() : nullptr;
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Tensor* gu = gradU.internal().data();
     const scalar* ti = nuTilda_.internal().data();
@@ -332,7 +414,8 @@ bool SpalartAllmarasDES::lesRegion(scalar* out) const {
             const scalar f2 = 1 - chi / (1 + chi * f1);
             const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
             const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
-                                           std::sqrt(magSqr(gu[i])), ne[i]);
+                                           std::sqrt(magSqr(gu[i])), ne[i], nt, zn ? zn[i] : scalar(0),
+                                           zw ? zw[i] : scalar(0));
             out[i] = dTilda < y[i] ? scalar(1) : scalar(0);
         });
     return true;
@@ -351,13 +434,22 @@ bool SpalartAllmarasDES::desFd(scalar* out, scalar* boundary) const {
         *boundary = 0;
         return true;
     }
-    const scalar kappa = c_.kappa, Cd1 = d_.Cd1, Cd2 = d_.Cd2;
+    const scalar kappa = c_.kappa;
+    const DesCoeffs d = d_;
+    Array<scalar> zgn, zgw;
+    if (d.zdes) zdesTerms(zgn, zgw);
+    const scalar* zn = d.zdes ? zgn.data() : nullptr;
+    const scalar* zw = d.zdes ? zgw.data() : nullptr;
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Tensor* gu = gradU.internal().data();
     const scalar* ne = nuEff_.internal().data();
+    const scalar* ti = nuTilda_.internal().data();
     const scalar* y = y_.data();
     parallel_for(
-        nc, VELA_LAMBDA(label i) { out[i] = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), kappa, y[i], Cd1, Cd2); });
+        nc, VELA_LAMBDA(label i) {
+            out[i] = ddesFd(d, ne[i], std::sqrt(magSqr(gu[i])), kappa, y[i], ti[i], zn ? zn[i] : scalar(0),
+                            zw ? zw[i] : scalar(0));
+        });
     *boundary = 1;
     return true;
 }

@@ -842,6 +842,13 @@ script = "tests/solvers/les2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, exactDistance wall normals (nRequired) and the DEShybrid nut limiter against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

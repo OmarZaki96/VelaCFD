@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_dicts.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "vela/fv/function1.hpp"
@@ -16,7 +17,22 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
 }
 
 GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
-DivScheme FvSchemes::div(const std::string& term) const { return parseDivScheme(entry("divSchemes", term)); }
+DivScheme FvSchemes::div(const std::string& term) const {
+    // DEShybrid: floating-point numbers keep a decimal point, so that the
+    // parser can tell 10.0 from 10 where v2412 does (its nut limiter).
+    io::TokenList t = io::schemeFor(*dict_, "divSchemes", term);
+    const bool des = std::any_of(t.begin(), t.end(), [](const io::Token& k) {
+        return k.type == io::Token::Type::Word && k.text == "DEShybrid";
+    });
+    for (io::Token& k : t) {
+        if (!des) break;
+        if (k.type != io::Token::Type::Scalar) continue;
+        std::string w = k.toString();
+        if (w.find_first_of(".eEni") == std::string::npos) w += ".0";
+        k = io::Token::makeWord(w, k.line);
+    }
+    return parseDivScheme(io::toString(t));
+}
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }

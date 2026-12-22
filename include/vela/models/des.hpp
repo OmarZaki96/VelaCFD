@@ -59,6 +59,10 @@ public:
         scalar Ctrans = 67.7;
         // v2412 IDDES `fe false`: the Gritskevich et al. (2011) form.
         bool fe = true;
+        // v2412 SpalartAllmarasDDES `shielding ZDES2020` (Deck & Renard):
+        // fd is reduced by the nuTilda and vorticity wall-normal gradients.
+        bool zdes = false, usefP2 = false;
+        scalar Cd3 = 25, Cd4 = 0.03, betaZDES = 2.5;
         DesMode mode;
         IddesCoeffs iddes;
     };
@@ -72,6 +76,9 @@ private:
     std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
     std::unique_ptr<VorticityDelta> vortDelta_;  // delta DeltaOmegaTilde or SLADelta (v2412)
     void updateVorticityDelta();
+    Array<Vec3> wallN_;                           // ZDES2020: wallDist n [nCells]
+    // ZDES2020: grad(nuTilda) & n and grad(mag(curl(U))) & n per cell.
+    void zdesTerms(Array<scalar>& gn, Array<scalar>& gw) const;
 };
 
 // kOmegaSSTDES, kOmegaSSTDDES and kOmegaSSTIDDES: k dissipation

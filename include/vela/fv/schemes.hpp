@@ -88,6 +88,9 @@ struct DesHybridScheme {
     InterpScheme scheme1, scheme2;
     std::string deltaName;  // registered LES delta ("delta", "hmax")
     scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
+    // v2412: the optional nut limiter (> 1: the GAM extension, the turbulent
+    // length scale from max(nut, min((Cs delta)^2 S, nutLim nut)) + nu).
+    scalar nutLim = 1;
 };
 
 struct LocalBlendedScheme {
