@@ -1125,7 +1125,15 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     : PatchField<Vec3>(ctx, patchi) {
     std::vector<Vec3> tv{Vec3{0, 0, 0}};
     if (spec.dict) {
-        if (spec.dict->found("tangentialVelocity")) tv = readPatchValues<Vec3>(*spec.dict, "tangentialVelocity", size_);
+        if (spec.dict->found("tangentialVelocity")) {
+            // OpenFOAM 13: a Function1 of time (uniform over the patch).
+            if (io::foundationDialect()) {
+                tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
+                tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
+            } else {
+                tv = readPatchValues<Vec3>(*spec.dict, "tangentialVelocity", size_);
+            }
+        }
         phiName_ = word(*spec.dict, "phi", "phi");
     } else {
         phiName_ = "phi";
@@ -1137,6 +1145,10 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
 
 void PressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
+    if (tangentialFn_) {
+        fillArray(refValue_, size_, tangentialFn_->value(ctx_.registry().time()));
+        tangentialKernel(ctx_.mesh().view(), start_, size_, refValue_.data());
+    }
     if (!args.phiBoundary && !ctx_.registry().surfaceScalar(phiName_)) {
         updated_ = false;
         return;

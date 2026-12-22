@@ -23,7 +23,8 @@ enum VelaCodedKind {
     VELA_CODED_FO_WRITE = 7,
     VELA_CODED_FO_END = 8,
     VELA_CODED_FO_DESTROY = 9,
-    VELA_CODED_STREAM = 10  // #codeStream in a dictionary
+    VELA_CODED_STREAM = 10,  // #codeStream in a dictionary
+    VELA_CODED_FUNCTION1 = 11  // coded Function1: value(time) to value
 };
 
 struct VelaCodedContext {
@@ -129,4 +130,4 @@ struct VelaCodedContext {
     int infoPrecision;
 };
 }
-#define VELA_CODED_ABI 6
+#define VELA_CODED_ABI 7

@@ -75,7 +75,17 @@ void PimpleSolver::step() {
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = setup_.plainPiso || d.getOrDefault<bool>("momentumPredictor", true);
-    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 also names it transportCorrectionFinal.
+    const bool turbFinalOnly = io::foundationDialect() && d.found("transportCorrectionFinal")
+                                   ? d.get<bool>("transportCorrectionFinal")
+                                   : d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 transportPredictionFirst (default on): the transport
+    // models' predict() runs in the first outer corrector only. Their
+    // predictions here (generalisedNewtonian nu) equal the last correction
+    // of the step before, so only "off" with outer correctors differs.
+    if (io::foundationDialect() && !d.getOrDefault<bool>("transportPredictionFirst", true) && nOuter > 1)
+        io::refuse("PIMPLE", "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
+                             "is not implemented");
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);

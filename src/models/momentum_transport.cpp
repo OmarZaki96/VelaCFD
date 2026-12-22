@@ -60,6 +60,13 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     }
 }
 
+void IncompressibleMomentumTransport::setViscosityModel(std::unique_ptr<ViscosityModel> model) {
+    viscosity_ = std::move(model);
+    // OpenFOAM 13 writes it as <viscosityModel>:nu.
+    nuField_ = std::make_unique<fv::volScalarField>(U_.context(), viscosity_->type() + ":nu", nu_, "calculated");
+    viscosity_->correct(U_, schemes_, *nuField_, false);
+}
+
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
@@ -158,6 +165,15 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
             io::refuse("laminarModel",
                        props.file + ": laminar model Maxwell is implemented for incompressible flow only");
         return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
+    }
+    if (props.simulationType == "laminar" && props.model == "generalisedNewtonian" && io::foundationDialect()) {
+        if (mc.services.rho())
+            io::refuse("laminarModel",
+                       props.file + ": laminar model generalisedNewtonian is implemented for incompressible flow only");
+        const io::Dictionary* lam = props.dict.findDict("laminar");
+        auto m = std::make_unique<LaminarStokes>(mc);
+        m->setViscosityModel(std::make_unique<ViscosityModel>(lam ? *lam : props.dict, mc.nu, props.file));
+        return m;
     }
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");

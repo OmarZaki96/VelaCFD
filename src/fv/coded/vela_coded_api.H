@@ -1704,6 +1704,32 @@ int velaCodedStreamRun(VelaCodedContext* c, F&& body) {
     return 0;
 }
 
+// Coded Function1: value(x) with x = c->time, written to c->value
+// (nComponents values).
+template <class T, class F>
+int velaCodedFunction1Run(VelaCodedContext* c, F f) {
+    if (c->abiVersion != VELA_CODED_ABI) return 2;
+    Foam::detail::context() = c;
+    try {
+        const T r = f(static_cast<Foam::scalar>(c->time));
+        if constexpr (std::is_same_v<T, Foam::scalar>) {
+            c->value[0] = r;
+        } else {
+            c->value[0] = r.x();
+            c->value[1] = r.y();
+            c->value[2] = r.z();
+        }
+        Foam::Info.flush();
+        Foam::Pout.flush();
+    } catch (const std::exception& e) {
+        std::snprintf(c->error, static_cast<std::size_t>(c->errorSize), "%s", e.what());
+        Foam::detail::context() = nullptr;
+        return 1;
+    }
+    Foam::detail::context() = nullptr;
+    return 0;
+}
+
 // Runs the generated code with error capture; used by the generated source.
 // Body is the generated class: updateCoeffs() for conditions, addSup(),
 // setValue() and correct() for sources.
