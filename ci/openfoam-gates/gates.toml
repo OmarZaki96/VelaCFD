@@ -513,6 +513,13 @@ script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RoomThickCeiling"
+title = "OpenFOAM v2412 roomWithThickCeiling (one-sided thermal baffle, expression Function1, v2412 wall distance) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
