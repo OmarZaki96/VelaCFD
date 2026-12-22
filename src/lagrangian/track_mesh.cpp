@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -426,6 +427,7 @@ TrackMeshView TrackMesh::view() const {
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
+    v.v2412 = io::v2412Dialect();
     return v;
 }
 
@@ -452,6 +454,7 @@ TrackMeshView TrackMesh::hostView() const {
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
+    v.v2412 = io::v2412Dialect();
     return v;
 }
 

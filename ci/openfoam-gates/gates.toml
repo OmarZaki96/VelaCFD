@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "v2412Tracking"
+title = "OpenFOAM v2412 particle tracking (DPMFoam Goldschmidt, parcels on faces) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/v2412_tracking_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"

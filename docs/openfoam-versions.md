@@ -20,7 +20,11 @@ adjoint dictionaries) also select v2412's forms.
 
 v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
 log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
-the volumetric B-spline product order of adjoint shape optimisation; and
+the volumetric B-spline product order of adjoint shape optimisation;
+particle tracking (a new particle is located from its cell's centre
+starting in the tet a trial track goes furthest in, tet faces are hit only
+below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
+stops); and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 

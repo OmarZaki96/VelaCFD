@@ -6384,8 +6384,7 @@ void KinematicCloud::injectFromFilm() {
             nNew, VELA_LAMBDA(label i) {
                 TrackState s = ps[i];
                 bool ok = true;
-                track(mv, s, px[i] - position(mv, s), 0, ok);
-                if (!ok || onFace(s)) failed[0] = 1;
+                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
                 s.stepFraction = 1;
                 ps[i] = s;
             });
@@ -6443,8 +6442,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                track(mv, s, px[i] - position(mv, s), 0, ok);
-                if (!ok || onFace(s)) failed[0] = 1;
+                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
                 ps[i] = s;
             });
         if (failed_.toHost()[0])
@@ -7176,8 +7174,7 @@ void KinematicCloud::injectSteady(double time) {
         nNew, VELA_LAMBDA(label i) {
             TrackState s = ps[i];
             bool ok = true;
-            track(mv, s, px[i] - position(mv, s), 0, ok);
-            if (!ok || onFace(s)) failed[0] = 1;
+            if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
             ps[i] = s;
         });
     if (failed_.toHost()[0])
@@ -7353,7 +7350,10 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const label n = parcels_.size();
         if (n > 0) {
             TrackState* s = parcels_.state.data();
-            parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
+            parallel_for(n, VELA_LAMBDA(label i) {
+                s[i].stepFraction = 0;
+                resetBehind(s[i]);
+            });
         }
     }
     if (film_.interaction >= 0 && film_.patch < 0)
@@ -7731,7 +7731,10 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     lastMoveRemoved_ = false;
     if (n > 0) {
         TrackState* s = parcels_.state.data();
-        if (!foundation_) parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
+        if (!foundation_) parallel_for(n, VELA_LAMBDA(label i) {
+                s[i].stepFraction = 0;
+                resetBehind(s[i]);
+            });
         move(parcels_, dt, false, correct);
     } else {
         parcels_.sw.resize(0);
