@@ -73,8 +73,8 @@ OpenFOAM installed ([docs/utilities.md](docs/utilities.md)).
 
 ## Installing
 
-Packages for Ubuntu and container images for NVIDIA GPUs and CPUs: see
-[docs/install.md](docs/install.md).
+Ubuntu packages (CPU or NVIDIA GPU), container images and a Windows
+build: see [docs/install.md](docs/install.md).
 
 ## Building
 
