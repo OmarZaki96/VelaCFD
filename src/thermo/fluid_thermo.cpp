@@ -471,6 +471,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
+        // `elements` (atom counts) serve element balances only; the solvers
+        // do not read them.
+        if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {
+            for (const io::Entry* e : el->dict().entries()) e->markUsed();
+        }
         const io::Dictionary& sp = mix.subDict("specie");
         p.W = static_cast<scalar>(sp.get<double>("molWeight"));
         p.RR = static_cast<scalar>(universalGasConstant());

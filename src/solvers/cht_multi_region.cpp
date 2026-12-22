@@ -376,7 +376,9 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
         std::vector<std::pair<std::string, std::vector<std::string>>> out;
         for (const io::Entry* e : rs->entries()) {
             e->markUsed();
-            const std::string type = rs->get<std::string>(e->keyword());
+            std::string type = rs->get<std::string>(e->keyword());
+            // multicomponentFluid: a fluid region with species.
+            if (type == "multicomponentFluid") type = "fluid";
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == type; });
             if (it == out.end()) {
                 out.push_back({type, {}});
@@ -1355,6 +1357,28 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             }
             continue;
         }
+        // OpenFOAM 13 multicomponentFluid regions: the fluid solver solves
+        // the species (BuoyantSolver reads the module).
+        std::string module;
+        if (const io::Dictionary* rs = case_->control().dict.findDict("regionSolvers");
+            rs && io::foundationDialect())
+            rs->readIfPresent(r.name, module);
+        const bool multicomponent = module == "multicomponentFluid";
+        // The clouds fvModel: Lagrangian clouds in a region are not
+        // supported yet (the translation leaves them to the solver).
+        if (io::foundationDialect()) {
+            const std::string fm = caseDir + "/constant/" + r.name + "/fvModels";
+            if (io::fileExists(fm)) {
+                const io::Dictionary d = io::readDictionary(fm, case_->parseOptions());
+                for (const io::Entry* e : d.entries())
+                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds")
+                        io::refuse("fvModels", "region " + r.name + ": " + fm +
+                                                   ": the clouds fvModel in a region of a multi-region case is not "
+                                                   "supported yet");
+            }
+        }
+        if (multicomponent && !transient_)
+            io::refuse("foundationDialect", "region " + r.name + ": steady multicomponentFluid regions are not supported yet");
         if (transient_) {
             r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.pimple.get();

@@ -33,6 +33,8 @@ const char* kindName(JumpCyclicPatchField::Kind k) {
             return "porousBafflePressure";
         case JumpCyclicPatchField::Kind::energyJump:
             return "energyJump";
+        case JumpCyclicPatchField::Kind::fanPressureJump:
+            return "fanPressureJump";
     }
     return "";
 }
@@ -42,6 +44,12 @@ std::vector<V> deviceRange(const V* p, label n) {
     std::vector<V> h(static_cast<std::size_t>(n));
     if (n > 0) mem::copyBackendToHost(h.data(), p, sizeof(V) * static_cast<std::size_t>(n));
     return h;
+}
+
+void markTreeUsed(const io::Entry& e) {
+    e.markUsed();
+    if (e.isDict())
+        for (const io::Entry* c : e.dict().entries()) markTreeUsed(*c);
 }
 
 }  // namespace
@@ -128,6 +136,22 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                 }
             }
             break;
+        case Kind::fanPressureJump:
+            if (d.found("jump")) d.lookupStream("jump");
+            if (owner_) {
+                phiName_ = d.getOrDefault<std::string>("phi", "phi");
+                rhoName_ = d.getOrDefault<std::string>("rho", "rho");
+                // jumpTable is the backwards-compatible form, used only
+                // without a fanCurve.
+                fanCurve_ = d.found("fanCurve") || !d.found("jumpTable");
+                table_ = Function1<scalar>::New(fanCurve_ ? "fanCurve" : "jumpTable", d);
+            } else {
+                // The neighbour side reads none of the owner's settings.
+                for (const char* k : {"phi", "rho", "fanCurve", "jumpTable"})
+                    if (const io::Entry* e = d.findEntry(k)) markTreeUsed(*e);
+            }
+            reverse_ = d.getOrDefault<bool>("reverse", false);
+            break;
         case Kind::porousBafflePressure:
             if (d.found("jump")) d.lookupStream("jump");
             phiName_ = d.getOrDefault<std::string>("phi", "phi");
@@ -210,6 +234,34 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             for (std::size_t i = 0; i < un.size(); ++i) {
                 j[i] = table_->value(un[i]);
                 if (nonDimensional_) j[i] = j[i] * (pi * pi * pi * pi) * (dm_ * rpm_) * (dm_ * rpm_) / 1800.0;
+            }
+            setJump(j);
+            return;
+        }
+        case Kind::fanPressureJump: {
+            bool mass = false;
+            std::vector<double> un = faceVelocity(args, mass);
+            const double sign = reverse_ ? -1 : 1;
+            std::vector<double> rho;
+            if (mass) {
+                const std::vector<scalar> r = deviceRange(patchValues(rhoName_), size_);
+                rho.assign(r.begin(), r.end());
+            }
+            std::vector<double> j(un.size());
+            if (fanCurve_) {
+                // The total volumetric flow rate through the patch.
+                const label cs = coupledStart();
+                const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, size_);
+                double q = 0;
+                for (std::size_t i = 0; i < un.size(); ++i) q += un[i] * a[i] / (mass ? rho[i] : 1.0);
+                const double v = sign * std::max(static_cast<double>(table_->value(std::max(sign * q, 0.0))), 0.0);
+                j.assign(un.size(), v);
+            } else {
+                for (std::size_t i = 0; i < un.size(); ++i) {
+                    double u = std::max(sign * un[i], 0.0);
+                    if (mass) u /= rho[i];
+                    j[i] = sign * std::max(static_cast<double>(table_->value(u)), 0.0);
+                }
             }
             setJump(j);
             return;

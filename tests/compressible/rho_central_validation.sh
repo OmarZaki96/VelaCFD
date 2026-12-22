@@ -12,6 +12,7 @@
 #   - forwardStep with a viscosity (mu 5e-3), which adds the implicit
 #     viscous and conductive corrections of U and e;
 #   - obliqueShock;
+#   - wedge15Ma5 (Mach 5 over a 15-degree wedge, to 0.02 s);
 #   - LadenburgJet60psi (axisymmetric wedge mesh, Sutherland viscosity,
 #     waveTransmissive, totalPressure and totalTemperature conditions);
 #   - biconic25-55Run35 (Mach 8 over a biconic, the tutorial's
@@ -145,6 +146,15 @@ fd -entry endTime -set 0.5 "$c/system/controlDict"
 fd -entry writeInterval -set 0.5 "$c/system/controlDict"
 cases+=("obliqueShock 0.5 U p T rho")
 control[obliqueShock]="1.001 Cp"
+
+# wedge15Ma5: Mach 5 flow over a 15-degree wedge (2-D, empty sides,
+# oblique shock off the ramp), the tutorial's fixed time step to 0.02 s.
+c="$WORK/wedge15Ma5"
+newCase "$TUT/wedge15Ma5" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("wedge15Ma5 0.02 U p T rho")
+control[wedge15Ma5]="1.001 Cp"
 
 # LadenburgJet60psi: an axisymmetric (wedge) under-expanded jet started
 # from the tutorial's converged 0 directory (not 0.orig), with Sutherland

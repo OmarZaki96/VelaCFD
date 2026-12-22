@@ -69,6 +69,7 @@ set(VELA_HOST_SOURCES
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
+  src/io/file_handler.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp
   src/io/case.cpp
@@ -318,6 +319,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/poly_faces.cpp
   src/utilities/par.cpp
   src/utilities/field_files.cpp
+  src/utilities/cloud_files.cpp
   src/utilities/subset_mesh.cpp
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp

@@ -1,0 +1,1 @@
+- Volumetric B-spline boxes map mesh points to parametric coordinates as OpenFOAM does: Newton overshoots are clipped to 1e-7 and 0.999999 (not 0 and 1), and the volume and its Jacobian are evaluated in OpenFOAM's product order, so mesh points on a face of a morphing box are kept or dropped exactly as OpenFOAM decides.

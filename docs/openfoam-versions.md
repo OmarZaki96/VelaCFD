@@ -68,6 +68,12 @@ by hand.
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or
 `chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
 `steadyState`; regionSolvers stands in for `constant/regionProperties`.
+A transient `multicomponentFluid` region is a fluid region that also
+solves its species as OpenFOAM 13 does (one `div(phi,Yi_h)` scheme for the
+species and the energy, unity-Lewis diffusion with kappa/Cp, the `Yi`
+solver settings; gate foundationMulticomponentRegion, next to a film and a
+solid, 1e-11). Clouds in such a region (the multiRegion/film tutorials'
+`clouds` fvModel and cloud/film transfer) are not supported yet.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -217,6 +223,16 @@ Foundation files that are read:
   `regionType`.
 - `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,
   also valid in v1912) is refused: give the coefficient as a number.
+- PIMPLE controls as OpenFOAM 13: `outerCorrectorResidualControl` (per
+  field `tolerance` and `relTol` on the first solve of each outer iteration)
+  ends the outer loop after one more, final, iteration; `simpleRho` is
+  v1912's `SIMPLErho`; on the final iteration a relaxation factor without a
+  `<name>Final` entry (or a `default`) keeps `<name>`'s value (v1912 does not
+  relax). The compressible `fluid` corrector starts from the relaxed
+  thermodynamic density and takes it again after the pressure solution only
+  with `simpleRho` or when `limitPressure` clipped the pressure.
+- `fanPressureJump` (a `fanCurve` of the volumetric flow rate, or a
+  `jumpTable` of the face velocity; `reverse`).
 
 The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
@@ -339,8 +355,17 @@ static tank with sub-cycled alpha and an MRF annulus):
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
-  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
-  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+  its tables can read one tuple file through `columns (0 1)`.
+  `motionSolver motionSolverList; solvers { ... }` moves the mesh with
+  each listed solver (solidBody, or one sixDoFRigidBodyMotion body) and
+  adds up their displacements, as OpenFOAM 13 does, so a point that two
+  zones share moves by both (gate foundationMotionSolverList, exact
+  points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
+  constraint patches (movingCone's mover alone matches OpenFOAM 13).
+  Rigid-body movers, a mover together with a topology changer (the
+  `refiner` of rotatingCube, sloshingTank3D3DoF and floatingObject, the
+  `meshToMesh` mesh sequence of movingCone) and other topology changers
+  are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -436,7 +461,9 @@ OpenFOAM 13 after one step). Also read for these cases:
 - `#includeConstraint limitPressure(...)`, `limitLowPressure(...)` and
   `limitTemperature(...)` expand with OpenFOAM 13's template defaults.
 - Entries that an `#include` brings into a file's top level and that nothing
-  reads (`#include "caseSettings"` variable sets) are not reported as unread.
+  reads (`#include "caseSettings"` variable sets) are not reported as unread,
+  nor are the unread values of such a dictionary when others are read through
+  `$variables` (v1912 annularThermalMixer: `$:meshMotionProperties.omega`).
 - With both a SIMPLE and a PIMPLE dictionary in fvSolution, only the one of
   the run's algorithm is read (steadyState default ddt scheme: SIMPLE).
 
@@ -579,8 +606,34 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   written right after its solution. Objective files, `uniform/solvers` and
   `uniform/objectives` are written in v2412's layout. Nine of v2412's
   sensitivityMaps tutorials (all but motorBike) agree with v2412 to about
-  1e-10 at tight solver tolerances; shape and topology optimisation with
-  v2412 design variables are refused.
+  1e-10 at tight solver tolerances.
+
+- **adjointOptimisationFoam, v2412 shape optimisation** (`designVariables`
+  of `type shape`, `optimisationManager steadyOptimisation`): volumetric
+  B-spline boxes moved by steepestDescent, conjugateGradient, BFGS, DBFGS,
+  SR1, SQP or constraintProjection with a fixed step (`maxInitChange` sets
+  the first step). The update methods act on the boxes' active control
+  point directions; v2412 skips BFGS's first-Hessian scaling when y.s is
+  not positive and weights SQP's merit term by mu. Written as v2412 writes
+  them: `uniform/updateMethodDict` (method state, counter, correction),
+  `uniform/volumetricBSplines`, `uniform/volumetricBSplinesDesignVariables`,
+  `<time>/polyMesh/points`, `optimisation/derivatives`,
+  `morphingBoxConstraintDerivatives`, `CPUcost` and the weighted-objective
+  file. v2412 `null` adjoint solvers (geometric objectives),
+  `transformBox` control points and the objectives `uniformityCellZone`,
+  `uniformityPatch`, `flowRate`, `flowRatePartition`, `nutSqr` and
+  `powerDissipation` with `normalise` are read. A run restarts from its
+  last time (continuation): the method's state, the control points, the
+  moved mesh, the normalisation factors and the stored sensitivities are
+  read back and the first cycle updates the design, as v2412. Bezier
+  parameterisations compute v2412's E-SI, SI and FI derivatives. The 16
+  v2412 shape-optimisation tutorials checked (sbend laminar and
+  Spalart-Allmaras, fork-uneven, NACA0012 constraintProjection, the laminar
+  Bezier sbend) agree with v2412 to round-off over three cycles at tight
+  solver tolerances; Spalart-Allmaras runs drift apart from round-off
+  after about three cycles, amplified by the wall-distance iteration.
+  Refused: line searches, ISQP, Bezier optimisation loops, adjoint
+  kOmegaSST, and topology optimisation.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

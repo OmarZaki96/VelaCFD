@@ -472,6 +472,14 @@ public:
     bool stopAfterFunctionObjects(bool done, const std::function<void()>& write);
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
+    // OpenFOAM Foundation PIMPLE outerCorrectorResidualControl (the PIMPLE
+    // dictionary's, nullptr without one): called at the start of outer
+    // iterations 2, 3, ...; true when, for every controlled field solved,
+    // the initial residual of its first solve in the previous iteration is
+    // below `tolerance` or, relative to the first solve of the time step,
+    // below `relTol`. `solveIndex` (empty at the start of the step) keeps
+    // where each field's solves of the iteration begin.
+    bool outerCorrectorConverged(const io::Dictionary* control, std::map<std::string, std::size_t>& solveIndex);
     // A fluid region of a multi-region case: the multi-region solver sets
     // the time step and advances the region's time with its own.
     void regionIncrementTime(double deltaT);

@@ -203,6 +203,7 @@ void AdjointOptimisationSolver::saReadFields() {
     nuaData_ = case_.readField(!fieldSuffix_.empty() && case_.hasField(nuaName, startTimeName_) ? nuaName : "nuaTilda",
                                startTimeName_);
     nuaData_.name = nuaName;
+    tagAdjointSolverName(nuaData_);
     io::FieldData conv = nuaData_;
     for (auto& pd : conv.patches)
         if (pd.type == "adjointInletNuaTilda" || pd.type == "adjointOutletNuaTilda" ||
@@ -427,6 +428,13 @@ void AdjointOptimisationSolver::saCorrect() {
     M.addSource(Array<scalar>(rhsExpl), 1);
     M.addSp(Array<scalar>(destr));
     M.addSource(Array<scalar>(cdn), -1);
+    // objectiveManager::addSource: matrix += weight*dJdTMvar1 (nutSqr, ...).
+    for (const Objective& o : objectives_) {
+        if (o.dJdTMvar1Cell.empty()) continue;
+        std::vector<scalar> src(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) src[c] = o.weight * o.dJdTMvar1Cell[c];
+        M.addSource(Array<scalar>(src), -1);
+    }
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", nua.name(), false);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
     logSolve(M.solve(linearSolver(nua.name())));

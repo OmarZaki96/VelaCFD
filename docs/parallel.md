@@ -24,6 +24,39 @@ results are written to `processor<r>/<time>/`, as OpenFOAM does, so
 Only rank 0 writes the log and the `postProcessing/` tables; function-object
 values are reduced over all processors first.
 
+## File handlers (`-fileHandler`, `-ioRanks`, `-roots`)
+
+OpenFOAM's three file handlers work as in v1912, on the command line or
+through `FOAM_FILEHANDLER` and `FOAM_IORANKS`:
+
+- `uncollated` (default): one `processor<r>/` directory per rank;
+- `masterUncollated`: the same files (VelaCFD's ranks write their own);
+- `collated`: one `processors<n>/` directory whose files hold every
+  processor's data as blocks (`decomposedBlockData`), or, with
+  `-ioRanks '(0 2 ...)'`, one `processors<n>_<a>-<b>/` per group of ranks,
+  each written by the group's first rank. `<time>/uniform/` objects are
+  written once, as plain files. Clouds have a block on every processor
+  (an empty list where a processor has no parcels).
+
+`-roots '("dirA" "dirB" ...)'` gives ranks 1, 2, ... their own copy of the
+case (the case directory's name under each root), as when the processor
+directories sit on different machines; rank 0 uses the case it is started
+in, and the case's `system/` comes from there. Collated and uncollated
+directories are read whichever handler a run writes with, as OpenFOAM
+does. `vela decomposePar -fileHandler collated` writes `processors<n>/`
+(`-copyUniform` copies `uniform/` to the processors), `vela reconstructPar`
+reads either form, and `mpirun -np <n> vela foamFormatConvert -parallel
+-fileHandler uncollated` turns collated data into `processor<r>/`
+directories (as v1912, it rewrites the clouds' `origId` to -1 and
+`origProcId` to the rank).
+
+The gate `fileHandler` (`tests/io/file_handler_validation.sh`) runs the
+v1912 `IO/fileHandler` tutorial's Allrun step by step with both codes (a
+4-processor `icoUncoupledKinematicParcelFoam` case with colliding parcels;
+every handler, `-ioRanks`, `-roots`, decomposePar, reconstructPar and
+foamFormatConvert) and compares every field, DimensionedField and cloud
+file of each step, the collated files processor by processor (1e-10).
+
 ## Multi-world runs (`-world`, OpenFOAM v2412)
 
 Several cases can run together as the worlds of one MPI job, coupled

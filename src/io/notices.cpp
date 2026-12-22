@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/notices.hpp"
 
+#include "vela/io/file_handler.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -164,8 +166,9 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
         // A top-level entry that an #include brought from another file and
         // nothing read holds $variables for the file (OpenFOAM
         // Foundation tutorials: #include "caseSettings").
-        if (prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName())))
-            level = std::max(level, UnreadLevel::quiet);
+        const bool fromInclude =
+            prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName()));
+        if (fromInclude) level = std::max(level, UnreadLevel::quiet);
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
                 level = std::max(level, r.level);
@@ -173,9 +176,11 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
             }
         }
         if (e->used()) {
-            // A dictionary only merged into others by "$name;": what its
-            // copies did not read is reported at its own level.
-            if (e->isDict()) scan(e->dict(), path, w, e->referencedOnly() ? level : floor);
+            // A dictionary only merged into others by "$name;", or one an
+            // #include brought whose $variables were partly read
+            // (v1912 annularThermalMixer: $:innerInlet.U from
+            // caseSettings): what was not read is reported at its own level.
+            if (e->isDict()) scan(e->dict(), path, w, (e->referencedOnly() || fromInclude) ? level : floor);
             continue;
         }
         if (level == UnreadLevel::silent) continue;
@@ -457,8 +462,14 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     const bool hasProcessors = fs::exists(c / "processor0");
     if (parallel::active()) {
         // Decomposed run: one rank per processor directory.
-        int nProc = 0;
-        while (fs::exists(c / ("processor" + std::to_string(nProc)))) ++nProc;
+        // (processor<N>, collated processors<n>[_a-b], or each rank's own
+        // directory under its -roots root.)
+        int nProc = fileHandler::nProcessors(c.string());
+        if (!fileHandler::settings().roots.empty() || fileHandler::staging()) {
+            const bool missing =
+                !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
+            nProc = parallel::any(missing) ? 0 : parallel::nRanks();
+        }
         if (nProc == 0)
             refuse("parallel",
                    "-parallel was given but the case has no processor* directories; run decomposePar first");
