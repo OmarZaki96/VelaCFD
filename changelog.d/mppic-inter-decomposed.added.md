@@ -1,1 +1,0 @@
-- MPPICInterFoam runs decomposed (`-parallel`), matching OpenFOAM v1912's decomposed runs (new `parallel` case of the MPPICInterFoam gate).

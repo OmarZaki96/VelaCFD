@@ -1,1 +1,0 @@
-- `-strict` no longer refuses a case because some values of a dictionary brought in by `#include` (such as v1912's `caseSettings`) are unused when others are read through `$variables`; they are reported as quiet notices, like a wholly unused included dictionary.
