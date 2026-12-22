@@ -843,6 +843,13 @@ script = "tests/solvers/ami2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "ami2412Start"
+title = "OpenFOAM v2412 cyclicAMI walk start (source face 0, target face 0) on a target patch split by a baffle, against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/ami2412_start_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "periodicAmi2412"
 title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
 shard = "heat-a"

@@ -741,8 +741,16 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
         } while (!nbrFaces.empty());
         return processed;
     };
-    // initialise: the first source face with a target face.
+    // initialise: the first source face with a target face. v2412's
+    // faceAreaWeightAMI::calculate passes srcFacei = tgtFacei = 0 to
+    // initialiseWalk, which then searches nothing: the walk starts from
+    // target face 0 whether or not it overlaps source face 0 (faces it
+    // misses are found again by the stalled-front search and the restart).
     label srcFacei = -1, tgtFacei = -1;
+    if (v2412 && nS > 0 && nT > 0) {
+        srcFacei = 0;
+        tgtFacei = 0;
+    }
     for (label s = 0; s < nS && srcFacei < 0; ++s) {
         const label t = findTargetFace(s);
         if (t >= 0) srcFacei = s, tgtFacei = t;
