@@ -2792,9 +2792,8 @@ void KinematicCloud::readProperties() {
         refuse(where, rel + ": interaction type " + type + " (rebound, stick, escape, none)");
     };
     const std::string pim = sm.get<std::string>("patchInteractionModel");
-    if (pim == "standardWallInteraction") {
-        interactionModel_ = pim;
-        const io::Dictionary& cd = sm.subDict("standardWallInteractionCoeffs");
+    auto readStandardWall = [&](const io::Dictionary& cd) {
+        interactionModel_ = "standardWallInteraction";
         const int kind = interactionKind(cd.get<std::string>("type"), "standardWallInteraction");
         scalar e = 1, mu = 0;
         if (kind == 2) {
@@ -2814,6 +2813,82 @@ void KinematicCloud::readProperties() {
             r.e = e;
             r.mu = mu;
         }
+    };
+    if (pim == "standardWallInteraction") {
+        readStandardWall(sm.subDict("standardWallInteractionCoeffs"));
+    } else if (pim == "multiInteraction") {
+        // MultiInteraction: the sub-models in dictionary order. Supported:
+        // standardWallInteraction (walls) and recycleInteraction (non-wall
+        // outlet patches), which never act on the same patch.
+        const io::Dictionary& md = sm.subDict("multiInteractionCoeffs");
+        multiInteraction_ = true;
+        md.getOrDefault<bool>("oneInteractionOnly", false);
+        for (const io::Entry* e : md.entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& sd = e->dict();
+            const std::string sub = sd.get<std::string>("patchInteractionModel");
+            if (std::find(multiModels_.begin(), multiModels_.end(), sub) != multiModels_.end())
+                refuse("multiInteraction", rel + ": multiInteraction with two " + sub + " models is not supported yet");
+            const io::Dictionary& cd = sd.subDict(sub + "Coeffs");
+            if (sub == "standardWallInteraction") {
+                readStandardWall(cd);
+                // OpenFOAM v2412 writes no file for a sub-model.
+                sd.getOrDefault<bool>("writeToFile", false);
+                cd.getOrDefault<bool>("writeToFile", false);
+            } else if (sub == "recycleInteraction") {
+                if (!transient_)
+                    refuse("recycleInteraction", rel + ": recycleInteraction in a steady cloud is not supported yet");
+                if (parallel::active())
+                    refuse("recycleInteraction", rel + ": recycleInteraction in decomposed runs is not supported yet");
+                if (collision_ || mppicCloud_)
+                    refuse("recycleInteraction",
+                           rel + ": recycleInteraction with pair collisions or MPPIC is not supported yet");
+                if (cd.getOrDefault<bool>("outputByInjectorId", false))
+                    refuse("outputByInjectorId", rel + ": recycleInteraction outputByInjectorId is not supported yet");
+                recycleFraction_ = cd.get<double>("recycleFraction");
+                if (recycleFraction_ < 0 || recycleFraction_ > 1)
+                    throw std::runtime_error(rel + ": recycleFraction must be in the range 0 to 1");
+                // recyclePatches ((outlet inlet) ...)
+                std::vector<std::string> w;
+                for (const io::Token& t : cd.lookupStream("recyclePatches")) {
+                    const std::string x = io::toString(io::TokenList{t});
+                    if (x != "(" && x != ")") w.push_back(x);
+                }
+                if (w.empty() || w.size() % 2 != 0)
+                    throw std::runtime_error(rel + ": recyclePatches ((outlet inlet) ...) expected");
+                for (std::size_t k = 0; k < w.size(); k += 2) {
+                    RecyclePair rp;
+                    rp.out = w[k];
+                    rp.in = w[k + 1];
+                    label outIdx = -1;
+                    for (std::size_t i = 0; i < np; ++i)
+                        if (pm.patches[i].name == rp.out) outIdx = static_cast<label>(i);
+                    if (outIdx < 0) throw std::runtime_error(rel + ": recyclePatches: no patch " + rp.out);
+                    PatchRule& r = rulesHost_[static_cast<std::size_t>(outIdx)];
+                    if (r.wall || r.constraint || r.transfer)
+                        refuse("recyclePatches", rel + ": recycleInteraction from wall or constraint patch " + rp.out +
+                                                     " is not supported yet");
+                    if (r.recycle == 0) r.recycle = static_cast<int>(recycle_.size()) + 1;
+                    rp.inlet.name = "recycleInteraction";
+                    setPatchGeometry(rp.inlet, rel, "recycleInteraction", rp.in);
+                    recycle_.push_back(std::move(rp));
+                }
+            } else {
+                refuse("multiInteraction", rel + ": multiInteraction sub-model " + sub +
+                                               " is not supported yet (standardWallInteraction, recycleInteraction)");
+            }
+            multiModels_.push_back(sub);
+        }
+        // RecycleInteraction sets keepParticle = true on every patch it does
+        // not recycle from, so a standardWallInteraction escape before it
+        // would keep the parcel.
+        if (!md.getOrDefault<bool>("oneInteractionOnly", false) && multiModels_.size() == 2 &&
+            multiModels_[0] == "standardWallInteraction")
+            for (const PatchRule& r : rulesHost_)
+                if (r.wall && r.handled && r.kind == 0)
+                    refuse("multiInteraction", rel +
+                                                   ": standardWallInteraction escape before recycleInteraction "
+                                                   "(OpenFOAM then keeps the parcel) is not supported yet");
     } else if (pim == "localInteraction") {
         interactionModel_ = pim;
         const io::Dictionary& cd = sm.subDict("localInteractionCoeffs");
@@ -2857,7 +2932,8 @@ void KinematicCloud::readProperties() {
         }
     } else if (pim != "none") {
         refuse("patchInteractionModel", rel + ": patch interaction model " + pim +
-                                            " is not supported yet (standardWallInteraction, localInteraction, none)");
+                                            " is not supported yet (standardWallInteraction, localInteraction, "
+                                            "multiInteraction, none)");
     }
     interactionFile_.clear();
     if (pim == "standardWallInteraction" || pim == "localInteraction") {
@@ -4102,6 +4178,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             // non-constraint patch counts as an escape whatever
                             // the interaction model then does.
                             if (!r.wall && !r.constraint) ++nSysEsc;
+                            if (r.recycle) {
+                                // RecycleInteraction: removed here, re-injected
+                                // at the inlet patch after the step.
+                                keepP = false;
+                                fate[i] = -r.recycle;
+                                continue;
+                            }
                             int kind = r.handled ? r.kind : 3;
                             if (kind == 3) {
                                 // Not handled: particle::hitFace's default.
@@ -4274,6 +4357,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 escMass += dm;
             }
             if (fh[k] == 0) continue;
+            if (fh[k] < 0) {
+                // RecycleInteraction::correct: nParticle*mass().
+                RecyclePair& rp = recycle_[static_cast<std::size_t>(-fh[k] - 1)];
+                ++rp.nRemoved;
+                rp.massRemoved.cur += double(nh[k]) * (double(rh[k]) * (kPi / 6 * (double(dh[k]) * dh[k] * dh[k])));
+                continue;
+            }
             const auto g = static_cast<std::size_t>((fh[k] - 1) / 2);
             if ((fh[k] - 1) % 2 == 0) {
                 ++(par ? pendingFates_.escapeN[g] : escapeN_[g]);
@@ -5939,60 +6029,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             in.flowRate = std::stod(w[1]);
         else
             refuse("flowRateProfile", rel + ": " + key + ": flowRateProfile other than constant is not supported yet");
-        const std::string patch = d.get<std::string>("patch");
-        const PolyMesh& pm = mesh_.mesh();
-        const Patch* pp = nullptr;
-        for (const Patch& q : pm.patches)
-            if (q.name == patch) pp = &q;
-        if (!pp) throw std::runtime_error(rel + ": " + key + ": no patch " + patch);
-        // patchInjectionBase::updateMesh: the patch faces' triangles and
-        // their cumulative areas (starting with 0).
-        in.triCumulative.push_back(0.0);
-        for (label f = 0; f < pp->size; ++f) {
-            const label gf = pp->start + f;
-            const label* fv = pm.face(gf);
-            std::vector<D3> pts;
-            for (label k = 0; k < pm.faceSize(gf); ++k) pts.push_back(d3(pm.points[static_cast<std::size_t>(fv[k])]));
-            if (pts.size() > 4)
-                refuse("patch", rel + ": " + key + ": patch " + patch +
-                                    " has faces with more than four vertices (not supported yet)");
-            const std::vector<int> tri = faceTriangles(pts);
-            for (std::size_t t = 0; t < tri.size(); t += 3) {
-                in.triToFace.push_back(f);
-                for (int j = 0; j < 3; ++j) in.triPts.push_back(fv[tri[t + static_cast<std::size_t>(j)]]);
-                in.triCumulative.push_back(mag(
-                    faceAreaNormal({pts[static_cast<std::size_t>(tri[t])], pts[static_cast<std::size_t>(tri[t + 1])],
-                                    pts[static_cast<std::size_t>(tri[t + 2])]})));
-            }
-            in.cellOwners.push_back(pm.owner[static_cast<std::size_t>(gf)]);
-        }
-        for (std::size_t i = 1; i < in.triCumulative.size(); ++i) in.triCumulative[i] += in.triCumulative[i - 1];
-        std::vector<double> magSf;
-        for (label f = 0; f < pp->size; ++f) {
-            const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
-            magSf.push_back(mag(a));
-        }
-        for (double m : magSf) in.patchArea += m;
-        // sumTriMagSf: the processors' triangle areas, cumulative.
-        {
-            const double mine = in.triCumulative.back();
-            std::vector<double> per{mine};
-            if (parallel::active()) per = parallel::allGathervOf(std::vector<double>{mine});
-            in.sumTriProc.assign(per.size() + 1, 0.0);
-            for (std::size_t r = 0; r < per.size(); ++r) in.sumTriProc[r + 1] = in.sumTriProc[r] + per[r];
-            if (parallel::active()) {
-                double t = 0;
-                for (double a : parallel::allGathervOf(std::vector<double>{in.patchArea})) t += a;
-                in.patchArea = t;
-            }
-        }
-        for (label f = 0; f < pp->size; ++f) {
-            const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
-            const double m = magSf[static_cast<std::size_t>(f)];
-            const D3 nrm{a.x / m, a.y / m, a.z / m};
-            in.patchNormal.push_back(
-                Vec3{static_cast<scalar>(nrm.x), static_cast<scalar>(nrm.y), static_cast<scalar>(nrm.z)});
-        }
+        setPatchGeometry(in, rel, key, d.get<std::string>("patch"));
         in.volumeTotal = in.flowRate * in.duration;
     }
     injectors_.push_back(std::move(in));
@@ -6279,7 +6316,66 @@ double KinematicCloud::sampleSize(const Injector& in) {
     return std::min(std::max(x, in.minValue), in.maxValue);
 }
 
-bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& cell) {
+void KinematicCloud::setPatchGeometry(Injector& in, const std::string& rel, const std::string& key,
+                                      const std::string& patch) {
+    // patchInjectionBase: the patch faces' triangles, their cell owners and
+    // normals, and the processors' shares of the area.
+    const PolyMesh& pm = mesh_.mesh();
+    const Patch* pp = nullptr;
+    for (const Patch& q : pm.patches)
+        if (q.name == patch) pp = &q;
+    if (!pp) throw std::runtime_error(rel + ": " + key + ": no patch " + patch);
+    // patchInjectionBase::updateMesh: the patch faces' triangles and
+    // their cumulative areas (starting with 0).
+    in.triCumulative.push_back(0.0);
+    for (label f = 0; f < pp->size; ++f) {
+        const label gf = pp->start + f;
+        const label* fv = pm.face(gf);
+        std::vector<D3> pts;
+        for (label k = 0; k < pm.faceSize(gf); ++k) pts.push_back(d3(pm.points[static_cast<std::size_t>(fv[k])]));
+        if (pts.size() > 4)
+            refuse("patch", rel + ": " + key + ": patch " + patch +
+                                " has faces with more than four vertices (not supported yet)");
+        const std::vector<int> tri = faceTriangles(pts);
+        for (std::size_t t = 0; t < tri.size(); t += 3) {
+            in.triToFace.push_back(f);
+            for (int j = 0; j < 3; ++j) in.triPts.push_back(fv[tri[t + static_cast<std::size_t>(j)]]);
+            in.triCumulative.push_back(
+                mag(faceAreaNormal({pts[static_cast<std::size_t>(tri[t])], pts[static_cast<std::size_t>(tri[t + 1])],
+                                    pts[static_cast<std::size_t>(tri[t + 2])]})));
+        }
+        in.cellOwners.push_back(pm.owner[static_cast<std::size_t>(gf)]);
+    }
+    for (std::size_t i = 1; i < in.triCumulative.size(); ++i) in.triCumulative[i] += in.triCumulative[i - 1];
+    std::vector<double> magSf;
+    for (label f = 0; f < pp->size; ++f) {
+        const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
+        magSf.push_back(mag(a));
+    }
+    for (double m : magSf) in.patchArea += m;
+    // sumTriMagSf: the processors' triangle areas, cumulative.
+    {
+        const double mine = in.triCumulative.back();
+        std::vector<double> per{mine};
+        if (parallel::active()) per = parallel::allGathervOf(std::vector<double>{mine});
+        in.sumTriProc.assign(per.size() + 1, 0.0);
+        for (std::size_t r = 0; r < per.size(); ++r) in.sumTriProc[r + 1] = in.sumTriProc[r] + per[r];
+        if (parallel::active()) {
+            double t = 0;
+            for (double a : parallel::allGathervOf(std::vector<double>{in.patchArea})) t += a;
+            in.patchArea = t;
+        }
+    }
+    for (label f = 0; f < pp->size; ++f) {
+        const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
+        const double m = magSf[static_cast<std::size_t>(f)];
+        const D3 nrm{a.x / m, a.y / m, a.z / m};
+        in.patchNormal.push_back(
+            Vec3{static_cast<scalar>(nrm.x), static_cast<scalar>(nrm.y), static_cast<scalar>(nrm.z)});
+    }
+}
+
+bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& cell, bool sFirst) {
     // patchInjectionBase::setPositionAndCell
     const double areaFraction = 0.0 + globalSample01() * (in.patchArea - 0.0);
     // The processor whose share of the patch area holds areaFraction (none
@@ -6306,9 +6402,16 @@ bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& 
     const D3 B = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 1])]);
     const D3 C = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 2])]);
     // barycentric2D01(sample01(), sample01()): GCC evaluates
-    // the arguments right to left.
-    double t = rnd_.sample01();
-    double s = rnd_.sample01();
+    // the arguments right to left (v2412's barycentric2D01(rnd) draws s
+    // first: sFirst).
+    double t = 0, s = 0;
+    if (sFirst) {
+        s = rnd_.sample01();
+        t = rnd_.sample01();
+    } else {
+        t = rnd_.sample01();
+        s = rnd_.sample01();
+    }
     if (s + t > 1) {
         s = 1 - s;
         t = 1 - t;
@@ -7187,6 +7290,10 @@ void KinematicCloud::injectSteady(double time) {
         in.time0 = time;
         ++in.nInjections;
     }
+    appendNewParcels(hn, pos);
+}
+
+void KinematicCloud::appendNewParcels(HostParcels& hn, const std::vector<Vec3>& pos) {
     const label nNew = static_cast<label>(hn.size());
     if (nNew == 0) return;
     // particle(mesh, position, celli)
@@ -7477,7 +7584,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
             for (Array<scalar>* f : {&radAreaP_, &radT4_, &radAreaPT4_}) scaleArray(*f, cr);
         }
     }
+    infoWriteTime_ = writeTime;
     info();
+    infoWriteTime_ = false;
+    // postEvolve: the patch interaction model first.
+    recycleParcels();
     if (voidFraction_) finishTheta();
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
@@ -7794,9 +7905,65 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     HostParcels kept;
     kept.nY = h.nY;
     kept.nSpray = h.nSpray;
-    for (std::size_t k = 0; k < keep.size(); ++k)
-        if (keep[k]) kept.append(h, k);
+    std::vector<label> fate;
+    if (!recycle_.empty()) {
+        fate = parcels_.fate.toHost();
+        recycled_.nY = h.nY;
+        recycled_.nSpray = h.nSpray;
+    }
+    for (std::size_t k = 0; k < keep.size(); ++k) {
+        if (keep[k]) {
+            kept.append(h, k);
+        } else if (!fate.empty() && fate[k] < 0) {
+            // RecycleInteraction: a copy of the parcel as it hit the outlet.
+            recycled_.append(h, k);
+            recycledPair_.push_back(static_cast<int>(-fate[k] - 1));
+        }
+    }
     parcels_.upload(kept);
+}
+
+void KinematicCloud::recycleParcels() {
+    // RecycleInteraction::postEvolve (serial): per recyclePatches entry, its
+    // parcels in removal order go to a random point of the inlet patch
+    // (patchInjectionBase::setPositionAndCell, relocated from the cell
+    // centre) with nParticle *= recycleFraction and the carrier velocity
+    // of their cell; they join the cloud at its end.
+    if (recycled_.size() == 0) return;
+    const std::vector<Vec3> Uc = U_->toHost();
+    HostParcels hn;
+    hn.nY = recycled_.nY;
+    hn.nSpray = recycled_.nSpray;
+    std::vector<Vec3> pos;
+    for (std::size_t a = 0; a < recycle_.size(); ++a) {
+        RecyclePair& rp = recycle_[a];
+        for (std::size_t k = 0; k < recycled_.size(); ++k) {
+            if (recycledPair_[k] != static_cast<int>(a)) continue;
+            Vec3 p{};
+            label cell = -1;
+            if (!patchInjectionPosition(rp.inlet, p, cell, true))
+                throw std::runtime_error("cloud " + name_ + ": recycleInteraction: inlet patch " + rp.in +
+                                         " has no faces");
+            hn.append(recycled_, k);
+            TrackState& st = hn.state.back();
+            st.cell = cell;
+            st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+            st.tetFace =
+                mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+            st.tetPt = 1;
+            st.face = -1;
+            const std::size_t j = hn.size() - 1;
+            hn.nParticle[j] = static_cast<scalar>(double(hn.nParticle[j]) * recycleFraction_);
+            hn.U[j] = Uc[static_cast<std::size_t>(cell)];
+            ++rp.nInjected;
+            const double d = hn.d[j];
+            rp.massInjected.cur += double(hn.nParticle[j]) * (double(hn.rho[j]) * (kPi / 6 * (d * d * d)));
+            pos.push_back(p);
+        }
+    }
+    recycled_ = HostParcels{};
+    recycledPair_.clear();
+    appendNewParcels(hn, pos);
 }
 
 double KinematicCloud::penetration(double fraction) const {
@@ -8010,14 +8177,53 @@ void KinematicCloud::info() const {
              << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
     log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
-    for (std::size_t i = 0; i < groupNames_.size(); ++i) {
-        // StandardWallInteraction and LocalInteraction word this differently.
-        if (interactionModel_ == "localInteraction")
-            log_ << "    Parcel fate: patch " << groupNames_[i] << " (number, mass)\n";
-        else
-            log_ << "    Parcel fate: patch (number, mass) " << groupNames_[i] << "\n";
-        log_ << "      - escape                      = " << escapeN_[i] << ", " << num(escapeMass_[i].total()) << "\n"
-             << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total()) << "\n";
+    auto groupLines = [&]() {
+        for (std::size_t i = 0; i < groupNames_.size(); ++i) {
+            // StandardWallInteraction and LocalInteraction word this differently.
+            if (interactionModel_ == "localInteraction")
+                log_ << "    Parcel fate: patch " << groupNames_[i] << " (number, mass)\n";
+            else
+                log_ << "    Parcel fate: patch (number, mass) " << groupNames_[i] << "\n";
+            log_ << "      - escape                      = " << escapeN_[i] << ", " << num(escapeMass_[i].total())
+                 << "\n"
+                 << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total())
+                 << "\n";
+        }
+    };
+    if (!multiInteraction_) {
+        groupLines();
+    } else {
+        // MultiInteraction::info: each sub-model reports the escaped parcels
+        // of the shared base properties (set by the MultiInteraction at a
+        // write, before them), then its own counters.
+        if (infoWriteTime_) {
+            escapedParcelsW_ = escapedParcels_;
+            escapedMassW_ = escapedMass_.total();
+        }
+        for (const std::string& m : multiModels_) {
+            log_ << "Patch interaction model " << m << ":\n"
+                 << "    Parcel fate: system (number, mass)\n"
+                 << "      - escape                      = " << escapedParcelsW_ << ", " << num(escapedMassW_) << "\n";
+            if (m != "recycleInteraction") {
+                groupLines();
+                continue;
+            }
+            for (const RecyclePair& rp : recycle_)
+                log_ << "    Parcel fate: patch " << rp.out << " (number, mass)\n"
+                     << "      - removed    = " << rp.nRemoved << ", " << num(rp.massRemoved.total()) << "\n";
+            for (const RecyclePair& rp : recycle_)
+                log_ << "    Parcel fate: patch " << rp.in << " (number, mass)\n"
+                     << "      - injected   = " << rp.nInjected << ", " << num(rp.massInjected.total()) << "\n";
+            if (infoWriteTime_)
+                for (RecyclePair& rp : recycle_) {
+                    rp.nRemovedW = rp.nRemoved;
+                    rp.nInjectedW = rp.nInjected;
+                    rp.massRemovedW = rp.massRemoved.total();
+                    rp.massInjectedW = rp.massInjected.total();
+                    rp.massRemoved.fold();
+                    rp.massInjected.fold();
+                }
+        }
     }
     if (!interactionFile_.empty()) {
         // PatchInteractionModel::info: writeFile columns (charWidth =
@@ -9818,7 +10024,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                    << ";\n    }\n}\n\n";
             os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
                << fmt(escapedMass_.total(), prec) << ";\n";
-            if (!interactionModel_.empty()) {
+            auto modelLists = [&]() {
                 auto lists = [&](const char* key, auto get) {
                     os << "        " << key;
                     for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
@@ -9831,6 +10037,29 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
                 lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
                 lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
+                os << "    }\n";
+            };
+            for (const std::string& m :
+                 multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
+                if (m.empty()) continue;
+                if (m != "recycleInteraction") {
+                    modelLists();
+                    continue;
+                }
+                // RecycleInteraction: one list per recyclePatches entry with
+                // one injector (the totals at the write's info()).
+                auto rlists = [&](const char* key, auto get) {
+                    os << "        " << key;
+                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                    os << recycle_.size() << " (";
+                    for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
+                    os << " );\n";
+                };
+                os << "    recycleInteraction\n    {\n";
+                rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
+                rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
+                rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
+                rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
                 os << "    }\n";
             }
             os << "}\n\n";
@@ -10236,6 +10465,33 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                 lists("massEscape", escapeMass_);
                 lists("nStick", stickN_);
                 lists("massStick", stickMass_);
+            }
+            escapedParcelsW_ = escapedParcels_;
+            escapedMassW_ = escapedMass_.total();
+            if (const io::Dictionary* rd = recycle_.empty() ? nullptr : pm->findDict("recycleInteraction")) {
+                // "N ( 1 ( v ) ... )": one injector per recyclePatches entry.
+                auto values = [&](const char* key) {
+                    std::vector<double> v;
+                    if (const io::Entry* e = rd->findEntry(key))
+                        for (const io::Token& t : e->stream()) {
+                            if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+                            if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
+                        }
+                    std::vector<double> out(recycle_.size(), 0.0);
+                    for (std::size_t i = 0; i < out.size() && 2 + 2 * i < v.size(); ++i) out[i] = v[2 + 2 * i];
+                    return out;
+                };
+                const auto nr = values("nRemoved"), mr = values("massRemoved");
+                const auto ni = values("nInjected"), mi = values("massInjected");
+                for (std::size_t i = 0; i < recycle_.size(); ++i) {
+                    RecyclePair& rp = recycle_[i];
+                    rp.nRemoved = rp.nRemovedW = static_cast<label>(nr[i]);
+                    rp.nInjected = rp.nInjectedW = static_cast<label>(ni[i]);
+                    rp.massRemoved = WriteSum{mr[i], 0.0};
+                    rp.massInjected = WriteSum{mi[i], 0.0};
+                    rp.massRemovedW = mr[i];
+                    rp.massInjectedW = mi[i];
+                }
             }
         }
         if (const io::Dictionary* cfo = op.findDict("cloudFunctionObject"))
