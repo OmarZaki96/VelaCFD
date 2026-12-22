@@ -9,7 +9,8 @@ Each case is <root>/<name> with system/controlDict,
 system/surfaceFeatureExtractDict and constant/triSurface/<surfaces>:
 regions (STL solids, OBJ groups), open and non-manifold edges, merged
 STL points, degenerate faces, plane and open-edge subsets, baffles,
-binary output, writeObj and trimFeatures on flat grids.
+binary output, writeObj, trimFeatures on flat grids, insideBox/outsideBox
+subsets and geometricTestOnly.
 
 --of13 writes the same cases for OpenFOAM 13's surfaceFeatures instead
 (constant/geometry, system/surfaceFeaturesDict with one sub-dictionary per
@@ -195,6 +196,26 @@ p, t = cube()
 write_obj(os.path.join(ts, 'openbox.obj'), p, [f for k, f in enumerate(t) if k not in (10, 11)])
 write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
           [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
+
+# --- insideBox/outsideBox subsets (the box also goes to subsetBox.obj /
+# deleteBox.obj in the working directory) and geometricTestOnly (region
+# changes alone are no features).
+if not of13:
+    ts = case('boxes', [
+        ('ball.obj', ['includedAngle 165;', 'subsetFeatures { insideBox (-0.6 -0.5 -2) (0.5 0.45 0.3); }',
+                      'writeObj no;']),
+        ('plate.stl', ['includedAngle 150;', 'subsetFeatures { outsideBox (0 0 -1) (0.5 1 1); }', 'writeObj no;']),
+    ])
+    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
+    ts = case('geometric', [
+        ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
+        ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
+    ])
+    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
 
 # --- binary output, binary STL.
 ts = case('binary', [

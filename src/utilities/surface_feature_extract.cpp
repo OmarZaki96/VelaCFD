@@ -236,6 +236,9 @@ struct Options {
     bool openEdges = true;
     bool hasPlane = false;
     D3 planeNormal, planeBase;
+    bool geometricTestOnly = false;  // region changes are not features by themselves
+    int boxMode = 0;                 // 1: insideBox (keep edges inside), 2: outsideBox (drop them)
+    D3 boxMin, boxMax;
     int minElem = 0;
     double minLen = 0;
     std::vector<std::string> baffles;
@@ -483,7 +486,7 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         const double d = dot(n[f0], n[f1]);
         const double dd = dot(c[f1] - c[f0], n[f0]);
         int t = dd <= 0 ? kExternal : kInternal;
-        if (reg[f0] != reg[f1]) {
+        if (reg[f0] != reg[f1] && !opt.geometricTestOnly) {
             if (d > cosFlat) t = kFlat;
             region.push_back(ie);
             typ[e] = t;
@@ -505,6 +508,21 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         for (std::size_t e = 0; e < edges.size(); ++e) {
             keepPlane[e] = sd(edges[e][0]) * sd(edges[e][1]) < 0;
             if (typ[e] >= 0 && !keepPlane[e]) ++droppedBySubset;
+        }
+    }
+
+    // insideBox/outsideBox: by the edge midpoint, box bounds included.
+    if (opt.boxMode != 0) {
+        for (std::size_t e = 0; e < edges.size(); ++e) {
+            const D3& a = P[static_cast<std::size_t>(edges[e][0])];
+            const D3& b = P[static_cast<std::size_t>(edges[e][1])];
+            const D3 m{0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z)};
+            const bool in = m.x >= opt.boxMin.x && m.y >= opt.boxMin.y && m.z >= opt.boxMin.z && m.x <= opt.boxMax.x &&
+                            m.y <= opt.boxMax.y && m.z <= opt.boxMax.z;
+            if (in == (opt.boxMode == 2) && keepPlane[e]) {
+                keepPlane[e] = 0;
+                if (typ[e] >= 0) ++droppedBySubset;
+            }
         }
     }
 
@@ -978,8 +996,7 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             const io::Dictionary* coeffs = d.findDict("extractFromSurfaceCoeffs");
             const io::Dictionary& cd = coeffs ? *coeffs : d;
             opt.includedAngle = cd.getOrDefault<double>("includedAngle", 150.0);
-            if (cd.getOrDefault<bool>("geometricTestOnly", false))
-                io::refuse(kTool, key + ": geometricTestOnly yes is not supported yet");
+            opt.geometricTestOnly = cd.getOrDefault<bool>("geometricTestOnly", false);
             if (d.getOrDefault<std::string>("intersectionMethod", "none") != "none")
                 io::refuse(kTool, key + ": intersectionMethod is not supported yet");
             for (const char* k : {"closeness", "curvature", "featureProximity", "writeVTK"})
@@ -990,8 +1007,15 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             if (const io::Dictionary* sub = d.findDict("subsetFeatures")) {
                 opt.nonManifoldEdges = sub->getOrDefault<bool>("nonManifoldEdges", true);
                 opt.openEdges = sub->getOrDefault<bool>("openEdges", true);
-                if (sub->found("insideBox") || sub->found("outsideBox"))
-                    io::refuse(kTool, key + ": insideBox/outsideBox subsets are not supported yet");
+                for (const char* bk : {"insideBox", "outsideBox"}) {
+                    if (!sub->found(bk)) continue;
+                    io::TokenStream ts(sub->lookupStream(bk), key + ": " + bk);
+                    opt.boxMin = readVec(ts);
+                    opt.boxMax = readVec(ts);
+                    ts.expectEnd();
+                    opt.boxMode = std::string(bk) == "insideBox" ? 1 : 2;
+                    break;  // (insideBox wins)
+                }
                 if (sub->found("plane")) {
                     io::TokenStream ts(sub->lookupStream("plane"), key + ": plane");
                     opt.planeNormal = readVec(ts);
@@ -1043,10 +1067,41 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 std::cout << st.str();
             }
             std::cout << "Constructing feature set from included angle " << opt.includedAngle
-                      << "\nSelecting edges based purely on geometric tests: no\n";
+                      << "\nSelecting edges based purely on geometric tests: " << (opt.geometricTestOnly ? "yes" : "no")
+                      << "\n";
             // (trimFeatures first, then subsetFeatures.)
             if (opt.minLen > 0) std::cout << "Removing features of length < " << opt.minLen << "\n";
             if (opt.minElem > 0) std::cout << "Removing features with number of edges < " << opt.minElem << "\n";
+            if (opt.boxMode != 0) {
+                // (The box also goes to subsetBox.obj/deleteBox.obj in the
+                // working directory as 8 points and 12 lines.)
+                std::ostringstream bl, ob;
+                bl << std::setprecision(fmt.precision);
+                ob << std::setprecision(fmt.precision);
+                const D3& lo = opt.boxMin;
+                const D3& hi = opt.boxMax;
+                bl << "(" << lo.x << ' ' << lo.y << ' ' << lo.z << ") (" << hi.x << ' ' << hi.y << ' ' << hi.z << ")";
+                const std::string objName = opt.boxMode == 1 ? "subsetBox.obj" : "deleteBox.obj";
+                std::cout << (opt.boxMode == 1 ? "Subset edges inside box " : "Exclude edges outside box ") << bl.str()
+                          << "\nDumping bounding box " << bl.str() << " as lines to obj file \"" << objName << "\"\n";
+                for (int k = 0; k < 8; ++k)
+                    ob << "v " << ((k & 1) ? hi.x : lo.x) << ' ' << ((k & 2) ? hi.y : lo.y) << ' '
+                       << ((k & 4) ? hi.z : lo.z) << "\n";
+                for (const auto& [e0, e1] : {std::pair{0, 1},
+                                             {1, 3},
+                                             {2, 3},
+                                             {0, 2},
+                                             {4, 5},
+                                             {5, 7},
+                                             {6, 7},
+                                             {4, 6},
+                                             {0, 4},
+                                             {1, 5},
+                                             {3, 7},
+                                             {2, 6}})
+                    ob << "l " << e0 + 1 << ' ' << e1 + 1 << "\n";
+                io::writeFileContents(objName, ob.str(), false);
+            }
             if (!opt.nonManifoldEdges)
                 std::cout << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
                              "multiple regions\n";

@@ -126,8 +126,6 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
                 s.regionNames.push_back(nm);
             }
             cur = it->second;
-        } else if (t[0] == "o") {
-            continue;
         } else if (t[0] == "f") {
             std::vector<int> vs;
             for (std::size_t k = 1; k < t.size(); ++k) {
@@ -154,9 +152,9 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
                 s.faces.push_back({vs[0], vs[k], vs[k + 1]});
                 s.region.push_back(cur);
             }
-        } else {
-            io::refuse(kTool, file + ": OBJ record '" + t[0] + "' is not supported");
         }
+        // (Other records - vn, vt, l, s, usemtl, ... - are skipped, as by
+        // every OpenFOAM OBJ reader.)
     }
     if (!sortByRegion) return s;
     // Faces stably sorted by region.

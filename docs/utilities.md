@@ -3819,8 +3819,13 @@ does, and writes `constant/triSurface/<name>.eMesh` and
 OBJ files of `writeObj yes`). Surfaces are read from `constant/triSurface`
 (ASCII or binary STL, OBJ, gzipped or not). Entries: `extractionMethod
 extractFromSurface`, `includedAngle` (also in `extractFromSurfaceCoeffs`),
-`subsetFeatures` (`nonManifoldEdges`, `openEdges`, `plane`),
-`trimFeatures` (`minElem`, `minLen`), `baffles`, `writeObj`.
+`geometricTestOnly` (region changes alone make no feature edge),
+`subsetFeatures` (`nonManifoldEdges`, `openEdges`, `plane`, `insideBox` or
+`outsideBox`: kept or dropped by the edge midpoint, bounds included; the
+box is also written to `subsetBox.obj`/`deleteBox.obj` in the working
+directory), `trimFeatures` (`minElem`, `minLen`), `baffles`, `writeObj`.
+OBJ records other than `v`, `g` and `f` (`vn`, `vt`, `l`, ...) are
+skipped, as OpenFOAM skips them.
 
 - STL points are merged as OpenFOAM merges them (single-precision
   coordinates, 1e-13 tolerance); OBJ `g` groups and STL solids are regions.
@@ -3832,8 +3837,7 @@ extractFromSurface`, `includedAngle` (also in `extractFromSurfaceCoeffs`),
 - The files are written in OpenFOAM's order and layout, in the case's
   `writeFormat` and `writePrecision`.
 
-Refused: other extraction methods, `geometricTestOnly yes`, `insideBox` and
-`outsideBox` subsets, intersections, `closeness`/`curvature`/
+Refused: other extraction methods, intersections, `closeness`/`curvature`/
 `featureProximity`/`writeVTK`, `nonManifoldEdges no` on edges of more
 than two faces in Foundation cases (ESI cases keep OpenFOAM's flat-region
 test, matched on motorBike), polygon faces, binary STL facet attributes,
@@ -3847,7 +3851,7 @@ The `surfaceFeatureExtract` section of
 `tests/utilities/openfoam_validation.sh` runs synthetic cases
 (`make_feature_surfaces.py`: STL solids and OBJ groups, mixed feature
 points, a non-manifold fin, open edges, a degenerate face, merged STL
-points, plane and open-edge subsets, baffles, binary output and binary STL,
+points, plane, open-edge and box subsets, geometricTestOnly, baffles, binary output and binary STL,
 trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
