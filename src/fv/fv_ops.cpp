@@ -1159,6 +1159,29 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     auto g = derivedField<GradType<T>>(ctx, "grad(" + vf.name() + ")");
     const T* vi = vf.internal().data();
     const T* vb = vf.boundary().data();
+    // v2412: the overset patch is coupled with weights 1, so its face
+    // value in the interpolation is the current cell value, not the
+    // stored patch value (stale after the mesh update's interpolation).
+    Array<T> vbOverset;
+    if (io::v2412Dialect() && ctx.overset()) {
+        bool any = false;
+        for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && vf.patchField(i).type() == "overset");
+        if (any) {
+            vbOverset = vf.boundary().clone();
+            T* ob = vbOverset.data();
+            for (label i = 0; i < vf.nPatches(); ++i) {
+                const PatchField<T>& pf = vf.patchField(i);
+                if (pf.size() == 0 || pf.type() != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+                    });
+            }
+            vb = vbOverset.data();
+        }
+    }
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
     } else if (s.kind == GradScheme::Kind::gaussCubic) {

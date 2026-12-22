@@ -237,6 +237,24 @@ void OverInterSolver::updateOverset() {
     const fv::Overset& ov = *overset_;
     ov.interpolate(U_->internal().data());
     if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+    if (v24_) {
+        // U's correctBoundaryConditions() after its interpolation: the
+        // overset patches take the interpolated cell values (a
+        // fixedFluxPressure gradient there reads them).
+        std::vector<Vec3> ub = U_->boundary().toHost();
+        const std::vector<Vec3> uih = U_->internal().toHost();
+        const std::vector<label>& owner = polyMesh_->owner;
+        bool any = false;
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const auto& pf = U_->patchField(i);
+            if (pf.size() == 0 || pf.type() != "overset") continue;
+            for (label j = 0; j < pf.size(); ++j)
+                ub[static_cast<std::size_t>(pf.boundaryStart() + j)] =
+                    uih[static_cast<std::size_t>(owner[static_cast<std::size_t>(pf.start() + j)])];
+            any = true;
+        }
+        if (any) U_->boundary().assign(ub);
+    }
     ov.interpolate(p_->internal().data());
     ov.interpolate(pStatic_->internal().data());
     ov.interpolate(alpha1_->internal().data());
@@ -311,7 +329,6 @@ void OverInterSolver::updateOverset() {
     }
     makeRelative(*phi_);
 }
-
 
 void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr) {
     const fv::FvContext& ctx = *ctx_;
