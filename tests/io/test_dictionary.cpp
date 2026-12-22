@@ -254,6 +254,43 @@ boundaryField
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
+
+    // OpenFOAM 13 #ifeq/#else/#endif (variables, scoped and file-scoped
+    // lookups, numbers compared as numbers, nesting) and $<file>!<keyword>
+    // relative to the top-level file.
+    writeText(tmp / "case/system/schemes", "ddtSchemes { default steadyState; }\n");
+    writeText(tmp / "case/system/ifeq", R"X(
+ddtSchemes { default Euler; }
+timeScheme $schemes!ddtSchemes/default;
+n 2;
+divSchemes
+{
+#ifeq $!ddtSchemes/default steadyState
+    a wrong;
+#else
+    a right;
+#ifeq $n 2.0
+    b yes;
+#ifeq x y
+    c wrong;
+#endif
+#else
+    b no;
+#endif
+#endif
+}
+#ifeq $timeScheme steadyState
+steady yes;
+#endif
+)X");
+    const Dictionary ie = readDictionary(tmp / "case/system/ifeq", po);
+    CHECK(ie.get<std::string>("timeScheme") == "steadyState");
+    CHECK(ie.subDict("divSchemes").get<std::string>("a") == "right");
+    CHECK(ie.subDict("divSchemes").get<std::string>("b") == "yes");
+    CHECK(!ie.subDict("divSchemes").found("c"));
+    CHECK(ie.get<std::string>("steady") == "yes");
+    writeText(tmp / "case/system/ifeqOpen", "#ifeq a b\nx 1;\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeqOpen", po); }, "#endif"));
 }
 
 // #eval: scalar expressions with $variables (at the eval precision), the

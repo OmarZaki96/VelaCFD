@@ -1333,14 +1333,20 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         return;
     }
     const std::string& name = var.text;
-    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind})
-    // takes the keyword from another file (relative paths: from the case).
-    if (const std::size_t bang = name.find('!');
-        bang != std::string::npos && bang > 0 && name.find('/') != std::string::npos && name.find('/') < bang) {
+    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind},
+    // $fvSchemes!ddtSchemes/default) takes the keyword from another file.
+    // A relative path is from the directory of the top-level file, as in
+    // OpenFOAM 13 (then from the case).
+    if (const std::size_t bang = name.find('!'); bang != std::string::npos && bang > 0) {
         std::string file = name.substr(0, bang);
         const std::string key = name.substr(bang + 1);
-        if (!fs::path(file).is_absolute())
-            file = (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        if (!fs::path(file).is_absolute()) {
+            const std::string& top =
+                ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
+            const std::string fromTop = (fs::path(top).parent_path() / file).string();
+            file = fileExists(fromTop) ? fromTop
+                                       : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        }
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
         std::string resolved;
