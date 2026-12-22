@@ -14,6 +14,9 @@
 #             4 steps from a moving interface (OpenFOAM 13 copies rho after
 #             the first alpha solve as its first old time, and advances the
 #             Crank-Nicolson ddt0 fields once per step);
+#   forced    the wave case with a waveForcing fvModel (liquid fraction and
+#             velocity forced toward the waves, the continuity-error
+#             momentum term with a Crank-Nicolson fvc::ddt(rho));
 #   vertical  the channel with Stokes2 waves, verticalDamping and Euler,
 #             3 steps;
 #   subSurface incompressibleFluid with Stokes5 velocities on the inlet and
@@ -37,11 +40,11 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/of13Waves"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_WAVES_TOL:-1e-8}
-CASES=${VELA_OF13_WAVES_CASES:-wave vertical subSurface}
+CASES=${VELA_OF13_WAVES_CASES:-wave forced vertical subSurface}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
-endTime() { case $1 in wave) echo 0.2 ;; *) echo 0.15 ;; esac; }
+endTime() { case $1 in wave | forced) echo 0.2 ;; *) echo 0.15 ;; esac; }
 names() { [ "$1" = subSurface ] && echo "U p phi" || echo "U p_rgh alpha.water phi"; }
 
 header() {
@@ -107,7 +110,9 @@ EOF
 }
 
 vofCase() {  # dir variant ocCoeffValue
-    local c=$1 v=$2
+    local c=$1 v=$2 forced=0
+    # forced: the wave case with a waveForcing fvModel as well.
+    [ "$v" = forced ] && { forced=1; v=wave; }
     channel "$c"
     control "$c/system/controlDict" incompressibleVoF "$(endTime "$v")"
     solution "$c/system/fvSolution" 1
@@ -159,6 +164,18 @@ damping
     lambda 0.5;
 }
 EOF
+          if [ "$forced" = 1 ]; then cat <<'EOF'
+forcing
+{
+    type waveForcing;
+    libs ("libwaves.so");
+    liquidPhase water;
+    origin (600 0 0); direction (-1 0 0);
+    scale { type halfCosineRamp; start 0; duration 300; }
+    lambda 0.5;
+}
+EOF
+          fi
       else
           cat <<'EOF'
 damping

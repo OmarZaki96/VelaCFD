@@ -744,8 +744,15 @@ along `direction`). OpenFOAM 13's `pressureInletOutletVelocity`
 `prghTotalPressure` add `0.5 |tangentialVelocity|^2` on inflow faces, as
 OpenFOAM 13. `CrankNicolson ocCoeff <Function1>` (a ramped off-centring
 coefficient) is evaluated at the current time. The wave and waveSubSurface
-tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves); `waveForcing` and
-the `interfaceHeight` function object are not implemented yet.
+tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves). The `waveForcing`
+fvModel (incompressibleVoF, static meshes, a fixed `lambda`) forces the
+liquid fraction and velocity toward the waves' level-set cell fraction and
+velocity, with the phase-fraction sources in the MULES step and
+`scale (ddt(rho) + div(rhoPhi))` in the momentum equation; the
+forcedUpstreamWave tutorial matches OpenFOAM 13 to 1e-12. Not implemented
+yet: `lambdaCoeff` (a forcing rate from the wave speed), waveForcing on
+moving meshes, `writeForceFields` and the `interfaceHeight` function
+object.
 
 ### incompressibleVoF tutorials (OpenFOAM 13)
 

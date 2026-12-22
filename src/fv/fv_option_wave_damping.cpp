@@ -14,12 +14,14 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/wave13.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -34,6 +36,8 @@ public:
         const io::Dictionary& c = coeffs();
         UName_ = c.getOrDefault<std::string>("U", "U");
         setFieldNames({UName_});
+        if (c.found("lambdaCoeff"))
+            io::refuse("fvModels", name_ + ": lambdaCoeff (a forcing rate from the wave speed) is not supported yet");
         lambda_ = c.get<double>("lambda");
         lambdaBoundary_ = c.getOrDefault<double>("lambdaBoundary", 0.0);
         const bool sc = c.found("scale"), og = c.found("origin"), di = c.found("direction"), ogs = c.found("origins"),
@@ -82,6 +86,7 @@ public:
             }
         }
         forceCoeff_.assign(fc);
+        scale_.assign(s);
     }
 
 protected:
@@ -93,7 +98,7 @@ protected:
     }
     std::string UName_;
     double lambda_ = 0, lambdaBoundary_ = 0;
-    Array<scalar> forceCoeff_;
+    Array<scalar> forceCoeff_, scale_;
 };
 
 class FoundationIsotropicDamping final : public FoundationForcing {
@@ -162,6 +167,91 @@ private:
     scalar gg_[6] = {0, 0, 0, 0, 0, 0};
 };
 
+// OpenFOAM 13 waveForcing: forces the liquid fraction and the velocity
+// toward the wave solution (alphaWaves, Uwaves: the level-set fraction and
+// average of the waves at the cells, at the start of each PIMPLE iteration):
+//   alpha: S = -fc alpha + fc alphaWaves
+//   U:     S = -rho fc U + rho fc Uwaves + scale (ddt(rho) + div(rhoPhi)) U
+class FoundationWaveForcing final : public FoundationForcing, public VoFPhaseSource {
+public:
+    FoundationWaveForcing(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FoundationForcing(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& c = coeffs();
+        alphaName_ = "alpha." + c.get<std::string>("liquidPhase");
+        setFieldNames({alphaName_, UName_});
+        if (c.getOrDefault<bool>("writeForceFields", false))
+            io::refuse("fvModels", name_ + ": writeForceFields is not supported");
+        if (host_.ctx.mesh().moving())
+            io::refuse("fvModels", name_ + ": waveForcing on a moving mesh is not supported yet");
+    }
+    const std::string& phaseFraction() const override { return alphaName_; }
+    void correctVoF() override {
+        const double t = host_.ctx.registry().time();
+        const std::vector<double> a = waves13::cellFraction(host_.ctx, t);
+        const std::vector<waves13::P3> u = waves13::cellVelocity(host_.ctx, t);
+        std::vector<scalar> as(a.size());
+        std::vector<Vec3> us(u.size());
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            as[i] = static_cast<scalar>(a[i]);
+            us[i] = Vec3{static_cast<scalar>(u[i].x), static_cast<scalar>(u[i].y), static_cast<scalar>(u[i].z)};
+        }
+        alphaWaves_.assign(as);
+        Uwaves_.assign(us);
+        corrected_ = true;
+    }
+    // Su = fc alphaWaves, Sp = -fc.
+    void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) override {
+        needCorrected();
+        const label nc = host_.ctx.nCells();
+        Su = Array<scalar>(nc);
+        Sp = Array<scalar>(nc);
+        scalar* su = Su.data();
+        scalar* sp = Sp.data();
+        const scalar* k = forceCoeff_.data();
+        const scalar* aw = alphaWaves_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                su[c] = k[c] * aw[c];
+                sp[c] = -k[c];
+            });
+    }
+    void addSup(fvVectorMatrix&, label) override {
+        io::refuse("fvModels", name_ + ": waveForcing needs the density-weighted momentum equation");
+    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        needCorrected();
+        if (!host_.vofMixture) io::refuse("fvModels", name_ + ": waveForcing needs a two-phase VoF solver");
+        const OptionsHost::VoFMixture mix = host_.vofMixture();
+        if (!mix.continuity) io::refuse("fvModels", name_ + ": this solver does not provide ddt(rho) + div(rhoPhi)");
+        const Array<scalar> contErr = mix.continuity();
+        const FvView v = eqn.context().view();
+        scalar* diag = eqn.ldu().diag().data();
+        Vec3* src = eqn.source().data();
+        const scalar* r = rho.internal().data();
+        const scalar* k = forceCoeff_.data();
+        const scalar* sc = scale_.data();
+        const scalar* ce = contErr.data();
+        const Vec3* uw = Uwaves_.data();
+        parallel_for(
+            eqn.context().nCells(), VELA_LAMBDA(label c) {
+                const scalar fc = r[c] * k[c];
+                const scalar V = v.m.V[c];
+                diag[c] += V * fc;
+                src[c] += V * (fc * uw[c]);
+                diag[c] -= V * (sc[c] * ce[c]);
+            });
+    }
+
+private:
+    void needCorrected() const {
+        if (!corrected_) throw std::logic_error("waveForcing: sources asked for before correct()");
+    }
+    std::string alphaName_;
+    Array<scalar> alphaWaves_;
+    Array<Vec3> Uwaves_;
+    bool corrected_ = false;
+};
+
 }  // namespace
 
 std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const std::string& type,
@@ -169,6 +259,7 @@ std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const s
     if (type == "foundationIsotropicDamping")
         return std::make_unique<FoundationIsotropicDamping>(name, type, dict, host);
     if (type == "foundationVerticalDamping") return std::make_unique<FoundationVerticalDamping>(name, type, dict, host);
+    if (type == "foundationWaveForcing") return std::make_unique<FoundationWaveForcing>(name, type, dict, host);
     return nullptr;
 }
 

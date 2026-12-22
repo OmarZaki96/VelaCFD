@@ -242,7 +242,7 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
-    if (type == "isotropicDamping" || type == "verticalDamping") {
+    if (type == "isotropicDamping" || type == "verticalDamping" || type == "waveForcing") {
         // OpenFOAM 13 wave-library damping (relaxation zones).
         const Dictionary& c = coeffsOf(o, type);
         r.text += n + "\n{\ntype foundation" + std::string(1, char(std::toupper(type[0]))) + type.substr(1) + ";\n" +

@@ -17,5 +17,9 @@ const WaveSuperposition& superposition(const FvContext& ctx);
 std::vector<double> patchFraction(const FvContext& ctx, label patchi, double t, bool liquid);
 // Level-set average of the gas and liquid velocities on each face.
 std::vector<P3> patchVelocity(const FvContext& ctx, label patchi, double t);
+// The liquid fraction of each cell and the level-set average of the gas and
+// liquid velocities (OpenFOAM 13 waveForcing's alphaWaves and Uwaves).
+std::vector<double> cellFraction(const FvContext& ctx, double t);
+std::vector<P3> cellVelocity(const FvContext& ctx, double t);
 
 }  // namespace vela::fv::waves13

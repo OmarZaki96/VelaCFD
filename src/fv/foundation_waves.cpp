@@ -229,6 +229,7 @@ public:
     virtual ~WaveModel() = default;
     virtual double elevation(double t, double x) const = 0;
     virtual V2 velocity(double t, const V2& xz) const = 0;
+    virtual double celerity() const = 0;
 };
 
 namespace {
@@ -284,6 +285,8 @@ public:
                 return stokes5Velocity(t, xz);
         }
     }
+
+    double celerity() const override { return orderCelerity(order_, coeffs()); }
 
 private:
     Order order_;
@@ -403,12 +406,12 @@ public:
         const double c = celerity();
         return {c * u, c * w};
     }
+    double celerity() const override { return std::sqrt(g_ * depth_ / (1 - alpha())); }
 
 private:
     double g_, depth_ = 0, amplitude_ = 0, offset_ = 0;
     double k() const { return std::sqrt(0.75 * amplitude_ / pow3(depth_)); }
     double alpha() const { return amplitude_ / depth_; }
-    double celerity() const { return std::sqrt(g_ * depth_ / (1 - alpha())); }
     double parameter(double t, double x) const { return k() * (x - offset_ - celerity() * t); }
     double Pi(double t, double x) const {
         const double clip = std::log(kGreat);
@@ -508,6 +511,15 @@ struct WaveSuperposition::Impl {
         return out;
     }
 };
+
+double WaveSuperposition::maxWaveSpeed(double t) const {
+    // OpenFOAM 13: |max(0, celerities) + direction & UMean(t)|.
+    double c = 0;
+    for (const auto& m : impl_->models) c = std::max(m->celerity(), c);
+    const std::vector<double> um = impl_->UMean.value(t);
+    const P3& d = impl_->direction;
+    return std::abs(c + (d.x * um[0] + d.y * um[1] + d.z * um[2]));
+}
 
 WaveSuperposition::WaveSuperposition(const io::Dictionary& props, const P3& g, std::ostream& log, int precision)
     : impl_(std::make_unique<Impl>()) {

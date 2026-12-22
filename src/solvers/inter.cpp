@@ -217,8 +217,11 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
 void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
     // The two-phase mixture for options (VoFTurbulenceDamping).
     if (fvOptions_)
-        fvOptions_->setVoFMixture(
-            [this] { return fv::OptionsHost::VoFMixture{alpha1_.get(), alpha2_.get(), nu1_, nu2_}; });
+        fvOptions_->setVoFMixture([this] {
+            fv::OptionsHost::VoFMixture m{alpha1_.get(), alpha2_.get(), nu1_, nu2_};
+            m.continuity = [this] { return waveContinuity(); };
+            return m;
+        });
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
     if (initialCorrectPhi && !io::caseOverlay()) {
@@ -1323,13 +1326,100 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
 
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                Array<scalar>& divU) {
-    if (vofCavitation_.model < 0) return false;
-    // OpenFOAM 13 incompressibleVoF::alphaSuSp and divU = fvc::div(phiCN)
-    // (static mesh).
-    vofCavitationAlphaSuSp(Su, Sp);
-    const auto d = fv::fvc::div(phiCN);
-    divU = d.internal().clone();
+    if (vofCavitation_.model >= 0) {
+        // OpenFOAM 13 incompressibleVoF::alphaSuSp and divU = fvc::div(phiCN)
+        // (static mesh).
+        vofCavitationAlphaSuSp(Su, Sp);
+        const auto d = fv::fvc::div(phiCN);
+        divU = d.internal().clone();
+        return true;
+    }
+    // OpenFOAM 13 incompressibleVoF::alphaSuSp: the sources of alpha1 and
+    // alpha2's equations, divergent() when any fvModel adds one.
+    if (!foundationVoF_ || !fvOptions_) return false;
+    const label nc = ctx_->nCells();
+    bool any = false;
+    for (const auto& o : fvOptions_->options()) {
+        auto* ps = dynamic_cast<fv::VoFPhaseSource*>(o.get());
+        if (!ps) continue;
+        const bool one = ps->phaseFraction() == alpha1_->name();
+        if (!one && ps->phaseFraction() != alpha2_->name()) continue;
+        if (!any) {
+            fillArray(Sp, nc, scalar(0));
+            fillArray(Su, nc, scalar(0));
+            any = true;
+        }
+        Array<scalar> su, sp;
+        ps->phaseSuSp(su, sp);
+        scalar* oSu = Su.data();
+        scalar* oSp = Sp.data();
+        const scalar* a1 = alpha1_->internal().data();
+        const scalar* a2 = alpha2_->internal().data();
+        const scalar* isu = su.data();
+        const scalar* isp = sp.data();
+        if (one) {
+            // Su += alpha2 Su1, Sp += alpha2 Sp1
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    oSu[c] += a2[c] * isu[c];
+                    oSp[c] += a2[c] * isp[c];
+                });
+        } else {
+            // Su -= alpha1 (Su2 + Sp2), Sp += alpha1 Sp2
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    oSu[c] -= a1[c] * (isu[c] + isp[c]);
+                    oSp[c] += a1[c] * isp[c];
+                });
+        }
+    }
+    if (!any) return false;
+    if (meshMoving()) io::refuse("fvModels", "phase-fraction sources on a moving mesh are not supported yet");
+    divU = fv::fvc::div(phiCN).internal().clone();
     return true;
+}
+
+void InterSolver::correctVoFSources() {
+    if (!foundationVoF_ || !fvOptions_) return;
+    for (const auto& o : fvOptions_->options())
+        if (auto* ps = dynamic_cast<fv::VoFPhaseSource*>(o.get())) ps->correctVoF();
+}
+
+Array<scalar> InterSolver::waveContinuity() {
+    // fvc::ddt(rho) (Euler or Crank-Nicolson, scheme ddt(rho)) +
+    // fvc::div(rhoPhi).
+    const label nc = ctx_->nCells();
+    Array<scalar> out = fv::fvc::div(*rhoPhi_).internal().clone();
+    scalar* o = out.data();
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const fv::DdtScheme ds = schemes_.ddt("ddt(rho)");
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    if (ds.kind == fv::DdtScheme::Kind::CrankNicolson) {
+        const long long ti = time_->timeIndex();
+        const scalar psi = ds.psi;
+        if (rhoCnStart_ < 0) {
+            fillArray(ddt0Rho_, nc, scalar(0));
+            rhoCnStart_ = rhoCnIndex_ = ti;
+        }
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        if (ti != rhoCnIndex_ && dt0 > 0) {
+            rhoCnIndex_ = ti;
+            const scalar c0 = (ti > rhoCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0;
+            scalar* d = ddt0Rho_.data();
+            const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+            parallel_for(nc, VELA_LAMBDA(label c) { d[c] = c0 * (r0[c] - r00[c]) - psi * d[c]; });
+        }
+        const scalar c = (ti > rhoCnStart_ ? 1 + psi : scalar(1)) * rDt;
+        const scalar* d = ddt0Rho_.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] += c * (r[i] - r0[i]) - psi * d[i]; });
+    } else if (ds.kind == fv::DdtScheme::Kind::Euler) {
+        const scalar* rdc = lts_ ? rDeltaT_.data() : nullptr;
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] += (rdc ? rdc[i] : rDt) * (r[i] - r0[i]); });
+    } else {
+        io::refuse("ddtSchemes", "ddt(rho) for waveForcing: only Euler and CrankNicolson are supported");
+    }
+    return out;
 }
 
 void InterSolver::rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho) {
@@ -1851,6 +1941,7 @@ void InterSolver::step() {
             profileMark("mesh motion");
         }
         storePrevIter();
+        correctVoFSources();
         solveAlpha(final);
         if (!phaseTransport13_.empty()) phaseTransport13Fluxes();
         if (io::foundationDialect() && typeid(*this) == typeid(InterSolver)) {

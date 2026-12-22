@@ -90,6 +90,33 @@ std::vector<P3> patchVelocity(const FvContext& ctx, label patchi, double t) {
                        s.waves->UGas(t, pts), s.waves->ULiquid(t, fc), s.waves->ULiquid(t, pts));
 }
 
+namespace {
+const WaveMesh& cellMesh(State& s) {
+    if (!s.cells) s.cells = std::make_unique<WaveMesh>(*s.mesh, s.geo, true);
+    return *s.cells;
+}
+std::vector<P3> cellCentres(const State& s) {
+    std::vector<P3> c(s.geo.cellCentres.size());
+    for (std::size_t i = 0; i < c.size(); ++i) c[i] = toP(s.geo.cellCentres[i]);
+    return c;
+}
+}  // namespace
+
+std::vector<double> cellFraction(const FvContext& ctx, double t) {
+    State& s = state(ctx);
+    const WaveMesh& wm = cellMesh(s);
+    return cellFraction(wm, s.waves->height(t, cellCentres(s)), s.waves->height(t, wm.points), false);
+}
+
+std::vector<P3> cellVelocity(const FvContext& ctx, double t) {
+    State& s = state(ctx);
+    const WaveMesh& wm = cellMesh(s);
+    const std::vector<P3> cc = cellCentres(s);
+    const std::vector<P3>& pts = wm.points;
+    return cellAverage(wm, s.waves->height(t, cc), s.waves->height(t, pts), s.waves->UGas(t, cc), s.waves->UGas(t, pts),
+                       s.waves->ULiquid(t, cc), s.waves->ULiquid(t, pts));
+}
+
 }  // namespace waves13
 
 namespace {
