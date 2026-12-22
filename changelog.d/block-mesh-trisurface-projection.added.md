@@ -1,0 +1,1 @@
+- `vela blockMesh` projects vertices and edges onto `triSurfaceMesh` geometry (OBJ/STL in constant/geometry); both aerofoilNACA0012 tutorials are bit-identical to OpenFOAM v1912.

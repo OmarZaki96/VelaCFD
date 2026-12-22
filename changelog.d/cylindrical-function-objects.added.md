@@ -1,1 +1,0 @@
-- Cylindrical coordinate systems in function objects: `momentum` with `cylindrical true` (angular momentum columns and `writePosition` fields), `fieldCoordinateSystemTransform` with a cylindrical system, and `timeInfo` `perTimeStep`; validated against OpenFOAM v1912 on the pipeCyclic tutorial (gate `cylindricalFO`).

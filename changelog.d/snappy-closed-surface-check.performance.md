@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` no longer rescans every triangle edge of a surface on each inside/outside test (distributedTriSurfaceMesh tutorial: from over 15 minutes to under 4).

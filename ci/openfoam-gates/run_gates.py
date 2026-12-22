@@ -5,8 +5,9 @@
 
   run_gates.py --check
       Checks the gate list: names are unique, every shard is in ci.yml's
-      openfoam-gates matrix, and every gate script under tests/ is listed
-      here or run by a job of its own in ci.yml.
+      openfoam-gates matrix, every gate script under tests/ is listed
+      here or run by a job of its own in ci.yml, and the required
+      openfoam-compat job waits on every job that needs gates-build.
 
   run_gates.py <shard> --build <build-dir> --work <work-dir> [--jobs N]
       Runs the shard's gates, N at a time (default: the shard's value in
@@ -68,12 +69,28 @@ def check(gates, jobs):
     for s in scripts:
         if s not in listed and s not in workflow:
             errors.append(f"{s} is not run by CI: add it to {MANIFEST.relative_to(ROOT)}")
+    errors += check_required(workflow)
     for e in errors:
         print(f"::error file={MANIFEST.relative_to(ROOT)}::{e}")
     if errors:
         return 1
     print(f"{len(gates)} gates in {len(shards)} shards; every gate script under tests/ runs in CI")
     return 0
+
+
+def check_required(workflow):
+    """Every job that needs gates-build (a gate) must be in the needs of
+    openfoam-compat, the one required check: a gate it does not wait on can
+    fail without blocking a merge."""
+    jobs = {}
+    for m in re.finditer(r"^  ([A-Za-z0-9_-]+):\n((?:(?:    .*)?\n)*)", workflow, re.M):
+        needs = re.search(r"^    needs: *(\[[^\]]*\]|\S+)", m.group(2), re.M)
+        jobs[m.group(1)] = {n.strip() for n in needs.group(1).strip("[]").split(",")} if needs else set()
+    if "openfoam-compat" not in jobs:
+        return ["ci.yml has no openfoam-compat job (the required check)"]
+    gate_jobs = {j for j, needs in jobs.items() if "gates-build" in needs and j != "openfoam-compat"}
+    return [f"ci.yml job {j} runs gates but openfoam-compat does not need it: "
+            "a failure there would not block a merge" for j in sorted(gate_jobs - jobs["openfoam-compat"])]
 
 
 def fmt(seconds):

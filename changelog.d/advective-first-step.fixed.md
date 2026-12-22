@@ -1,1 +1,0 @@
-- `advective`/`waveTransmissive` conditions: before their first update in the time loop their snGrad is zero (OpenFOAM's constructor coefficients), as seen by an explicit Laplacian of the first step.

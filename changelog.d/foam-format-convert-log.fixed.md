@@ -1,1 +1,0 @@
-- `vela foamFormatConvert` prints OpenFOAM's warnings for files without a header, and the binary-compression warning gives the controlDict line span as OpenFOAM does (included files keep their own line numbers).
