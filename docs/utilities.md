@@ -3320,6 +3320,7 @@ be refused.
 ```bash
 vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
                   [-noOverwrite] [-noFields]   (OpenFOAM 13 cases)
+                  [-no-fields] [-renumber-method CuthillMcKee]   (v2412 cases)
 ```
 
 Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
@@ -3361,6 +3362,27 @@ addressing in the mesh. Gate `renumberMesh13`
 renumbered with fields (the fluid mesh carrying varied synthetic levels),
 with `-noOverwrite` and with `-overwrite -noFields`, every file and log
 identical to OpenFOAM 13's, with a must-fail control.
+
+OpenFOAM v2412 cases: v2412's Cuthill-McKee queues each cell's unvisited
+neighbours by ascending number of neighbours (stable), so cells are
+numbered differently from v1912. The log is v2412's ("Mesh region0 size",
+"Before renumbering" and "After renumbering" without the colon, "Using
+renumber-method: CuthillMcKee [default]", "Reading fields" with the field
+names per class, "Reading hexRef8 data" per file, then the timings, which
+are Vela's own measurements). `-no-fields` leaves the fields alone; a
+renumberMeshDict needs its `method`. The patch types v2412 constructs
+itself (`prghPermeableAlphaTotalPressure`,
+`permeableAlphaPressureInletOutletVelocity`, ...) are written in their v2412
+form and `cellLevel`, `pointLevel` and `level0Edge` are written back in
+v2412's form. Refused: methods other than `CuthillMcKee` and internal
+(`::Internal`) fields. Gate `renumberMesh2412`
+(`tests/utilities/renumber_mesh2412_validation.sh`): cases with cyclics, a
+cellZone, v2412 patch types and synthetic levels, renumbered with
+`-overwrite`, to the next time, with `-region` and with `-no-fields` on a
+binary mesh, every file and log identical to v2412's, with a must-fail
+control. The tutorial calls the sweep reaches (bridge, building,
+propeller, rotatingFanInRoom, interPhaseChangeDyMFoam propeller,
+rigidBodyHull) are identical.
 
 ### Validation
 

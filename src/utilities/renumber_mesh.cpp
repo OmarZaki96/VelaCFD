@@ -18,10 +18,12 @@
 #include "vela/utilities/renumber_mesh.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <iostream>
@@ -82,9 +84,8 @@ std::string gNum(double v, int precision) {
     return buf;
 }
 
-void printBand(const char* title, const Band& b, label nCells, bool frontWidth, int precision) {
-    std::cout << title << " :\n"
-              << "    band           : " << b.band << "\n"
+void printBand(const char* title, const Band& b, label nCells, bool frontWidth, int precision, bool esi2412 = false) {
+    std::cout << title << (esi2412 ? "\n" : " :\n") << "    band           : " << b.band << "\n"
               << "    profile        : " << gNum(b.profile, precision) << "\n";
     if (frontWidth)
         std::cout << "    rms frontwidth : "
@@ -107,6 +108,18 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
     bool overwrite = false, frontWidth = false, latestTime = false, withConstant = false;
     // OpenFOAM 13: overwrite by default (-noOverwrite), -noFields.
     const bool of13 = io::foundationDialect();
+    // OpenFOAM v2412: its own log (method line, "Reading fields", timings),
+    // -no-fields, and Cuthill-McKee queueing neighbours by their degree.
+    const bool esi2412 = !of13 && io::esiVersion() >= 2412;
+    const auto wall0 = std::chrono::steady_clock::now();
+    const std::clock_t cpu0 = std::clock();
+    double tReadMesh = 0, tReadFields = 0, tRenumber = 0, tWrite = 0;
+    auto lap = [last = std::chrono::steady_clock::now()]() mutable {
+        const auto now = std::chrono::steady_clock::now();
+        const double d = std::chrono::duration<double>(now - last).count();
+        last = now;
+        return d;
+    };
     bool noOverwrite = false, deprecatedOverwrite = false, noFields = false, noZero = false;
     if (of13) overwrite = true;
     std::string timeArg;
@@ -124,8 +137,10 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 deprecatedOverwrite = of13;
             } else if (s == "-noOverwrite" && of13) {
                 noOverwrite = true;
-            } else if (s == "-noFields" && of13) {
+            } else if ((s == "-noFields" && of13) || (s == "-no-fields" && esi2412)) {
                 noFields = true;
+            } else if (s == "-renumber-method" && esi2412 && i + 1 < argv.size()) {
+                if (argv[++i] != "CuthillMcKee") io::refuse(kTool, "-renumber-method " + argv[i]);
             } else if (s == "-frontWidth") {
                 frontWidth = true;
             } else if (s == "-latestTime") {
@@ -168,8 +183,10 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 for (const char* k : {"sortCoupledFaceCells", "writeMaps", "orderPoints", "renumberPerZone"})
                     if (d.getOrDefault<bool>(k, false)) io::refuse(kTool, std::string(k) + " true");
                 if (d.getOrDefault<label>("blockSize", 0) > 0) io::refuse(kTool, "blockSize > 0");
-                if (!d.found("writeMaps"))
+                if (!d.found("writeMaps") && !esi2412)
                     throw std::runtime_error(dp.string() + ": keyword writeMaps is undefined (OpenFOAM stops too)");
+                if (esi2412 && !d.found("method"))
+                    throw std::runtime_error(dp.string() + ": keyword method is undefined (OpenFOAM stops too)");
                 if (const io::Dictionary* c = d.findDict("CuthillMcKeeCoeffs"))
                     if (c->getOrDefault<bool>("reverse", false)) io::refuse(kTool, "CuthillMcKee reverse true");
             }
@@ -269,12 +286,21 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             if (p.type == "processor" || p.type == "processorCyclic") io::refuse(kTool, "processor patch " + p.name);
         const label nCells = mesh.nCells;
         const label nI = mesh.nInternalFaces();
-        std::cout << "Mesh size: " << nCells << "\n";
-        printBand("Before renumbering", getBand(nCells, mesh.owner, mesh.neighbour, frontWidth), nCells, frontWidth,
-                  control.writePrecision);
-        std::cout << (dictPath.empty() ? "Using default renumberMethod.\n\n"
-                                       : "Renumber according to renumberMeshDict\n\n");
-        std::cout << "Selecting renumberMethod CuthillMcKee\n\n";
+        tReadMesh = lap();
+        if (esi2412) {
+            std::cout << "Mesh " << (region.empty() ? std::string("region0") : region) << " size: " << nCells << "\n";
+            printBand("Before renumbering", getBand(nCells, mesh.owner, mesh.neighbour, frontWidth), nCells, frontWidth,
+                      control.writePrecision, true);
+            if (!dictPath.empty()) std::cout << "Renumber according to renumberMeshDict\n\n";
+            std::cout << "Using renumber-method: CuthillMcKee" << (dictPath.empty() ? " [default]" : "") << "\n";
+        } else {
+            std::cout << "Mesh size: " << nCells << "\n";
+            printBand("Before renumbering", getBand(nCells, mesh.owner, mesh.neighbour, frontWidth), nCells, frontWidth,
+                      control.writePrecision);
+            std::cout << (dictPath.empty() ? "Using default renumberMethod.\n\n"
+                                           : "Renumber according to renumberMeshDict\n\n");
+            std::cout << "Selecting renumberMethod CuthillMcKee\n\n";
+        }
 
         // Cuthill-McKee (bandCompression) over the cell-cell graph of
         // decompositionMethod::calcCellCells: internal faces in face order,
@@ -323,10 +349,23 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 if (visited[static_cast<std::size_t>(c)]) continue;
                 visited[static_cast<std::size_t>(c)] = 1;
                 order.push_back(c);
+                if (esi2412) {
+                    // (v2412 bandCompression: the unvisited neighbours in
+                    // ascending degree, stable; v1912 ignores its sort.)
+                    std::vector<label> un;
+                    for (label n : nbr[static_cast<std::size_t>(c)])
+                        if (!visited[static_cast<std::size_t>(n)]) un.push_back(n);
+                    std::stable_sort(un.begin(), un.end(), [&](label a, label b) {
+                        return nbr[static_cast<std::size_t>(a)].size() < nbr[static_cast<std::size_t>(b)].size();
+                    });
+                    for (label n : un) queue.push_back(n);
+                    continue;
+                }
                 for (label n : nbr[static_cast<std::size_t>(c)])
                     if (!visited[static_cast<std::size_t>(n)]) queue.push_back(n);
             }
         }
+        tRenumber = lap();
         std::vector<label> newCell(static_cast<std::size_t>(nCells));
         for (label i = 0; i < nCells; ++i) newCell[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])] = i;
 
@@ -431,6 +470,34 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 }
             }
             std::cout << "\n";
+        } else if (esi2412) {
+            // v2412 readFields: per class (vol, surface, point; scalar to
+            // tensor) "    <class>: a b" with the names sorted; sets are read
+            // without naming them.
+            if (!noFields) {
+                std::cout << "\nReading fields\n";
+                if (fs::is_directory(tdir, ec)) {
+                    for (const auto& e : fs::directory_iterator(tdir, ec)) {
+                        if (!e.is_regular_file(ec)) continue;
+                        const std::string c = fieldClass(e.path().string());
+                        if (c.size() > 10 && c.compare(c.size() - 10, 10, "::Internal") == 0)
+                            io::refuse(kTool, "internal field " + e.path().filename().string() + " (" + c + ")");
+                    }
+                    std::map<std::string, std::vector<std::string>> byClass;
+                    for (const auto& [name, cls] : fieldsIn(tdir, true))
+                        if (!backupName(name)) byClass[cls].push_back(name);
+                    for (const char* g : {"vol", "surface", "point"})
+                        for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+                            const std::string cls = std::string(g) + t + "Field";
+                            const auto it = byClass.find(cls);
+                            if (it == byClass.end()) continue;
+                            std::cout << "    " << cls << ":";
+                            for (const std::string& n : it->second) std::cout << " " << n;
+                            std::cout << "\n";
+                        }
+                }
+            }
+            std::cout << "\n";
         } else {
             auto group = [](const std::vector<std::pair<std::string, std::string>>& items,
                             const std::vector<std::string>& classes) {
@@ -498,7 +565,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                         // a value), then the controlDict libraries' patch types
                         // in their own written form.
                         evaluateUnsetPatchValues(f, cells, nc, mesh, wo, path, kTool);
-                        if (!libNames.empty()) {
+                        // (v2412 constructs more types itself: always.)
+                        if (!libNames.empty() || esi2412) {
                             for (std::size_t p = 0; p < f.patches.size(); ++p) {
                                 const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
                                 if (how == LibraryPatchType::unknown)
@@ -508,6 +576,12 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                 libForm[p] = how == LibraryPatchType::library;
                             }
                             decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
+                            // genericPatchField (v2412) writes its other
+                            // entries with every token separated by a space.
+                            if (esi2412)
+                                for (io::PatchFieldData& pd : f.patches)
+                                    if (libraryPatchType(f.className, pd.type, libNames) == LibraryPatchType::generic)
+                                        spaceGenericEntries(pd, wo);
                         }
                     }
                     for (std::size_t p = 0; p < f.patches.size(); ++p) {
@@ -596,8 +670,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             outDir = root / outTime / regionPath / "polyMesh";
             location = (fs::path(outTime) / regionPath / "polyMesh").string();
         }
+        tReadFields = lap();
         printBand("After renumbering", getBand(nCells, out.owner, out.neighbour, frontWidth), nCells, frontWidth,
-                  control.writePrecision);
+                  control.writePrecision, esi2412);
         std::cout << "Writing mesh to \"" << (overwrite ? std::string("constant") : outTime) << "\"\n";
         // hexRef8Data: read from the mesh's new instance (so only with
         // -overwrite), each present file logged; cellLevel follows its cells,
@@ -637,12 +712,13 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 std::string text = io::fileHeader("labelList", location, "cellLevel", wo);
                 const std::size_t at = text.size();
                 io::appendLabelList(text, lv.data(), lv.size(), wo);
-                if (of13) io::foundationListGap(text, at, wo.binary);
+                // (OpenFOAM 13 and v2412 write a long list after a blank line.)
+                if (of13 || esi2412) io::foundationListGap(text, at, wo.binary);
                 text += io::fileFooter();
                 io::writeFileContents((fs::path(pmDir) / "cellLevel").string(), text, wo.compress);
                 // OpenFOAM 13 (hexRef8Data) writes all three back: points keep
                 // their order, so pointLevel and level0Edge only change form.
-                if (of13 && !pointLevel.empty()) {
+                if ((of13 || esi2412) && !pointLevel.empty()) {
                     std::string pl = io::fileHeader("labelList", location, "pointLevel", wo);
                     const std::size_t pat = pl.size();
                     io::appendLabelList(pl, pointLevel.data(), pointLevel.size(), wo);
@@ -650,7 +726,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                     pl += io::fileFooter();
                     io::writeFileContents((fs::path(pmDir) / "pointLevel").string(), pl, wo.compress);
                 }
-                if (of13 && level0Edge) {
+                if ((of13 || esi2412) && level0Edge) {
                     std::ostringstream ls;
                     ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", wo);
                     ls.precision(control.writePrecision);
@@ -669,7 +745,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", mo, location);
         if (ox.pointZones.empty() && !of13)
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", mo, location);
-        const std::string fieldLocation = (fs::path(outTime) / regionPath).string();
+        const std::string fieldLocation = region.empty() ? outTime : (fs::path(outTime) / regionPath).string();
         for (const auto& [name, f] : fields)
             io::writeField((root / outTime / regionPath / name).string(), f, fieldLocation, wo);
 
@@ -704,6 +780,20 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 text += io::fileFooter();
                 io::writeFileContents((d / name).string(), text, wo.compress);
             }
+        }
+        if (esi2412) {
+            // The timings (they differ from run to run), then
+            // Time::printExecutionTime.
+            tWrite = lap();
+            auto t = [&](double v) { return gNum(v, control.writePrecision); };
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+            const double cpu = double(std::clock() - cpu0) / CLOCKS_PER_SEC;
+            std::cout << "\nTimings:\n    read mesh   : " << t(tReadMesh) << "\n    read fields : " << t(tReadFields)
+                      << "\n    decompose   : 0\n    cell-cells  : 0\n    renumber    : " << t(tRenumber)
+                      << "\n    write       : " << t(tWrite) << "\nTotalTime = " << t(wall) << " s\n\n"
+                      << "ExecutionTime = " << std::round(cpu * 100) / 100 << " s  ClockTime = " << std::llround(wall)
+                      << " s\n\nEnd\n\n";
+            return 0;
         }
         // (OpenFOAM 13 renumbers sets by default: a blank line first.)
         std::cout << (of13 ? "\nEnd\n\n" : "End\n\n");
