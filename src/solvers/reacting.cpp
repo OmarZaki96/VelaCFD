@@ -245,7 +245,7 @@ void ReactingSolver::step() {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies();
+        solveSpecies(true, io::foundationDialect() && final);  // OpenFOAM 13: YiFinal
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
         heConvectionScheme_ = nullptr;

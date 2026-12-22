@@ -505,6 +505,13 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
 // value in the move kernel; the liquids live in device memory).
 struct ReactingKernel {
     int kind = 0;  // CloudKind
+    // OpenFOAM 13 ThermoParcel::calc: Cp = composition().Cp(0, (1), p, T0)
+    // after the heat transfer: for a solid phase 0, the carrier's FIRST
+    // solid (properties()[0]). Negative: Cp kept (v1912).
+    double thermoCp13 = -1;
+    // OpenFOAM 13 ReactingMultiphaseParcel: Cp = CpEff(T0) before the heat
+    // transfer.
+    bool cpEffAtT0 = false;
     const scalar *Tc = nullptr, *Cpc = nullptr, *kappac = nullptr, *pc = nullptr;
     CarrierCell gas;
     const thermo::LiquidMixtureView* liq = nullptr;
@@ -1115,6 +1122,15 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         const double Yt = (y[0] + y[1]) + y[2];
         for (int j = 0; j < 3; ++j) Y[j] = scalar(y[j] / Yt);
     }
+    if (K.cpEffAtT0) {
+        // OpenFOAM 13: Cp_ = CpEff(pc, T0) of the updated composition before
+        // the heat transfer (v1912 keeps the previous step's Cp).
+        double cg = 0, cl = 0, csd = 0;
+        for (int i = 0; i < K.nG; ++i) cg += double(YG[i]) * double(K.gas.sp[K.gidG[i]].Cp(scalar(pc), scalar(T0)));
+        for (int i = 0; i < K.nL; ++i) cl += double(YL[i]) * liq.p[i].Cp(T0);
+        for (int i = 0; i < K.nS; ++i) csd += double(YS[i]) * K.sol[i].Cp;
+        Cp = scalar((double(Y[K.idG]) * cg + double(Y[K.idL]) * cl) + double(Y[K.idS]) * csd);
+    }
     if (K.updateRhoAndVol) {
         // ReactingMultiphaseParcel::updatedDeltaVolume (v2412: its solid
         // term adds the solid MASS change, as v2412 does).
@@ -1419,7 +1435,7 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
 // then the velocity.
 VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc,
                                              const Vec3& Uc, scalar muc, scalar np0, scalar d, scalar rhoP, scalar& T,
-                                             scalar Cp, Vec3& Up, int dragModel, scalar ac, bool grav, const Vec3& g,
+                                             scalar& Cp, Vec3& Up, int dragModel, scalar ac, bool grav, const Vec3& g,
                                              int integ, ReactingSources* S, const int* geomD) {
     const double pi = 3.14159265358979323846;
     ReactingStepResult res{true, 0};
@@ -1435,6 +1451,7 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, 0.0, K.TMin,
                                                K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
     T = scalar(ht.T);
+    if (K.thermoCp13 >= 0) Cp = scalar(K.thermoCp13);
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass0), d, rhoP, rhoc, scalar(sv.mus), scalar(Re), dt,
                                            dragModel, ac, grav, g, integ);
     Up = Up + vu.deltaU;
@@ -3153,6 +3170,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.idG = r.idGas;
         RK.idL = r.idLiquid;
         RK.idS = r.idSolid;
+        RK.thermoCp13 = r.thermoCp13;
+        RK.cpEffAtT0 = foundation_ && r.kind == CloudKind::reactingMultiphase;
         const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
         if (multiLayout) {
             RK.offG = r.phaseOffset(r.idGas);
@@ -3778,6 +3797,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar gn =
                                             scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
+                                        if (r13D) {
+                                            // OpenFOAM 13: constrainDirection(solutionD).
+                                            if (gd0 == -1) UT.x = 0;
+                                            if (gd1 == -1) UT.y = 0;
+                                            if (gd2 == -1) UT.z = 0;
+                                        }
                                     }
                                 }
                             } else {
@@ -7349,12 +7374,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                 fromInjector.push_back(static_cast<label>(ii));
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
-                // (OpenFOAM's order). OpenFOAM 13 injects all of the
-                // step's parcels before they move (and sets nParticle
-                // after the loop).
-                if (dispersion_ || (film_.interaction == 2 && !foundation_) ||
+                // (OpenFOAM's order). OpenFOAM 13 does not move parcels at
+                // injection: the batch stays together (setNumberOfParticles).
+                if (!foundation_ && (dispersion_ || film_.interaction == 2 ||
                     (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
-                                         reacting_.atomization == 2)))
+                                         reacting_.atomization == 2))))
                     flushInjected();
             }
             if (foundation_) {

@@ -23,6 +23,13 @@
 # with Q 3): OpenFOAM 13's random stream (one generator per cloud, a child
 # generator per size distribution), the face-triangle sampling of the patch,
 # the deferred parcel counts and parcels starting part way through the step.
+# Case two: the drops box made 2-D (one cell deep, front and back empty)
+# and turbulent (kEpsilon, stochasticDispersionRAS: OpenFOAM 13 keeps the
+# turbulent velocity in the plane), with a second cloud of the clouds
+# fvModel, `dust` (thermoCloud, three CaCO3 particles at rest): OpenFOAM
+# 13 evolves the clouds in list order with one particle counter, and a
+# thermoCloud parcel's Cp becomes that of the carrier's FIRST solid (here
+# C) after its first step.
 # Case mass: the patch case with two massSource fvModels: a square pulse
 # of 1e-5 kg/s into one cell (from 4 to 14 ms; U, T and the species from
 # their uniformInletOutlet source conditions) and a constant 5e-6 kg/s sink
@@ -160,8 +167,9 @@ setUp() {  # dir T0 [kind: drops|patch]
     local c=$1 t0=$2 kind=${3:-drops} sch=explicit
     # Case semi: the spray case with semi-implicit cloud sources.
     if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
-    local steady=0
+    local steady=0 two=0
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
+    if [ "$kind" = two ]; then kind=drops; two=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -344,6 +352,7 @@ EOF
         sources "$c/0/air" 'type uniformInletOutlet; uniformInletValue 0.95;' 'type uniformFixedValue; uniformValue 0.99;'
     fi
     [ "$steady" = 1 ] && steadyCase "$c"
+    [ "$two" = 1 ] && twoCase "$c"
     return 0
 }
 
@@ -367,6 +376,68 @@ steadyCase() {  # dir: local time stepping, kEpsilon and a steady cloud
     sed -i 's/"(inlet|outlet)" { type zeroGradient; }/"(inlet|outlet)" { type calculated; value $internalField; }/' "$c/0/nut" "$c/0/alphat"
 }
 
+twoCase() {  # dir: 2-D, kEpsilon with stochastic dispersion, a second (thermo) cloud
+    local c=$1
+    sed -i 's/(5 5 5)/(5 5 1)/; s/back { type symmetryPlane;/back { type empty;/; s/front { type symmetryPlane;/front { type empty;/' \
+        "$c/system/blockMeshDict"
+    sed -i 's/div(phi,Yi_h) Gauss upwind;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
+        "$c/system/fvSchemes"
+    sed -i 's/"(Yi|H2O|h).\*"/"(Yi|H2O|h|k|epsilon).*"/' "$c/system/fvSolution"
+    { header dictionary momentumTransport
+      echo 'simulationType RAS; RAS { model kEpsilon; turbulence on; printCoeffs off; }'
+    } > "$c/constant/momentumTransport"
+    sed -i 's/dispersionModel none;/dispersionModel stochasticDispersionRAS;/' "$c/constant/cloudProperties"
+    sed -i 's/clouds { type clouds; libs ("liblagrangianParcel.so"); }/clouds { type clouds; libs ("liblagrangianParcel.so"); clouds (cloud dust); }/' \
+        "$c/constant/fvModels"
+    sed -i 's/^solids {}/solids { C { rho 2010; Cp 710; kappa 0.04; hf 0; emissivity 1; } CaCO3; }/' \
+        "$c/constant/physicalProperties"
+    { header vectorField dustPositions
+      echo '((0.02 0.07 0.005) (0.05 0.05 0.005) (0.08 0.03 0.005))'
+    } > "$c/constant/dustPositions"
+    { header dictionary dustProperties
+      cat <<'EOF2'
+type thermoCloud;
+solution
+{
+    coupled true; transient yes; cellValueSourceCorrection off; maxCo 0.3;
+    sourceTerms { schemes { U explicit 1; h explicit 1; radiation explicit 1; } }
+    interpolationSchemes { rho cell; U cellPoint; mu cell; T cell; Cp cell; kappa cell; p cell; }
+    integrationSchemes { U Euler; T analytical; }
+}
+constantProperties { rho0 2500; T0 300; Cp0 900; epsilon0 1; f0 0.5; }
+subModels
+{
+    particleForces { sphereDrag; gravity; }
+    injectionModels
+    {
+        model1
+        {
+            type manualInjection; massTotal 2e-9; uniformParcelSize volume; SOI 0;
+            positionsFile "dustPositions"; U0 (0 0 0);
+            sizeDistribution { type fixedValue; value 50e-06; }
+        }
+    }
+    dispersionModel stochasticDispersionRAS;
+    patchInteractionModel standardWallInteraction;
+    heatTransferModel RanzMarshall;
+    stochasticCollisionModel none;
+    surfaceFilmModel none;
+    radiation off;
+    compositionModel singlePhaseMixture;
+    standardWallInteractionCoeffs { type rebound; }
+    RanzMarshallCoeffs { BirdCorrection false; }
+    singlePhaseMixtureCoeffs { phases (solid { CaCO3 1; }); }
+}
+cloudFunctions {}
+EOF2
+    } > "$c/constant/dustProperties"
+    field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 1e-3 'type fixedValue; value uniform 1e-4;'
+    field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 1e-3 'type zeroGradient;'
+    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
+    field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
+    sed -i 's/"(back|front)" { type symmetryPlane; }/"(back|front)" { type empty; }/' "$c"/0/*
+}
+
 sources() {  # file massIn-condition massOut-condition
     printf 'sources\n{\n    massIn { %s }\n    massOut { %s }\n}\n' "$2" "$3" >> "$1"
 }
@@ -385,7 +456,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady two}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -404,6 +475,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
             gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
         done
+        if [ "$k" = two ]; then
+            mkdir -p "$REF/$k/lagrangian/dust"
+            for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
+                gzip -9 -c "$WORK/$k/$END/lagrangian/dust/$f" > "$REF/$k/lagrangian/dust/$f.gz"
+            done
+            for f in k epsilon; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        fi
     done
     for e in $PAR_CASES; do
         IFS=: read -r k base np n <<< "$e"
@@ -432,9 +510,11 @@ reference() {  # case -> unpacked reference time directory
     local r=$WORK/reference/$1/$END
     rm -rf "${WORK:?}/reference/$1"; mkdir -p "$r/lagrangian/cloud"
     for f in "$REF/$1"/*.gz; do gunzip -c "$f" > "$r/$(basename "$f" .gz)"; done
-    if [ -d "$REF/$1/lagrangian/cloud" ]; then
-        for f in "$REF/$1"/lagrangian/cloud/*.gz; do gunzip -c "$f" > "$r/lagrangian/cloud/$(basename "$f" .gz)"; done
-    fi
+    for cl in cloud dust; do
+        [ -d "$REF/$1/lagrangian/$cl" ] || continue
+        mkdir -p "$r/lagrangian/$cl"
+        for f in "$REF/$1"/lagrangian/$cl/*.gz; do gunzip -c "$f" > "$r/lagrangian/$cl/$(basename "$f" .gz)"; done
+    done
     echo "$r"
 }
 
@@ -447,6 +527,11 @@ compare() {  # reference-case vela-time-dir
         python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
     else
         python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+    fi
+    if [ "$1" = two ]; then
+        python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
+        echo "-- dust"
+        python3 "$CLOUD" "$ref/lagrangian/dust" "$2/lagrangian/dust" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
     fi
     return $ok
 }
