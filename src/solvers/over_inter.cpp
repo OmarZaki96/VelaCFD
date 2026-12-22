@@ -312,6 +312,7 @@ void OverInterSolver::updateOverset() {
     makeRelative(*phi_);
 }
 
+
 void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -413,7 +414,16 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         fixedFluxGradKernelOI(v, mp->size(), mp->start(), mp->boundaryStart(), phiHbyA.values().data(),
                               U.boundary().data(), rAUf.values().data(), mp->refGrad().data());
     }
-    correctBoundaryKeepingFixedFluxValues(p);
+    {
+        // v2412's constrainPressure only sets the fixedFluxPressure
+        // gradients: p_rgh's acceptors keep their values (no extra pass).
+        const Array<scalar> keep = v24_ ? p.internal().clone() : Array<scalar>();
+        correctBoundaryKeepingFixedFluxValues(p);
+        if (v24_) {
+            p.internal().assign(keep.toHost());
+            p.updateGhosts();
+        }
+    }
 
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf," + pName + ")");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
@@ -869,7 +879,35 @@ bool OverInterSolver::addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTe
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const fv::Overset& ov = *overset_;
+    // nuEff() = nut + nu is itself a field result for an eddy-viscosity
+    // model (a laminar model returns a copy of nu).
+    if (const fv::volScalarField* nut = turbulence_->findField("nut")) {
+        Array<scalar> e(nc);
+        scalar* ep = e.data();
+        const scalar* ti = nut->internal().data();
+        const scalar* ni = nu_->internal().data();
+        const scalar* ri = rho_->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ep[c] = ni[c] + ti[c]; });
+        ov.interpolate(ep);
+        scalar* oi = rhoNu_->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ri[c] * ep[c]; });
+    }
     ov.interpolate(rhoNu_->internal().data());
+    {
+        // The result's overset patch value is its (interpolated) cell value.
+        const scalar* mi = rhoNu_->internal().data();
+        scalar* mb = rhoNu_->boundary().data();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const auto& pf = U_->patchField(i);
+            if (pf.size() == 0 || pf.type() != "overset") continue;
+            const label start = pf.start();
+            parallel_for(
+                pf.size(), VELA_LAMBDA(label j) {
+                    const label f = start + j;
+                    mb[f - v.m.nInternalFaces] = mi[v.m.owner[f]];
+                });
+        }
+    }
     if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
     Array<Tensor> g = gradU.internal().clone();
     ov.interpolate(g.data());
