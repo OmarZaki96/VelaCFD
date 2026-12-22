@@ -336,6 +336,7 @@ protected:
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
+    bool includeOutOfBounds_ = true;  // v2412: columns of probes found nowhere
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
