@@ -207,12 +207,13 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
         cloud_->setImplicitPackingSolver([this](lagrangian::ImplicitPackingData& d) { implicitPacking(d); });
     updateAlphac();
     // The phase model (the continuous phase's stress is assembled by the
-    // solver); OpenFOAM's DPMFoam never validates it.
+    // solver); OpenFOAM's DPMFoam never validates it, OpenFOAM 13's
+    // incompressibleDenseParticleFluid does (nut from the initial k).
     if (turbulent_) {
         nucField_ = std::make_unique<fv::volScalarField>(ctx, "nu", nuc_, "calculated");
         log_ << "Creating turbulence model\n\n";
     }
-    createTurbulence(nullptr, false);
+    createTurbulence(nullptr, io::foundationDialect());
     updateNuEff();
     if (motion_) {
         if (turbulent_) io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");

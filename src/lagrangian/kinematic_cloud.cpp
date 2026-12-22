@@ -5800,9 +5800,19 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             const double lo = sd.found("min") ? sd.get<double>("min") : sd.get<double>("minValue");
             const double hi = sd.found("max") ? sd.get<double>("max") : sd.get<double>("maxValue");
             dist->setRosinRammler(lo, hi, sd.get<double>("d"), sd.get<double>("n"));
+        } else if (st == "normal") {
+            if (qOf() != 0)
+                refuse("sizeDistribution", rel + ": " + key +
+                                               ": normal sampled for another size exponent than "
+                                               "its Q (uniformParcelSize) is not supported yet");
+            const double lo = sd.found("min") ? sd.get<double>("min") : sd.get<double>("minValue");
+            const double hi = sd.found("max") ? sd.get<double>("max") : sd.get<double>("maxValue");
+            const double mu = sd.found("mu") ? sd.get<double>("mu") : sd.get<double>("expectation");
+            dist->setNormal(lo, hi, mu, sd.get<double>("sigma"));
         } else {
             refuse("sizeDistribution", rel + ": OpenFOAM Foundation size distribution " + st +
-                                           " is not supported yet (fixedValue, tabulatedDensity, RosinRammler)");
+                                           " is not supported yet (fixedValue, tabulatedDensity, RosinRammler, "
+                                           "normal)");
         }
         in.dist13 = dist;
     } else if (st == "fixedValue") {
