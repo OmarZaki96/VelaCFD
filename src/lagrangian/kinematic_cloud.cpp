@@ -6494,7 +6494,8 @@ void KinematicCloud::readFoundationPatchInjection(Injector& in, const std::strin
     // over the duration), parcelsPerSecond; parcels placed on the patch's
     // face triangles by area.
     const std::string where = rel + ": " + key;
-    in.duration = d.get<double>("duration");
+    // InjectionModel::readDuration: a steady cloud injects for ever.
+    in.duration = transient_ ? d.get<double>("duration") : 1e300;
     in.parcelsPerSecond = constantFunction1(d, "parcelsPerSecond", where);
     if (d.found("massFlowRate")) {
         in.massFlowRate13 = constantFunction1(d, "massFlowRate", where);

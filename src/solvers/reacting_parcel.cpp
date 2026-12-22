@@ -100,6 +100,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     readGravity();
     if (foundation_ && cloudName() == "reactingCloud1") cloudName() = "cloud";
     foundationStress_ = foundation_;
+    alphatAtPredict_ = foundation_;  // OpenFOAM 13: alphat predicted at the step's start
     flowMassSources_ = false;  // foundationStep sets the mass sources itself
     if (parcelFoam && !foundation_) {
         makeGh();
@@ -962,6 +963,8 @@ void ReactingParcelSolver::foundationStep() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         storePrevIterRho();
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
+            updateAlphat();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
