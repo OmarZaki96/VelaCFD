@@ -1942,6 +1942,13 @@ script = "tests/finiteArea/avalanche_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "v2412InletOutlet"
+title = "OpenFOAM release switch: v2412 inletOutlet without a value starts from the cells (rhoSimpleFoam channel) vs stored v2412 references"
+shard = "compressible-1"
+script = "tests/compressible/v2412_inlet_outlet_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
 shard = "solvers-2"
