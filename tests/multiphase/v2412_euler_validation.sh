@@ -9,17 +9,21 @@
 # contErr/rho) p (v1912: + p ddt(alpha)); and each phase keeps its kinetic
 # energy K, built (boundary included) at its first use and then updated in
 # the cells only, with the previous step's K as its old level (v1912
-# rebuilds K at every use).
+# rebuilds K at every use). twoPhaseEulerFoam: the second phase's internal
+# energy carries p ddt(alpha2) (v1912: p ddt(alpha1) in both phases).
 #
-# The case is the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial,
-# 2 steps. Where a phase is absent (alpha = SMALL) its temperature and
-# velocity are left to round-off (T.water 1e-2 K, U.water 2e-6 there, 1e-10
-# where water is present), which also reaches T.air and U.air in the air
-# above the column, so alpha.air and p_rgh are compared, at TOL 1e-6. OpenFOAM v1912, which CI installs, has
-# no v2412, so the fields are compared with what OpenFOAM v2412 computed for
-# the same case, stored gzipped in tests/multiphase/data/v2412Euler (15
-# digits), every linear solver converged to 1e-12. Checks: the log names the
-# v2412 forms; the same case with a v1912 banner must FAIL (2e-2 off).
+# The cases are the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial
+# and the twoPhaseEulerFoam laminar bubbleColumnIATE tutorial, 2 steps
+# each. Where a phase is absent (alpha = SMALL) its temperature and velocity
+# are left to round-off (T.water 1e-2 K, U.water 2e-6 there, 1e-10 where
+# water is present), which also reaches T.air and U.air in the air above the
+# column, so alpha.air and p_rgh are compared (bubbleColumnIATE also
+# T.water, the field the phase-2 energy fix moves), at TOL 1e-6. OpenFOAM v1912,
+# which CI installs, has no v2412, so the fields are compared with what
+# OpenFOAM v2412 computed for the same cases, stored gzipped in
+# tests/multiphase/data/v2412Euler (15 digits), every linear solver
+# converged to 1e-12. Checks: the log names the v2412 forms; the same cases
+# with a v1912 banner must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
 # (with FOAM_TUTORIALS pointing at the v1912 tutorials, the cases CI runs).
@@ -49,9 +53,10 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 
-declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn)
-declare -A STEPS=([bubbleColumn]=2)
-declare -A CMP=([bubbleColumn]="alpha.air p_rgh")
+declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn
+                [bubbleColumnIATE]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE)
+declare -A STEPS=([bubbleColumn]=2 [bubbleColumnIATE]=2)
+declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnIATE]="alpha.air p_rgh T.water")
 
 # makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
 # run length, ascii output and converged solvers, and meshes it with the
@@ -92,7 +97,10 @@ edit(c + "/system/fvSolution", solution)
 PY
     grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in $c/system/controlDict"; exit 1; }
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $c"; exit 1; }
-    (cd "$c" && setFields > log.setFields 2>&1) || { echo "setFields failed in $c"; exit 1; }
+    if [ -f "$c/system/setFieldsDict" ]; then
+        [ -f "$c/0/alpha.air.orig" ] && cp "$c/0/alpha.air.orig" "$c/0/alpha.air"
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "setFields failed in $c"; exit 1; }
+    fi
 }
 
 endTime() {  # <case dir>: the last time directory
@@ -101,7 +109,7 @@ endTime() {  # <case dir>: the last time directory
 
 if [ -n "$MAKE_REFERENCE" ]; then
     rm -rf "${REF:?}"
-    for n in bubbleColumn; do
+    for n in bubbleColumn bubbleColumnIATE; do
         c="$WORK/$n.of"
         makeCase "$n" "$c" v2412
         app=$(sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' "$c/system/controlDict")
@@ -115,7 +123,7 @@ if [ -n "$MAKE_REFERENCE" ]; then
 fi
 
 fail=0
-for n in bubbleColumn; do
+for n in bubbleColumn bubbleColumnIATE; do
     ref="$WORK/$n.ref"
     rm -rf "${ref:?}"
     mkdir -p "$ref"
@@ -138,4 +146,4 @@ for n in bubbleColumn; do
     done
 done
 
-[ $fail -eq 0 ] && echo "v2412 reactingEulerFoam forms: match OpenFOAM v2412" || { echo "v2412 reactingEulerFoam forms: FAILED"; exit 1; }
+[ $fail -eq 0 ] && echo "v2412 reactingEulerFoam and twoPhaseEulerFoam forms: match OpenFOAM v2412" || { echo "v2412 reactingEulerFoam and twoPhaseEulerFoam forms: FAILED"; exit 1; }

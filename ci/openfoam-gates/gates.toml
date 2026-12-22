@@ -245,7 +245,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412Euler"
-title = "OpenFOAM v2412 reactingEulerFoam forms (alpha clamp, e pressure work, persistent K) against a stored v2412 reference"
+title = "OpenFOAM v2412 reactingEulerFoam forms (alpha clamp, e pressure work, persistent K) and twoPhaseEulerFoam phase-2 pressure work against a stored v2412 reference"
 shard = "compressible-2"
 script = "tests/multiphase/v2412_euler_validation.sh"
 estimate = 1

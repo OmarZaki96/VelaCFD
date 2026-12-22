@@ -3226,8 +3226,10 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* dpp = divP.internal().data();
             const scalar* p = pStatic_->internal().data();
             // p ddt(alpha1) in both phases' equations (as OpenFOAM v1912's
-            // twoPhaseEulerFoam); reactingEulerFoam uses the phase's own.
-            const Phase& pw = reacting_ ? ph : phases_[0];
+            // twoPhaseEulerFoam); reactingEulerFoam and v2412's
+            // twoPhaseEulerFoam use the phase's own.
+            const bool ownAlpha = reacting_ || (!io::foundationDialect() && io::v2412Dialect());
+            const Phase& pw = ownAlpha ? ph : phases_[0];
             const scalar* b1 = pw.alpha->internal().data();
             const scalar* b10 = pw.alpha0.data();
             const scalar pwL = reacting_ ? ph.pressureWorkAlphaLimit : scalar(0);
@@ -3270,7 +3272,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 if (!enthalpy) {
                     // ddt(alpha1) (twoPhaseEulerFoam) or the phase's own
                     // ddt(alpha) (reactingEulerFoam).
-                    Phase& p1 = reacting_ ? ph : phases_[0];
+                    Phase& p1 = ownAlpha ? ph : phases_[0];
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
                     sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
                     if (sa.evaluate)
