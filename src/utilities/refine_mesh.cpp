@@ -1545,7 +1545,10 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             io::WriteOptions so = wo;
             so.binary = false;
             std::string text = io::fileHeader("cellSet", location + "/sets", "refinedCells", wo);
-            io::appendLabelList(text, cells.data(), cells.size(), so);
+            if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::appendLabelIOList(text, cells.data(), cells.size(), so);
+            else
+                io::appendLabelList(text, cells.data(), cells.size(), so);
             text += io::fileFooter();
             io::writeFileContents((outDir / "sets" / "refinedCells").string(), text, wo.compress);
         }
@@ -1556,7 +1559,11 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             std::cout << "Writing map from new to old cell to \"" << absolutePath(mapDir / "cellMap") << "\"\n\n";
             std::string text = io::fileHeader("labelList", mapLocation, "cellMap", wo,
                                               "From cells in mesh at " + outTime + " to cells in mesh at " + startName);
-            io::appendLabelList(text, cellMapOut.data(), cellMapOut.size(), wo);
+            // (v2412 writes it as a labelIOList: a blank line before the size)
+            if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::appendLabelIOList(text, cellMapOut.data(), cellMapOut.size(), wo);
+            else
+                io::appendLabelList(text, cellMapOut.data(), cellMapOut.size(), wo);
             text += io::fileFooter();
             io::writeFileContents((mapDir / "cellMap").string(), text, wo.compress);
         }

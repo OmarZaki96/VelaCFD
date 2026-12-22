@@ -534,6 +534,20 @@ script = "tests/utilities/create_baffles2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "refineMesh2412"
+title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/refine_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "stitchMesh2412"
+title = "stitchMesh on OpenFOAM v2412 cases (Side0/Side1 zones, meshPhi, meshModifiers, uniform/time layouts) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/stitch_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "splitMeshRegions2412"
 title = "splitMeshRegions on OpenFOAM v2412 cases (-cellZones, -cellZonesOnly; v2412 log, mapped patches, region files, refusal) against stored v2412 output"
 shard = "utilities"

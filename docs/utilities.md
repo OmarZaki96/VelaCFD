@@ -1240,6 +1240,14 @@ each new face was cut from. Refused: nonuniform patch entries other than
 faces of the two patches already in a face zone, and `-intermediate` with
 more than one action.
 
+In the OpenFOAM v2412 dialect the sliding interface's face zones are
+`<merge>Side0Zone` and `<merge>Side1Zone` (v1912: MasterZone/SlaveZone),
+and `meshPhi` (arch line, short lists inline), `meshModifiers` and
+`uniform/time` are written in v2412's layout. The `stitchMesh2412` gate
+(`tests/utilities/stitch_mesh2412_validation.sh`) compares files and logs
+with stored v2412 output for perfect, integral (`-overwrite`), partial and
+binary partial stitches; the v2412 simple-cube1 tutorial is identical.
+
 ## setSet
 
 ```bash
@@ -3566,6 +3574,14 @@ meshes; a must-fail control lengthens the first box. Every OpenFOAM 13
 tutorial call matches (throttle, wave, wave3D, floatingObjectWaves,
 DTCHull, the first sector step); the later sector steps need cuts through
 existing vertices and are refused.
+
+In the OpenFOAM v2412 dialect `cellMap` and the `refinedCells` set are
+written as v2412's labelIOLists (a blank line before the size; a short
+list ends at its bracket). The `refineMesh2412` gate
+(`tests/utilities/refine_mesh2412_validation.sh`) compares files and logs
+with stored v2412 output for a cellSet in all directions, one cell split
+in one direction and a binary whole-mesh refinement into the next time;
+all 3 refineMesh calls of the v2412 tutorials that run are identical.
 
 ## setAlphaField
 
