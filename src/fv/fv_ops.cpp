@@ -18,6 +18,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
 #include "../functionObjects/point_interpolation.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -873,6 +874,17 @@ void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradT
         });
 }
 
+// OpenFOAM v2412 overset patches: the gradient's patch field is itself a
+// coupled overset field with unit weights, so its value is the cell's.
+template <class T>
+void gradCellValuePatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            gb[f - v.m.nInternalFaces] = g[v.m.owner[f]];
+        });
+}
+
 template <class T>
 VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, const LaplacianScheme& s,
                               const GradScheme& gs) {
@@ -1212,6 +1224,10 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     std::unique_ptr<Array<T>> snb;
     for (label i = 0; i < g.nPatches(); ++i) {
         const PatchField<T>& pf = vf.patchField(i);
+        if (pf.size() > 0 && io::v2412Dialect() && pf.type() == "overset") {
+            gradCellValuePatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;

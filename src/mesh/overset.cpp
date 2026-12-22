@@ -677,8 +677,10 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         const ZoneMesh& tz = zones[tgtI];
         for (std::size_t i = 0; i < tz.cells.size(); ++i) {
             const label sc = tgtToSrc[i];
-            if (sc == -1 || cellTypes[sc] == hole) continue;
             const label c = tz.cells[i];
+            // v1912 skips hole donors; v2412 skips hole acceptors instead
+            // (holes then reach the stencil, see porousDonors).
+            if (sc == -1 || cellTypes[s.porousDonors ? c : sc] == hole) continue;
             if (betterDonor(tgtI, donorZone[c], srcI)) {
                 donor[c] = sc;
                 donorZone[c] = srcI;
@@ -696,7 +698,10 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
     for (label c = 0; c < nc; ++c) {
         if (cellTypes[c] != hole && allPatchTypes[c] == kOverset) cellTypes[c] = donor[c] >= 0 ? interpolated : hole;
     }
-    if (static_cast<label>(previousCellTypes.size()) == nc) {
+    // Holes that became calculated: interpolated if they have a donor, else
+    // holes again (v1912 here; v2412 after the front walk).
+    auto holesBecomingCalculated = [&] {
+        if (static_cast<label>(previousCellTypes.size()) != nc) return;
         for (label c = 0; c < nc; ++c) {
             if (cellTypes[c] == calculated && previousCellTypes[c] == hole) {
                 if (donor[c] < 0) {
@@ -706,7 +711,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
                 }
             }
         }
-    }
+    };
+    if (!s.porousDonors) holesBecomingCalculated();
 
     // 5. findHoles: regions split by faces between holes and non-holes.
     {
@@ -792,6 +798,12 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             if (grow[c]) cellTypes[c] = hole;
     }
 
+    // v2412: the holes found so far lose their donors.
+    if (s.porousDonors) {
+        for (label c = 0; c < nc; ++c)
+            if (cellTypes[c] == hole) donor[c] = -1;
+    }
+
     // 6. walkFront.
     std::vector<scalar> weight(static_cast<std::size_t>(nc), 0);
     {
@@ -841,6 +853,20 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             }
             isFront.swap(newIsFront);
             fraction.swap(newFraction);
+        }
+    }
+
+    if (s.porousDonors) holesBecomingCalculated();
+
+    // 6b. v2412: acceptors whose nearest donor is a hole (or interpolated,
+    // without allowInterpolatedDonors) become porous; judged on the types
+    // after the front walk.
+    if (s.porousDonors) {
+        const std::vector<label> walked = cellTypes;
+        for (label c = 0; c < nc; ++c) {
+            if (walked[c] != interpolated || donor[c] < 0) continue;
+            const label dt = walked[donor[c]];
+            if (dt == hole || (!s.allowInterpolatedDonors && dt == interpolated)) cellTypes[c] = porous;
         }
     }
 

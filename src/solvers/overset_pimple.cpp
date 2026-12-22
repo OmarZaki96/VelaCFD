@@ -104,6 +104,14 @@ void hbyaKernel(const fv::FvView v, const scalar* ri, const scalar* rb, const Ve
     parallel_for(v.nBoundaryFaces, VELA_LAMBDA(label b) { hbb[b] = rb[b] * h[v.m.owner[v.m.nInternalFaces + b]]; });
 }
 
+void patchInternalKernel(const fv::FvView v, label start, label n, const Vec3* vi, Vec3* vb) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            vb[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+        });
+}
+
 void copyBoundaryKernel(label n, label b0, const Vec3* src, Vec3* dst) {
     parallel_for(n, VELA_LAMBDA(label k) { dst[b0 + k] = src[b0 + k]; });
 }
@@ -172,7 +180,12 @@ void phiMinusKernel(label n, const scalar* a, const scalar* b, scalar* out) {
 overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schemes) {
     const io::Dictionary* d = schemes.findDict("oversetInterpolation");
     if (!d) throw std::runtime_error("system/fvSchemes: no oversetInterpolation dictionary");
-    const std::string method = d->get<std::string>("method");
+    std::string method = d->get<std::string>("method");
+    // v2412 trackingInverseDistance: inverseDistance's stencil with a
+    // per-level voxel search (the same cell types and stencils on the
+    // v2412 twoSimpleRotors tutorial); the first level's divisions are used.
+    const bool tracking = method == "trackingInverseDistance";
+    if (tracking) method = "inverseDistance";
     if (method != "inverseDistance" && method != "cellVolumeWeight" && method != "leastSquares") {
         io::refuse("overset", d->path() + "/method: " + method +
                                   " is not supported yet (inverseDistance, leastSquares and cellVolumeWeight are)");
@@ -190,12 +203,17 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
         s.hasSearchBox = true;
     }
     if (d->found("searchBoxDivisions")) {
-        const Vec3 n = d->get<Vec3>("searchBoxDivisions");
+        const Vec3 n = tracking ? d->get<std::vector<Vec3>>("searchBoxDivisions").at(0)
+                                : d->get<Vec3>("searchBoxDivisions");
         s.hasSearchBoxDivisions = true;
         s.searchBoxDivisions = {static_cast<label>(n.x), static_cast<label>(n.y), static_cast<label>(n.z)};
     }
     s.holeLayers = d->getOrDefault<label>("holeLayers", 0);
     s.useLayer = d->getOrDefault<label>("useLayer", 1);
+    s.allowInterpolatedDonors = d->getOrDefault<bool>("allowInterpolatedDonors", true);
+    if (d->getOrDefault<bool>("allowHoleDonors", false)) {
+        io::refuse("overset", d->path() + "/allowHoleDonors: hole extrapolation stencils are not supported yet");
+    }
     return s;
 }
 
@@ -210,7 +228,7 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
     if (schemes.found("oversetInterpolationRequired")) {
         io::refuse("overset", "system/fvSchemes/oversetInterpolationRequired is not supported yet");
     }
-    const overset::InverseDistanceSettings settings = readOversetSettings(schemes);
+    overset::InverseDistanceSettings settings = readOversetSettings(schemes);
     // OpenFOAM v2412's overset (holeLayers/useLayer exist only there; else
     // the controlDict banner): HbyA interpolated, no ddtCorr, its Courant mask.
     if (schemes.findDict("oversetInterpolation")->found("holeLayers") ||
@@ -218,6 +236,7 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
         io::bannerVersion(c.dir() + "/system/controlDict") >= 2412) {
         io::setV2412Dialect(true);
     }
+    settings.porousDonors = io::v2412Dialect();
     const io::FieldData z = c.readField("zoneID", startTime);
     const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
     std::vector<label> zoneID(zv.size());
@@ -383,6 +402,10 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
         if (turbulence_->type() == "Stokes") overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         Array<scalar> m0(n + ctx_->nGhosts()), i0(n + ctx_->nGhosts());
         cellMaskKernel(n + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), m0.data(), i0.data());
+        // The first step's old mask is this one (cellMask.oldTime()).
+        cellMask_ = m0.clone();
+        interpolatedCells_ = i0.clone();
+        masksSet_ = true;
         const scalar* cm = m0.data();
         scalar* wp = i0.data();
         parallel_for(n + ctx_->nGhosts(), VELA_LAMBDA(label c) { wp[c] = cm[c] + scalar(1); });
@@ -396,6 +419,18 @@ Array<scalar> OversetPimpleSolver::faceMask(const Array<scalar>& cellMask) const
     const fv::FvView v = ctx_->view();
     Array<scalar> fm(v.m.nFaces);
     faceMaskKernel(v, cellMask.data(), fm.data());
+    // v2412: localMin across the overset patches gives 0 there (the
+    // absolute flux through them is zero).
+    if (io::v2412Dialect()) {
+        std::vector<scalar> h = fm.toHost();
+        const label ni = v.m.nInternalFaces;
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U_->patchField(i);
+            if (pf.type() != "overset") continue;
+            for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(ni + pf.boundaryStart() + k)] = 0;
+        }
+        fm.assign(h);
+    }
     return fm;
 }
 
@@ -473,13 +508,16 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernel(nc, A.data(), rAU.internal().data());
-        // v2412: rAU itself takes donor values in the interpolated cells.
+        // v2412: the 1.0/A result is interpolated once (its coupled overset
+        // patches evaluated); there is no mesh.interpolate(rAU).
         if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
-        // mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
+        // v1912 mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
         // (which interpolates again, rAU having overset patches).
-        overset_->interpolate(rAU.internal().data());
-        rAU.correctBoundaryConditions();
+        if (!io::v2412Dialect()) {
+            overset_->interpolate(rAU.internal().data());
+            rAU.correctBoundaryConditions();
+        }
     }
 
     // HbyA = constrainHbyA(rAU H, U, p).
@@ -501,6 +539,12 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
+            // v2412: flux(HbyA) on an overset patch is the cell's
+            // (interpolated) value (coupled, unit weights, zero neighbour).
+            if (io::v2412Dialect() && pf.type() == "overset") {
+                patchInternalKernel(v, pf.start(), pf.size(), HbyA.internal().data(), hbb);
+                continue;
+            }
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernel(pf.size(), pf.boundaryStart(), ub, hbb);
         }
@@ -538,7 +582,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
                       phiHbyA.values().data());
     }
 
-    if (p.needReference()) {
+    // v2412's overPimpleDyMFoam pEqn has no adjustPhi.
+    if (p.needReference() && !io::v2412Dialect()) {
         makeRelative(phiHbyA);
         adjustPhi(phiHbyA);
         makeRelative(phiHbyA, -1);
@@ -604,11 +649,33 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     {
         // v1912: grad(p); v2412: reconstruct(pEqn.flux()/rAUf), rAUf the
         // linear interpolate of rAU.
-        const auto gp = io::v2412Dialect() ? reconstructPressureFlux(rAU, pFlux) : fv::fvc::grad(p, gradS);
+        auto gp = io::v2412Dialect() ? reconstructPressureFlux(rAU, pFlux) : fv::fvc::grad(p, gradS);
+        // v2412 evaluates the coupled (overset) patches of every field
+        // operation's result (GeometricField correctLocalBoundaryConditions),
+        // so each intermediate is interpolated at the acceptors: an acceptor
+        // whose stencil holds another acceptor sees that one's interpolated
+        // value.
+        if (io::v2412Dialect()) overset_->interpolate(gp.internal().data());
         Array<Vec3> rhs(nb);
         correctUKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
                        U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),
                        rhs.data());
+        if (io::v2412Dialect()) {
+            // cellMask*(HbyA - rAU*g): one pass per operation.
+            Array<Vec3> z(nc);
+            Vec3* zp = z.data();
+            const scalar* ra = rAU.internal().data();
+            const scalar* cm = cellMask_.data();
+            const Vec3* hb = HbyA.internal().data();
+            const Vec3* g = gp.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = ra[c] * g[c]; });
+            overset_->interpolate(zp);
+            parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = hb[c] - zp[c]; });
+            overset_->interpolate(zp);
+            Vec3* u = U.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = cm[c] * zp[c]; });
+            overset_->interpolate(u);
+        }
         Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
