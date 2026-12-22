@@ -1,1 +1,0 @@
-- `vela createPatch` ends its log as OpenFOAM does and reads dictionaries that include `<case>/...` files; `vela foamHelp` reads such controlDicts too.

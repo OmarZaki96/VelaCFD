@@ -1,3 +1,0 @@
-- Decomposed runs with `pairCollision` no longer stop when the processors need different numbers of move-collide sub-cycles: all of them take the largest count, as v1912 does (its pair and wall models reduce the count with max).
-- Pair collisions meet their partners in v1912's order (the cells near each cell in the order of v1912's octree search), so the collision records are listed as OpenFOAM lists them, also on processors whose cell numbers wrap the search's hash table.
-- The referred-parcel cloud of `pairCollision` writes its `uniform/lagrangian/referredParticleCloud/cloudProperties`, as v1912 does.

@@ -88,6 +88,36 @@ fv::VolField<T> scatter(const fv::FvContext& ctx, const std::string& name, const
     return f;
 }
 
+// Decomposed runs: pins the processor ghosts of f to the neighbouring
+// processor's value(c) of its cells (other ghosts keep their exchanged
+// values). False when the mesh has no processor faces.
+template <class T, class Fn>
+bool processorGhostsPinned(const fv::FvContext& ctx, const PolyMesh& pm, const fv::VolField<T>& f, Fn value) {
+    const FvMesh& fvm = ctx.mesh();
+    const label nc = ctx.nCells(), nG = ctx.nGhosts();
+    if (nG == 0) return false;
+    fv::VolField<T> v(ctx, "ghostValues", T{}, "calculated");
+    mem::synchronize();
+    for (label c = 0; c < nc; ++c) v.internal().data()[c] = value(c);
+    v.updateGhosts();
+    mem::synchronize();
+    const std::vector<label>& polyFace = fvm.polyFaces();
+    std::vector<T> ghosts(static_cast<std::size_t>(nG));
+    for (label g = 0; g < nG; ++g) {
+        const label pf = polyFace[static_cast<std::size_t>(fvm.nPolyInternalFaces() + g)];
+        bool proc = false;
+        for (const Patch& pp : pm.patches)
+            if (pf >= pp.start && pf < pp.start + pp.size) {
+                proc = pp.type == "processor";
+                break;
+            }
+        ghosts[static_cast<std::size_t>(g)] = proc ? v.internal().data()[nc + g] : f.internal().data()[nc + g];
+    }
+    ctx.pinGhosts(f.internal().data(), 0, ghosts);
+    const_cast<fv::VolField<T>&>(f).updateGhosts();
+    return true;
+}
+
 // adjointInletNuaTilda, adjointOutletNuaTilda and adjointFarFieldNuaTilda.
 class AdjointNuaTildaPatchField : public fv::MixedPatchField<scalar> {
 public:
@@ -297,6 +327,7 @@ void AdjointOptimisationSolver::saUpdatePrimalRelatedFields() {
     a.fw.assign(n, 0);
     a.prodDestr.assign(n, 0);
     a.Cdnut.assign(n, 0);
+    a.msMultProc.assign(ctx.nGhosts() > 0 ? static_cast<std::size_t>(nc) : 0, Tensor{});
     const scalar pow3Cv1 = pow3(a.Cv1), pow6Cw3 = pow6(a.Cw3);
     for (label i = 0; i < n; ++i) {
         const bool bnd = i >= nc;
@@ -338,6 +369,9 @@ void AdjointOptimisationSolver::saUpdatePrimalRelatedFields() {
         const scalar dfwdOmega = dfwdr * drdStilda * dStildadOmega;
         a.msMult[i] = ((scalar(2.) * skew(g)) / (Omega + small)) *
                       (-a.Cb1 * nt[i] * dStildadOmega + a.Cw1 * sqrS(nt[i] / y[i]) * dfwdOmega);
+        // On a patch dr/dStilda is zero, so is dfw/dOmega.
+        if (!bnd && ctx.nGhosts() > 0)
+            a.msMultProc[i] = ((scalar(2.) * skew(g)) / (Omega + small)) * (-a.Cb1 * nt[i] * dStildadOmega);
     }
     a.primalChanged = false;
 }
@@ -362,7 +396,13 @@ Array<Vec3> AdjointOptimisationSolver::saMeanFlowSource() {
         adjMomentumBCSource_[b] = dot(nf, a.msMult[nc + b]) * nua[nc + b];
     }
     const auto tf = scatter(ctx, "(momentumSourceMult*nuaTilda)", t);
+    // Decomposed runs: OpenFOAM interpolates the product at processor faces
+    // with the processor patch's own values (momentumSourceMult evaluated
+    // with the patch rules, times nuaTilda), not the neighbour cell's.
+    const bool pin = !a.msMultProc.empty() &&
+                     processorGhostsPinned(ctx, *polyMesh_, tf, [&](label c) { return a.msMultProc[c] * nua[c]; });
     const auto divT = fv::fvc::div(tf);
+    if (pin) ctx.unpinGhosts(tf.internal().data());
     mem::synchronize();
     std::vector<Vec3> s(static_cast<std::size_t>(nc));
     for (label c = 0; c < nc; ++c) {

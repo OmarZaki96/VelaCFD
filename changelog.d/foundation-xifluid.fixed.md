@@ -1,2 +1,0 @@
-- OpenFOAM Foundation cases: `turbulence off` in a RAS model now keeps the model with its initial turbulent viscosity, as OpenFOAM does, instead of running laminar.
-- OpenFOAM Foundation cases: hConst and eConst energies default to `Tref` = 298.15 K, and alphat is updated on the first PIMPLE outer iteration only, as OpenFOAM 13.

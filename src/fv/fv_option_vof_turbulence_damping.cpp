@@ -11,6 +11,9 @@
 // gradient of alpha1 in the cell and alpha1_f its linear face values,
 //   A = 2 |sum_f |n.Sf| (alpha1_f - alpha1)| / sum_f |n.Sf|
 // over the cell's faces (0 where the sum of |n.Sf| is below SMALL).
+// compressibleVoF (OpenFOAM 13 compressible::VoFTurbulenceDamping) damps the
+// density-weighted equations with alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2 in
+// place of nu2a, nu_i = mu_i/rho_i of the phases' thermo.
 
 #include <memory>
 #include <string>
@@ -27,7 +30,8 @@ namespace vela::fv {
 // s = coeff * nu2a (* k when k is given).
 void addVoFTurbulenceDamping(fvScalarMatrix& eqn, const volScalarField& alpha1, const volScalarField* alpha2,
                              scalar nu1, scalar nu2, const scalar* k, scalar coeff, const SurfaceField<scalar>& alphaf,
-                             const volVectorField& gradAlpha) {
+                             const volVectorField& gradAlpha, const scalar* rho1, const scalar* rho2, const scalar* mu1,
+                             const scalar* mu2) {
     const FvMeshView m = eqn.context().mesh().view();
     const label nc = m.nCells;
     const scalar* a1 = alpha1.internal().data();
@@ -51,7 +55,11 @@ void addVoFTurbulenceDamping(fvScalarMatrix& eqn, const volScalarField& alpha1, 
             }
             const scalar frac = sumnSf > small ? 2 * std::abs(A) / sumnSf : scalar(0);
             const scalar alpha2c = a2 ? a2[c] : 1 - a1[c];
-            const scalar nu2a = a1[c] * nu1s + alpha2c * nu2s;
+            scalar nu2a = a1[c] * nu1s + alpha2c * nu2s;
+            if (rho1) {
+                const scalar n1 = mu1[c] / rho1[c], n2 = mu2[c] / rho2[c];
+                nu2a = a1[c] * rho1[c] * (n1 * n1) + alpha2c * rho2[c] * (n2 * n2);
+            }
             scalar s = frac * coeff * nu2a;
             if (k) s *= k[c];
             src[c] += m.V[c] * s;
@@ -77,7 +85,13 @@ public:
         setFieldNames({"epsilon", "omega"});
     }
 
-    void addSup(fvScalarMatrix& eqn, label) override {
+    // The incompressible VoF solvers pass the mixture density too; the
+    // mixture says which form applies (phase densities: compressibleVoF).
+    void addSup(fvScalarMatrix& eqn, label) override { add(eqn); }
+    void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label) override { add(eqn); }
+
+private:
+    void add(fvScalarMatrix& eqn) {
         const std::string& f = eqn.psi().name();
         // The solver sets vofMixture after creating its options.
         if (!host_.vofMixture)
@@ -105,10 +119,11 @@ public:
         const SurfaceField<scalar> af = fvc::interpolate(a1);
         const volVectorField ga =
             host_.schemes ? fvc::grad(a1, host_.schemes->grad("grad(" + a1.name() + ")")) : fvc::grad(a1);
-        addVoFTurbulenceDamping(eqn, a1, mix.alpha2, mix.nu1, mix.nu2, k, coeff, af, ga);
+        auto data = [](const volScalarField* f) { return f ? f->internal().data() : nullptr; };
+        addVoFTurbulenceDamping(eqn, a1, mix.alpha2, mix.nu1, mix.nu2, k, coeff, af, ga, data(mix.rho1), data(mix.rho2),
+                                data(mix.mu1), data(mix.mu2));
     }
 
-private:
     scalar delta_ = 0, C2_ = 1.92, betaStar_ = 0.09, beta_ = 0.072;
 };
 

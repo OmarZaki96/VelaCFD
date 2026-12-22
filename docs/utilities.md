@@ -17,7 +17,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela lumpedPointZones`, `vela lumpedPointForces`, `vela lumpedPointMovement` | lumpedPointZones, lumpedPointForces, lumpedPointMovement | done (serial) |
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
-| `vela blockMesh` | blockMesh | done (no face projection, mergePatchPairs) |
+| `vela blockMesh` | blockMesh | done |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
@@ -646,27 +646,47 @@ does, point for point:
   OpenFOAM's do.
 - `#eval` expressions (see io.md), with `$variables` written at
   `writePrecision` as OpenFOAM does.
+- Named vertices and blocks (`name v0 (0 0 0)`, `name b0 hex ...`): a
+  name stands for its label in blocks, edges, projected faces and patch
+  faces; a patch face may also be given as `(block face)`, the block's
+  face in hex-model order (a block name works as the block).
 
-- `project` vertices and edges onto `geometry` cylinders (side) and spheres:
-  a vertex moves to the nearest surface point; an edge's straight points are
-  projected, then spaced along the projected polyline by the edge's
-  parameters and projected again, as OpenFOAM v1912 does.
+- `project` vertices, edges and faces onto `geometry` cylinders (end caps
+  included), spheres and `triSurfaceMesh` surfaces (constant/geometry), with v1912's algorithms: a vertex moves to the
+  nearest surface point; an edge's straight points are projected, then
+  moved along the projected polyline to their parameters and projected
+  again until the residual drops; a face's points are projected, then
+  respaced along its i and j lines by their initial lengths, and the
+  block's points follow the projected faces.
+- `mergePatchPairs`: each pair is coupled with an integral sliding
+  interface, as v1912's attachPolyTopoChanger does (zones
+  `<master><slave><i>CutPointZone`, `MasterZone`, `SlaveZone`,
+  `CutFaceZone`; patches left without faces are removed). Pairs whose
+  patches share points are refused.
 
-Not supported yet (stop with `unsupported`): projected `faces`, other
-geometry types and projection onto cylinder end caps or with `scale` other
-than 1, `mergePatchPairs`, and the `-blockTopology`, `-noClean` and `-sets` options.
+- `plate` and `extrudedCircle` geometry (a tube of a radius around a
+  legacy VTK polyline in constant/geometry), projection onto several
+  surfaces at once (onto the intersection line of their tangent planes,
+  as v1912's multi-surface nearest), and `projectCurve` edges, started
+  from points along an extrudedCircle's centre curve.
+
+Not supported yet (stop with `unsupported`): other geometry types,
+projection with `scale` other than 1, extrudedCircle files other than
+ASCII VTK, and the `-blockTopology`, `-noClean` and `-sets` options.
 
 ### Validation
 
 The `blockMesh` section of `tests/utilities/openfoam_validation.sh` runs
-both tools on 7 synthetic block layouts (numbering across blocks, the
+both tools on 15 synthetic block layouts (numbering across blocks, the
 boundary face order on every block face, 12 different edge gradings on a
 distorted block, arcs, polyLine and spline edges, multi-grading cell
-counts, default faces, arcs whose middle point is off the short arc) and on
-every tutorial blockMeshDict, and compares the whole polyMesh (points to
-1e-9 of the mesh size, everything else exactly; compare_block_mesh.py). It
-matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
-features above. A must-fail control changes one grading ratio.
+counts, default faces, arcs whose middle point is off the short arc,
+projections, mergePatchPairs, named vertices and blocks, projection onto
+two surfaces) and on every tutorial blockMeshDict, and compares the whole
+polyMesh (points to 1e-9 of the mesh size, everything else exactly;
+compare_block_mesh.py). It matches all 290 tutorials OpenFOAM can build
+here (pipe bit-identical), and a refused tutorial fails the gate. A
+must-fail control changes one grading ratio.
 
 ## subsetMesh
 
@@ -1917,24 +1937,44 @@ samples match OpenFOAM's. Validated in the `pdfPlot` section of
 ## collapseEdges
 
 ```bash
-vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>]
+vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>] [-collapseFaces | -collapseFaceSet <faceSet>]
+                   [-latestTime] [-time <ranges>] [-noZero]
 ```
 
 Collapses the edges shorter than `collapseEdgesCoeffs/minimumEdgeLength`
 of `system/collapseDict` to a point and merges away points used by
 exactly two edges that are in line to within `maximumMergeAngle`, as
-OpenFOAM's collapseEdges does without face collapsing: collapses that
-would collapse a cell or pinch a face are undone, the points of each
-string of collapsed edges merge into its lowest-numbered point at the
-location of the string's highest-priority master (priorities from
-`<time>/pointPriority`), and the pass repeats while it collapses fewer
-edges than the time before. The mesh goes to start + deltaT (to
-`constant/polyMesh` with `-overwrite`) with `pointPriority`; the faceSet
-`indirectPatchFaces` and the sets of `constant/polyMesh/sets` follow the
-renumbering. `-collapseFaces`, `-collapseFaceSet`, `controlMeshQuality`,
-time options, zones, coupled patches and collapses OpenFOAM would warn
-about are refused. The log and every written file match OpenFOAM's.
-Validated in the `collapseEdges` section of
+OpenFOAM's collapseEdges does: collapses that would collapse a cell or
+pinch a face are undone, the points of each string of collapsed edges
+merge into its lowest-numbered point at the location of the string's
+highest-priority master (priorities from `<time>/pointPriority`), and the
+pass repeats while it collapses fewer edges than the time before. With
+`-collapseFaces` (all faces) or `-collapseFaceSet` (the faces of a set),
+small faces then collapse to a point and sliver faces to an edge along the
+minor axis of their inertia tensor (`collapseFacesCoeffs`:
+`initialFaceLengthFactor`, `maxCollapseFaceToPointSideLengthCoeff`,
+`allowEarlyCollapseToPoint`, `allowEarlyCollapseCoeff`, `guardFraction`).
+With `controlMeshQuality on`, each attempt is checked with the
+`controlMeshQualityCoeffs` mesh-quality checks (the snappyHexMesh ones),
+and the edge lengths and face factors around bad faces are reduced
+(`edgeReductionFactor`, `faceReductionFactor`, smoothed
+`maximumSmoothingIterations` times, frozen after `maxPointErrorCount`
+errors) for another attempt from the original mesh, up to
+`maximumIterations`. OpenFOAM's quirks are kept (the edge factors are
+mapped to a new mesh through point labels, and the face loop's edge passes
+start from the original mesh's edge factors).
+
+The mesh is read at the selected time (`-latestTime`, `-time`; the start
+time otherwise, from the time directory or `constant`) and goes to that
+time + deltaT (to its own directory with `-overwrite`) with
+`pointPriority`; the faceSet `indirectPatchFaces` (or the
+`-collapseFaceSet` set) goes with the mesh, the other sets of its
+`polyMesh/sets` are renumbered in place, and zones follow. Several
+selected times, coupled patches and collapses OpenFOAM would warn about
+(pinched faces, collapsed cells) are refused. The log and every written
+file match OpenFOAM's, including the foamyHexMesh tutorials' collapse
+steps on Vela's own foamy meshes (blob, flange, simpleShapes,
+straightDuctImplicit). Validated in the `collapseEdges` section of
 `tests/utilities/openfoam_validation.sh`.
 
 ## combinePatchFaces
@@ -2162,6 +2202,89 @@ collapser would merge (shorter than 1e-4 of the smallest bounding-box
 span, for example a wedge touching its axis), zones, existing front/back
 patches and other extrude models are refused. Validated in the
 `extrude2DMesh` section of `tests/utilities/openfoam_validation.sh`.
+
+## foamyQuadMesh
+
+```bash
+vela foamyQuadMesh [-case <dir>] [-overwrite]
+```
+
+A two-dimensional conformal Voronoi mesher driven by
+`system/foamyQuadMeshDict`, with Vela's own algorithm (OpenFOAM's version
+depends on CGAL, so its exact cells cannot be reproduced; Vela's mesh is
+validated by quality instead). The closed triangulated surfaces in
+`geometry` are sliced at the z of `surfaceConformation.locationInMesh`;
+the domain is the `meshableSide` (inside by default) of each conform
+surface. Corners come from the `extendedFeatureEdgeMesh` features. The
+cell size follows `defaultCellSize`, `minCellSize`, `shapeControlFunctions`
+of type `searchableSurfaceControl` (`uniform`, `uniformDistance`,
+`linearDistance`, `surfaceOffsetLinearDistance`, priorities and
+`*Coeff` factors as OpenFOAM reads them). Boundary edges come from mirrored
+generator pairs on overlapping protection circles, interior generators are
+smoothed by Lloyd iterations, and short edges are collapsed while every
+cell stays convex. Patches are named `<geometry>_<region>` (or the
+geometry or renamed region alone) like OpenFOAM's; the mesh goes to
+`constant` with `-overwrite`, else to endTime + deltaT, together with
+`MeshedSurface.obj`. Extrude with `vela extrude2DMesh` afterwards.
+Refused: `extrude on`, `objOutput yes`, `additionalFeatures`, faceZones,
+per-region shape controls, other geometry, cell size and feature types,
+and open or box conform surfaces. On the three v1912 tutorials (square,
+jaggedBoundary, OpenCFD) the extruded meshes pass OpenFOAM's
+`checkMesh -allGeometry -allTopology` with lower non-orthogonality and
+skewness than OpenFOAM's own foamyQuadMesh. Validated in the
+`foamyQuadMesh` section of `tests/utilities/openfoam_validation.sh`.
+
+## foamyHexMesh
+
+```bash
+vela foamyHexMesh [-case <dir>]
+```
+
+A three-dimensional conformal Voronoi mesher driven by
+`system/foamyHexMeshDict`, with Vela's own algorithm (OpenFOAM's version
+depends on CGAL's internal order and random seeding, so its cells cannot
+be reproduced; Vela's mesh is validated by quality instead). The domain is
+the `meshableSide` (inside by default, in the sense of the triangle
+normals as OpenFOAM's `getVolumeType`) of every closed `triSurfaceMesh`
+and `box` in `geometryToConformTo`. Feature edges come from
+`extractFeatures` (`includedAngle`) and `extendedFeatureEdgeMesh` files,
+also under `additionalFeatures`. The cell size follows `defaultCellSize`
+and `searchableSurfaceControl` shape controls as in `foamyQuadMesh`.
+
+The boundary is covered by protecting balls (corners, feature edges, then
+a maximal Poisson-disk sampling of the faces kept small near sharp edges);
+every three overlapping balls give a generator pair mirrored across the
+surface, so the cell faces between the pairs triangulate the surface. The
+volume is filled with generators graded by the size field and smoothed by
+Lloyd iterations (`maxSmoothingIterations`). The mesh is the Voronoi
+diagram of the inner generators (exact Delaunay predicates); cells that
+fail checkMesh's quality tests lose their generator and the diagram is
+rebuilt, so the written mesh passes `checkMesh -allGeometry
+-allTopology`. Patches are named like OpenFOAM's (`patchInfo` type and
+groups, `wall` by default); the mesh goes to `<endTime>/polyMesh` with an
+empty `indirectPatchFaces` face set for the tutorials' `collapseEdges`
+steps (not needed: the mesh already passes checkMesh; `vela collapseEdges`
+runs them as OpenFOAM does).
+
+A closed surface with `meshableSide both` and a `faceZone` is a zone
+surface inside the domain: it gets protecting balls too, both generators
+of each pair across it become cells, and the zones follow OpenFOAM's
+rules: a cell belongs to the first zone surface that has its generator on
+the `cellZoneInside` side (`inside`, `outside` or `insidePoint`), the
+`cellZone` (when named) holds those cells, and the `faceZone` holds the
+internal faces between cells of different surfaces, flipped when the
+owner is not in the zone.
+
+Refused: open surfaces (so baffle plates such as mixerVessel's),
+`meshableSide both` without a `faceZone`, other geometry types and feature
+methods, `initialPointsMethod pointFile`, `objOutput yes` and other cell
+size or shape control functions. On the v1912 blob, flange and
+simpleShapes tutorials the meshes pass OpenFOAM's checkMesh (OpenFOAM's
+own foamyHexMesh output fails 1, 6 and 3 checks there) with the surfaces'
+enclosed volumes within 0.5%; on porousSimpleFoam's straightDuctImplicit
+the mesh passes too, its `porosity` cellZone holds the porous block's
+volume and its faceZone the duct's two cross-sections, both within 0.01%. Validated in the `foamyHexMesh` section of
+`tests/utilities/openfoam_validation.sh`.
 
 ## extrudeMesh
 
@@ -3069,8 +3192,11 @@ identical. A must-fail control refines another level.
 ## snappyHexMesh
 
 ```bash
-vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
+vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-decomposeParDict <file>]
 ```
+
+(`-decomposeParDict` is accepted and, as in a serial OpenFOAM run,
+not read; `-fileHandler` only as `uncollated`.)
 
 Castellated, snapped and layered meshes (all three stages of
 snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as
@@ -3207,19 +3333,59 @@ and layered variants are identical. `searchableSurfaceCollection`
 transforms may use the old `coordinateSystem { coordinateRotation {...} }`
 form.
 
+The `displacementMotionSolver` layer shrinker solves its
+`cellDisplacement` equation with OpenFOAM's own sequential DIC/diagonal PCG
+(not the GPU solvers): with an inverseDistance diffusivity the solve stops
+after one iteration against a huge normalisation factor, so only
+OpenFOAM's exact iterates give its mesh (iglooWithFridges with layers
+matches; residuals below 1e-12 in the log are round-off).
+
+Background meshes may hold cells that are not hexahedra (refineMesh's
+split cells, as in the DTCHull tutorials) as long as refinement stays away
+from them. `distributedTriSurfaceMesh` geometry is read as
+`triSurfaceMesh` (all its queries are the same in a serial run); the
+distributedTriSurfaceMesh and DTCHull tutorials are identical.
+Refinement regions of `mode distance` take `levels ((distance level)
+...)` in increasing distance and non-increasing level; a cell (or surface
+triangle, or intersection point) gets the level of the nearest band it
+lies in. `limitRegions` (inside, outside or distance shells) stop
+refinement of the cells already at their level, and remove the cells of
+level -1 shells (before and after shell refinement), as v1912 does.
+A surface region whose name is an existing patch reuses that
+patch (type, groups and faces kept), as in annularCombustorTurbine.
+
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
+Refused (not approximated): open triangulated shells (in inside/outside mode), `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
-the medial-axis one, meshes
-already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
-and the debug flags. `maxLocalCells` only switches the order of
+the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
+(uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
+already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, layers on patches that
+touch cyclic patches, explicit feature snapping across cyclics, layers on faceZones of type baffle, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
+`setFormat` other than `vtk` (the default) or `ensight`, and the debug flags.
+
+Rotational cyclic and cyclicSlip patch pairs are castellated as OpenFOAM
+does: neighbour data and intersections across the pair, coupled edge
+splits in hexRef8, coupled region walks, baffles and faceZones, and the
+log's coupled face and point counts. Snapping (implicit feature
+snapping or none) works across them too: the pair's points are
+synchronised as OpenFOAM's coupled point data (patch smoothing, nearest
+surface, feature attraction, displacement smoothing and the mesh
+quality checks with the partner cell across the pair), and cyclicSlip
+points slip along their patch. Layers work on such meshes when the
+layered patches stay away from the cyclic pair: the medial-axis walk,
+normal smoothing and mesh shrinking cross the pair as OpenFOAM's do. A `locationsOutsideMesh` point in a
+kept region stops the run as OpenFOAM does, after writing the
+shortestPathSet leak path (tracks; cells found with the
+cell-tetrahedra search) to
+`postProcessing/<instance>/leakPath_leakPath.vtk` (or `.case` for
+`setFormat ensight`). `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
 
@@ -3279,6 +3445,14 @@ to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be refused.
+turbineSiting runs as its Allrun calls it (serially, with
+`-decomposeParDict`). annularCombustorTurbine after its cyclic createPatch step castellates
+across the rotational cyclicSlip pair (snap off), runs the tutorial's
+own snapping identically (mesh and log), also with its blade layers
+switched on (layers on walls, which touch the cyclics, must be
+refused), and motorBike_leakDetection (serial; ensight with and without
+`-overwrite`, and the default vtk) must stop with the same message and
+byte-identical leak path files.
 
 ## createBoxTurb
 
