@@ -1090,6 +1090,11 @@ int ReactingParcelSolver::run() {
                 const scalar* b = hs2->data();
                 parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (a ? a[c] : scalar(0)) + b[c]; });
                 setRDeltaTReacting(true, hsSum_.data());
+            } else if (foundation_) {
+                // OpenFOAM 13 multicomponentFluid::setRDeltaT: the heat
+                // release time scale only with alphaTemp < 1, from the
+                // reaction's Qdot alone (no cloud source).
+                setRDeltaTReacting(false, nullptr);
             } else {
                 setRDeltaTReacting(true, hs.size() == nc ? hs.data() : nullptr);
             }

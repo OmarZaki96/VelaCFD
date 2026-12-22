@@ -52,6 +52,17 @@
 # mass over the processors for the particle numbers. The gas fields
 # (reconstructed) and each processor's parcels are compared with stored
 # OpenFOAM 13 -parallel results.
+# Case steady: the patch case with local time stepping (localEuler,
+# maxDeltaT 1 ms), kEpsilon and a steady cloud (transient no, calcFrequency
+# 2) with stochasticDispersionRAS: OpenFOAM 13's steady injection (the
+# parcels of one second, no deferred counts), the cloud evolved only every
+# calcFrequency steps (write times are not special), its state stored and
+# restored around each evolve (the injectors, with their size
+# distributions' generators, go back to their stored state; the cloud's
+# generator and standard normal carry on), the dispersion draws from the
+# cloud's generator and standard normal, and multicomponentFluid's time
+# scale (no heat release scale with alphaTemp 1). The gas fields and k,
+# epsilon are compared (a steady cloud keeps no parcels).
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -77,6 +88,7 @@ TOL=${VELA_FCLOUD_TOL:-1e-9}
 U_TOL=${VELA_FCLOUD_U_TOL:-3e-8}
 CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
 END=0.02
+STEADY_END=8
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -148,6 +160,8 @@ setUp() {  # dir T0 [kind: drops|patch]
     local c=$1 t0=$2 kind=${3:-drops} sch=explicit
     # Case semi: the spray case with semi-implicit cloud sources.
     if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
+    local steady=0
+    if [ "$kind" = steady ]; then kind=patch; steady=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -329,6 +343,28 @@ EOF
         sources "$c/0/H2O" 'type uniformInletOutlet; uniformInletValue 0.05;' 'type uniformFixedValue; uniformValue 0.01;'
         sources "$c/0/air" 'type uniformInletOutlet; uniformInletValue 0.95;' 'type uniformFixedValue; uniformValue 0.99;'
     fi
+    [ "$steady" = 1 ] && steadyCase "$c"
+    return 0
+}
+
+steadyCase() {  # dir: local time stepping, kEpsilon and a steady cloud
+    local c=$1
+    sed -i "s/endTime $END;/endTime $STEADY_END;/; s/deltaT 1e-3;/deltaT 1;/; s/writeInterval 20;/writeInterval $STEADY_END;/" \
+        "$c/system/controlDict"
+    sed -i 's/default Euler;/default localEuler;/; s/div(phi,Yi_h) Gauss upwind;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
+        "$c/system/fvSchemes"
+    sed -i 's/"(Yi|H2O|h).\*"/"(Yi|H2O|h|k|epsilon).*"/; s/^PIMPLE .*/PIMPLE { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; maxCo 0.5; maxDeltaT 1e-3; rDeltaTSmoothingCoeff 0.5; alphaTemp 1; }/' \
+        "$c/system/fvSolution"
+    { header dictionary momentumTransport
+      echo 'simulationType RAS; RAS { model kEpsilon; turbulence on; printCoeffs off; }'
+    } > "$c/constant/momentumTransport"
+    sed -i 's/transient yes;/transient no; calcFrequency 2; maxTrackTime 0.01;/; s/sourceTerms { /&resetOnStartup false; /; s/dispersionModel none;/dispersionModel stochasticDispersionRAS;/' \
+        "$c/constant/cloudProperties"
+    field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 1e-3 'type fixedValue; value uniform 1e-4;'
+    field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 1e-3 'type zeroGradient;'
+    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
+    field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
+    sed -i 's/"(inlet|outlet)" { type zeroGradient; }/"(inlet|outlet)" { type calculated; value $internalField; }/' "$c/0/nut" "$c/0/alphat"
 }
 
 sources() {  # file massIn-condition massOut-condition
@@ -349,7 +385,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -359,6 +395,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setUp "$WORK/$k" 350 "$k"
         (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $k"; exit 1; }
+        if [ "$k" = steady ]; then
+            rmdir "$REF/$k/lagrangian/cloud" "$REF/$k/lagrangian"
+            for f in $GAS k epsilon; do gzip -9 -c "$WORK/$k/$STEADY_END/$f" > "$REF/$k/$f.gz"; done
+            continue
+        fi
         for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
         for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
             gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
@@ -391,7 +432,9 @@ reference() {  # case -> unpacked reference time directory
     local r=$WORK/reference/$1/$END
     rm -rf "${WORK:?}/reference/$1"; mkdir -p "$r/lagrangian/cloud"
     for f in "$REF/$1"/*.gz; do gunzip -c "$f" > "$r/$(basename "$f" .gz)"; done
-    for f in "$REF/$1"/lagrangian/cloud/*.gz; do gunzip -c "$f" > "$r/lagrangian/cloud/$(basename "$f" .gz)"; done
+    if [ -d "$REF/$1/lagrangian/cloud" ]; then
+        for f in "$REF/$1"/lagrangian/cloud/*.gz; do gunzip -c "$f" > "$r/lagrangian/cloud/$(basename "$f" .gz)"; done
+    fi
     echo "$r"
 }
 
@@ -400,7 +443,11 @@ compare() {  # reference-case vela-time-dir
     ref=$(reference "$1")
     python3 "$FIELDS" "$2" "$ref" "$TOL" T p H2O rho || ok=1
     python3 "$FIELDS" "$2" "$ref" "$U_TOL" U || ok=1
-    python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+    if [ "$1" = steady ]; then
+        python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
+    else
+        python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+    fi
     return $ok
 }
 
@@ -413,7 +460,8 @@ fail=0
 for k in $CASES; do
     setUp "$WORK/$k" 350 "$k"
     runVela "$WORK/$k"
-    if compare "$k" "$WORK/$k/$END" > "$WORK/$k/compare.log" 2>&1; then
+    t=$END; [ "$k" = steady ] && t=$STEADY_END
+    if compare "$k" "$WORK/$k/$t" > "$WORK/$k/compare.log" 2>&1; then
         cat "$WORK/$k/compare.log"; echo "PASS $k"
     else
         cat "$WORK/$k/compare.log"; echo "FAIL $k"; fail=1

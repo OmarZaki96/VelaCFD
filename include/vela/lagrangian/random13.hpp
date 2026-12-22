@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/config.hpp"
+
 namespace vela::lagrangian {
 
 class Random13 {
@@ -40,11 +42,11 @@ public:
             nProcs > 1 ? (UINT64_MAX / static_cast<std::uint64_t>(nProcs)) * static_cast<std::uint64_t>(rank) : 0;
     }
 
-    std::uint64_t sample() {
+    VELA_HD std::uint64_t sample() {
         x_ = (kA * x_ + kC) % kM;
         return x_ >> 17;
     }
-    double scalar01() { return static_cast<double>(sample()) / static_cast<double>(kM >> 17); }
+    VELA_HD double scalar01() { return static_cast<double>(sample()) / static_cast<double>(kM >> 17); }
     // A generator seeded with the next output.
     Random13 generator() { return Random13(sample()); }
     // The state, to continue the stream elsewhere (CloudRandom::setState
@@ -60,7 +62,7 @@ private:
 // OpenFOAM 13's distributions::standardNormal: one uniform sample s per
 // draw, inverted with the approximate inverse error function (a = 0.147):
 // sqrt(2) erfInv(2 s - 1).
-inline double standardNormal13(Random13& rnd) {
+VELA_HD inline double standardNormal13(Random13& rnd) {
     constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.2204460492503131e-16;  // OpenFOAM 13 small
     const double y = 2 * rnd.scalar01() - 1;
     const double l = std::log(std::max(1 - y * y, small / 2));

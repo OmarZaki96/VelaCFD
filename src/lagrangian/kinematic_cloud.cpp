@@ -3502,6 +3502,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         rndDevice_.assign(std::vector<CloudRandom>{rnd_});
     }
     CloudRandom* rndD = rndK ? rndDevice_.data() : nullptr;
+    // OpenFOAM 13 dispersion draws from the cloud's generator and its
+    // standard normal (MomentumCloud rndGen, stdNormal).
+    const bool disp13 = disp && foundation_;
+    if (disp13) rnd13Device_.assign(std::vector<Random13>{rnd13_, stdNormal13_});
+    Random13* r13D = disp13 ? rnd13Device_.data() : nullptr;
     Vec3* UTurbP = disp ? P.UTurb.data() : nullptr;
     scalar* tTurbP = disp ? P.tTurb.data() : nullptr;
     scalar* hsS = seqT ? hsTrans_.data() : nullptr;
@@ -3760,15 +3765,18 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar gm = std::sqrt(dotOF(gk, gk));
                                         const scalar gd = gm + kTrackSmall;
                                         const Vec3 dir{-gk.x / gd, -gk.y / gd, -gk.z / gd};
-                                        const scalar gn = scalar(rg.GaussNormal());
+                                        const scalar gn =
+                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         const scalar fac = nSolD == 2 ? gn : (gn < 0 ? -gn : gn);
                                         UT = (sigma * fac) * dir;
                                     } else {
-                                        const scalar theta = scalar(rg.sample01()) * scalar(2 * 3.14159265358979323846);
-                                        const scalar u = 2 * scalar(rg.sample01()) - 1;
+                                        const scalar theta = scalar(r13D ? r13D[0].scalar01() : rg.sample01()) *
+                                                             scalar(2 * 3.14159265358979323846);
+                                        const scalar u = 2 * scalar(r13D ? r13D[0].scalar01() : rg.sample01()) - 1;
                                         const scalar a = std::sqrt(1 - u * u);
                                         const Vec3 dir{a * std::cos(theta), a * std::sin(theta), u};
-                                        const scalar gn = scalar(rg.GaussNormal());
+                                        const scalar gn =
+                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
                                     }
                                 }
@@ -4523,6 +4531,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         rnd13_.setState(rndDevice_.toHost()[0].state());
     else if (rndK)
         rnd_ = rndDevice_.toHost()[0];
+    if (disp13) {
+        const auto r13 = rnd13Device_.toHost();
+        rnd13_ = r13[0];
+        stdNormal13_ = r13[1];
+    }
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
                                  ": particle tracking failed (a parcel reached a wedge or cyclic patch, which is not "
@@ -7492,6 +7505,63 @@ void KinematicCloud::relaxSources() {
     }
 }
 
+// OpenFOAM 13 InjectionModel::injectSteadyState of a patchInjection: the
+// parcels of the first second (floor(parcelsPerSecond)), each placed on a
+// patch face triangle, with the mass of the first second shared out by
+// setNumberOfParticles; stepFraction 0. The parcels go straight into the
+// cloud (located by their coordinates).
+void KinematicCloud::injectSteadyFoundationPatch(Injector& in, HostParcels& hn) {
+    const double pi = 3.14159265358979323846;
+    const label nParcels = static_cast<label>(std::floor(in.parcelsPerSecond * 1.0));
+    const double mass = in.parcelBasis == 2 ? 0.0 : in.massFlowRate13 * 1.0;
+    const std::size_t firstNew = hn.size();
+    label added = 0;
+    for (label k = 0; k < nParcels; ++k) {
+        const TrackState st13 = foundationPatchPosition(in);
+        if (st13.cell < 0) continue;  // another processor's
+        const double dk = sampleSize(in);
+        Vec3 U = in.U0;
+        const scalar npS = static_cast<scalar>(in.parcelBasis == 2 ? in.nParticleFixed : 0.0);
+        pushNewParcel(hn, st13, U, static_cast<scalar>(dk), static_cast<scalar>(rho0_), npS, (*origCounter_)++,
+                      in.injectorId);
+        if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
+        hn.state.back().stepFraction = 0;
+        ++added;
+    }
+    const auto vol = [&](std::size_t k) {
+        const double dd = double(hn.d[k]);
+        return pi / 6.0 * (dd * dd * dd);
+    };
+    if (in.parcelBasis != 2) {
+        double sum = 0;
+        for (std::size_t k = firstNew; k < hn.size(); ++k) sum += (double(hn.rho[k]) * vol(k)) / vol(k);
+        if (parallel::active()) {
+            const std::vector<double> all = parallel::allGathervOf(std::vector<double>{sum});
+            sum = 0;
+            for (const double v : all) sum += v;
+        }
+        for (std::size_t k = firstNew; k < hn.size(); ++k)
+            hn.nParticle[k] = static_cast<scalar>(mass / vol(k) / sum);
+    }
+    double massAdded = 0;
+    for (std::size_t k = firstNew; k < hn.size(); ++k)
+        massAdded += double(hn.nParticle[k]) * (double(hn.rho[k]) * vol(k));
+    if (parallel::active()) {
+        const std::vector<double> all = parallel::allGathervOf(std::vector<double>{massAdded, double(added)});
+        massAdded = 0;
+        added = 0;
+        for (std::size_t r = 0; r + 1 < all.size(); r += 2) {
+            massAdded += all[r];
+            added += static_cast<label>(all[r + 1]);
+        }
+    }
+    if (added > 0)
+        log_ << "\nCloud: " << name_ << " injector: " << in.name << "\n    Added " << added << " new parcels\n\n";
+    in.parcelsAddedTotal += added;
+    in.massInjected += massAdded;
+    ++in.nInjections;
+}
+
 void KinematicCloud::injectSteady(double time) {
     // InjectionModel::injectSteadyState: the parcels of the first second of
     // injection, each carrying an equal share of the mass flow rate; they
@@ -7505,11 +7575,18 @@ void KinematicCloud::injectSteady(double time) {
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
+    HostParcels hd;  // OpenFOAM 13 parcels, placed by their coordinates
+    hd.nY = parcels_.nY;
+    hd.nSpray = parcels_.nSpray;
     for (Injector& in : injectors_) {
         if (time < in.SOI) continue;
         if (in.type == 2 || in.type == 7)
             refuse("injectionModels", "cloud " + name_ + ": " + (in.type == 2 ? "coneNozzle" : "cone") +
                                           "Injection in a steady cloud is not supported yet");
+        if (foundation_ && in.type == 1) {
+            injectSteadyFoundationPatch(in, hd);
+            continue;
+        }
         in.massTotal = in.massFlowRate.value(time);
         in.time0 = 0;
         label added = 0;
@@ -7617,6 +7694,13 @@ void KinematicCloud::injectSteady(double time) {
         in.time0 = time;
         ++in.nInjections;
     }
+    if (hd.size() > 0) {
+        HostParcels all = parcels_.download();
+        all.nY = hd.nY;
+        all.nSpray = hd.nSpray;
+        for (std::size_t k = 0; k < hd.size(); ++k) all.append(hd, k);
+        parcels_.upload(all);
+    }
     const label nNew = static_cast<label>(hn.size());
     if (nNew == 0) return;
     // particle(mesh, position, celli)
@@ -7660,6 +7744,15 @@ void KinematicCloud::steadyEvolve(double time) {
     // cloud's averageParcelMass).
     c.rnd = CloudRandom(parallel::active() ? static_cast<std::uint32_t>(parallel::myRank()) : 0u);
     c.injectors = injectors_;
+    // The injectors share their size distributions (and their generators):
+    // the copy keeps their state by value.
+    std::vector<std::shared_ptr<Distribution13>> distCopy(injectors_.size());
+    for (std::size_t i = 0; i < injectors_.size(); ++i)
+        if (injectors_[i].dist13) distCopy[i] = std::make_shared<Distribution13>(*injectors_[i].dist13);
+    const auto restoreDists = [&] {
+        for (std::size_t i = 0; i < injectors_.size() && i < distCopy.size(); ++i)
+            if (distCopy[i] && injectors_[i].dist13) *injectors_[i].dist13 = *distCopy[i];
+    };
     c.stickMass = stickMass_;
     c.escapeMass = escapeMass_;
     c.stickN = stickN_;
@@ -7696,6 +7789,11 @@ void KinematicCloud::steadyEvolve(double time) {
     const std::vector<double> qCopy = erosionQ_;
     const label counter0 = *origCounter_;
     const CloudRandom rnd0 = rnd_;
+    // OpenFOAM 13: the cloud evolves and restoreState takes back the
+    // copy's sub-models (injectors, dispersion, ...) but not its generators:
+    // the cloud's generator and standard normal carry on from one steady
+    // evolve to the next (kept here only for an evolve started again).
+    const Random13 rnd13Kept = rnd13_, stdNormal13Kept = stdNormal13_;
     steadyFirst_ = false;
     // A steady move tracks every parcel to the end of maxTrackTime, so the
     // cloud functions' per-parcel hit slots may overflow: the evolve then
@@ -7747,7 +7845,10 @@ void KinematicCloud::steadyEvolve(double time) {
             cap = static_cast<int>(std::max<long long>(2LL * cap, e.need + e.need / 2));
             parcels_.upload(c.parcels);
             rnd_ = rnd0;
+            rnd13_ = rnd13Kept;
+            stdNormal13_ = stdNormal13Kept;
             injectors_ = c.injectors;
+            restoreDists();
             stickMass_ = c.stickMass;
             escapeMass_ = c.escapeMass;
             stickN_ = c.stickN;
@@ -7785,6 +7886,7 @@ void KinematicCloud::steadyEvolve(double time) {
     parcels_.upload(c.parcels);
     rnd_ = c.rnd;
     injectors_ = c.injectors;
+    restoreDists();
     stickMass_ = c.stickMass;
     escapeMass_ = c.escapeMass;
     stickN_ = c.stickN;
@@ -7801,7 +7903,8 @@ void KinematicCloud::steadyEvolve(double time) {
 void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, bool writeTime) {
     // cloudSolution::canEvolve
     if (!active_) return;
-    if (timeIndex >= 0 && !writeTime && timeIndex % calcFrequency_ != 0) return;
+    // (OpenFOAM 13: solveThisStep only, write times are not special.)
+    if (timeIndex >= 0 && (!writeTime || io::foundationDialect()) && timeIndex % calcFrequency_ != 0) return;
     curInfoTime_ = time;
     evolveDeltaT_ = deltaT;
     if (!transient_) {

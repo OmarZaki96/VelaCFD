@@ -792,6 +792,7 @@ private:
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    void injectSteadyFoundationPatch(Injector& in, HostParcels& hn);
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
@@ -904,6 +905,8 @@ private:
     const Array<Vec3>* gradkc_ = nullptr;
     bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
+    // OpenFOAM 13: the cloud generator and its standard normal (dispersion).
+    Array<Random13> rnd13Device_;
     // Spray breakup child parcels (ReitzKHRT): the records a move writes
     // (parent, state and properties at the breakup), and the children
     // created during injection moves (they join the cloud unmoved, before
