@@ -17,6 +17,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -118,6 +119,20 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
     parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + (vc ? vc[c] : nu); });
     parallel_for(
         nut_.context().view().nActiveBoundaryFaces, VELA_LAMBDA(label b) { db[b] = nb[b] * rs + (vf ? vf[b] : nu); });
+    const fv::Overset* ov = nut_.context().overset();
+    if (io::v2412Dialect() && ov && !ov->solving() && svc_.rho()) {
+        // v2412 overset (compressible): nut/sigma, nu = mu/rho and their sum
+        // are each field results, interpolated at the acceptors.
+        const label nc = nut_.internal().size();
+        Array<scalar> q(nc);
+        scalar* qp = q.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { di[c] = ni[c] * rs; });
+        ov->interpolate(di);
+        parallel_for(nc, VELA_LAMBDA(label c) { qp[c] = vc ? vc[c] : nu; });
+        ov->interpolate(qp);
+        parallel_for(nc, VELA_LAMBDA(label c) { di[c] = di[c] + qp[c]; });
+        ov->interpolate(di);
+    }
     return D;
 }
 
@@ -193,6 +208,9 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
         scalar* ob = rhoD->boundary().data();
         parallel_for(D0.internal().size(), VELA_LAMBDA(label c) { oc[c] = rc[c] * dc[c]; });
         parallel_for(D0.boundary().size(), VELA_LAMBDA(label b) { ob[b] = rb[b] * db[b]; });
+        // v2412 overset: the rho*D result is interpolated at the acceptors.
+        const fv::Overset* ov = D0.context().overset();
+        if (io::v2412Dialect() && ov && !ov->solving()) ov->interpolate(oc);
         rhoD->updateGhosts();
     }
     const fv::volScalarField& D = rho ? *rhoD : D0;

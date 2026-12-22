@@ -1387,13 +1387,37 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     ob[b] = isE ? K + pb[b] / rb[b] : K;
                 });
         }
+        if (v2412OversetCtx(ctx)) {
+            // v2412 overset: magSqr(U), 0.5*() (and p/rho and the sum) are
+            // each interpolated at the acceptors.
+            const fv::Overset& ov = *ctx.overset();
+            const Vec3* uc = U_->internal().data();
+            const scalar* pc = pt_->internal().data();
+            const scalar* rc = rho_->internal().data();
+            scalar* oc = f.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = dot(uc[c], uc[c]); });
+            ov.interpolate(oc);
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = scalar(0.5) * oc[c]; });
+            ov.interpolate(oc);
+            if (isE) {
+                Array<scalar> q(nc);
+                scalar* qp = q.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { qp[c] = pc[c] / rc[c]; });
+                ov.interpolate(qp);
+                parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = oc[c] + qp[c]; });
+                ov.interpolate(oc);
+            }
+        }
         const fv::volScalarField divf = explicitConvection(*phi_, f, isE ? "div(phi,Ekp)" : "div(phi,K)");
         E.addSource(divf.internal(), -1);
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
     // RAS thermo.alphaEff(alphat).
     if (energyDiffusion_) {
-        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        // v2412 overset: alpha + alphat is a field result, interpolated at
+        // the acceptors.
+        if (alphat_ && v2412OversetCtx(ctx)) ctx.overset()->interpolate(alphaEff.internal().data());
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));
     }
