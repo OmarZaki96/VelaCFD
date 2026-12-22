@@ -2186,6 +2186,20 @@ void foundationRadiationNames(Dictionary& d) {
     rename("absorptionEmissionModel", "AbsorptionEmission",
            {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
     rename("scatterModel", "Scatter", {"constant", "cloud"});
+    // The two models of a binary absorption/emission model.
+    if (const Dictionary* b = d.findDict("binaryAbsorptionEmissionCoeffs")) {
+        Dictionary bc(*b);
+        bool changed = false;
+        for (const char* m : {"model1", "model2"}) {
+            if (const Dictionary* md = bc.findDict(m)) {
+                Dictionary sub(*md);
+                foundationRadiationNames(sub);
+                bc.set(m, std::move(sub));
+                changed = true;
+            }
+        }
+        if (changed) d.set("binaryAbsorptionEmissionCoeffs", std::move(bc));
+    }
 }
 
 }  // namespace

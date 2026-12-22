@@ -4282,8 +4282,8 @@ void partialSlipKernel(const FvMeshView m, label start, label n, int op, const V
 // maxwellSlipU coefficients (gradT: cell gradient of T, taken at the face
 // owner: its tangential part is that of the boundary gradient).
 void maxwellSlipKernel(const FvMeshView m, label start, label n, scalar sigma, const scalar* psi, const scalar* mu,
-                       const scalar* rho, const scalar* T, const Vec3* gradT, const Tensor* tau, const Vec3* Uwall,
-                       Vec3* rv, scalar* vf) {
+                       const scalar* rho, const scalar* T, const Vec3* gradT, const Tensor* tau, const scalar* tauMu,
+                       const Vec3* Uwall, Vec3* rv, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -4297,7 +4297,7 @@ void maxwellSlipKernel(const FvMeshView m, label start, label n, scalar sigma, c
                 const Tensor& t = tau[i];
                 const Vec3 nt{nf.x * t.xx + nf.y * t.yx + nf.z * t.zx, nf.x * t.xy + nf.y * t.yy + nf.z * t.zy,
                               nf.x * t.xz + nf.y * t.yz + nf.z * t.zz};
-                r = r - C1 / rho[i] * tangential(nf, nt);
+                r = r - (tauMu ? tauMu[i] : scalar(1)) * C1 / rho[i] * tangential(nf, nt);
             }
             rv[i] = r;
         });
@@ -4406,16 +4406,22 @@ void MaxwellSlipUPatchField::updateCoeffs(const PatchUpdateArgs&) {
         Tb = T->boundary().data() + bstart_;
     }
     const Tensor* tau = nullptr;
+    const scalar* tauMu = nullptr;
     if (curvature_) {
         const VolField<Tensor>* t = reg.tensorField(tauMCName_);
         if (!t)
             throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": maxwellSlipU with curvature needs the " +
                                      "field " + tauMCName_ + " (rhoCentralFoam)");
         tau = t->boundary().data() + bstart_;
+        // OpenFOAM 13 (rhoCentralFoam's Foundation form): tauMC is
+        // dev2(T(grad(U))) and muEff comes apart, as the devTau flux
+        // -muEff_f Sf.dev2(T(grad(U)))_f.
+        if (const VolField<scalar>* mu = reg.scalarField(tauMCName_ + ":muEff"))
+            tauMu = mu->boundary().data() + bstart_;
     }
     maxwellSlipKernel(ctx_.mesh().view(), start_, size_, accommodationCoeff_, patchValues(psiName_),
                       patchValues(muName_), patchValues(rhoName_), Tb, gradT ? gradT->internal().data() : nullptr, tau,
-                      Uwall_.data(), refValue_.data(), valueFraction_.data());
+                      tauMu, Uwall_.data(), refValue_.data(), valueFraction_.data());
 }
 
 namespace {

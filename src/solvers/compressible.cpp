@@ -1842,13 +1842,38 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const scalar* ccf = cc ? cc->values().data() : nullptr;
         scalar* ph = phiHbyA.values().data();
         scalar* pd = phid->values().data();
-        parallel_for(
-            nf, VELA_LAMBDA(label f) {
-                if (v.active(f) <= 0) return;
-                pd[f] = (sf[f] / rf[f]) * ph[f];
-                const scalar b = ppf[f] * ph[f] / rf[f];
-                ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
-            });
+        if (io::foundationDialect() && !ccf) {
+            // OpenFOAM 13: phidByPsi = constrainPhid(phiHbyA/interpolate(rho), p)
+            // (zero on fixedFluxPressure patches), phid = interpolate(psi)
+            // phidByPsi, phiHbyA -= interpolate(psi p) phidByPsi.
+            Array<scalar> fixedFlux(nf);
+            fillArray(fixedFlux, nf, scalar(0));
+            {
+                std::vector<scalar> h(static_cast<std::size_t>(nf), scalar(0));
+                for (label i = 0; i < p.nPatches(); ++i) {
+                    if (p.patchField(i).type() != "fixedFluxPressure") continue;
+                    const Patch& pt = ctx.patches()[i];
+                    for (label k = 0; k < pt.size; ++k) h[pt.start + k] = 1;
+                }
+                fixedFlux.assign(h);
+            }
+            const scalar* ff = fixedFlux.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) <= 0) return;
+                    const scalar byPsi = ff[f] > 0 ? scalar(0) : ph[f] / rf[f];
+                    pd[f] = sf[f] * byPsi;
+                    ph[f] = ph[f] - ppf[f] * byPsi;
+                });
+        } else {
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) <= 0) return;
+                    pd[f] = (sf[f] / rf[f]) * ph[f];
+                    const scalar b = ppf[f] * ph[f] / rf[f];
+                    ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
+                });
+        }
     } else {
         if (!transient_ && !o.simpleParcel) closedVolume = adjustMassFlux(phiHbyA);
         if (o.consistent) {
