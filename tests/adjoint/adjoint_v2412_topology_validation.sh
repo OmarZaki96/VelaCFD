@@ -73,7 +73,7 @@ isqp = {'isqp2D': 'nullSpace2D', 'isqpBP2D': 'darcyBP2D'}
 update = name in isqp
 sa = name in ('sa2D', 'saMass2D')
 # Two adjoint solvers on one primal: the losses and a flow-split constraint.
-mass = name in ('darcyBP2D', 'saMass2D')
+mass = isqp.get(name, name) in ('darcyBP2D', 'saMass2D')
 name = isqp.get(name, 'nullSpace2D' if sa else name)
 threeD = name == 'box3D'
 
