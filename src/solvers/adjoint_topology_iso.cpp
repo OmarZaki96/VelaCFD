@@ -214,8 +214,11 @@ public:
         xhat = xhat - dot(xhat, zhat) * zhat;
         if (mag(xhat) < kVSmall) return facePoints_;
         xhat = xhat / mag(xhat);
+        // normalised(zhat ^ xhat), then normalised again (as v2412: the
+        // second pass changes the last bits, which decide angles of +-pi).
         Vec3 yhat = cross(zhat, xhat);
         if (mag(yhat) < kVSmall) return facePoints_;
+        yhat = yhat / mag(yhat);
         yhat = yhat / mag(yhat);
         std::vector<Vec3> pts;
         std::vector<scalar> angles;
@@ -429,8 +432,8 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
         os << "        </DataArray>\n      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
     }
     {
-        // Zones by zone id (the faces' patch index, the iso-surface last),
-        // named after the non-coupled, non-empty patches in turn.
+        // Faces ordered by zone id (the faces' patch index, the iso-surface
+        // last); the solids are the non-coupled, non-empty patches in turn.
         const std::size_t nz = sz(nSerialPatches + 1);
         std::vector<label> zoneSizes(nz, 0), zoneStart(nz, 0);
         for (std::int32_t z : surf.zones) ++zoneSizes[sz(z)];
@@ -449,7 +452,10 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
         std::size_t faceIndex = 0;
         for (std::size_t zi = 0; zi < names.size(); ++zi) {
             os << "solid " << names[zi] << '\n';
-            for (label k = 0; k < zoneSizes[zi]; ++k, ++faceIndex) {
+            // The iso-surface zone takes the size of zone id nSerialPatches, the
+            // patch zones those of ids 0, 1, ... in turn (as v2412).
+            const label zoneSize = zi + 1 == names.size() ? zoneSizes[sz(nSerialPatches)] : zoneSizes[zi];
+            for (label k = 0; k < zoneSize && faceIndex < faceMap.size(); ++k, ++faceIndex) {
                 const auto& f = surf.faces[sz(faceMap[faceIndex])];
                 const auto P = [&](std::size_t i) { return surf.points[sz(f[i])]; };
                 Vec3 nrm = scalar(0.5) * cross(P(1) - P(0), P(2) - P(0));

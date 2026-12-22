@@ -1,0 +1,2 @@
+- adjointOptimisationFoam now takes each primal and adjoint solver's SIMPLE controls (`consistent`, `momentumPredictor`, `nNonOrthogonalCorrectors`) from that solver's `solutionControls` in `optimisationDict`, as OpenFOAM does, instead of from `fvSolution`'s SIMPLE dictionary.
+- `writeFormat binary` no longer compresses written files (OpenFOAM turns compression off for binary output); v2412 adjoint uniform files are written in binary when asked.

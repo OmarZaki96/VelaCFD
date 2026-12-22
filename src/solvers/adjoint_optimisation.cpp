@@ -1372,18 +1372,47 @@ void AdjointOptimisationSolver::readAdjointFields() {
     };
     // variablesSet::readFieldOK: <base><suffix> if that file exists, else
     // the base file, renamed.
-    const auto readAdjoint = [&](const std::string& base) {
+    // A null solver (OpenFOAM allocates no fields for it) whose case has
+    // neither file gets zero fields shaped like the primal ones.
+    const auto zeroLike = [&](const std::string& primal) {
+        io::FieldData fd = case_.readField(primal, startTimeName_);
+        fd.internalUniform = true;
+        fd.internal.assign(static_cast<std::size_t>(fd.nComponents), 0.0);
+        const std::string zero = fd.nComponents == 1 ? "uniform 0" : "uniform (0 0 0)";
+        for (auto& pd : fd.patches) {
+            if (pd.type == "empty" || pd.type == "symmetry" || pd.type == "symmetryPlane" || pd.type == "wedge" ||
+                ctx_->coupledPatch(static_cast<label>(&pd - fd.patches.data())))
+                continue;
+            pd.type = "fixedValue";
+            pd.dict = io::Dictionary();
+            pd.dict.setText("type", "fixedValue");
+            pd.dict.setText("value", zero);
+            pd.hasValue = true;
+            pd.valueUniform = true;
+            pd.value.assign(static_cast<std::size_t>(fd.nComponents), 0.0);
+        }
+        return fd;
+    };
+    const auto readAdjoint = [&](const std::string& base, const std::string& primal) {
         const std::string custom = base + fieldSuffix_;
-        io::FieldData fd = case_.readField(
-            !fieldSuffix_.empty() && case_.hasField(custom, startTimeName_) ? custom : base, startTimeName_);
+        io::FieldData fd;
+        if (!fieldSuffix_.empty() && case_.hasField(custom, startTimeName_))
+            fd = case_.readField(custom, startTimeName_);
+        else if (isNullAdjoint_ && !case_.hasField(base, startTimeName_))
+            fd = zeroLike(primal);
+        else
+            fd = case_.readField(base, startTimeName_);
         fd.name = custom;
         return fd;
     };
-    padata_ = readAdjoint("pa");
+    const auto primalFile = [&](const std::string& base) {
+        return case_.hasField(base + primalSuffix_, startTimeName_) ? base + primalSuffix_ : base;
+    };
+    padata_ = readAdjoint("pa", primalFile("p"));
     tagAdjointSolverName(padata_);
     pa_ = std::make_unique<fv::volScalarField>(
         makeVolField<scalar>(ctx, convert(padata_, {"adjointOutletPressure", "adjointFarFieldPressure"})));
-    Uadata_ = readAdjoint("Ua");
+    Uadata_ = readAdjoint("Ua", primalFile("U"));
     tagAdjointSolverName(Uadata_);
     Ua_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(
         ctx, convert(Uadata_, {"adjointWallVelocity", "adjointInletVelocity", "adjointOutletVelocity",
@@ -1437,7 +1466,7 @@ void AdjointOptimisationSolver::readAdjointFields() {
     }
     if (case_.hasField("phia" + fieldSuffix_, startTimeName_) ||
         (fieldSuffix_.empty() && case_.hasField("phia", startTimeName_))) {
-        phia_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(ctx, readAdjoint("phia")));
+        phia_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(ctx, readAdjoint("phia", "")));
     } else {
         phia_ = std::make_unique<fv::surfaceScalarField>(ctx, "phia" + fieldSuffix_);
         phia_->values() = fv::fvc::flux(*Ua_).values().clone();
