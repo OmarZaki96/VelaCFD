@@ -521,8 +521,9 @@ void printHelp() {
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
-              << "  lumpedPointZones / lumpedPointForces / lumpedPointMovement\n"
-              << "                   lumped point motion: zones, forces, response files or slave\n"
+              << "  lumpedPointZones  lumped point motion: the zones of each point (constant/lumpedPointMovement)\n"
+              << "  lumpedPointForces lumped point motion: the forces on each point\n"
+              << "  lumpedPointMovement lumped point motion: the response file or slave mode\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
@@ -551,8 +552,8 @@ void printHelp() {
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
               << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
-              << "  surfaceMeshImport OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
-              << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
+              << "  surfaceMeshImport  OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
+              << "  surfaceMeshExport  surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
               << "  splitCells        split cells whose faces meet at more than a feature angle\n"
@@ -658,7 +659,12 @@ void printHelp() {
               << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
               << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
               << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n"
-              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n\n";
+              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n"
+              << "  makeFaMesh       finite-area mesh (constant/faMesh) from system/faMeshDefinition\n"
+              << "  checkFaMesh      check the finite-area mesh and report its quality\n"
+              << "  writeMorpherCPs  write the control points of volumetric B-spline boxes\n"
+              << "  writeActiveDesignVariables  write the active design variables of the boxes\n"
+              << "  computeSensitivities  adjoint sensitivities from existing primal and adjoint fields\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
