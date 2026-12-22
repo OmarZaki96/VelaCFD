@@ -50,6 +50,11 @@ set(VELA_HOST_SOURCES
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
+  src/mesh/ncc/ncc_mesh.cpp
+  src/mesh/ncc/patch_intersection.cpp
+  src/mesh/ncc/polygon_triangulate.cpp
+  src/mesh/ncc/stitcher.cpp
+  src/mesh/ncc/tri_intersect.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp

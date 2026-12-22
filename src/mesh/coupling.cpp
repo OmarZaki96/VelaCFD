@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "ncc/stitcher.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela {
@@ -1278,6 +1279,60 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
     return overlapArea(a, b, o, n);
 }
 
+namespace {
+
+// The ghosts of an OpenFOAM 13 nonConformalCyclic patch (stitched by
+// computeGeometry): one per stitched face, whose neighbour is the cell of
+// the same face of the neighbour patch. Delta and weights as OpenFOAM 13's
+// cyclicFvPatch::delta and nonConformalCoupledFvPatch::makeWeights.
+void addNonConformalGhosts(const PolyMesh& mesh, const MeshGeometry& g, label pi, label ni, Couplings& cp,
+                           std::vector<std::pair<label, std::pair<Vec3, Vec3>>>& ownGeometry) {
+    const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+    if (!g.stitch || ni < 0)
+        throw std::runtime_error("nonConformalCyclic patch " + p.name + ": the mesh was not stitched");
+    const ncc::StitchResult& st = *g.stitch;
+    const auto& faces = st.polyFaces[static_cast<std::size_t>(pi)];
+    const auto& nbrFaces = st.polyFaces[static_cast<std::size_t>(ni)];
+    if (faces.size() != nbrFaces.size())
+        throw std::runtime_error("nonConformalCyclic patch " + p.name + ": stitched face counts differ");
+    auto v = [](const ncc::D3& a) { return Vec3(scalar(a.x), scalar(a.y), scalar(a.z)); };
+    cp.patchGhostStart[static_cast<std::size_t>(pi)] = cp.nGhosts;
+    if (cp.stitchedPatchSize.empty()) cp.stitchedPatchSize.assign(mesh.patches.size(), -1);
+    cp.stitchedPatchSize[static_cast<std::size_t>(pi)] = static_cast<label>(faces.size());
+    for (std::size_t k = 0; k < faces.size(); ++k) {
+        const label f = faces[k], fn = nbrFaces[k];
+        const label o = mesh.owner[static_cast<std::size_t>(f)], on = mesh.owner[static_cast<std::size_t>(fn)];
+        const Vec3 Sf = v(st.Sf[static_cast<std::size_t>(pi)][k]), Cf = v(st.Cf[static_cast<std::size_t>(pi)][k]);
+        const Vec3 nSf = v(st.Sf[static_cast<std::size_t>(ni)][k]), nCf = v(st.Cf[static_cast<std::size_t>(ni)][k]);
+        const Vec3 d = Cf - g.cellCentres[static_cast<std::size_t>(o)];     // coupledFvPatch::delta
+        const Vec3 dn = nCf - g.cellCentres[static_cast<std::size_t>(on)];  // the neighbour's
+        // OpenFOAM 13 vSmall (DBL_MIN) and rootVSmall
+        const scalar vs = scalar(ncc::kVSmall), rootVs = scalar(std::sqrt(ncc::kVSmall));
+        const scalar magSf = std::max(mag(Sf), rootVs);
+        const scalar ndo = dot(Sf / magSf, d);
+        const scalar ndn = dot(nSf / (mag(nSf) + vs), dn);
+        scalar w;
+        if (ndo > vs && ndn > vs) {
+            w = ndn / (ndo + ndn);
+        } else {
+            const scalar mo = mag(d), mn = mag(dn);
+            w = mn / (mo + mn);
+        }
+        ownGeometry.push_back({cp.nGhosts, {Sf, Cf}});
+        cp.weight.push_back(w);
+        cp.delta.push_back(d - dn);
+        cp.ghostFace.push_back(f);
+        cp.ghostTransform.push_back(-1);
+        cp.donorCells.push_back(on);
+        cp.donorWeights.push_back(1);
+        cp.donorFaces.push_back(fn);
+        cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+        ++cp.nGhosts;
+    }
+}
+
+}  // namespace
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
 namespace {
@@ -1302,7 +1357,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
         if (p.type == "overset" && !oversetPatchesAllowed) {
             io::refuse("overset", "patch " + p.name + " is of type overset: run the case with an overset solver (overPimpleDyMFoam, overBuoyantPimpleDyMFoam)");
         }
-        for (const char* t : {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic"}) {
+        for (const char* t : {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic"}) {
             if (p.type == t) {
                 io::refuse(
                     p.type,
@@ -1313,8 +1368,14 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     }
 
     std::unordered_map<label, std::vector<PeriodicImage>> periodicOwnerImages;
+    std::vector<std::pair<label, std::pair<Vec3, Vec3>>> ownGeometry;  // nonConformalCyclic ghosts
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = mesh.patches[pi];
+        if (p.type == "nonConformalCyclic") {
+            if (static_cast<std::size_t>(pi) < skip.size() && skip[pi]) continue;
+            addNonConformalGhosts(mesh, g, pi, findPatch(p.coupling.neighbourPatch), cp, ownGeometry);
+            continue;
+        }
         if (!isCoupledPatchType(p.type)) continue;
         if (static_cast<std::size_t>(pi) < skip.size() && skip[pi]) continue;
         const label ni = findPatch(p.coupling.neighbourPatch);
@@ -1394,6 +1455,16 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
         }
     }
     if (!cp.donorPointShift.empty()) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
+    if (!ownGeometry.empty()) {
+        cp.ghostOwnGeometry.assign(static_cast<std::size_t>(cp.nGhosts), 0);
+        cp.ghostSf.assign(static_cast<std::size_t>(cp.nGhosts), Vec3{});
+        cp.ghostCf.assign(static_cast<std::size_t>(cp.nGhosts), Vec3{});
+        for (const auto& [gi, sc] : ownGeometry) {
+            cp.ghostOwnGeometry[static_cast<std::size_t>(gi)] = 1;
+            cp.ghostSf[static_cast<std::size_t>(gi)] = sc.first;
+            cp.ghostCf[static_cast<std::size_t>(gi)] = sc.second;
+        }
+    }
     return cp;
 }
 

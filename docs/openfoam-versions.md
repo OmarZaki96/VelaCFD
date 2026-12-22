@@ -432,11 +432,18 @@ values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
 
 OpenFOAM 13's `createNonConformalCouples` writes zero-face
 `nonConformalCyclic` and `nonConformalError` patches and keeps the faces on
-their `originalPatch` patches. VelaCFD runs each pair of original patches as
-a `cyclicAMI` pair (with the couple's transform) and skips the zero-face
-patches; this is reported as approximated, since AMI weights are not
-OpenFOAM 13's stitched faces (mixerVessel2D runs within about 0.5 % of
-OpenFOAM 13 after one step). Also read for these cases:
+their `originalPatch` patches. On a static mesh, couples without a transform
+are stitched as OpenFOAM 13 does: the original faces are intersected
+(projected along the point normals of the original patches), each overlap
+becomes a coupled face with its own area and centre, and the original faces
+keep the uncovered rest, with OpenFOAM 13's edge and error corrections (the
+stitched geometry is bit-identical to OpenFOAM 13's). Face fields carry the
+coupled faces' values on the `nonConformalCyclic` patches, in OpenFOAM 13's
+order. Moving meshes, couples with a transform, `nonConformalMappedWall`
+and processor couples still run each pair of original patches as a
+`cyclicAMI` pair (with the couple's transform), reported as approximated
+(mixerVessel2D runs within about 0.5 % of OpenFOAM 13 after one step).
+Also read for these cases:
 
 - `movingWallSlipVelocity`: slip on a moving wall, whose normal velocity is
   the mesh flux velocity (or the normal part of the file value on a static

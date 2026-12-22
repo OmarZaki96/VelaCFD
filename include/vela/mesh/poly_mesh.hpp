@@ -28,6 +28,7 @@ struct PatchCoupling {
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
+    std::string originalPatch;       // nonConformalCyclic: the patch it is stitched from
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
     // cyclicPeriodicAMI: the stored number of periodic transforms (updated

@@ -84,6 +84,14 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         geometry_.faceAreas[f] = pg.faceAreas[polyFace[f]];
         geometry_.faceCentres[f] = pg.faceCentres[polyFace[f]];
     });
+    // Stitched (nonConformalCyclic) faces: their own part of the poly face.
+    if (!cp.ghostOwnGeometry.empty())
+        for (label gi = 0; gi < nG; ++gi)
+            if (cp.ghostOwnGeometry[gi]) {
+                geometry_.faceAreas[nPI + gi] = cp.ghostSf[gi];
+                geometry_.faceCentres[nPI + gi] = cp.ghostCf[gi];
+            }
+    geometry_.stitch = pg.stitch;
     const MeshGeometry& g = geometry_;
 
     std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);

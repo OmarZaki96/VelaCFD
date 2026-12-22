@@ -56,7 +56,8 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
-             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic");
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic" ||
+             type == "nonConformalCyclic" || type == "nonConformalError");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -246,10 +247,10 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
         if (patches[i].type == "empty") continue;
-        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
         const label pi = static_cast<label>(i);
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(ctx.mesh().writtenPatchSize(pi)));
         for (std::size_t k = 0; k < pv.size(); ++k) {
-            v[patches[i].start + k] = static_cast<scalar>(pv[k]);
+            if (k < static_cast<std::size_t>(patches[i].size)) v[patches[i].start + k] = static_cast<scalar>(pv[k]);
             // Coupled patches: the flux of the coupled (internal) face.
             if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = static_cast<scalar>(pv[k]);
         }
@@ -272,10 +273,10 @@ std::vector<Vec3> readSurfaceVectorValues(const fv::FvContext& ctx, const io::Fi
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
         if (patches[i].type == "empty") continue;
-        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
         const label pi = static_cast<label>(i);
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(ctx.mesh().writtenPatchSize(pi)));
         for (std::size_t k = 0; k < pv.size() / 3; ++k) {
-            v[patches[i].start + k] = vec(pv, k);
+            if (k < static_cast<std::size_t>(patches[i].size)) v[patches[i].start + k] = vec(pv, k);
             if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = vec(pv, k);
         }
     }
@@ -307,7 +308,7 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         if (pd.hasValue) {
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
-            for (label k = 0; k < p.size; ++k) appendDoubles(pd.value, v[s0 + k]);
+            for (label k = 0; k < ctx.mesh().writtenPatchSize(pi); ++k) appendDoubles(pd.value, v[s0 + k]);
         }
         out.patches.push_back(std::move(pd));
     }

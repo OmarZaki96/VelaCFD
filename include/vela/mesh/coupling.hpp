@@ -50,6 +50,15 @@ struct Couplings {
     std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+    // OpenFOAM 13 nonConformalCyclic ghosts: their face is a stitched part
+    // of their poly face (ghostFace), with its own area and centre. Empty
+    // without such patches, else one entry per ghost (ghostOwnGeometry 0
+    // for the other ghosts).
+    std::vector<char> ghostOwnGeometry;
+    // Per patch: the number of stitched faces of a nonConformalCyclic
+    // patch (which has no poly faces), else -1. Empty without such patches.
+    std::vector<label> stitchedPatchSize;
+    std::vector<Vec3> ghostSf, ghostCf;
 
     // cyclicACMI faces without overlap: their ghost is zero (one donor,
     // weight 0) but the matrix coefficient still goes on the owner's

@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's non-conformal couples (static mesh)
+# against stored OpenFOAM 13 results (OpenFOAM v1912, which CI installs, has
+# none): `createNonConformalCouples` adds zero-face nonConformalCyclic and
+# nonConformalError patches on two original patches, and the solver stitches
+# them: the original faces are intersected (projected along the point
+# normals), each overlap becomes a coupled face with its own area and centre,
+# and the original faces keep the uncovered rest (with the edge and error
+# corrections that close every cell).
+# Two blocks that do not match at the interface: A (4 x 5 x 3 cells) whose
+# interface is slanted (x = 1 to 1.02), and B (5 x 7 x 4, graded) larger than
+# A, so part of B's interface is uncovered (a no-slip wall there). Laminar
+# incompressibleFluid, steady, 20 SIMPLE iterations: U, p and phi, including
+# phi on the coupled faces (written in OpenFOAM 13's stitched face order).
+# Must-fail control: A's interface at x = 1.0205 instead of 1.02.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_non_conformal_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_non_conformal_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationNonConformal"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
+END=20
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+setUp() {  # dir interface-x
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<EOF
+vertices
+(
+    (0 0 0) (1 0 0) ($2 1 0) (0 1 0)
+    (0 0 0.6) (1 0 0.6) ($2 1 0.6) (0 1 0.6)
+    (1 -0.15 -0.05) (2 -0.15 -0.05) (2 1.1 -0.05) (1.02 1.1 -0.05)
+    (1 -0.15 0.62) (2 -0.15 0.62) (2 1.1 0.62) (1.02 1.1 0.62)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 5 3) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (5 7 4) simpleGrading (1 1.3 1)
+);
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((9 10 14 13)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7) (8 12 13 9) (11 10 14 15) (8 9 10 11) (12 15 14 13)); }
+    nonCouple1 { type patch; faces ((1 2 6 5)); }
+    nonCouple2 { type patch; faces ((8 11 15 12)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1;
+writeControl timeStep; writeInterval $END;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) bounded Gauss linearUpwind grad(U);
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 1; consistent yes; }
+relaxationFactors { equations { U 0.9; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 0.01;'; } \
+        > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    { header volVectorField U
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type fixedValue; value uniform (1 0.1 0); }
+    outlet { type zeroGradient; }
+    walls { type noSlip; }
+    nonCouple1 { type noSlip; }
+    nonCouple2 { type noSlip; }
+}
+EOF
+    } > "$c/0/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    walls { type zeroGradient; }
+    nonCouple1 { type zeroGradient; }
+    nonCouple2 { type zeroGradient; }
+}
+EOF
+    } > "$c/0/p"
+}
+
+# The patches createNonConformalCouples adds (zero faces, at the end of the
+# boundary; the faces stay on the original patches).
+addCouplePatches() {  # dir
+    python3 - "$1/constant/polyMesh/boundary" <<'PY'
+import re, sys
+path = sys.argv[1]
+s = open(path).read()
+n = int(re.search(r"\n(\d+)\s*\n\(", s).group(1))
+end = max(int(a) + int(b) for a, b in re.findall(r"nFaces\s+(\d+);\s*startFace\s+(\d+);", s))
+def ncc(own, nbr):
+    return ("    nonConformalCyclic_on_%s\n    {\n        type nonConformalCyclic;\n"
+            "        inGroups List<word> 1(nonConformalCyclic);\n        nFaces 0;\n        startFace %d;\n"
+            "        matchTolerance 0.0001;\n        neighbourPatch nonConformalCyclic_on_%s;\n"
+            "        transformType none;\n        originalPatch %s;\n    }\n" % (own, end, nbr, own))
+def err(own):
+    return ("    nonConformalError_on_%s\n    {\n        type nonConformalError;\n"
+            "        inGroups List<word> 1(nonConformalError);\n        nFaces 0;\n        startFace %d;\n"
+            "        originalPatch %s;\n    }\n" % (own, end, own))
+extra = ncc("nonCouple1", "nonCouple2") + ncc("nonCouple2", "nonCouple1") + err("nonCouple1") + err("nonCouple2")
+k = s.rindex(")")
+s = s[:k] + extra + s[k:]
+s = re.sub(r"\n%d(\s*\n\()" % n, r"\n%d\1" % (n + 4), s, count=1)
+open(path, "w").write(s)
+PY
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    setUp "$WORK/ref" 1.02
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
+    for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+r="$WORK/reference/$END"
+rm -rf "$WORK/reference"; mkdir -p "$r"
+for f in U p phi; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    addCouplePatches "$1"
+    (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+
+# phi on the coupled faces, in the stitched face order.
+couplePhi() {  # file
+    python3 - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+for name in ("nonConformalCyclic_on_nonCouple1", "nonConformalCyclic_on_nonCouple2"):
+    body = s[s.index(name):]
+    body = body[body.index("value"):]
+    body = body[body.index("(") + 1:body.index(")")]
+    print(name, " ".join(body.split()))
+PY
+}
+
+comparePhi() {  # vela-file ref-file tol
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+def read(p):
+    return {l.split()[0]: [float(x) for x in l.split()[1:]] for l in open(p)}
+a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+ok = True
+for k in b:
+    if len(a.get(k, [])) != len(b[k]):
+        print("  %s: %d faces, reference %d" % (k, len(a.get(k, [])), len(b[k]))); ok = False; continue
+    d = max(abs(x - y) for x, y in zip(a[k], b[k])); m = max(abs(y) for y in b[k])
+    print("  %s: %d faces, max |diff| = %.3e (max |ref| = %.3e)" % (k, len(b[k]), d, m))
+    ok = ok and d <= tol * m
+sys.exit(0 if ok else 1)
+PY
+}
+
+fail=0
+setUp "$WORK/case" 1.02
+runVela "$WORK/case"
+couplePhi "$WORK/case/$END/phi" > "$WORK/case/couplePhi"
+couplePhi "$r/phi" > "$WORK/reference/couplePhi"
+if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" U p phi &&
+    comparePhi "$WORK/case/couplePhi" "$WORK/reference/couplePhi" "$TOL"; then
+    echo "PASS non-conformal couple"
+else
+    echo "FAIL non-conformal couple"; fail=1
+fi
+
+setUp "$WORK/control" 1.0205
+runVela "$WORK/control"
+if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" U p phi > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the interface"; fail=1
+else
+    echo "PASS must-fail control (interface x 1.02 -> 1.0205)"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

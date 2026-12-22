@@ -534,6 +534,13 @@ script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationNonConformal"
+title = "OpenFOAM 13 non-conformal couples (stitched static mesh, incompressibleFluid) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_non_conformal_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVolumeBlockage"
 title = "OpenFOAM 13 volumeBlockage and volumeSource fvModels (incompressibleFluid, scalarTransport) against stored OpenFOAM 13 results"
 shard = "heat-b"

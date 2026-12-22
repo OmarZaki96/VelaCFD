@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -9,12 +10,20 @@
 
 namespace vela {
 
+namespace ncc {
+struct StitchResult;
+}
+
 // Primitive geometric quantities of a polyhedral mesh.
 struct MeshGeometry {
     std::vector<Vec3> faceCentres;    // Cf
     std::vector<Vec3> faceAreas;      // Sf (area-weighted normal)
     std::vector<Vec3> cellCentres;    // C
     std::vector<scalar> cellVolumes;  // V
+    // OpenFOAM 13 non-conformal couples (nonConformalCyclic patches): the
+    // stitched faces of the couples; the face geometry above is already
+    // the stitched one. Null without such patches.
+    std::shared_ptr<const ncc::StitchResult> stitch;
 };
 
 // Computes face and cell geometry with the same decomposition OpenFOAM uses
@@ -24,7 +33,13 @@ struct MeshGeometry {
 // cyclicACMI patches: their faces share the area with the faces of their
 // nonOverlapPatch (same geometry) by the overlap fraction (mask) of each
 // face, as in OpenFOAM's cyclicACMIPolyPatch.
+// Meshes with OpenFOAM 13 nonConformalCyclic patches are stitched as
+// OpenFOAM 13 does (vela/mesh/ncc) once the cells are built: the original
+// patches' faces and the faces at their edges get the stitched geometry,
+// the cells keep theirs.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
+// The stitch of computeGeometry (no-op without nonConformalCyclic patches).
+void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);
 
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);

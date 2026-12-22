@@ -632,7 +632,7 @@ void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = activ
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
-           t == "processorCyclic";
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -826,6 +826,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
+    // OpenFOAM 13's nonConformalError patches: no faces on a static stitched
+    // mesh (the uncovered area stays on the original patch).
+    if (p.type == "nonConformalError") {
+        spec.type = "nonConformalError";
+        return std::make_unique<M>(ctx, patchi, K::calculated, spec);
+    }
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {
             wrongRank<T>("wedge", p, "scalar, vector, symmetric tensor or tensor");

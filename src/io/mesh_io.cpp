@@ -123,6 +123,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     d.readIfPresent("periodicPatch", c.periodicPatch);
+    d.readIfPresent("originalPatch", c.originalPatch);
     d.readIfPresent("matchTolerance", c.matchTolerance);
     label v = 0;
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
@@ -270,6 +271,24 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+namespace {
+// Whether the case of polyMesh directory dir moves its mesh (a
+// dynamicMeshDict with a mover, or a dynamicFvMesh other than static).
+bool nonConformalMeshMoves(const std::string& dir) {
+    const fs::path pm(dir);
+    std::error_code ec;
+    for (const fs::path& f :
+         {pm.parent_path() / "dynamicMeshDict", pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"}) {
+        if (!fs::exists(f, ec)) continue;
+        const Dictionary d = readDictionary(f.string());
+        if (d.found("mover") || d.found("topoChanger") || d.found("distributor")) return true;
+        const std::string t = d.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+        return t != "staticFvMesh";
+    }
+    return false;
+}
+}  // namespace
+
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
@@ -278,22 +297,32 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     auto entries = readNamedDictList(lx);
     // OpenFOAM 13 non-conformal couples (createNonConformalCouples): the
     // nonConformalCyclic and nonConformalError patches hold no faces in the
-    // stored mesh (OpenFOAM cuts the original patches against each other
-    // when the mesh is stitched). VelaCFD couples the original patches as a
-    // cyclicAMI pair instead: an approximation of OpenFOAM 13's conservative
-    // face intersection.
+    // stored mesh; OpenFOAM cuts the original patches against each other
+    // when it stitches the mesh. VelaCFD does the same (vela/mesh/ncc, as
+    // the geometry is computed) on static meshes with untransformed
+    // couples; elsewhere it couples the original patches as a cyclicAMI
+    // pair instead: an approximation of OpenFOAM 13's conservative face
+    // intersection.
     std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
+    bool stitchable = true;
     for (const auto& [name, d] : entries) {
-        if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
+        const std::string t = d.get<std::string>("type");
+        if (t == "nonConformalMappedWall" || t == "nonConformalProcessorCyclic") stitchable = false;
+        if (t != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");
+        const std::string tt = d.getOrDefault<std::string>("transformType", "none");
+        if (tt != "none") stitchable = false;
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
-    if (!nonConformal.empty())
+    if (!nonConformal.empty() && stitchable) stitchable = !nonConformalMeshMoves(dir);
+    if (!nonConformal.empty() && !stitchable)
         notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
-                               "OpenFOAM 13 non-conformal couples run as cyclicAMI pairs of their original patches "
-                               "(AMI weights, not OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+                               "OpenFOAM 13 non-conformal couples on moving meshes, with transforms or across "
+                               "processors run as cyclicAMI pairs of their original patches (AMI weights, not "
+                               "OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    if (stitchable) nonConformal.clear();
     for (auto& [name, d] : entries) {
         const std::string type0 = d.get<std::string>("type");
         if ((type0 == "nonConformalCyclic" || type0 == "nonConformalError") && d.get<label>("nFaces") == 0 &&
@@ -330,7 +359,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
-                info.type == "cyclicPeriodicAMI")
+                info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
                 readCoupling(d, p.coupling);
             if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
