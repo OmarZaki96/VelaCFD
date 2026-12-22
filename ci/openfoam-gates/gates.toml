@@ -948,6 +948,13 @@ script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 44
 
 [[gate]]
+name = "advectiveOutlet"
+title = "advective U outlet in pisoFoam (laminar and LES): the explicit stress gradient's boundary snGrad, against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/advective_outlet_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "mappedInlet"
 title = "timeVaryingMappedFixedValue (boundaryData inlets) against OpenFOAM"
 shard = "solvers-2"
