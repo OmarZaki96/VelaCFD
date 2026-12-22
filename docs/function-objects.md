@@ -42,7 +42,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
-| `probes` | one file per field | cell value at each point |
+| `probes` | one file per field | cell value at each point; v2412 cases get v2412's layout (one left-aligned `# Time` header line, left-aligned columns) and `includeOutOfBounds` |
 | `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
