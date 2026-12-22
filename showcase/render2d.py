@@ -80,7 +80,7 @@ def dam(c,t,out,k):
 H=float(os.environ.get('DAM_H','.0125'))
 if __name__=='__main__':
     n,out=sys.argv[1:3]; only=sys.argv[3] if len(sys.argv)>3 else None; a,b=map(int,(sys.argv[4] if len(sys.argv)>4 else '0/1').split('/')); os.makedirs(out,exist_ok=True); c=os.environ.get('CASES','cases')+'/'+n; T=times(c)
-    if n=='step': T=[t for t in T if float(t)>0]   # uniform at the start
+    if n in ('step','plume'): T=[t for t in T if float(t)>0]   # skip the initial state
     for k,t in enumerate(T):
         if (only and only!='all' and t!=only) or k%b!=a or (only=='all' and os.path.exists(f'{out}/{k:04d}.png')): continue
         globals()[n](c,t,out,k)
