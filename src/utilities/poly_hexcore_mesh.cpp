@@ -2486,48 +2486,66 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             if (si <= 4) continue;
             const std::vector<label> vi = pts(i);
             double best = si;
-            label bestN = -1;
-            for (std::size_t h : facesOf(static_cast<std::size_t>(c))) {
-                if (h >= nInt) continue;
-                const label n = other(h, c);
-                if (touched[static_cast<std::size_t>(n)]) continue;
-                bool sharesPoint = false;
-                for (label q : pts(h)) sharesPoint = sharesPoint || std::find(vi.begin(), vi.end(), q) != vi.end();
-                if (!sharesPoint) continue;
+            std::vector<label> bestG;
+            // The merged cell of group g (c first) if it is valid: the skew
+            // of face i from its centre, else infinity.
+            auto tryGroup = [&](const std::vector<label>& g) {
+                auto inG = [&](label x) { return std::find(g.begin(), g.end(), x) != g.end(); };
                 std::vector<std::pair<std::size_t, label>> fs;
-                for (label x : {c, n})
+                for (label x : g)
                     for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
-                        if (k >= nInt || other(k, x) != (x == c ? n : c)) fs.emplace_back(k, x);
+                        if (k >= nInt || !inG(other(k, x))) fs.emplace_back(k, x);
                 D3 mc;
                 double vol;
                 centreOf(fs, mc, vol);
-                if (vol <= 0) continue;
+                if (vol <= 0) return 1e300;
                 const double sm = wallSkew(i, mc);
-                if (sm >= best) continue;
-                bool ok = true;
+                if (sm >= best) return 1e300;
                 for (const auto& [k, x] : fs) {
                     const double sign = own(k) == x ? 1.0 : -1.0;
-                    if (sign * dot(FA(k), sub(FC(k), mc)) <= 1e-3 * std::sqrt(dot(FA(k), FA(k))) * std::cbrt(vol)) {
-                        ok = false;
-                        break;
-                    }
+                    if (sign * dot(FA(k), sub(FC(k), mc)) <= 1e-3 * std::sqrt(dot(FA(k), FA(k))) * std::cbrt(vol))
+                        return 1e300;
                     if (k == i) continue;
                     const double s1 = skewOf(k, x, mc), s0 = skewOf(k, x, CC(static_cast<std::size_t>(x)));
-                    if (s1 > std::max(4.0, s0)) {
-                        ok = false;
-                        break;
-                    }
+                    if (s1 > std::max(4.0, s0)) return 1e300;
                 }
-                if (!ok) continue;
-                best = sm;
-                bestN = n;
+                return sm;
+            };
+            // Neighbours sharing a point with the face.
+            std::vector<label> cand;
+            for (std::size_t h : facesOf(static_cast<std::size_t>(c))) {
+                if (h >= nInt) continue;
+                const label n = other(h, c);
+                if (touched[static_cast<std::size_t>(n)] || std::find(cand.begin(), cand.end(), n) != cand.end())
+                    continue;
+                bool sharesPoint = false;
+                for (label q : pts(h)) sharesPoint = sharesPoint || std::find(vi.begin(), vi.end(), q) != vi.end();
+                if (sharesPoint) cand.push_back(n);
             }
-            if (bestN < 0) continue;
-            for (label x : {c, bestN})
+            for (label n : cand) {
+                const double sm = tryGroup({c, n});
+                if (sm < best) {
+                    best = sm;
+                    bestG = {c, n};
+                }
+            }
+            // Where one neighbour is not enough (the merged cell would be
+            // concave), two.
+            if (bestG.empty())
+                for (std::size_t x = 0; x < cand.size(); ++x)
+                    for (std::size_t y = x + 1; y < cand.size(); ++y) {
+                        const double sm = tryGroup({c, cand[x], cand[y]});
+                        if (sm < best) {
+                            best = sm;
+                            bestG = {c, cand[x], cand[y]};
+                        }
+                    }
+            if (bestG.empty()) continue;
+            for (label x : bestG)
                 for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
                     if (k < nInt) touched[static_cast<std::size_t>(other(k, x))] = 1;
-            touched[static_cast<std::size_t>(c)] = touched[static_cast<std::size_t>(bestN)] = 1;
-            into[static_cast<std::size_t>(bestN)] = c;
+            for (label x : bestG) touched[static_cast<std::size_t>(x)] = 1;
+            for (std::size_t k = 1; k < bestG.size(); ++k) into[static_cast<std::size_t>(bestG[k])] = c;
             ++nMerge;
         }
         if (nMerge == 0) break;

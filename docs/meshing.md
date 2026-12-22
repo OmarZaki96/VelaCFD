@@ -125,7 +125,7 @@ layers with the largest count everywhere; features, zones and other
 geometry types left out): of 40 cases (the two foamyHexMesh ones need no
 snappy), 38 mesh and none has an inverted face pyramid; 31 pass every
 checkMesh test and the other 7 fail only on skewness (the motorBike
-variants and one igloo case; 1-23 faces, maximum 4.2-16). A highly skewed wall face (above 4) is joined to an adjacent
+variants and one igloo case; 1-13 faces, maximum 4.2-16). A highly skewed wall face (above 4) is joined to an adjacent
 wall face of its cell within 45 degrees when that lowers its skewness and
 keeps the cell valid; if it stays skewed, its cell merges with the
 neighbour that moves the centre over it, when every face of the merged
@@ -133,8 +133,9 @@ cell keeps a pyramid of at least a tenth of the cell size (so moving the
 wall points for layers cannot invert it). Once the mesh is finished
 (after layers, whose point moves skew more wall faces, and in the real
 coordinates of box cells) the same two steps run again, measured exactly
-as checkMesh does, with joins up to 70 degrees and no margin. motorBike:
-249 skewed faces to 7. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+as checkMesh does, with joins up to 70 degrees and no margin, and where no
+single neighbour gives a valid cell (the merged cell would be concave), with
+two neighbours at once. motorBike: 249 skewed faces to 2. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
 lattice. Layers grow on surfaces that run through the domain's sides (2-D
 aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
 annularCombustorTurbine (its cylindrical background would need over 1e9
