@@ -240,6 +240,39 @@ private:
     std::unique_ptr<Function1<T>> scale_, level_;
 };
 
+// OpenFOAM 13 Sine and Square: amplitude(x) wave(frequency (x - start)) +
+// level(x), the amplitude a Function1 of the entry's type, the frequency a
+// constant.
+template <class T>
+class FoundationWaveF : public Function1<T> {
+public:
+    FoundationWaveF(bool square, std::unique_ptr<Function1<T>> amplitude, double frequency, double start,
+                    double markSpace, std::unique_ptr<Function1<T>> level)
+        : square_(square),
+          amplitude_(std::move(amplitude)),
+          frequency_(frequency),
+          start_(start),
+          markSpace_(markSpace),
+          level_(std::move(level)) {}
+    std::string type() const override { return square_ ? "square" : "sine"; }
+    T value(double t) const override {
+        double w;
+        if (square_) {
+            const double phi = frequency_ * (t - start_);
+            w = phi - std::floor(phi) < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+        } else {
+            w = std::sin(2 * pi * frequency_ * (t - start_));
+        }
+        return amplitude_->value(t) * static_cast<scalar>(w) + level_->value(t);
+    }
+
+private:
+    bool square_;
+    std::unique_ptr<Function1<T>> amplitude_;
+    double frequency_, start_, markSpace_;
+    std::unique_ptr<Function1<T>> level_;
+};
+
 // scale: a scalar Function1 times a Function1 of the entry's type (OpenFOAM
 // Function1Types::Scale, keywords scale and value).
 template <class T>
@@ -689,6 +722,15 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
         io::TokenStream ts(coeffs.lookupStream("coeffs"), ctx);
         return std::make_unique<PolynomialF<T>>(readPolynomial<T>(ts));
+    }
+    if ((type == "sine" || type == "square") && io::foundationDialect()) {
+        if (!coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency'");
+        if (!coeffs.found("amplitude")) fail(owner, key, type + " needs 'amplitude'");
+        if (!coeffs.found("level")) fail(owner, key, type + " needs 'level'");
+        return std::make_unique<FoundationWaveF<T>>(
+            type == "square", Function1<T>::New("amplitude", coeffs), coeffs.get<double>("frequency"),
+            coeffs.getOrDefault<double>("start", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0),
+            Function1<T>::New("level", coeffs));
     }
     if (type == "sine" || type == "square" || type == "cosine") {
         // v2412: `period` replaces `frequency` when present.

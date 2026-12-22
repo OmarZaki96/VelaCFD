@@ -13,6 +13,7 @@ namespace vela {
 struct PolyMesh;
 namespace io {
 struct MeshExtras;
+struct Zone;
 class Dictionary;
 }  // namespace io
 }  // namespace vela
@@ -26,6 +27,10 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
                          const std::string& caseDir, const std::string& dictPath);
 
 // Arguments after "createZones". Returns the process exit code.
+// OpenFOAM 13 generatedZoneSet::read(name, face, ...): the face zone of one
+// zone-generator dictionary (zoneType face unless given).
+io::Zone generateFaceZone(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& dict,
+                          const std::string& name, const std::string& caseDir);
 int runCreateZones(const std::vector<std::string>& args);
 
 }  // namespace vela::utilities

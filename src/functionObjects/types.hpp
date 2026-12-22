@@ -16,6 +16,7 @@
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -405,6 +406,7 @@ private:
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
+    std::unique_ptr<io::Zone> generatedZone_;  // OpenFOAM 13 faceZone generator
     std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
     std::string operation_, weightField_;
     std::vector<std::string> fields_;

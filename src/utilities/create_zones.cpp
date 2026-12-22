@@ -29,6 +29,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <regex>
 #include <stdexcept>
 
 #include "tri_surface_io.hpp"
@@ -702,6 +703,27 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
         }
         return r;
     }
+    if (type == "patch") {
+        // OpenFOAM 13 zoneGenerators::patch: the faces of the patches named
+        // by `patch` or `patches` (regular expressions), oriented, no flips.
+        std::vector<std::string> names;
+        if (d.found("patches"))
+            names = d.get<std::vector<std::string>>("patches");
+        else
+            names.push_back(d.get<std::string>("patch"));
+        std::vector<char> sel(static_cast<std::size_t>(c.mesh->nFaces()), 0);
+        for (const std::string& n : names) {
+            const std::regex re(n);
+            for (const Patch& p : c.mesh->patches)
+                if (std::regex_match(p.name, re))
+                    for (label f = p.start; f < p.start + p.size; ++f) sel[static_cast<std::size_t>(f)] = 1;
+        }
+        ZoneSet r;
+        r.faces = indices(sel);
+        r.oriented = true;
+        r.flip.assign(r.faces->size(), false);
+        return r;
+    }
     if (type == "face") return faceGenerate(d, c);
     if (type == "plane") return planeGenerate(d, c);
     if (type == "point") return pointGenerate(d, c, zoneName);
@@ -709,7 +731,7 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
     io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, plane, point, union, "
+                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, patch, plane, point, union, "
                           "difference and surface are supported)");
     return {};
 }
@@ -725,6 +747,30 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 }
 
 }  // namespace
+
+io::Zone generateFaceZone(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& dict,
+                          const std::string& name, const std::string& caseDir) {
+    const MeshGeometry geo = computeGeometry(mesh);
+    io::MeshExtras ex = extras;
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &ex;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    // generatedZoneSet::read with a zone type: zoneType added to the copy.
+    io::Dictionary d = dict;
+    if (!d.found("zoneType")) d.setText("zoneType", "face");
+    const std::string zoneName = d.getOrDefault<std::string>("name", name);
+    const ZoneSet zs = generate(name, d, d.get<std::string>("type"), c);
+    if (!zs.faces) throw std::runtime_error(dict.path() + ": not a face zone");
+    return io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented};
+}
 
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                          const std::string& caseDir, const std::string& dictPath) {
