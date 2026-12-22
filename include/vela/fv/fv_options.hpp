@@ -371,6 +371,22 @@ scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key)
 void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3);
 }  // namespace options_detail
 
+// type topOSource (OpenFOAM v2412 adjoint topology optimisation): the
+// Brinkman sink Sp(betaMax*f(beta), psi) of the named fields, beta the
+// design's indicator field. Only adjointOptimisationFoam's topology
+// optimisation provides beta; it binds the option through bindTopOSource.
+struct TopOBinding {
+    std::function<const scalar*()> beta;  // per cell (device-accessible)
+    scalar betaMax = 0;                   // the design's betaMax (unless the option sets one)
+};
+// Binds `o` if it is a topOSource; false otherwise.
+bool bindTopOSource(FvOption& o, const TopOBinding& b);
+// topOSource::postProcessSens: sens *= betaMax f'(beta) when `o` is a
+// topOSource applied to `field`; false otherwise.
+bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n, scalar* sens);
+std::unique_ptr<FvOption> makeTopOSourceOption(const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const OptionsHost& host);
+
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);

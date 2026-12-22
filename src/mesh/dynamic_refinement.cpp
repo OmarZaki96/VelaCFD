@@ -16,6 +16,75 @@ DynamicRefinement::DynamicRefinement(const PolyMesh& mesh, const std::vector<lab
 
 namespace {
 
+// The points of each cell (its faces' points, sorted, no repeats) as flat
+// lists: cell c holds pts[off[c] .. off[c+1]).
+struct CellPoints {
+    std::vector<label> off, pts;
+};
+
+CellPoints cellPointLists(const PolyMesh& m) {
+    const label nc = m.nCells, nf = m.nFaces(), ni = m.nInternalFaces();
+    std::vector<label> n(static_cast<std::size_t>(nc) + 1, 0);
+    for (label f = 0; f < nf; ++f) {
+        n[static_cast<std::size_t>(m.owner[f]) + 1] += m.faceSize(f);
+        if (f < ni) n[static_cast<std::size_t>(m.neighbour[f]) + 1] += m.faceSize(f);
+    }
+    for (label c = 0; c < nc; ++c) n[static_cast<std::size_t>(c) + 1] += n[static_cast<std::size_t>(c)];
+    std::vector<label> all(static_cast<std::size_t>(n.back()));
+    std::vector<label> fill(n.begin(), n.end() - 1);
+    for (label f = 0; f < nf; ++f) {
+        const label* v = m.face(f);
+        const label s = m.faceSize(f);
+        label* o = all.data() + fill[static_cast<std::size_t>(m.owner[f])];
+        for (label k = 0; k < s; ++k) o[k] = v[k];
+        fill[static_cast<std::size_t>(m.owner[f])] += s;
+        if (f < ni) {
+            label* q = all.data() + fill[static_cast<std::size_t>(m.neighbour[f])];
+            for (label k = 0; k < s; ++k) q[k] = v[k];
+            fill[static_cast<std::size_t>(m.neighbour[f])] += s;
+        }
+    }
+    CellPoints cp;
+    cp.off.resize(static_cast<std::size_t>(nc) + 1);
+    cp.pts.reserve(all.size() / 3);
+    cp.off[0] = 0;
+    for (label c = 0; c < nc; ++c) {
+        label* b = all.data() + n[static_cast<std::size_t>(c)];
+        label* e = all.data() + n[static_cast<std::size_t>(c) + 1];
+        std::sort(b, e);
+        e = std::unique(b, e);
+        cp.pts.insert(cp.pts.end(), b, e);
+        cp.off[static_cast<std::size_t>(c) + 1] = static_cast<label>(cp.pts.size());
+    }
+    return cp;
+}
+
+std::vector<char> candidatesFrom(const CellPoints& cp, std::size_t nPoints, const std::vector<scalar>& field,
+                                 const DynamicRefinementControls& c) {
+    const std::size_t nc = cp.off.size() - 1;
+    std::vector<scalar> sum(nPoints, 0);
+    std::vector<label> count(nPoints, 0);
+    for (std::size_t ci = 0; ci < nc; ++ci) {
+        for (label k = cp.off[ci]; k < cp.off[ci + 1]; ++k) {
+            const label p = cp.pts[static_cast<std::size_t>(k)];
+            sum[p] += field[ci];
+            ++count[p];
+        }
+    }
+    std::vector<scalar> pErr(nPoints);
+    for (std::size_t p = 0; p < pErr.size(); ++p) {
+        const scalar v = count[p] == 0 ? scalar(0) : sum[p] / scalar(count[p]);
+        pErr[p] = std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v);
+    }
+    std::vector<char> out(nc, 0);
+    for (std::size_t ci = 0; ci < nc; ++ci) {
+        scalar e = -std::numeric_limits<scalar>::max();
+        for (label k = cp.off[ci]; k < cp.off[ci + 1]; ++k) e = std::max(e, pErr[cp.pts[static_cast<std::size_t>(k)]]);
+        if (e > 0) out[ci] = 1;
+    }
+    return out;
+}
+
 // Face-neighbour layer around marked cells (dynamicRefineFvMesh::extendMarkedCells),
 // across cyclic patches too.
 void extendMarked(const HexRefinement& hex, std::vector<char>& marked) {
@@ -37,37 +106,7 @@ void extendMarked(const HexRefinement& hex, std::vector<char>& marked) {
 
 std::vector<char> DynamicRefinement::refinementCandidates(const PolyMesh& m, const std::vector<scalar>& field,
                                                           const DynamicRefinementControls& c) {
-    std::vector<std::vector<label>> cp(static_cast<std::size_t>(m.nCells));
-    for (label f = 0; f < m.nFaces(); ++f) {
-        const label* v = m.face(f);
-        for (label k = 0; k < m.faceSize(f); ++k) {
-            cp[m.owner[f]].push_back(v[k]);
-            if (f < m.nInternalFaces()) cp[m.neighbour[f]].push_back(v[k]);
-        }
-    }
-    std::vector<scalar> sum(m.points.size(), 0);
-    std::vector<label> count(m.points.size(), 0);
-    for (std::size_t ci = 0; ci < cp.size(); ++ci) {
-        auto& l = cp[ci];
-        std::sort(l.begin(), l.end());
-        l.erase(std::unique(l.begin(), l.end()), l.end());
-        for (label p : l) {
-            sum[p] += field[ci];
-            ++count[p];
-        }
-    }
-    std::vector<scalar> pErr(m.points.size());
-    for (std::size_t p = 0; p < pErr.size(); ++p) {
-        const scalar v = count[p] == 0 ? scalar(0) : sum[p] / scalar(count[p]);
-        pErr[p] = std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v);
-    }
-    std::vector<char> out(cp.size(), 0);
-    for (std::size_t ci = 0; ci < cp.size(); ++ci) {
-        scalar e = -std::numeric_limits<scalar>::max();
-        for (label p : cp[ci]) e = std::max(e, pErr[p]);
-        if (e > 0) out[ci] = 1;
-    }
-    return out;
+    return candidatesFrom(cellPointLists(m), m.points.size(), field, c);
 }
 
 bool DynamicRefinement::update(
@@ -83,7 +122,10 @@ bool DynamicRefinement::update(
     // averages over each processor's own cells.
     const PolyMesh& m0 = hex_.mesh();
     const label nCells = m0.nCells;
-    std::vector<char> refineCell = candidates ? *candidates : refinementCandidates(m0, field, c);
+    // The cells' points of the current mesh (kept for the unrefinement
+    // below while the mesh does not change).
+    CellPoints cp = cellPointLists(m0);
+    std::vector<char> refineCell = candidates ? *candidates : candidatesFrom(cp, m0.points.size(), field, c);
     if (nCells < c.maxCells) {
         const auto& level = hex_.cellLevel();
         label nCandidates = 0;
@@ -128,18 +170,33 @@ bool DynamicRefinement::update(
             for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
             changed(map);
             hasChanged = true;
+            cp = cellPointLists(hex_.mesh());
         }
     }
 
     {
         const std::vector<label> split = hex_.splitPoints();
-        const auto pc = hex_.pointCells();
-        std::vector<char> unrefine(pc.size(), 0);
+        // Cells of each point, ascending (HexRefinement::pointCells).
+        const std::size_t np = hex_.mesh().points.size();
+        std::vector<label> pcOff(np + 1, 0), pcCells(cp.pts.size());
+        for (label p : cp.pts) ++pcOff[static_cast<std::size_t>(p) + 1];
+        for (std::size_t p = 0; p < np; ++p) pcOff[p + 1] += pcOff[p];
+        {
+            std::vector<label> fill(pcOff.begin(), pcOff.end() - 1);
+            const std::size_t nc = cp.off.size() - 1;
+            for (std::size_t ci = 0; ci < nc; ++ci)
+                for (label k = cp.off[ci]; k < cp.off[ci + 1]; ++k)
+                    pcCells[static_cast<std::size_t>(
+                        fill[static_cast<std::size_t>(cp.pts[static_cast<std::size_t>(k)])]++)] =
+                        static_cast<label>(ci);
+        }
+        std::vector<char> unrefine(np, 0);
         label n = 0;
         for (label p : split) {
             scalar mx = -std::numeric_limits<scalar>::max();
             bool marked = false;
-            for (label ci : pc[p]) {
+            for (label j = pcOff[static_cast<std::size_t>(p)]; j < pcOff[static_cast<std::size_t>(p) + 1]; ++j) {
+                const label ci = pcCells[static_cast<std::size_t>(j)];
                 mx = std::max(mx, field[ci]);
                 marked = marked || refineCell[ci];
             }

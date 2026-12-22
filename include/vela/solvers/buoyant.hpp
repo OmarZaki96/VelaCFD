@@ -55,6 +55,8 @@ public:
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
+    bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
 };

@@ -472,6 +472,14 @@ public:
     bool stopAfterFunctionObjects(bool done, const std::function<void()>& write);
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
+    // OpenFOAM Foundation PIMPLE outerCorrectorResidualControl (the PIMPLE
+    // dictionary's, nullptr without one): called at the start of outer
+    // iterations 2, 3, ...; true when, for every controlled field solved,
+    // the initial residual of its first solve in the previous iteration is
+    // below `tolerance` or, relative to the first solve of the time step,
+    // below `relTol`. `solveIndex` (empty at the start of the step) keeps
+    // where each field's solves of the iteration begin.
+    bool outerCorrectorConverged(const io::Dictionary* control, std::map<std::string, std::size_t>& solveIndex);
     // A fluid region of a multi-region case: the multi-region solver sets
     // the time step and advances the region's time with its own.
     void regionIncrementTime(double deltaT);
@@ -772,6 +780,8 @@ protected:
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
+    // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
+    std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
@@ -998,7 +1008,10 @@ protected:
     bool porous_ = false;
     // Called at the start of each SIMPLE iteration.
     virtual void beginIteration() {}
+    // The SIMPLE controls: fvSolution SIMPLE, or (adjointOptimisationFoam)
+    // the active primal solver's solutionControls when set.
     const io::Dictionary& dict() const;
+    const io::Dictionary* solutionControls_ = nullptr;
     // Pressure-implicit porosity: trTU (set by the momentum assembly) and
     // the number of U = trTU & (H - grad(p)) updates replacing the solve.
     std::unique_ptr<fv::VolField<SymmTensor>> trTU_;
