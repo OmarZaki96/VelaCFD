@@ -6,7 +6,9 @@
 // cases (no OpenFOAM source read); each one is matched to round-off:
 //
 //  - control points: one per surface face, created at the face centres at
-//    the first move (and on a restart). Each mesh update moves them along
+//    the first move (and on a restart) and moved there by the volume the
+//    surface rebuilt from them sweeps (initializeControlPointsPosition,
+//    read in the v1912 source later). Each mesh update moves them along
 //    motionDir by phiRel dt/(c Sf.motionDir), phiRel being the relative
 //    flux through the face left by the previous outer corrector and c the
 //    ddt coefficient (1 for Euler, 1 + dt/(dt + dt0) for backward);
@@ -563,10 +565,51 @@ void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector
     const Geometry g = geometry(mesh);
     const std::size_t n = faces_.size();
     const Vec3 d = motionDir_;
+    // The surface points' heights along d from the control points.
+    auto target = [&](std::size_t j, label q) {
+        const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
+        if (j == 0 || j == n) {
+            const Vec3& cp = controlPoints_[j == 0 ? 0 : n - 1];
+            const scalar theta = contactAngle_[j == 0 ? 0 : 1] * kPi / 180;
+            // distance to the wall in the plane of the surface's cross
+            // section (normal to d and to the span)
+            const Vec3 ez = unit(mesh.points[static_cast<std::size_t>(columns_[j][1])] -
+                                 mesh.points[static_cast<std::size_t>(columns_[j][0])]);
+            const Vec3 r = p - cp;
+            const scalar h = mag(r - d * dot(r, d) - ez * dot(r, ez));
+            return dot(cp, d) + h * std::cos(theta) / std::sin(theta);
+        }
+        return (dot(controlPoints_[j - 1], d) + dot(controlPoints_[j], d)) / 2;
+    };
     if (!haveControlPoints_) {
         log_ << "Creating new control points\n";
         controlPoints_ = g.Cf;
         haveControlPoints_ = true;
+        // initializeControlPointsPosition: each control point moves along d
+        // by the volume that the surface rebuilt from them sweeps from the
+        // current surface over its face, divided by the rebuilt face's unit
+        // normal along d (a volume, not a height, as in OpenFOAM v1912 and
+        // v2412).
+        std::map<label, std::size_t> local;
+        std::vector<Vec3> p0, p1;
+        for (std::size_t j = 0; j < columns_.size(); ++j)
+            for (label q : columns_[j]) {
+                const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
+                local[q] = p0.size();
+                p0.push_back(p);
+                p1.push_back(p + d * (target(j, q) - dot(p, d)));
+            }
+        for (std::size_t i = 0; i < n; ++i) {
+            const label f = polyFaces_[i];
+            const label* v = mesh.face(f);
+            std::vector<label> lf(static_cast<std::size_t>(mesh.faceSize(f)));
+            for (std::size_t k = 0; k < lf.size(); ++k) lf[k] = static_cast<label>(local.at(v[k]));
+            const scalar sv = -itFaceSweptVol(p0, p1, lf);
+            Vec3 c, an;
+            itFaceGeometry(p1, lf, c, an);
+            const scalar dh = sv / (dot(an / mag(an), d) + scalar(1e-15));
+            controlPoints_[i] = controlPoints_[i] + d * dh;
+        }
     }
     for (std::size_t i = 0; i < n; ++i) {
         fsNetPhi_[i] = phiRel[static_cast<std::size_t>(faces_[i])];
@@ -580,22 +623,8 @@ void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector
     for (std::size_t j = 0; j < columns_.size(); ++j) {
         for (label q : columns_[j]) {
             const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
-            scalar target = 0;
-            if (j == 0 || j == n) {
-                const Vec3& cp = controlPoints_[j == 0 ? 0 : n - 1];
-                const scalar theta = contactAngle_[j == 0 ? 0 : 1] * kPi / 180;
-                // distance to the wall in the plane of the surface's cross
-                // section (normal to d and to the span)
-                const Vec3 ez = unit(mesh.points[static_cast<std::size_t>(columns_[j][1])] -
-                                     mesh.points[static_cast<std::size_t>(columns_[j][0])]);
-                const Vec3 r = p - cp;
-                const scalar h = mag(r - d * dot(r, d) - ez * dot(r, ez));
-                target = dot(cp, d) + h * std::cos(theta) / std::sin(theta);
-            } else {
-                target = (dot(controlPoints_[j - 1], d) + dot(controlPoints_[j], d)) / 2;
-            }
             pts.push_back(q);
-            vel.push_back(d * ((target - dot(p, d)) * rDt));
+            vel.push_back(d * ((target(j, q) - dot(p, d)) * rDt));
         }
     }
     if (!motion.setFixedPointValues(patchi_, pts, vel))
