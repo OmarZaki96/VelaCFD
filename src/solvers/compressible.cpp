@@ -2990,6 +2990,9 @@ void CompressibleSolver::writeFieldsRho() {
     // The buoyant solvers write p (not rho).
     if (buoyant_) {
         data.push_back(toFieldData(*pt_, ptData_));
+        // OpenFOAM 13's fluid module writes its density field as well.
+        if (io::foundationCompressibleForms() && rhoIO_)
+            data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     } else if (writeRho_ && rhoIO_) {
         data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     }

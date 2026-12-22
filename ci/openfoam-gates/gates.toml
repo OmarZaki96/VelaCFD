@@ -1856,3 +1856,10 @@ title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry 
 shard = "heat-b"
 script = "tests/io/foundation_zero_dimensional_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationComfort"
+title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force relaxation, alphatJayatilleke) with the age and comfort function objects against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_comfort_validation.sh"
+estimate = 1

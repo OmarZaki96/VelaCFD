@@ -202,6 +202,47 @@ private:
     std::vector<std::string> registeredPhases_;  // added to the field registry here
 };
 
+// OpenFOAM 13 age: the mean age of the fluid, div(phi, age) == rho (or 1
+// for a volumetric flux), with optional laminar plus turbulent diffusion,
+// solved to steady state at each execution from zero (or the age file of
+// the current time). Walls are zeroGradient, other patches zeroInletOutlet.
+class Age : public FunctionObject {
+public:
+    Age(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "age"; }
+    void execute() override;
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    io::FieldData ageData(const std::vector<double>& internal) const;
+    std::string phiName_, rhoName_, schemesField_;
+    label nCorr_ = 5;
+    bool diffusion_ = false;
+    scalar tolerance_ = 1e-5;
+    std::unique_ptr<fv::volScalarField> age_;
+    io::FieldData data_;
+};
+
+// OpenFOAM 13 comfort (EN ISO 7730): predicted mean vote PMV, predicted
+// percentage of dissatisfied PPD and draught rating DR from T and U.
+class Comfort : public FunctionObject {
+public:
+    Comfort(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "comfort"; }
+    void execute() override;
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    scalar clothing_ = 0, metabolicRate_ = 0.8, extWork_ = 0, relHumidity_ = 0.5, pSat_ = 0, Trad_ = 0;
+    bool TradSet_ = false, meanVelocity_ = false;
+    scalar tolerance_ = 1e-4;
+    label maxClothIter_ = 100;
+    scalar Icl_ = 0, fcl_ = 0;
+    std::unique_ptr<fv::volScalarField> PMV_, PPD_, DR_;
+};
+
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
 // div(phi, T)) - laplacian(kappa + rhoCp nut/Prt, T) = 0 with rhoCp =
 // rhoInf Cp, solved like scalarTransport.

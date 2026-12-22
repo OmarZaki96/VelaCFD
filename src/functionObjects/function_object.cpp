@@ -661,10 +661,12 @@ std::vector<std::string> availableTypes() {
                                   "abort",
                                   "add",
                                   "adjustTimeStepToChemistry",
+                                  "age (OpenFOAM 13)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
                                   "columnAverage",
+                                  "comfort (OpenFOAM 13)",
                                   "components",
                                   "continuityError",
                                   "dataCloud",
@@ -832,6 +834,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
+    if (type == "age" && io::foundationDialect()) return std::make_unique<Age>(host, name, dict);
+    if (type == "comfort" && io::foundationDialect()) return std::make_unique<Comfort>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
