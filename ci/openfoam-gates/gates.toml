@@ -237,6 +237,13 @@ script = "tests/compressible/v2412_forms_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "v2412Condensating"
+title = "OpenFOAM v2412 interCondensatingEvaporatingFoam forms (current-T phase change, implicit latent heat) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/multiphase/v2412_condensating_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412Euler"
 title = "OpenFOAM v2412 reactingEulerFoam forms (alpha clamp, e pressure work, persistent K) against a stored v2412 reference"
 shard = "compressible-2"

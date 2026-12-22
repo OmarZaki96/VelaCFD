@@ -33,7 +33,11 @@ and `eConst` with Tref = Tstd (298.15 K) when `Tref` is absent; fvDOM's
 2-D rays with the 3-D solid angle of theta = pi/2, dTheta = pi;
 reactingEulerFoam's phase-fraction clamp to [SMALL, 1 - SMALL], its
 internal-energy pressure work with `- contErr/rho` and its kinetic energy K
-kept between steps (boundary values from its first use); and
+kept between steps (boundary values from its first use);
+interCondensatingEvaporatingFoam's phase change from the current
+temperature with the mixture's implicit latent-heat source, `rhoCpPhi =
+rhoPhi (Cp1 - Cp2) + phi rho2 Cp2`, rho kept as the phase-fraction mixture
+and the interface curvature corrected after the phase fraction; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
