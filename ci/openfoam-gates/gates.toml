@@ -492,6 +492,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
 
 [[gate]]
+name = "fileHandler"
+title = "OpenFOAM file handlers (collated, masterUncollated, ioRanks, roots) on the v1912 IO/fileHandler tutorial"
+shard = "heat-a"
+script = "tests/io/file_handler_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"
