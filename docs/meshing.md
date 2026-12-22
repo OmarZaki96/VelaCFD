@@ -123,25 +123,27 @@ Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
 automatically: geometry, surface, box and gap levels, locationInMesh,
 layers with the largest count everywhere; features, zones and other
 geometry types left out): of 40 cases (the two foamyHexMesh ones need no
-snappy), 38 mesh and none has an inverted face pyramid; 23 pass every
-checkMesh test and the other 15 fail only on skewness (a few small wall
-triangles; 1-100 faces, maximum 4.0-75, highest on the motorBike
-variants). A highly skewed wall face (above 4) is joined to an adjacent
+snappy), 38 mesh and none has an inverted face pyramid; 31 pass every
+checkMesh test and the other 7 fail only on skewness (the motorBike
+variants and one igloo case; 1-23 faces, maximum 4.2-16). A highly skewed wall face (above 4) is joined to an adjacent
 wall face of its cell within 45 degrees when that lowers its skewness and
 keeps the cell valid; if it stays skewed, its cell merges with the
 neighbour that moves the centre over it, when every face of the merged
 cell keeps a pyramid of at least a tenth of the cell size (so moving the
-wall points for layers cannot invert it). motorBike: 249 skewed faces to
-45. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+wall points for layers cannot invert it). Once the mesh is finished
+(after layers, whose point moves skew more wall faces, and in the real
+coordinates of box cells) the same two steps run again, measured exactly
+as checkMesh does, with joins up to 70 degrees and no margin. motorBike:
+249 skewed faces to 7. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
 lattice. Layers grow on surfaces that run through the domain's sides (2-D
 aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
-annularCombustorTurbine (cylindrical background) and addLayersToFaceZone
-(castellatedMesh false).
+annularCombustorTurbine (its cylindrical background would need over 1e9
+cubes, refused) and addLayersToFaceZone (castellatedMesh false).
 
 Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 298 s with 5.3 GB peak memory;
 snappyHexMesh 3.24M cells in 1372 s with 4.6 GB.
 
-Known limits: skewed wall triangles in cells whose only wall face is that triangle; `cutCells
+Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell; `cutCells
 false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
