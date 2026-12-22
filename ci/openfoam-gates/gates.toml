@@ -1437,6 +1437,13 @@ script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "v2412WallFunctions"
+title = "OpenFOAM release switch: a v2412-banner case follows v2412's nutUBlendedWallFunction vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/solvers/v2412_wall_functions_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
 shard = "solvers-2"

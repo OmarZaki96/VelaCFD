@@ -832,12 +832,32 @@ std::string applicationOf(const std::string& caseDir) {
     return c.application;
 }
 
+// The ESI release whose forms a solver run follows where releases differ
+// (io::v2412Dialect()): the case's controlDict banner (v2412 or later:
+// v2412's forms; any other or none: v1912's), or VELA_OPENFOAM_DIALECT
+// (v1912|v2412). Set before the mesh and fields are built. Foundation
+// cases keep their own dialect.
+void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
+    if (io::foundationDialect()) return;
+    const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
+    const std::string forced = env ? env : "";
+    if (!forced.empty() && forced != "v1912" && forced != "v2412")
+        throw std::runtime_error("VELA_OPENFOAM_DIALECT must be v1912 or v2412, not '" + forced + "'");
+    const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
+    io::setEsiVersion(version);
+    // v1912 is the default and prints nothing (v1912 logs stay as they were).
+    if (io::v2412Dialect() || !forced.empty())
+        out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
+            << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
+}
+
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
         if (app.empty()) app = applicationOf(o.caseDir);
+        selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         setenv("FOAM_EXECUTABLE", app.c_str(), 0);

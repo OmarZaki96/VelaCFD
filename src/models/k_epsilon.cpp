@@ -40,8 +40,10 @@ constexpr scalar kRootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-1
 constexpr scalar kGreatWf = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
 
 // nutUBlendedWallFunction::calcUTau on one face, from the wall nut nutw.
+// v2412 bounds the log-law argument below by logFloor (1 + 1e-4); v1912
+// has no bound (logFloor 0).
 VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, scalar nExp,
-                                  scalar kappa, scalar E) {
+                                  scalar kappa, scalar E, scalar logFloor) {
     scalar ut = std::sqrt((nutw + nu) * magGradU);
     if (std::abs(ut) > kRootVSmall) {
         scalar error = kGreatWf;
@@ -49,7 +51,8 @@ VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scala
         while (iter++ < 10 && error > scalar(0.001)) {
             const scalar yPlus = y * ut / nu;
             const scalar uTauVis = magUp / yPlus;
-            const scalar uTauLog = kappa * magUp / std::log(E * yPlus);
+            const scalar Ey = E * yPlus;
+            const scalar uTauLog = kappa * magUp / std::log(logFloor > 0 && Ey < logFloor ? logFloor : Ey);
             const scalar utNew = std::pow(std::pow(uTauVis, nExp) + std::pow(uTauLog, nExp), scalar(1.0) / nExp);
             error = std::abs(ut - utNew) / (ut + kRootVSmall);
             ut = scalar(0.5) * (ut + utNew);
@@ -972,6 +975,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
@@ -995,7 +999,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                 const Vec3 n = m.Sf[f] / m.magSf[f];
                 Vec3 Up = Ui[c] - Ub[b];
                 Up = Up - n * dot(n, Up);
-                out[b] = y[b] * blendedUTau(nb[b], nu, magGradU, mag(Up), y[b], bn[b], kappa, E) / nu;
+                out[b] = y[b] * blendedUTau(nb[b], nu, magGradU, mag(Up), y[b], bn[b], kappa, E, logFloor) / nu;
             } else {
                 out[b] = y[b] * spaldingUTau(nb[b], nu, magGradU, mag(Ui[c] - Ub[b]), y[b], mi[b], kappa, E) / nu;
             }
@@ -1207,6 +1211,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     const Patch& p = nut_.context().patches()[patchi];
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
     const scalar* vf = nuFaces();
     // OpenFOAM ROOTVSMALL and GREAT.
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
@@ -1226,7 +1231,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
             Up = Up - n * dot(n, Up);
             const scalar magUp = mag(Up);
             const scalar nExp = bn[b];
-            const scalar ut = blendedUTau(old[i], nu, magGradU, magUp, y[b], nExp, kappa, E);
+            const scalar ut = blendedUTau(old[i], nu, magGradU, magUp, y[b], nExp, kappa, E, logFloor);
             const scalar r = ut * ut / (magGradU + rootVSmall) - nu;
             nb[b] = r > 0 ? r : scalar(0);
         });
