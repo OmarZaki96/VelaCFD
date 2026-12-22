@@ -41,7 +41,11 @@ rhoPhi (Cp1 - Cp2) + phi rho2 Cp2`, rho kept as the phase-fraction mixture
 and the interface curvature corrected after the phase fraction;
 `oscillatingLinearMotion` with `omega` and `amplitude` as Function1s of
 time and the optional `phaseShift` and `verticalShift`, `amplitude
-sin(omega (t + phaseShift)) + verticalShift`; and the wall-distance and wall-function details listed with the adjoint and
+sin(omega (t + phaseShift)) + verticalShift`; scalarTransport with a
+`phase` in interFoam convecting with the last unlimited alpha flux
+(`alphaPhiUn`, zero in v1912), writing its field itself after executing
+and stopping its correctors below `tolerance` (default 1); and the
+wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
 ## OpenFOAM v2412 (ESI) syntax

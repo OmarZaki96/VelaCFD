@@ -22,6 +22,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -1056,6 +1057,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 nf, VELA_LAMBDA(label f) {
                     o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
                 });
+        }
+        // OpenFOAM v2412 keeps this flux in interFoam's alphaPhiUn (the
+        // phase form of scalarTransport convects with it).
+        if (typeid(*this) == typeid(InterSolver) && !io::foundationDialect() && io::v2412Dialect()) {
+            if (!alphaPhiUnV2412_) alphaPhiUnV2412_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhiUn");
+            alphaPhiUnV2412_->values() = alphaPhiUn.values().clone();
         }
 
         if (MULESCorr_) {
