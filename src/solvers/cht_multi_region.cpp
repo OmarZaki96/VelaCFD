@@ -2013,7 +2013,7 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                 if (c && c->surfaceFilmModel()) {
                     if (c->filmAttached())
                         io::refuse("filmCloudTransfer", where + ": a cloud next to more than one film patch");
-                    c->attachFilm(q.name);
+                    c->attachFilm({q.name});
                     link->cloud = true;
                     link->toFluidH = link->toFluid.toHost();
                     link->toFilmH = link->toFilm.toHost();
