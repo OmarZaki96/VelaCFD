@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches-ignore: [website]  # the site branch (Cloudflare Pages) needs no CI; stacked PRs still run
 
 # PR runs are superseded by newer pushes to the same PR. A run on main always
 # finishes once started (a cancelled run shows as "failing" on the README's CI

@@ -1,1 +1,0 @@
-- cuttingPlane surfaces through mesh points on the plane (a plane along a mesh layer): cut points closer than 1e-6 of the mesh bounding box are merged and the collapsed triangles dropped, as in OpenFOAM v1912, instead of writing degenerate triangles on both sides.

@@ -54,6 +54,18 @@ private:
     void symmetrySigma(const fv::volTensorField& gradD, fv::volTensorField* exp);
     fv::fvVectorMatrix d2dt2();
     void iterateEquilibrium();
+    // OpenFOAM 13's solidDisplacement module (controlDict solver).
+    void readFoundationProperties();
+    void readV1912Properties();
+    void readDisplacement();  // D, tractions, schemes and the initial stress
+    void iterateFoundation();
+    void solveTemperature(const std::string& solverName);
+    void addThermalStress(fv::fvVectorMatrix& DEqn);
+    bool foundation_ = false;
+    int nOuter_ = 1;
+    std::string finalSuffix_;       // "Final" unless the schemes are steady
+    bool haveDStart_ = false;       // D.oldTime() exists (not on a run's first step)
+    Array<Vec3> DStart_, DStartB_;  // D at the step's start (steady acceleration)
     bool equilibrium_ = false;
     bool cubicDiv_ = false;  // stress divergence Gauss cubic
     scalar accFac_ = 1;
