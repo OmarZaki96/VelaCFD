@@ -723,7 +723,9 @@ double MPPIC::sampleGauss() {
 void MPPIC::isotropy(ParcelArrays& P, scalar deltaT) {
     // IsotropyModels::Stochastic::calculate.
     const label n = P.size();
-    if (n == 0) return;
+    // The averages below are collective in decomposed runs (shared dual
+    // points): a processor without parcels still takes part.
+    if (n == 0 && !shared_) return;
     oneByTau(isotropyTs_, isotropyAlphaPacked_, isotropyA_, work_, -deltaT, true);
     const TrackState* st = P.state.data();
     Vec3* U = P.U.data();

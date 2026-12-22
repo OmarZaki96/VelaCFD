@@ -109,6 +109,11 @@ public:
     // needed by the 2:1 rule) throws std::runtime_error instead of being
     // left out (OpenFOAM 13 snappyHexMesh's hexRef8 stops there).
     void setStrictProtected(bool on) { strictProtected_ = on; }
+    // snappyHexMesh: OpenFOAM's hexRef8 has no protected cells there and
+    // aborts when it has to split a cell without 8 anchors, so
+    // consistentRefinement throws std::runtime_error instead of keeping
+    // such a cell (and its neighbour) unrefined.
+    void setRefuseProtected(bool on) { refuseProtected_ = on; }
     // Refines the given cells (with consistentRefinement already applied).
     // cellCentres/faceCentres: the geometry of the current mesh.
     HexRefinementMap refine(const std::vector<label>& cells, const std::vector<Vec3>& cellCentres,
@@ -148,6 +153,20 @@ public:
     // leaf); per cell its entry (-1: an unrefined level-0 cell).
     void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
                            std::vector<label>& visibleCells) const;
+
+    // Coupled (cyclic) refinement, as hexRef8 does it: the new edge
+    // midpoints of a coupled edge pair and the new centres of a coupled
+    // face pair are made consistent by the caller (OpenFOAM's
+    // syncEdgePositions / syncBoundaryFacePositions with maxEqOp). The
+    // edge callback gets the two edges (p q, partner p partner q) and both
+    // midpoints; the face callback the two old face labels and both
+    // centres. Without callbacks each side keeps its own value.
+    using EdgeSync = std::function<void(label, label, label, label, Vec3&, Vec3&)>;
+    using FaceSync = std::function<void(label, label, Vec3&, Vec3&)>;
+    void setCoupledPositionSync(EdgeSync e, FaceSync f) {
+        edgeSync_ = std::move(e);
+        faceSync_ = std::move(f);
+    }
 
     // Cells on the two sides of each coupled (cyclic) face pair of the
     // current mesh.
@@ -224,6 +243,7 @@ private:
     void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
     KeyMap<label> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
+    bool refuseProtected_ = false;
     scalar level0Edge_ = 0;
     bool oneShot_ = false;
 
@@ -231,6 +251,8 @@ private:
     // face k of the second. A split coupled face splits its partner too
     // (the partner cell keeps its level and its face is emitted in parts), and 2:1 consistency holds across the
     // coupling.
+    EdgeSync edgeSync_;
+    FaceSync faceSync_;
     std::vector<std::pair<label, label>> couples_;
     std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
     std::unordered_map<label, label> pointPartner_;  // coupled points, both ways

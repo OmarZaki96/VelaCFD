@@ -1,1 +1,0 @@
-- OpenFOAM Foundation `multiphaseEuler` cases (`momentumTransfer`, `heatTransfer`, `a_dispersedIn_b` interfaces, named `continuous`/`segregated` blending, aspect ratios inside the models, `diameterModel none`, group-free scheme names) run as reactingMultiphaseEulerFoam, flagged approximated; gate `foundationMultiphaseEuler`.

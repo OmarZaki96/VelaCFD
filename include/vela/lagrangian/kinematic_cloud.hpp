@@ -19,6 +19,7 @@
 // Everything that would change the result and is not implemented is refused
 // by name.
 
+#include <array>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -56,10 +57,19 @@ struct PatchRule {
 // write (or restart) plus the part accumulated since, folded at writes.
 struct WriteSum {
     double base = 0, cur = 0;
-    double total() const { return base + cur; }
+    // Decomposed runs: base + the sum of every processor's cur, set by
+    // reduce() (v1912 returnReduce(dMass_) in the sub-model's info).
+    double global = 0;
+    bool reduced = false;
+    double total() const { return reduced ? global : base + cur; }
+    void reduce(double curSum) {
+        global = base + curSum;
+        reduced = true;
+    }
     void fold() {
         base = total();
         cur = 0;
+        reduced = false;
     }
 };
 
@@ -335,6 +345,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -884,6 +895,11 @@ private:
     SteadyFnState storeSteadyFns() const;
     void restoreSteadyFns(const SteadyFnState& c);
     void writeFnsAtWrite(double time);
+    // A cloud-function hit-slot overflow: thrown, or (deferOverflow_) noted
+    // in overflowNeed_ and true returned (the caller skips the records).
+    bool slotOverflow(const SlotOverflow& e);
+    bool deferOverflow_ = false;
+    std::array<long long, 4> overflowNeed_{};
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0, label origProc = 0) const;
@@ -946,6 +962,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

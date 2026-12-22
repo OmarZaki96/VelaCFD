@@ -1,1 +1,0 @@
-- `vela surfaceSplitNonManifolds`: OpenFOAM's surfaceSplitNonManifolds (split edges with four faces by duplicating points), matching v1912's log and written surfaces.
