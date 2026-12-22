@@ -1116,3 +1116,26 @@ int ReactingParcelSolver::run() {
 }
 
 }  // namespace vela::solvers
+
+namespace vela::solvers {
+
+// v1912 function objects with `region <film region>` (rivuletPanel's
+// fieldExtents of the film alpha) read the film's mesh and fields.
+functionObjects::Host* ReactingParcelSolver::regionFunctionObjectHost(functionObjects::Host& primary,
+                                                                      const std::string& region) {
+    if (!film_ || region != film_->regionName()) return nullptr;
+    if (!filmHost_) {
+        functionObjects::RegionHost::Region r;
+        r.name = region;
+        r.mesh = &film_->regionPolyMesh();
+        r.context = &film_->regionContext();
+        r.schemes = &film_->regionSchemes();
+        const SurfaceFilm* film = film_.get();
+        r.scalar = [film](const std::string& n) { return film->findScalarField(n); };
+        r.vector = [film](const std::string& n) { return film->findVectorField(n); };
+        filmHost_ = std::make_unique<functionObjects::RegionHost>(primary, std::move(r));
+    }
+    return filmHost_.get();
+}
+
+}  // namespace vela::solvers

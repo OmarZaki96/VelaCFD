@@ -662,6 +662,10 @@ public:
         const scalar* const* Yb = nullptr;  // per specie: boundary-face values
         int premixed = notPremixed;
         scalar stoic = 0;
+        // A pure mixture's properties in device memory, read in place by
+        // forThermoCells/forThermoFaces (thermo/thermo_kernels.hpp); null
+        // for mixtures.
+        const ThermoProperties* pureDev = nullptr;
         VELA_HD ThermoProperties at(const scalar* const* Y, label i) const {
             if (premixed == homogeneousMixture) return homogeneousMix(species, Y[0][i]);
             if (premixed == inhomogeneousMixture) return inhomogeneousMix(species, stoic, Y[0][i], Y[1][i]);
@@ -784,6 +788,7 @@ private:
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;
     std::vector<io::FieldData> Ydata_;
     Array<ThermoProperties> speciesDev_;
+    Array<ThermoProperties> pureDev_;  // settings_.props (pure mixtures)
     Array<const scalar*> YcPtr_, YbPtr_;
     // Energy patch kinds, per patch: 0 = other, 1 = fixedEnergy,
     // 2 = gradientEnergy, 3 = mixedEnergy.

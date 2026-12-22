@@ -10,8 +10,10 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
+#include "vela/fv/velocity_film_shell_patch_field.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -737,10 +739,12 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
+            "mappedMixedField (OpenFOAM v2412, between worlds: -world)",
             "mappedValue (OpenFOAM Foundation)",
             "mappedFixedInternalValue",
             "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
+            "velocityFilmShell (OpenFOAM v2412 kinematicThinFilm)",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
@@ -917,6 +921,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
         }
     }
+    if (t == "velocityFilmShell") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<VelocityFilmShellPatchField>(ctx, patchi, spec);
+        }
+    }
     if (t == "mappedVelocityFlux") {
         if constexpr (!std::is_same_v<T, Vec3>) {
             wrongRank<T>(t, p, "vector");
@@ -953,6 +964,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<ScaledFixedValuePatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "mappedMixedField") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<MappedMixedFieldPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
         }
     }
     if (t == "timeVaryingMappedFixedValue") {

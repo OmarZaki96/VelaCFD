@@ -740,6 +740,7 @@ struct SurfaceFilm::Impl {
     std::string region;
     std::unique_ptr<io::Case> rc;
     std::unique_ptr<FvMesh> rmesh;
+    const PolyMesh* rpoly = nullptr;  // the region's polyMesh (function objects)
     std::unique_ptr<fv::FvContext> ctx;
     std::unique_ptr<fv::FvSchemes> schemes;
     io::FieldData Udata, deltaData;
@@ -1630,6 +1631,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     // reports its own copy's unread keywords.
     markAllUsed(im.rc->control().dict);
     const PolyMesh& rpm = im.rc->readMesh();
+    im.rpoly = &rpm;
     // Decomposed runs: the film's processor patches become coupled faces to
     // ghost cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(rpm, im.rc->meshExtras());
@@ -2426,6 +2428,24 @@ double SurfaceFilm::courantNumber(double deltaT) {
 }
 
 label SurfaceFilm::primaryPatch() const { return impl_->primPatch; }
+
+const std::string& SurfaceFilm::regionName() const { return impl_->region; }
+const PolyMesh& SurfaceFilm::regionPolyMesh() const { return *impl_->rpoly; }
+const fv::FvContext& SurfaceFilm::regionContext() const { return *impl_->ctx; }
+const fv::FvSchemes& SurfaceFilm::regionSchemes() const { return *impl_->schemes; }
+
+const fv::volScalarField* SurfaceFilm::findScalarField(const std::string& name) const {
+    const Impl& im = *impl_;
+    for (const auto* f : {&im.delta, &im.alpha, &im.rho, &im.mu, &im.sigma, &im.T, &im.hs, &im.Cp, &im.kappa})
+        if (*f && (*f)->name() == name) return f->get();
+    return nullptr;
+}
+
+const fv::volVectorField* SurfaceFilm::findVectorField(const std::string& name) const {
+    const Impl& im = *impl_;
+    if (im.U && im.U->name() == name) return im.U.get();
+    return nullptr;
+}
 
 void SurfaceFilm::addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy) {
     Impl& im = *impl_;

@@ -492,6 +492,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
 
 [[gate]]
+name = "multiWorld"
+title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/multi_world_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -636,7 +643,7 @@ name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
-estimate = 600
+estimate = 720
 
 [[gate]]
 name = "spray"
@@ -1036,3 +1043,10 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "filmShell"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_shell_validation.sh"
+estimate = 60

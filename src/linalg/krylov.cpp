@@ -10,6 +10,7 @@
 #include "detail.hpp"
 #include "device_loop.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -827,6 +828,12 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         globalSumInPlace(&total);
         if (total < static_cast<scalar>(controls_.gamgMinCells))
             controls_.preconditioner = controls_.smallMeshPreconditioner;
+        else if (controls_.autoPcgGamg)
+            io::notices().approximated(controls_.autoNoticeFile, controls_.autoNoticeKey,
+                                       "solverSelection auto: preconditioner GAMG instead of " +
+                                           controls_.smallMeshPreconditioner + " on this " +
+                                           std::to_string(static_cast<long long>(total)) +
+                                           "-cell system (same tolerances, different iteration path than OpenFOAM)");
         controls_.smallMeshPreconditioner.clear();
     }
     SolverPerformance perf;

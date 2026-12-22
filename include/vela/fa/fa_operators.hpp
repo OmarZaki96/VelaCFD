@@ -274,6 +274,15 @@ std::vector<P3> facGrad(const AreaField<double>& f);
 EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected);
 // fac::laplacian(f) (Gauss linear [un]corrected): internal values.
 std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected);
+// lnGrad and laplacian with a limited scheme (limitedLnGrad): the
+// non-orthogonal correction scaled by min(coeff |uncorrected| /
+// ((1 - coeff) |correction| + SMALL), 1); coeff 1 is corrected, 0
+// uncorrected.
+EdgeField<double> lnGradLimited(const AreaField<double>& f, double coeff);
+std::vector<double> facLaplacianLimited(const AreaField<double>& f, double coeff);
+// The limit coefficient of an lnGrad scheme: corrected 1, uncorrected 0,
+// "limited [corrected] <coeff>". -1 when the text is none of these.
+double lnGradLimitCoeff(const std::string& scheme);
 // fac::average(f) = average(linearEdgeInterpolate(f)): internal values.
 std::vector<double> facAverage(const AreaField<double>& f);
 

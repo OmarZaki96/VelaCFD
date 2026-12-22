@@ -101,7 +101,11 @@ A function object type that VelaCFD does not implement is skipped and
 reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
-`libs` is accepted, `region` must be the default region, and options that
+`libs` is accepted. `region` must be the default region, except that
+`fieldExtents` and `fieldMinMax` can name the surface-film region of
+reactingParcelFoam (they then read the film's mesh and fields, such as
+`alpha`, `deltaf` and `Uf`, and write to `postProcessing/<region>/<name>`,
+as v1912's rivuletPanel tutorial). Options that
 would change the computed numbers (scalarTransport `fvOptions` in
 compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
