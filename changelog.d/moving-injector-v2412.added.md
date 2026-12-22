@@ -1,0 +1,1 @@
+- OpenFOAM v2412 moving `coneNozzleInjection`: `position` and `direction` tables, the injector velocity added to the parcels, and `t0` in the cloud's OutputProperties (movingInjectorBox runs and matches v2412).

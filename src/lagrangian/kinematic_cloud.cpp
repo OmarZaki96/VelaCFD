@@ -5067,6 +5067,35 @@ std::vector<label> KinematicCloud::findOwnedCells(std::vector<Vec3>& positions) 
     return cells;
 }
 
+// ConeNozzleInjection: direction_.normalise(), then a tangent from random
+// vectors (x, y, z drawn in order) until it is not parallel to the
+// direction (at construction, or per parcel for a direction table).
+void KinematicCloud::coneNozzleTangents(Injector& in) {
+    D3v& n = in.direction;
+    {
+        const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+        if (m < 1e-150)
+            n = D3v{};
+        else
+            n = D3v{n.x / m, n.y / m, n.z / m};
+    }
+    D3v tangent;
+    double magT = 0;
+    while (magT < 1e-15) {
+        // globalSample01<vector>: the master's x, y, z.
+        D3v v;
+        v.x = globalSample01();
+        v.y = globalSample01();
+        v.z = globalSample01();
+        const double vd = v.x * n.x + v.y * n.y + v.z * n.z;
+        tangent = D3v{v.x - vd * n.x, v.y - vd * n.y, v.z - vd * n.z};
+        magT = std::sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z);
+    }
+    in.tanVec1 = D3v{tangent.x / magT, tangent.y / magT, tangent.z / magT};
+    const D3v& t1 = in.tanVec1;
+    in.tanVec2 = D3v{n.y * t1.z - n.z * t1.y, n.z * t1.x - n.x * t1.z, n.x * t1.y - n.y * t1.x};
+}
+
 void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d) {
     const std::string where = rel + ": " + in.name;
     const std::string im = d.get<std::string>("injectionMethod");
@@ -5096,38 +5125,45 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
     in.flowRateProfile = readTimeFunction(d, "flowRateProfile", where, case_.userTimeScale());
     in.thetaInner = readTimeFunction(d, "thetaInner", where, case_.userTimeScale());
     in.thetaOuter = readTimeFunction(d, "thetaOuter", where, case_.userTimeScale());
-    {
-        const Vec3 p = d.get<Vec3>("position"), dir = d.get<Vec3>("direction");
-        in.position = D3v{double(p.x), double(p.y), double(p.z)};
-        in.direction = D3v{double(dir.x), double(dir.y), double(dir.z)};
-    }
-    // direction_.normalise(), then a tangent from random vectors (x, y, z
-    // drawn in order) until it is not parallel to the direction.
-    D3v& n = in.direction;
-    {
-        const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-        if (m < 1e-150)
-            n = D3v{};
-        else
-            n = D3v{n.x / m, n.y / m, n.z / m};
-    }
-    D3v tangent;
-    double magT = 0;
-    while (magT < 1e-15) {
-        // globalSample01<vector>: the master's x, y, z.
-        D3v v;
-        v.x = globalSample01();
-        v.y = globalSample01();
-        v.z = globalSample01();
-        const double vd = v.x * n.x + v.y * n.y + v.z * n.z;
-        tangent = D3v{v.x - vd * n.x, v.y - vd * n.y, v.z - vd * n.z};
-        magT = std::sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z);
-    }
-    in.tanVec1 = D3v{tangent.x / magT, tangent.y / magT, tangent.z / magT};
-    const D3v& t1 = in.tanVec1;
-    in.tanVec2 = D3v{n.y * t1.z - n.z * t1.y, n.z * t1.x - n.x * t1.z, n.x * t1.y - n.y * t1.x};
+    // position and direction: a vector, `constant <vector>` or (v2412) a
+    // `table` of (time vector) pairs (a moving injector).
+    auto vectorFunction = [&](const std::string& key, TimeFunction(&f)[3], D3v& v) {
+        std::vector<std::string> w;
+        for (const io::Token& t : d.lookupStream(key)) w.push_back(io::toString(io::TokenList{t}));
+        if (w.empty() || w[0] != "table") {
+            std::vector<double> num;
+            for (const std::string& x : w)
+                if (x != "(" && x != ")" && x != "constant") num.push_back(std::stod(x));
+            if (num.size() != 3) throw std::runtime_error(where + ": " + key + ": a vector expected");
+            v = D3v{num[0], num[1], num[2]};
+            return false;
+        }
+        if (d.found("outOfBounds") && d.get<std::string>("outOfBounds") != "clamp")
+            refuse("outOfBounds", where + ": table outOfBounds other than clamp is not supported yet");
+        if (d.found("interpolationScheme") && d.get<std::string>("interpolationScheme") != "linear")
+            refuse("interpolationScheme", where + ": table interpolation other than linear is not supported yet");
+        std::vector<double> num;
+        for (std::size_t k = 1; k < w.size(); ++k)
+            if (w[k] != "(" && w[k] != ")") num.push_back(std::stod(w[k]));
+        if (num.empty() || num.size() % 4)
+            throw std::runtime_error(where + ": " + key + ": a table of (time (x y z)) entries expected");
+        const double us = case_.userTimeScale();
+        for (int c = 0; c < 3; ++c) f[c].table = true;
+        for (std::size_t k = 0; k < num.size(); k += 4)
+            for (int c = 0; c < 3; ++c) {
+                f[c].x.push_back(us != 1 ? num[k] / us : num[k]);
+                f[c].y.push_back(num[k + 1 + static_cast<std::size_t>(c)]);
+            }
+        return true;
+    };
+    in.movingPosition = vectorFunction("position", in.positionF, in.position);
+    in.movingDirection = vectorFunction("direction", in.directionF, in.direction);
+    in.writeT0 = in.movingPosition || in.movingDirection || io::v2412Dialect();
+    if (in.movingPosition && in.injectionMethod == 1)
+        refuse("injectionMethod", where + ": a moving disc injector (position table) is not supported yet");
+    if (!in.movingDirection) coneNozzleTangents(in);
     in.volumeTotal = in.flowRateProfile.integrate(0.0, in.duration);
-    if (in.injectionMethod == 0) {
+    if (in.injectionMethod == 0 && !in.movingPosition) {
         Vec3 p{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
                static_cast<scalar>(in.position.z)};
         std::vector<Vec3> ps{p};
@@ -6704,16 +6740,41 @@ void KinematicCloud::inject(double time, double deltaT) {
                     if (cell < 0) continue;  // another processor's
                 } else if (in.type == 2) {
                     // ConeNozzleInjection::setPositionAndCell
+                    const double tn = timeInj - in.SOI;
+                    if (in.movingDirection) {
+                        in.direction =
+                            D3v{in.directionF[0].value(tn), in.directionF[1].value(tn), in.directionF[2].value(tn)};
+                        coneNozzleTangents(in);
+                    }
                     const double beta = 2.0 * pi * globalSample01();
                     const double cb = std::cos(beta), sb = std::sin(beta);
                     coneNormal = D3v{in.tanVec1.x * cb + in.tanVec2.x * sb, in.tanVec1.y * cb + in.tanVec2.y * sb,
                                      in.tanVec1.z * cb + in.tanVec2.z * sb};
-                    if (in.injectionMethod == 0) {
+                    if (in.movingPosition) {
+                        // v2412: the injector's place at this parcel's time,
+                        // and its velocity since the previous parcel.
+                        const D3v pn{in.positionF[0].value(tn), in.positionF[1].value(tn), in.positionF[2].value(tn)};
+                        const D3v p0{in.positionF[0].value(in.t0), in.positionF[1].value(in.t0),
+                                     in.positionF[2].value(in.t0)};
+                        const double dtn = tn - in.t0;
+                        if (dtn > 0) in.Uinjector = D3v{(pn.x - p0.x) / dtn, (pn.y - p0.y) / dtn, (pn.z - p0.z) / dtn};
+                        in.t0 = tn;
+                        p = Vec3{static_cast<scalar>(pn.x), static_cast<scalar>(pn.y), static_cast<scalar>(pn.z)};
+                        std::vector<Vec3> ps{p};
+                        cell = findOwnedCells(ps)[0];
+                        p = ps[0];
+                        if (cell == -2)
+                            throw std::runtime_error("cloud " + name_ + ": injector " + in.name +
+                                                     ": cannot find the parcel injection cell");
+                        if (cell < 0) continue;  // another processor's
+                    } else if (in.injectionMethod == 0) {
+                        in.t0 = tn;
                         p = Vec3{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
                                  static_cast<scalar>(in.position.z)};
                         cell = in.injectorCell;
                         if (cell < 0) continue;  // another processor's
                     } else {
+                        in.t0 = tn;
                         const double frac = globalSample01();
                         const double dr = in.outerDiameter - in.innerDiameter;
                         const double r = 0.5 * (in.innerDiameter + frac * dr);
@@ -6777,8 +6838,13 @@ void KinematicCloud::inject(double time, double deltaT) {
                         const double massFlowRate = in.massTotal * in.flowRateProfile.value(t) / in.volumeTotal;
                         Umag = massFlowRate / (rhoP * in.Cd.value(t) * (Ao - Ai));
                     }
-                    U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
-                             static_cast<scalar>(Umag * dv.z)};
+                    if (in.movingPosition)
+                        U = Vec3{static_cast<scalar>(Umag * dv.x + in.Uinjector.x),
+                                 static_cast<scalar>(Umag * dv.y + in.Uinjector.y),
+                                 static_cast<scalar>(Umag * dv.z + in.Uinjector.z)};
+                    else
+                        U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
+                                 static_cast<scalar>(Umag * dv.z)};
                     dk = sampleSize(in);
                 } else if (in.type == 3) {
                     // ConeInjection::setProperties: the angle from the axis
@@ -9719,6 +9785,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 }
                 for (const Injector& in : injectors_) {
                     entry(in.name, in.volumeTotal, in.massInjected, in.nInjections, in.parcelsAddedTotal, in.timeStep0);
+                    if (in.type == 2 && in.writeT0) os << "        t0              " << fmt(in.t0, prec) << ";\n";
                     if (in.type == 4) {
                         // InjectedParticleInjection::info: the particle lists,
                         // written as v1912 writes a dictionary entry made from
@@ -10196,6 +10263,7 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                     in.nInjections = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
                     in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
                     in.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
+                    if (in.type == 2) in.t0 = m->getOrDefault<double>("t0", 0.0);
                 }
         if (const io::Dictionary* sf = op.findDict("surfaceFilmModel"))
             if (const io::Dictionary* t = sf->findDict("thermoSurfaceFilm")) {
