@@ -15,6 +15,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -288,5 +289,11 @@ std::string absolutePath(const std::filesystem::path& p);
 void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
                             const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
                             const std::string& path, const char* tool);
+
+// The entries of OpenFOAM v2412's pointMesh/boundary for the mesh's patches
+// (each "    name\n    {...}\n"): facePointPatch's type for the polyPatch
+// type, physicalType and inGroups. Other patch types are refused.
+std::string pointBoundaryPatchEntries(const PolyMesh& out, const io::MeshExtras& extras,
+                                      const std::vector<std::string>& libs, const char* tool);
 
 }  // namespace vela::utilities

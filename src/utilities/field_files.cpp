@@ -2903,4 +2903,62 @@ void patchGroupWarnings(const std::vector<io::PatchInfo>& patches) {
                       << patches[i].name << "' which clashes with patch " << i << " of the same name.\n";
 }
 
+std::string pointBoundaryPatchEntries(const PolyMesh& out, const io::MeshExtras& extras,
+                                      const std::vector<std::string>& libs, const char* tool) {
+    static const std::set<std::string> same = {"patch",
+                                               "wall",
+                                               "empty",
+                                               "symmetryPlane",
+                                               "symmetry",
+                                               "wedge",
+                                               "cyclic",
+                                               "cyclicSlip",
+                                               "nonuniformTransformCyclic",
+                                               "processor",
+                                               "processorCyclic",
+                                               "cyclicAMI",
+                                               "cyclicACMI",
+                                               "mapped",
+                                               "mappedWall"};
+    bool overset = false;
+    for (std::string l : libs) {
+        if (l.rfind("lib", 0) == 0) l.erase(0, 3);
+        if (l.size() > 3 && l.compare(l.size() - 3, 3, ".so") == 0) l.resize(l.size() - 3);
+        overset = overset || l == "overset";
+    }
+    std::string text;
+    for (std::size_t p = 0; p < out.patches.size(); ++p) {
+        const Patch& pp = out.patches[p];
+        std::string type = pp.type;
+        if (type == "overset")
+            // (The overset library registers it as a facePointPatch; without
+            // it the patch is read as a genericPatch.)
+            type = overset ? "patch" : "genericPatch";
+        else if (!same.count(type))
+            io::refuse(tool, "patch " + pp.name + " of type " + pp.type +
+                                 ": its point patch in OpenFOAM v2412's pointMesh/boundary is not known");
+        text += "    " + pp.name + "\n    {\n        type            " + type + ";\n";
+        const io::PatchInfo& info = extras.patches[p];
+        if (const io::Entry* e = info.dict.findEntry("physicalType", false, false))
+            if (e->isStream() && !e->stream().empty()) text += "        physicalType    " + e->stream()[0].text + ";\n";
+        // (A genericPatch holds the groups its entry gives, without the
+        // constraint type.)
+        std::vector<std::string> groups = info.groups;
+        if (type == "genericPatch") {
+            groups.clear();
+            if (const io::Entry* e = info.dict.findEntry("inGroups", false, false))
+                if (e->isStream())
+                    for (const io::Token& t : e->stream())
+                        if (t.isStringOrWord()) groups.push_back(t.text);
+        }
+        if (!groups.empty()) {
+            text += "        inGroups        " + std::to_string(groups.size()) + "(";
+            for (std::size_t g = 0; g < groups.size(); ++g) text += (g ? " " : "") + groups[g];
+            text += ");\n";
+        }
+        text += "    }\n";
+    }
+    return text;
+}
+
 }  // namespace vela::utilities

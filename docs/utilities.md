@@ -2473,6 +2473,25 @@ formats and moving meshes are refused. The log and the file match
 OpenFOAM's. Validated in the `surfaceMeshExtract` section of
 `tests/utilities/openfoam_validation.sh`.
 
+OpenFOAM v2412's `-featureAngle <deg>` is ported: the extracted faces'
+feature points become meshPoint point patches in
+`polyMesh/pointMesh/boundary` (`<zone>Edges` for edges sharper than the
+angle within one surface zone, `boundaryEdges` for points on edges between
+zones, `boundaryPoints` for points on more than two zones), and with
+`-extractZonePoints` one patch per extracted faceZone with its point
+normals. Each point's direction is that of the last edge in OpenFOAM's
+PrimitivePatch edge order. The `DebugSwitches pointBoundaryMesh` report is
+printed; without a time directory the mesh is read from `constant` with
+v2412's warning. Refused: coupled patches (OpenFOAM synchronises across
+them), binary writeFormat, an existing `pointMesh/boundary`. The
+`surfaceMeshExtract2412` gate
+(`tests/utilities/surface_mesh_extract2412_validation.sh`) compares files
+and logs with stored v2412 output (all patches with the debug report, one
+patch to STL, no features without time directories, a faceZone with
+`-extractZonePoints`); all 7 surfaceMeshExtract calls of the v2412
+tutorials but one are identical (ellipsekkLOmega writes VTP with
+`-constant`, refused).
+
 ## foamToSurface
 
 ```bash
@@ -3234,7 +3253,7 @@ In the OpenFOAM v2412 dialect the log names the dictionary's file (so
 `Reading mirrorMeshDict.X` with `-dict system/mirrorMeshDict.X`). The
 `mirrorMesh2412` gate (`tests/utilities/mirror_mesh2412_validation.sh`)
 compares files and logs with stored v2412 output for a named `-dict` with
-`-overwrite` and a binary mesh; both mirrorMesh calls of the v2412
+`-overwrite` and a binary mesh; all 3 mirrorMesh calls of the v2412
 tutorials are identical.
 
 ## polyDualMesh
