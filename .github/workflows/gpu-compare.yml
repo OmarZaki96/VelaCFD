@@ -1,415 +1,95 @@
-# Head-to-head benchmark: VelaCFD vs brae (github.com/simd-ai/brae) on one rented A100.
-#
-# brae is AGPL-3.0. It is only cloned, built and run here as an unmodified binary;
-# none of its code is copied into VelaCFD.
-#
-#   1. build-vela, build-brae (free GitHub runners): compile both codes and generate
-#      identical OpenFOAM cases with blockMesh (ci/gpu/compare/prepare.sh).
-#   2. gpu (paid): rent one A100, run every case with both codes
-#      (ci/gpu/compare/run.sh), print the summary and raw logs, terminate.
-#
-# Runs only when a same-repo PR gets the "gpu-compare-runpod" (RunPod) or "gpu-compare"
-# (packet.ai) label, or by manual dispatch. brae needs NVIDIA's own driver library, which
-# packet.ai pods don't have (they forward CUDA through their own libcuda), so use RunPod.
-# Same cost guards as gpu-tests.yml: stall guard, job timeout, terminate in an
-# always() step, the reaper workflow, and the packet.ai budget.
+# Showcase clips for the website: mesh here, solve on one rented GPU, render here.
+# Lives only on this branch, in place of the benchmark workflow it borrows the pod handling from.
 name: GPU compare
-
 on:
   workflow_dispatch:
     inputs:
-      factors:
-        description: "Mesh refinement factors (1 = 12k cells, 3 = 110k, 9 = 1M, 20 = 4.9M)"
-        default: "1 3 9 20"
-      transient:
-        description: "Refinement factors for the pimpleFoam cases ('none' to skip)"
-        default: "3 9"
-      vela_ref:
-        description: "VelaCFD commit to benchmark (empty = this branch)"
-        default: ""
-      codes:
-        description: "Codes to run, any of 'vela brae spuma openfoam openfoam1' (spuma, openfoam = all physical cores, openfoam1 = one core: the full benchmark, see ci/gpu/bench/README.md)"
-        default: "vela brae"
-      profile_cases:
-        description: "Cases also run with VELA_PROFILE=1 (e.g. pitzDailyLaminar_r9)"
-        default: ""
-      case_variants:
-        description: "VelaCFD case variants, e.g. 'pitzDailyLaminar_r9:mixed' (mixed, pre1, pcg)"
-        default: ""
-      extra_runs:
-        description: "Extra VelaCFD runs, ';'-separated 'case variant VAR=value ...'"
-        default: ""
-      vela_alt_refs:
-        description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
-        default: ""
-      more_cases:
-        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps), cht:N (chtMultiRegionFoam multiRegionHeater, counts x N in 3-D, 40 steps)"
-        default: ""
-      provider:
-        description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
-        default: "runpod"
-  pull_request:
-    types: [labeled]
-
-permissions:
-  contents: read
-
-defaults:
-  run:
-    shell: bash   # the CUDA containers' default is sh
-
-concurrency:
-  group: gpu-compare-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'gpu-compare') && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: false
-
+      cases: { description: "Cases to run, in order", default: "jet car dam step plume" }
+      budget: { description: "Seconds of solver time on the pod", default: "1000" }
+      frames_run: { description: "Render the frames of this earlier run instead of solving", default: "" }
+      build_run: { description: "Run whose vela-build artifact to use", default: "51000528559" }
+permissions: { contents: write, actions: read }
+concurrency: { group: showcase, cancel-in-progress: false }
 env:
-  BRAE_REPO: https://github.com/simd-ai/brae.git
-  BRAE_COMMIT: 8a5e8ded13d27d74e13342706ef9536687a20412
-  SPUMA_REPO: https://gitlab.hpc.cineca.it/exafoam/spuma.git
-  SPUMA_REF: ${{ vars.SPUMA_REF || '' }}
-  FACTORS: ${{ inputs.factors || '1 3 9 20' }}
-  TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
-  PROVIDER: ${{ inputs.provider || (github.event.label.name == 'gpu-compare' && 'packet') || 'runpod' }}
-  STALL_SECONDS: 1200
-  # Optional: benchmark VelaCFD from this commit instead of the PR (e.g. an unmerged fix),
-  # which codes run, and which cases also get a VELA_PROFILE=1 pass.
-  VELA_REF: ${{ inputs.vela_ref || '' }}
-  RUN_CODES: ${{ inputs.codes || 'vela brae' }}
-  PROFILE_CASES: ${{ inputs.profile_cases || '' }}
-  CASE_VARIANTS: ${{ inputs.case_variants || '' }}
-  EXTRA_RUNS: ${{ inputs.extra_runs || '' }}
-  VELA_ALT_REFS: ${{ inputs.vela_alt_refs || '' }}
-  MORE_CASES: ${{ inputs.more_cases || '' }}
-
+  CASES_IN: ${{ inputs.cases }}
 jobs:
-  build-vela:
-    if: >
-      github.event_name == 'workflow_dispatch' || (
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
+  mesh:
     runs-on: ubuntu-24.04
-    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # Diagnostic (codes "cudaprobe <obj> <obj> -- <commit>..."): how long the
-      # device compiler takes on the given objects at each commit (10 min cap),
-      # then stop before any GPU is rented.
-      - name: CUDA compile probe
-        if: startsWith(env.RUN_CODES, 'cudaprobe')
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache zstd libopenmpi-dev openmpi-bin libscotch-dev && pip install -q numpy scipy scikit-image pyvista fast-simplification
+      - uses: actions/cache/restore@v4
+        with: { path: ~/.cache/ccache, key: ccache-cpu-gcc-double-x, restore-keys: ccache-cpu-gcc-double- }
+      - name: Build VelaCFD for the CPU (meshing)
+        env: { CCACHE_BASEDIR: "${{ github.workspace }}" }
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev curl ca-certificates >/dev/null
-          read -r -a w <<<"$RUN_CODES"; objs=(); commits=(); seen=0
-          for x in "${w[@]:1}"; do if [ "$x" = -- ]; then seen=1; elif [ $seen = 0 ]; then objs+=("$x"); else commits+=("$x"); fi; done
-          for c in "${commits[@]}"; do
-            d=/opt/probe/$c; mkdir -p "$d"
-            curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$c" | tar -xz -C "$d" --strip-components=1
-            cmake -S "$d" -B "$d/build" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON -DVELA_BUILD_TESTS=OFF \
-              -DCMAKE_CUDA_ARCHITECTURES=80 > /dev/null
-            for o in "${objs[@]}"; do
-              t0=$(date +%s)
-              if timeout 600 make -C "$d/build" "src/solvers/$o.cpp.o" > "$d/$o.log" 2>&1; then r=ok; else r=FAIL/timeout; fi
-              echo "[probe] ${c:0:7} :: $o $(( $(date +%s) - t0 ))s $r"; [ $r = ok ] || tail -3 "$d/$o.log"
-            done
-          done
-          exit 1
-      - name: Build VelaCFD
-        run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev procps
-          src=.
-          if [ -n "$VELA_REF" ]; then
-            apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
-            mkdir -p /opt/vela/src && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$VELA_REF" |
-              tar -xz -C /opt/vela/src --strip-components=1
-            src=/opt/vela/src; echo "Building VelaCFD at $VELA_REF"
-          fi
-          cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
-            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
-            -DCMAKE_CUDA_COMPILER_LAUNCHER="$PWD/ci/gpu/compare/timed_cc.sh"
-          # Every 5 minutes, list the compiler processes that are still running
-          # (a translation unit that never finishes shows by name).
-          ( while sleep 300; do echo "[tu-running] $(date -u +%H:%M)"
-              ps -eo etimes=,args= | grep -E 'cicc|ptxas|cudafe' | grep -v grep | cut -c1-240; done ) &
-          mon=$!; trap 'kill $mon 2>/dev/null || true' EXIT
-          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
-          cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
-          for ref in $VELA_ALT_REFS; do
-            apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
-            mkdir -p "/opt/vela/src-$ref" && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$ref" |
-              tar -xz -C "/opt/vela/src-$ref" --strip-components=1
-            echo "Building VelaCFD at $ref (alternative build)"
-            cmake -S "/opt/vela/src-$ref" -B "/opt/vela/build-$ref" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
-              -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
-            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
-            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target vela_cli || echo "no vela_cli target in $ref"
-          done
-      - name: Generate cases
-        run: |
-          apt-get install -y -qq --no-install-recommends \
-            -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
-            openfoam openfoam-examples >/dev/null
-          if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
-          if [ "$TRANSIENT" = none ]; then TRANSIENT=""; fi   # a blank dispatch input falls back to the default
-          args=("$FACTORS"); [ -n "$TRANSIENT" ] && args+=(--transient "$TRANSIENT")
-          bash ci/gpu/compare/prepare.sh /opt/vela/cases "${args[@]}"
-      - name: Package
-        run: |
-          mkdir -p /opt/vela/pkg/build
-          cp /opt/vela/build/{velaSimple,velaPimple,velaRhoSimple,velaInter} /opt/vela/pkg/build/
-          [ ! -x /opt/vela/build/vela ] || cp /opt/vela/build/vela /opt/vela/pkg/build/
-          dirs="build"
-          for ref in $VELA_ALT_REFS; do
-            mkdir -p "/opt/vela/pkg/build-$ref"
-            cp "/opt/vela/build-$ref"/{velaSimple,velaPimple,velaRhoSimple,velaInter} "/opt/vela/pkg/build-$ref/"
-            [ ! -x "/opt/vela/build-$ref/vela" ] || cp "/opt/vela/build-$ref/vela" "/opt/vela/pkg/build-$ref/"
-            dirs="$dirs build-$ref"
-          done
-          mv /opt/vela/cases /opt/vela/pkg/cases
-          tar -C /opt/vela/pkg -czf vela-build.tgz $dirs cases && ls -la vela-build.tgz
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache >/dev/null
+          cmake --build build -j4 --target vela_cli | tail -n 2; ccache -s | head -5; find build -name vela -type f
+      - name: Mesh
+        run: bash showcase/mesh.sh "$PWD/$(find build -name vela -type f -perm -1 | head -1)" "$CASES_IN"
       - uses: actions/upload-artifact@v4
-        with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
-
-  build-brae:
-    if: >
-      github.event_name == 'workflow_dispatch' || (
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
-    runs-on: ubuntu-24.04
-    # CUDA 13: brae's device-resident PCG loop needs it (12.x falls back to a host loop).
-    # The A100 pods' driver (580) supports CUDA 13.0.
-    container: nvidia/cuda:13.0.2-devel-ubuntu24.04
-    timeout-minutes: 240
-    steps:
-      - name: Restore cached brae build
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: brae-bundle.tgz
-          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v2
-      - name: Build brae (unmodified, pinned commit)
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-            git ca-certificates cmake build-essential libopenmpi-dev openmpi-bin libscotch-dev zlib1g-dev
-          git clone -q "$BRAE_REPO" /opt/brae-src && git -C /opt/brae-src checkout -q "$BRAE_COMMIT"
-          cmake -S /opt/brae-src -B /opt/brae-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=80
-          # About 210 compile jobs at up to 1 GB each: -j4 fits the 16 GB runner.
-          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam brae_rhoSimpleFoam brae_interFoam
-      - name: Bundle binaries and CUDA libraries
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          b=/opt/brae-src/build; p=/opt/brae-pkg; mkdir -p $p/bin $p/lib
-          cp $b/brae $b/brae_pimpleFoam $b/brae_rhoSimpleFoam $b/brae_interFoam $p/bin/
-          # The pods run a CUDA 12 image: ship the CUDA 13 libraries brae links (not the
-          # driver's libcuda). OpenMPI and SCOTCH are installed on the pod from apt.
-          for f in $p/bin/*; do ldd "$f"; done | awk '/=> \//{print $3}' | sort -u |
-            grep -E '/cuda|lib(cu|nv)[^/]*$' | grep -vE 'libcuda\.so|libnvidia-' | xargs -r -I{} cp -L {} $p/lib/
-          { echo "brae $BRAE_COMMIT built with $(nvcc --version | tail -1)"; ls -la $p/bin $p/lib; } | tee $p/BUILD_INFO
-          tar -C $p -czf brae-bundle.tgz bin lib BUILD_INFO && ls -la brae-bundle.tgz
-      - uses: actions/upload-artifact@v4
-        with: { name: brae-bundle, path: brae-bundle.tgz, retention-days: 1, compression-level: 0 }
-
-  # SPUMA (GPL, unmodified, only built and run) for the full benchmark. A full
-  # OpenFOAM build with the NVIDIA compilers outlasts one job on a 4-core
-  # runner, so the build resumes from the cache: dispatch again (codes
-  # including spuma) until this job succeeds; no GPU is rented before then.
-  build-spuma:
-    if: github.event_name == 'workflow_dispatch' && contains(inputs.codes, 'spuma')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-        with: { sparse-checkout: ci/gpu }
-      - name: Restore SPUMA bundle
-        id: bundle
-        uses: actions/cache/restore@v4
-        with:
-          path: spuma-bundle.tgz
-          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
-      - name: Restore partial build
-        if: steps.bundle.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: spuma-src
-          key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
-          restore-keys: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-
-      - name: Free disk space (the NVHPC image is large)
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af > /dev/null; df -h /
-      - name: Build SPUMA
-        id: build
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          rc=0
-          docker run --rm -v "$PWD:/w" -w /w -e SPUMA_REPO -e SPUMA_REF \
-            nvcr.io/nvidia/nvhpc:25.7-devel-cuda12.9-ubuntu24.04 \
-            bash ci/gpu/bench/build-spuma.sh /w/spuma-src /w/spuma-bundle.tgz 300 || rc=$?
-          sudo chown -R "$(id -u)" spuma-src 2>/dev/null || true
-          echo "rc=$rc" >> "$GITHUB_OUTPUT"
-          [ $rc -eq 0 ] || [ $rc -eq 75 ]
-      # Any unfinished build (time budget used up, or a failure after hours of
-      # compiling) keeps what it compiled, so the next dispatch continues.
-      - name: Save partial build
-        if: always() && steps.build.outputs.rc != '' && steps.build.outputs.rc != '0'
-        uses: actions/cache/save@v4
-        with:
-          path: spuma-src
-          key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
-      - name: Stop here until the build completes
-        if: steps.build.outputs.rc == '75'
-        run: |
-          echo "::error::SPUMA is not fully built yet; the partial build is cached. Dispatch again to continue."
-          exit 1
-      - name: Save SPUMA bundle
-        if: steps.build.outputs.rc == '0'
-        uses: actions/cache/save@v4
-        with:
-          path: spuma-bundle.tgz
-          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
-      - uses: actions/upload-artifact@v4
-        with: { name: spuma-bundle, path: spuma-bundle.tgz, retention-days: 1, compression-level: 0 }
-
+        with: { name: cases, path: cases.tzst, retention-days: 14, compression-level: 0 }
   gpu:
-    needs: [build-vela, build-brae, build-spuma]
-    # build-spuma is skipped unless spuma is asked for.
-    if: >
-      always() && needs.build-vela.result == 'success' && needs.build-brae.result == 'success' &&
-      needs.build-spuma.result != 'failure' && needs.build-spuma.result != 'cancelled'
+    needs: mesh
+    if: inputs.frames_run == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 40
     env:
-      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
       RP: ci/gpu/runpod.py
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      PK: ci/gpu/packet.py
     steps:
       - uses: actions/checkout@v4
-        with: { sparse-checkout: ci/gpu }
       - uses: actions/download-artifact@v4
-        with: { name: vela-build }
+        with: { name: cases }
       - uses: actions/download-artifact@v4
-        with: { name: brae-bundle }
-      - uses: actions/download-artifact@v4
-        if: needs.build-spuma.result == 'success'
-        with: { name: spuma-bundle }
-
+        with: { name: vela-build, run-id: "${{ inputs.build_run }}", github-token: "${{ github.token }}" }
+      - name: Trim the build to the vela binary
+        run: tar -xzf vela-build.tgz build/vela && tar -czf vela-build.tgz build/vela && ls -la *.tgz *.tzst
       - name: Launch pod
         id: launch
         run: |
-          mkdir -p ~/.ssh
-          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
-          if [ "$PROVIDER" = runpod ]; then
-            [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }
-            # Secure Cloud, one GPU, a driver new enough for CUDA 13 (brae's build).
-            want="${{ vars.RUNPOD_GPU_BENCH || 'NVIDIA A100 80GB PCIe' }}|NVIDIA A100-SXM4-80GB|NVIDIA H100 PCIe|NVIDIA H100 80GB HBM3"
-            if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
-              echo "::warning::No RunPod capacity for '$want' right now; nothing was rented."
-              exit 0
-            fi
-            read -r id cost pname <<< "$out"
-            echo "id=$id" >> "$GITHUB_OUTPUT"
-            echo "Launched RunPod pod $id: $pname at \$$cost/hr"
-            read -r user ip port < <($RP wait "$id" 900)
-          else
-            [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
-            # A dedicated A100 first, then a dedicated H100, then a pooled A100 (both builds embed compute_80 PTX,
-            # which the driver JIT-compiles for sm_90). Both codes always share one GPU.
-            want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}|A100 SXM|H100 PCIe Dedicated|H100 SXM|A100"
-            kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
-            echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
-            if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
-              echo "::warning::No GPU capacity for '$want' right now; nothing was rented."
-              exit 0
-            fi
-            read -r id cents pname <<< "$out"
-            echo "id=$id" >> "$GITHUB_OUTPUT"
-            echo "Launched pod $id: $pname at $cents cents/hr"
-            $PK wait "$id" 600
-            read -r user ip port < <($PK conn "$id")
-          fi
-          [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
-          # Actions logs are public: hide the pod address (it also appears in later steps' env).
-          echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
-          opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
-          echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
-          echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
-          echo "DEST=$user@$ip" >> "$GITHUB_ENV"
-
-      - name: Wait for SSH
-        if: steps.launch.outputs.id != ''
-        timeout-minutes: 6
+          mkdir -p ~/.ssh; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
+          out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "NVIDIA A100 80GB PCIe|NVIDIA A100-SXM4-80GB")
+          read -r id cost pname <<< "$out"; echo "id=$id" >> "$GITHUB_OUTPUT"; echo "Pod $id: $pname at \$$cost/hr"
+          read -r user ip port < <($RP wait "$id" 300); [ -n "${port:-}" ]
+          echo "::add-mask::$ip"; echo "::add-mask::$port"
+          o="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
+          echo "SSH=ssh $o -p $port -o ServerAliveInterval=30 $user@$ip" >> "$GITHUB_ENV"; echo "SCP=scp $o -P $port" >> "$GITHUB_ENV"; echo "DEST=$user@$ip" >> "$GITHUB_ENV"
+      - name: Solve
+        timeout-minutes: 21
         run: |
-          for i in $(seq 1 30); do $SSH true && exit 0; sleep 10; done
-          echo "::error::pod never became reachable over SSH"; exit 1
-
-      - name: Wait for GPU
-        if: steps.launch.outputs.id != ''
+          for i in $(seq 1 30); do $SSH true && break; sleep 5; done
+          $SSH "mkdir -p /tmp/show"; $SCP -r showcase "$DEST:/tmp/show/"; time $SCP vela-build.tgz cases.tzst "$DEST:/tmp/"
+          ci/gpu/stall-guard.sh 240 $SSH "ORDER='$CASES_IN' BUDGET='${{ inputs.budget }}' bash /tmp/show/showcase/pod.sh"
+      - name: Fetch frames
+        if: always() && steps.launch.outputs.id != ''
         timeout-minutes: 4
-        run: $SSH "timeout 180 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv"
-
-      - name: Run comparison
-        if: steps.launch.outputs.id != ''
-        timeout-minutes: 140
-        run: |
-          $SCP vela-build.tgz brae-bundle.tgz ci/gpu/compare/run.sh "$DEST:/tmp/"
-          [ ! -f spuma-bundle.tgz ] || $SCP spuma-bundle.tgz "$DEST:/tmp/"
-          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "RUN_CODES='$RUN_CODES' PROFILE_CASES='$PROFILE_CASES' CASE_VARIANTS='$CASE_VARIANTS' EXTRA_RUNS='$EXTRA_RUNS' timeout 8100 bash /tmp/run.sh"
-
-      - name: Fetch results
-        if: always() && steps.launch.outputs.id != ''
-        timeout-minutes: 5
-        run: |
-          mkdir -p results
-          $SCP -r "$DEST:/tmp/cmp-out/." results/ || echo "::warning::no results to fetch"
-          echo "== Summary"; cat results/summary.tsv || true
-          # Raw logs in the job log too (artifacts can't be read from everywhere).
-          for f in results/logs/*.log; do echo "==== RAW $(basename "$f")"; cat "$f"; done
-
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.launch.outputs.id != ''
-        with: { name: compare-results, path: results, retention-days: 14, if-no-files-found: ignore }
-
+        run: time $SCP "$DEST:/tmp/out-*.tar" .
       - name: Terminate pod
         if: always()
         run: |
-          id="${{ steps.launch.outputs.id }}"
-          rc=0
-          C=$PK; K=$PACKET_API_KEY; [ "$PROVIDER" = runpod ] && { C=$RP; K=$RUNPOD_API_KEY; }
-          [ -n "$K" ] || { echo "No $PROVIDER API key, so no pod was rented."; exit 0; }
-          # Also catch a pod whose id never reached this job (or a duplicate).
-          found=$($C find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the $PROVIDER console."; rc=1; }
-          ids=$(printf '%s\n' $id $found | sort -u)
-          if [ -n "$ids" ]; then
-            for i in $ids; do $C terminate "$i" || { sleep 30; $C terminate "$i"; } || rc=1; done
-          else
-            echo "No pod named $NAME, nothing to terminate."
-          fi
-          kid="${{ steps.launch.outputs.sshkey }}"
-          [ -z "$kid" ] || $PK sshkey-del "$kid" || true
-          if [ $rc -ne 0 ]; then
-            echo "::error::FAILED TO TERMINATE pod(s) $ids. Still billing; the reaper will retry, or terminate it in the $PROVIDER console."
-          fi
-          exit $rc
-
-  # CPU cross-check: the cases that kept their fields rerun on a CPU build
-  # here; the log lists each field's GPU/CPU difference.
-  cpu-check:
-    needs: gpu
-    if: always() && needs.gpu.result == 'success'
+          rc=0; ids=$(printf '%s\n' ${{ steps.launch.outputs.id }} $($RP find "$NAME") | sort -u)
+          for i in $ids; do $RP terminate "$i" || { sleep 20; $RP terminate "$i"; } || rc=1; done; exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: frames, path: "out-*.tar", retention-days: 14, compression-level: 0, if-no-files-found: ignore }
+  render:
+    needs: [mesh, gpu]
+    if: always() && needs.mesh.result == 'success' && (needs.gpu.result == 'success' || inputs.frames_run != '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: compare-results, path: results }
-      - name: Rerun the kept cases on the CPU and compare
+        with: { name: cases }
+      - uses: actions/download-artifact@v4
+        with: { name: frames, run-id: "${{ inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd ffmpeg libosmesa6 libegl1 libgl1 && pip install -q numpy scipy scikit-image pyvista fast-simplification matplotlib pillow
+      - run: bash showcase/render.sh "$CASES_IN"
+      - name: Push clips to this branch
         run: |
-          [ -d results/fields ] || { echo "no kept fields"; exit 0; }
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake g++ zlib1g-dev bc >/dev/null
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DVELA_BUILD_TESTS=OFF >/dev/null
-          cmake --build build -j"$(nproc)" --target vela_cli >/dev/null
-          bash ci/gpu/compare/cpu_check.sh results build/vela | tee cpu-check.txt
-          { echo '### GPU vs CPU fields'; echo '```'; cat cpu-check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f showcase/clips; git commit -qm "chore(showcase): clips from run ${{ github.run_id }}"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
