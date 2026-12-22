@@ -1,0 +1,2 @@
+- `vela snappyHexMesh` adds layers with the `displacementMotionSolver` shrinker (`displacementLaplacian`; uniform, inverseDistance or quadratic diffusivity), solved with OpenFOAM's sequential PCG so the iglooWithFridges tutorial with layers matches OpenFOAM v1912.
+- Laplacian mesh-motion diffusivities (`inverseDistance` and friends) accept quoted patch-name regular expressions, as OpenFOAM's patchSet does.

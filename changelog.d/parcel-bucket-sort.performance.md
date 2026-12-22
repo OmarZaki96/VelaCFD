@@ -1,1 +1,0 @@
-- Lagrangian clouds sort crowded per-cell parcel lists with a heap sort instead of an insertion sort, so dense packings (MPPIC column) no longer spend milliseconds per step in one GPU thread. Results are unchanged.

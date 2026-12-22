@@ -1,1 +1,0 @@
-- `vela refinementLevel`: refinement levels of a refined cartesian mesh from cell volumes (volume-bin cellSets, refinementLevel field, 2:1 refCells), matching OpenFOAM v1912.
