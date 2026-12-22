@@ -24,6 +24,11 @@
 #                constraint-relaxation variables with c 2
 #   isqpBP2D     darcyBP2D updated by ISQP (two constraints): ShermanMorrison
 #                preconditioner, targetConstraintReduction 0.5
+#   sa2D         nullSpace2D with Spalart-Allmaras (nutUSpaldingWallFunction
+#                walls, fixedValue adjoint walls, adjointOutletNuaTildaFlux),
+#                the advectionDiffusion wall distance and the porosity on
+#                U nuTilda yWall Ua nuaTilda da (distance sensitivities from
+#                the adjoint eikonal equation)
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -33,8 +38,9 @@
 # smallest point without repeats; each solid's count of non-degenerate facets
 # and vertices from the .stl);
 # number layout must match.
-# Must-fail controls: nullSpace2D with maxInitChange 1e-3 relative larger, and
-# isqp2D with the penalty c 1% larger, must FAIL.
+# Must-fail controls: nullSpace2D with maxInitChange 1e-3 relative larger,
+# isqp2D with the penalty c 1% larger, and sa2D without the porosity term of
+# the adjoint eikonal equation, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the meshes are still made by the given VelaCFD build).
@@ -62,7 +68,8 @@ case, name = sys.argv[1], sys.argv[2]
 # The ISQP cases reuse a nullSpace case with another update method.
 isqp = {'isqp2D': 'nullSpace2D', 'isqpBP2D': 'darcyBP2D'}
 update = name in isqp
-name = isqp.get(name, name)
+sa = name == 'sa2D'
+name = isqp.get(name, 'nullSpace2D' if sa else name)
 threeD = name == 'box3D'
 
 def header(cls, obj, loc=None):
@@ -148,24 +155,35 @@ put('system/fvSchemes', 'dictionary',
     'ddtSchemes { default steadyState; }\n'
     'gradSchemes { default Gauss linear; gradConv cellLimited Gauss linear 1; }\n'
     'divSchemes\n{\n    default Gauss linear;\n    div(phi,U) bounded Gauss linearUpwind gradConv;\n'
-    '    "div\\(-phi,Ua.*\\)" bounded Gauss linearUpwind gradConv;\n}\n'
+    '    "div\\(-phi,Ua.*\\)" bounded Gauss linearUpwind gradConv;\n' +
+    ('    div(phi,nuTilda) bounded Gauss linearUpwind gradConv;\n'
+     '    div(-phi,nuaTilda) bounded Gauss linearUpwind gradConv;\n'
+     '    div(yPhi,yWall) Gauss linearUpwind gradConv;\n'
+     '    div(-yPhi,da) Gauss linearUpwind gradConv;\n'
+     if sa else '') + '}\n'
     'interpolationSchemes { default linear; }\nlaplacianSchemes { default Gauss linear corrected; }\n'
-    'snGradSchemes { default corrected; }\n')
+    'snGradSchemes { default corrected; }\n' +
+    ('wallDist\n{\n    method advectionDiffusion;\n    advectionDiffusionCoeffs\n    {\n'
+     '        method meshWave;\n        tolerance 1e-6;\n        maxIter 1000;\n        epsilon 0.1;\n    }\n}\n'
+     if sa else ''))
 put('system/fvSolution', 'dictionary',
     'solvers\n{\n    "p|pa.*|bTilda"\n    {\n        solver PCG;\n        preconditioner DIC;\n'
     '        tolerance 1e-15;\n        relTol 0;\n        maxIter 5000;\n    }\n'
-    '    "U|Ua.*"\n    {\n        solver PBiCGStab;\n        preconditioner DILU;\n'
+    '    "U|Ua.*|nuTilda|nuaTilda.*|yWall|da.*"\n    {\n        solver PBiCGStab;\n        preconditioner DILU;\n'
     '        tolerance 1e-15;\n        relTol 0;\n        maxIter 5000;\n    }\n}\n\n'
     'SIMPLE { nNonOrthogonalCorrectors 0; }\n\n'
-    'relaxationFactors\n{\n    fields { p 0.3; "pa.*" 0.2; }\n    equations { U 0.7; "Ua.*" 0.5; }\n}\n')
-names = '(U Uaas1 Uamass)' if name == 'darcyBP2D' else '(U Ua)'
+    'relaxationFactors\n{\n    fields { p 0.3; "pa.*" 0.2; }\n    equations { U 0.7; "Ua.*" 0.5;' +
+    (' nuTilda 0.3; "nuaTilda.*" 0.3; yWall 0.7; "da.*" 0.7;' if sa else '') + ' }\n}\n')
+names = '(U Uaas1 Uamass)' if name == 'darcyBP2D' else '(U nuTilda yWall Ua nuaTilda da)' if sa else '(U Ua)'
 fn = 'function BorrvallPetersson;\n    b 100;' if name == 'darcyBP2D' else 'function linear;'
 put('system/fvOptions', 'dictionary',
     f'momSource\n{{\n    type topOSource;\n    names {names};\n    {fn}\n    interpolationField beta;\n}}\n')
-put('constant/transportProperties', 'dictionary', 'transportModel Newtonian;\nnu 0.01;\n')
-put('constant/turbulenceProperties', 'dictionary', 'simulationType laminar;\n')
+put('constant/transportProperties', 'dictionary', f'transportModel Newtonian;\nnu {"1e-4" if sa else "0.01"};\n')
+put('constant/turbulenceProperties', 'dictionary',
+    'simulationType RAS;\nRAS { RASModel SpalartAllmaras; turbulence on; printCoeffs off; }\n' if sa
+    else 'simulationType laminar;\n')
 put('constant/adjointRASProperties', 'dictionary',
-    'adjointRASModel adjointLaminar;\nadjointTurbulence on;\nprintCoeffs off;\n')
+    f'adjointRASModel {"adjointSpalartAllmaras" if sa else "adjointLaminar"};\nadjointTurbulence on;\nprintCoeffs off;\n')
 
 consistent = 'consistent true;\n' if name != 'nullSpace2D' else ''
 def controls(f):
@@ -175,7 +193,8 @@ def adjointSolver(sname, objectives, constraint=False):
     return (f'{sname}\n{{\n    active true;\n    type incompressible;\n    solver adjointSimple;\n    {c}'
             f'    objectives\n    {{\n        type incompressible;\n        objectiveNames\n        {{\n'
             f'{objectives}        }}\n    }}\n    ATCModel {{ ATCModel standard; }}\n'
-            + controls('pa').replace('"pa.*" 1e-12;', '"pa.*" 1e-12; "Ua.*" 1e-12;') + '}\n')
+            + controls('pa').replace('"pa.*" 1e-12;', '"pa.*" 1e-12; "Ua.*" 1e-12;' +
+                                     (' "nuaTilda.*" 1e-12;' if sa else '')) + '}\n')
 patches = '(inlet "outlet.*")'
 losses = f'            losses {{ weight 1; type PtLosses; patches {patches}; normalise true; }}\n'
 if name == 'box3D':
@@ -206,7 +225,8 @@ else:
 put('system/optimisationDict', 'dictionary',
     'optimisationManager steadyOptimisation;\n\nprimalSolvers\n{\n    op1\n    {\n        active true;\n'
     '        type incompressible;\n        solver simple;\n' +
-    indent(controls('p').replace('"p.*" 1e-12;', '"p.*" 1e-12; "U.*" 1e-12;'), 8) + '    }\n}\n\n'
+    indent(controls('p').replace('"p.*" 1e-12;', '"p.*" 1e-12; "U.*" 1e-12;' +
+                                 (' "nuTilda.*" 1e-12;' if sa else '')), 8) + '    }\n}\n\n'
     'adjointManagers\n{\n    adjManager1\n    {\n        primalSolver op1;\n        adjointSolvers\n        {\n' +
     indent(solvers, 12) + '        }\n    }\n}\n\n'
     'optimisation\n{\n    designVariables\n    {\n        type topO;\n        sensitivityType topO;\n' +
@@ -235,8 +255,22 @@ put('0/p', 'volScalarField', field('', pre, '0', [
 for ua in uas:
     put('0/' + ua, 'volVectorField', field('', vel, '(0 0 0)', [
         ('inlet', ['type adjointInletVelocity;', 'value uniform (0 0 0);']),
-        ('"outlet.*"', [f'type {outflux};', 'value uniform (0 0 0);']),
-        ('walls', ['type adjointWallVelocity;', 'value uniform (0 0 0);'])]), '0')
+        ('"outlet.*"', [f'type {"adjointOutletVelocityFlux" if sa else outflux};', 'value uniform (0 0 0);']),
+        ('walls', ['type fixedValue;' if sa else 'type adjointWallVelocity;', 'value uniform (0 0 0);'])]), '0')
+if sa:
+    visc = '[0 2 -1 0 0 0 0]'
+    put('0/nuTilda', 'volScalarField', field('', visc, '1e-4', [
+        ('inlet', ['type fixedValue;', 'value uniform 1e-4;']),
+        ('"outlet.*"', ['type zeroGradient;']),
+        ('walls', ['type fixedValue;', 'value uniform 0;'])]), '0')
+    put('0/nut', 'volScalarField', field('', visc, '1e-4', [
+        ('inlet', ['type fixedValue;', 'value uniform 1e-4;']),
+        ('"outlet.*"', ['type zeroGradient;']),
+        ('walls', ['type nutUSpaldingWallFunction;', 'value uniform 0;'])]), '0')
+    put('0/nuaTilda', 'volScalarField', field('', '[0 0 -1 0 0 0 0]', '0', [
+        ('inlet', ['type adjointInletNuaTilda;', 'value uniform 0;']),
+        ('"outlet.*"', ['type adjointOutletNuaTildaFlux;', 'value uniform 0;']),
+        ('walls', ['type fixedValue;', 'value uniform 0;'])]), '0')
 for pa in pas:
     put('0/' + pa, 'volScalarField', field('', pre, '0', [
         ('inlet', ['type zeroGradient;']),
@@ -375,7 +409,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-CASES="nullSpace2D darcyBP2D box3D isqp2D isqpBP2D"
+CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D"}
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v adjointOptimisationFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -416,5 +450,14 @@ grep -q "c 2.02;" "$c/system/optimisationDict"
 (cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
 extract "$c" "$c.out"
 if compare "$DATA/isqp2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== must-fail control: sa2D without the porosity of the adjoint eikonal equation (da)"
+c="$WORK/control_da"
+prepare sa2D "$c"
+sed -i 's/ nuaTilda da)/ nuaTilda)/' "$c/system/fvOptions"
+grep -q "nuaTilda);" "$c/system/fvOptions"
+(cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
+extract "$c" "$c.out"
+if compare "$DATA/sa2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "adjoint_v2412_topology_validation: PASS" || { echo "adjoint_v2412_topology_validation: FAIL"; exit 1; }

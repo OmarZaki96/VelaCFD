@@ -1,0 +1,1 @@
+- adjointOptimisationFoam (v2412 cases): porosity-based topology optimisation with Spalart-Allmaras: `topOSource` on `nuTilda`, the `advectionDiffusion` wall distance and the adjoint `nuaTilda` and `da` equations with their topology sensitivities, and `adjointOutletNuaTildaFlux`; new `sa2D` case in the `adjointTopologyV2412` gate.

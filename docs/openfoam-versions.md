@@ -653,8 +653,15 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   agrees exactly over three cycles, and the 3DBox SQP cases to the
   round-off of their adjoint solutions, which the interior-point
   iterations amplify about a millionfold in OpenFOAM as in VelaCFD.
+  Turbulent (Spalart-Allmaras) porosity runs too: `topOSource` acts on
+  `nuTilda`, on the v2412 `advectionDiffusion` wall distance `yWall`
+  (recomputed, warm-started, after each design update) and on the adjoint
+  `nuaTilda` and `da` equations, which add their own topology
+  sensitivities (`includeDistance`, `adjointEikonalSolver`);
+  `adjointOutletNuaTildaFlux` outlets are read. The turbulent linear/losses
+  tutorial agrees with v2412 to 8e-13 after one cycle.
   Refused: line searches for topology designs, MMA, level-set designs,
-  turbulent porosity, and restarts of a topology run.
+  and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
