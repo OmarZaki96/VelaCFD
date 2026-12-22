@@ -14,8 +14,8 @@ def step(c,t,out,k):
     for i0,i1,j0,j1 in ((0,3*n//5,0,n//5),(0,3*n//5,n//5,n),(3*n//5,3*n,n//5,n)):
         m=(i1-i0)*(j1-j0); g[j0:j1,i0:i1]=r[q:q+m].reshape(j1-j0,i1-i0); q+=m
     solid=np.isnan(g); f=g.copy(); a,b=n//5,3*n//5; f[:a,b:]=g[a:2*a,b:][::-1]; f[:a,b:b+a]=g[:a,b-a:b][:,::-1]
-    f=np.where(np.isnan(f),1,f); f=np.maximum(gaussian_filter(zoom(f,4,order=3),3),.01); gy,gx=np.gradient(f,1/(4*n)); m=np.hypot(gx,gy)/f; v=1-np.exp(-(m/14)**1.6)
-    im=RHO((np.clip(f,.2,7)/7)**.6).astype(np.float32)*(.8-.45*v[...,None])+np.array([225,240,255])*(np.clip(v-.35,0,1)**1.2*.85)[...,None]; im=np.clip(im,0,255).astype(np.uint8); s=zoom(solid,4,order=0); im[s]=(34,39,45); save(im,out,k)
+    f=np.where(np.isnan(f),1,f); f=np.maximum(gaussian_filter(zoom(f,4,order=3),3),.01); gy,gx=np.gradient(f,1/(4*n)); m=np.hypot(gx,gy)/f; v=1-np.exp(-(m/24)**1.8)
+    im=RHO((np.clip(f,.2,7)/7)**.6).astype(np.float32)*.8+np.array([225,240,255])*(np.clip(v-.35,0,1)**1.2*.85)[...,None]; im=np.clip(im,0,255).astype(np.uint8); s=zoom(solid,4,order=0); im[s]=(34,39,45); save(im,out,k)
 def plume(c,t,out,k):
     T=load(c,t,'T'); N=round((len(T)/4)**.5); T=T.reshape(N,4*N); 
     if not hasattr(plume,'j'):
