@@ -1002,6 +1002,8 @@ std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictio
         if (const Entry* e = ctx.findScoped(var, false); e && !e->isDict()) {
             e->markUsed();
             for (const Token& t : e->stream()) value += (value.empty() ? "" : " ") + t.toString();
+        } else if (var == "FOAM_CASE" && !opts_.caseDir.empty()) {
+            value = opts_.caseDir;
         } else if (const char* env = std::getenv(var.c_str())) {
             value = env;
         }
@@ -1013,6 +1015,30 @@ std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictio
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
     const std::string& name = var.text;
+    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind})
+    // takes the keyword from another file (relative paths: from the case).
+    if (const std::size_t bang = name.find('!'); bang != std::string::npos && bang > 0 &&
+                                                  name.find('/') != std::string::npos && name.find('/') < bang) {
+        std::string file = name.substr(0, bang);
+        const std::string key = name.substr(bang + 1);
+        if (!fs::path(file).is_absolute()) file = (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
+        if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
+        std::string resolved;
+        Lexer sub(readFileContents(file, &resolved), resolved);
+        FileHeader h;
+        readHeader(sub, h);
+        Dictionary other;
+        Parser p(opts_, depth_ + 1);
+        p.parseEntries(sub, other, fs::path(resolved).parent_path().string(), 0);
+        const Entry* e = other.findScoped(key, false);
+        if (!e || e->isDict()) lx.error("undefined variable $" + name + ": no entry " + key + " in " + file);
+        for (Token t : e->stream()) {
+            t.line = var.line;
+            out.push_back(std::move(t));
+        }
+        return;
+    }
     if (const Entry* e = ctx.findScoped(name, false)) {
         if (e->isDict()) {
             // As in OpenFOAM, a dictionary inside a value (e.g. a list of
@@ -1070,8 +1096,18 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
             std::size_t j = i + 1;
             std::string name;
             if (j < raw.size() && raw[j] == '{') {
-                const std::size_t close = raw.find('}', j);
-                if (close == std::string::npos) lx.error("bad variable in path '" + raw + "'");
+                // Matching brace; an unterminated "${" disappears, as in
+                // OpenFOAM's recursive expansion ("${${FOAM_CASE}/system/x"
+                // is <case>/system/x).
+                std::size_t close = j + 1;
+                for (int depth = 1; close < raw.size(); ++close) {
+                    if (raw[close] == '{') ++depth;
+                    if (raw[close] == '}' && --depth == 0) break;
+                }
+                if (close >= raw.size()) {
+                    i = j + 1;
+                    continue;
+                }
                 name = raw.substr(j + 1, close - j - 1);
                 j = close + 1;
             } else {
