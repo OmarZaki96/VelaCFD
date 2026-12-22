@@ -130,10 +130,12 @@ set(VELA_CUDA_SOURCES
   src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
+  src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
+  src/fv/mapped_mixed_field_patch_field.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
@@ -339,6 +341,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/fa_mesh_tools.cpp
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
+  src/fa/kinematic_thin_film.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp

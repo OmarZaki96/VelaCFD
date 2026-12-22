@@ -1,0 +1,3 @@
+- PIMPLE `residualControl` in PDRFoam and rhoPimpleFoam, with OpenFOAM v1912's pimpleControl semantics: from the second outer iteration the last initial residual of each listed field is checked against `tolerance` (and `relTol` of the first, stored at iteration 2); when all pass, that iteration is the final one ("PIMPLE: converged in N iterations").
+- `Gauss pointLinear` gradients (OpenFOAM v1912 pointLinear: linear face values plus the correction from the cell-to-point interpolated values, area-weighted over the face's triangles), on uncoupled meshes. It was evaluated as `Gauss linear` before.
+- Validation gate: the PDRFoam `pipeLattice` tutorial (PDRblockMesh, PDRsetFields, refineHexMesh, setFields; 8 steps through ignition) matches OpenFOAM v1912.
