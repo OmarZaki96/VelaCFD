@@ -53,6 +53,9 @@ public:
     // The films that exist now (Time::cobjects<regionFaModel>()), in the
     // order they were made.
     static const std::vector<const KinematicThinFilm*>& instances();
+    // Leaves instances() (a film whose registration OpenFOAM refuses: a
+    // second film of the same region).
+    void unlist();
     KinematicThinFilm(const KinematicThinFilm&) = delete;
     KinematicThinFilm& operator=(const KinematicThinFilm&) = delete;
 

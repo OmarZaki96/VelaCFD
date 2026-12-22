@@ -2597,6 +2597,9 @@ void KinematicCloud::readProperties() {
                 film_.deltaWet = fc.get<double>("deltaWet");
                 film_.splashParcelType = fc.getOrDefault<label>("splashParcelType", -1);
                 film_.parcelsPerSplash = fc.getOrDefault<int>("parcelsPerSplash", 2);
+                // v2412 only (finite-area films): fixed splash diameter bounds.
+                film_.dMinSplash = fc.getOrDefault<double>("dMinSplash", -1.0);
+                film_.dMaxSplash = fc.getOrDefault<double>("dMaxSplash", -1.0);
                 film_.Adry = fc.get<double>("Adry");
                 film_.Awet = fc.get<double>("Awet");
                 film_.Cf = fc.get<double>("Cf");
@@ -3089,7 +3092,9 @@ bool KinematicCloud::sequentialMove(bool correct) const {
     if (correct) return false;
     const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
     const bool kids = thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6);
-    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids ||
+    // splashBai draws random numbers too (ThermoSurfaceFilm on a film).
+    const bool splash = film_.interaction == 2 && film_.patch >= 0;
+    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids || splash ||
            (coupled_ && !transient_) || exactSources();
 }
 
@@ -3458,6 +3463,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const Vec3* fNf = filmK ? filmNf_.data() : nullptr;
     const Vec3* fCf = filmK ? filmCf_.data() : nullptr;
     const double fDeltaWet = film_.deltaWet, fAdry = film_.Adry, fAwet = film_.Awet, fCfc = film_.Cf;
+    // v2412 KinematicSurfaceFilm::splashInteraction (finite-area films):
+    // optional dMinSplash/dMaxSplash, and coeff1 sums from the second parcel.
+    const bool fV2412 = film_.areaFilm;
+    const double fDMinS = fV2412 ? film_.dMinSplash : -1.0, fDMaxS = fV2412 ? film_.dMaxSplash : -1.0;
     const int fPps = film_.parcelsPerSplash;
     const thermo::LiquidMixtureView* fLiq = filmSplash ? liquidView_.data() : nullptr;
     const scalar* fPc = filmSplash ? pc_->data() : nullptr;
@@ -4156,8 +4165,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const double mSplash = mTot * mRatio;
                                         const double Ns = 5.0 * (We / Wec - 1.0);
                                         const double dBar = 1 / std::cbrt(6.0) * std::cbrt(mRatio / Ns) * d + 1e-150;
-                                        const double dMax = 0.9 * std::cbrt(mRatio) * d;
-                                        const double dMin = 0.1 * dMax;
+                                        const double dMax = fDMaxS > 0 ? fDMaxS : 0.9 * std::cbrt(mRatio) * d;
+                                        const double dMin = fDMinS > 0 ? fDMinS : 0.1 * dMax;
                                         const double K = std::exp(-dMin / dBar) - std::exp(-dMax / dBar);
                                         double ESigmaSec = 0;
                                         double dNew[kMaxSplash], npNew[kMaxSplash];
@@ -4183,7 +4192,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             const double logD = std::log(double(d));
                                             const double coeff2 = std::log(dNew[0]) - logD + 1e-150;
                                             double coeff1 = 0;
-                                            for (int q = 0; q < fPps; ++q) {
+                                            for (int q = fV2412 ? 1 : 0; q < fPps; ++q) {
                                                 const double l1 = std::log(dNew[q]) - logD;
                                                 coeff1 += l1 * l1;
                                             }
@@ -5173,13 +5182,7 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
 
 }  // namespace
 
-void KinematicCloud::useAreaFilm() {
-    film_.areaFilm = true;
-    if (film_.interaction == 2)
-        io::refuse("surfaceFilmModel",
-                   "cloud " + name_ +
-                       ": thermoSurfaceFilm splashBai on a finite-area film is not supported yet (absorb, bounce)");
-}
+void KinematicCloud::useAreaFilm() { film_.areaFilm = true; }
 
 void KinematicCloud::attachFilm(const std::vector<std::string>& patchNames) {
     // The film's primary patches: their faces numbered on in the order

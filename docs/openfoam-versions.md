@@ -692,7 +692,13 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   its ejected parcels taking the film's temperature `T0` and liquid heat
   capacity; `const`/`hConst` thermo with a `reactingMixture` is read, and
   the `setTimeStepFaRegion` function object shortens the step to keep the
-  film Courant number below `regionFaMaxCo`. v2412's
+  film Courant number below `regionFaMaxCo`. `splashBai` splashes onto
+  such films as v2412's (optional `dMinSplash`/`dMaxSplash`; the splash
+  velocity sum starts at the second parcel). A finite-area mesh over several
+  velocityFilmShell patches gets one film per patch, as in v2412: each patch
+  takes its own film's surface velocity, while the cloud,
+  `setTimeStepFaRegion` and the written film fields see the first patch's
+  film (splashPanelFilm). v2412's
   `coneInjection` shuffles its injector order with the cloud's random
   numbers before each parcel; the v2412 cloud does the same. Refused:
   turbulent films, the `BrunDrippingInjection` and `curvatureSeparation`

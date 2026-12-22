@@ -11,6 +11,13 @@
 // terms assembled before the next evaluation, as v2412's) and sets
 // refValue 0 (zeroWallVelocity, the default) or that velocity, refGradient
 // 0, valueFraction 1. The film fields are written with the gas fields.
+//
+// An area mesh over several patches: as v2412, every velocityFilmShell
+// patch builds its own film over the whole area mesh, evolved with
+// -snGrad(U) of all those patches; its patch takes that film's surface
+// velocity. Only the first patch's film is registered (OpenFOAM refuses
+// the others' registration under the same name): clouds, setTimeStepFaRegion
+// and the written film fields see that one.
 
 #include <memory>
 #include <vector>
@@ -35,7 +42,10 @@ public:
     // The film (built at first use) and, per area face, its face in this
     // patch: a cloud's surface film model couples to the film through them.
     fa::KinematicThinFilm& film();
+    // Per area face, its face in this patch (-1: another patch's face).
     const std::vector<label>& areaPatchFaces();
+    // Whether this patch's film is the registered one (see above).
+    bool registeredFilm();
 
     struct State;
 

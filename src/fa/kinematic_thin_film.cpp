@@ -339,6 +339,11 @@ KinematicThinFilm::~KinematicThinFilm() {
 
 const std::vector<const KinematicThinFilm*>& KinematicThinFilm::instances() { return filmRegistry(); }
 
+void KinematicThinFilm::unlist() {
+    auto& films = filmRegistry();
+    films.erase(std::remove(films.begin(), films.end(), this), films.end());
+}
+
 double KinematicThinFilm::courantNumber(double deltaT) const {
     const Impl& s = *d_;
     const FaMesh& m = *s.mesh;

@@ -1053,6 +1053,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        double dMinSplash = -1, dMaxSplash = -1;
         // v2412 KinematicSurfaceFilm on a finite-area film (velocityFilmShell):
         // ejected parcels at injectionOffset max(d, h), none below
         // minDiameter (-1: no limit); the absorbed mass is counted.

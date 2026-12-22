@@ -224,16 +224,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                        app + ": local time stepping (localEuler) with a surface film is not supported yet");
     }
     if (!film_ && cloud_ && cloud_->surfaceFilmModel()) {
-        // v2412 ThermoSurfaceFilm on areaFilms: the velocityFilmShell
-        // walls of U (one supported).
-        for (label p = 0; p < static_cast<label>(ctx.patches().size()); ++p) {
-            if (!dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p))) continue;
-            if (areaFilmPatch_ >= 0)
-                io::refuse("surfaceFilmModel", app +
-                                                   ": thermoSurfaceFilm with more than one velocityFilmShell "
-                                                   "patch is not supported yet");
-            areaFilmPatch_ = p;
-        }
+        // v2412 ThermoSurfaceFilm on areaFilms: the registered film of
+        // U's velocityFilmShell walls (the first patch's; one region).
+        for (label p = 0; p < static_cast<label>(ctx.patches().size()) && areaFilmPatch_ < 0; ++p)
+            if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p))) areaFilmPatch_ = p;
         if (areaFilmPatch_ < 0)
             io::refuse("surfaceFilmModel",
                        app + ": thermoSurfaceFilm needs a surface film region or a velocityFilmShell wall");
@@ -378,20 +372,37 @@ void ReactingParcelSolver::evolveCloud() {
 void ReactingParcelSolver::areaFilmBeforeEvolve() {
     auto& shell = dynamic_cast<fv::VelocityFilmShellPatchField&>(U_->patchField(areaFilmPatch_));
     fa::KinematicThinFilm& film = shell.film();
-    const Patch& p = ctx_->patches()[static_cast<std::size_t>(areaFilmPatch_)];
-    const std::vector<label>& faces = shell.areaPatchFaces();
+    const std::vector<label>& faceLabels = film.mesh().faceLabels;
     if (!filmAttached_) {
-        bool same = faces.size() == static_cast<std::size_t>(p.size);
-        for (std::size_t i = 0; same && i < faces.size(); ++i) same = faces[i] == static_cast<label>(i);
-        if (!same)
-            io::refuse("surfaceFilmModel", "thermoSurfaceFilm on a film that does not cover its patch " + p.name +
-                                               " face for face, in patch order");
-        cloud_->attachFilm({p.name});
+        // The cloud numbers the film's patches' faces on in patch order:
+        // the area faces must come in that order.
+        if (!shell.registeredFilm())
+            throw std::logic_error("thermoSurfaceFilm: the first velocityFilmShell's film is not the registered one");
+        std::vector<std::string> names;
+        std::vector<label> expect;
+        for (std::size_t pi = 0; pi < ctx_->patches().size(); ++pi) {
+            const Patch& pp = ctx_->patches()[pi];
+            bool any = false;
+            for (const label f : faceLabels) any = any || (f >= pp.start && f < pp.start + pp.size);
+            if (!any) {
+                if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(static_cast<label>(pi))))
+                    io::refuse("surfaceFilmModel",
+                               "thermoSurfaceFilm with films of several regions is not supported yet");
+                continue;
+            }
+            names.push_back(pp.name);
+            for (label f = 0; f < pp.size; ++f) expect.push_back(pp.start + f);
+        }
+        if (expect != faceLabels)
+            io::refuse("surfaceFilmModel",
+                       "thermoSurfaceFilm on a film that does not cover its patches face for "
+                       "face, in patch order");
+        cloud_->attachFilm(names);
         filmAttached_ = true;
     }
     const std::vector<Vec3> Ub = U_->boundary().toHost();
-    const label b0 = p.start - ctx_->nInternalFaces();
-    const std::size_t n = faces.size();
+    const label nIn = ctx_->nInternalFaces();
+    const std::size_t n = faceLabels.size();
     std::vector<scalar> delta(n);
     std::vector<Vec3> Uw(n);
     std::vector<lagrangian::KinematicCloud::FilmEject> fe(n);
@@ -403,7 +414,7 @@ void ReactingParcelSolver::areaFilmBeforeEvolve() {
     const std::vector<double> Tf = film.Tf(), Cp = film.Cp();
     for (std::size_t i = 0; i < n; ++i) {
         delta[i] = static_cast<scalar>(h[i]);
-        Uw[i] = Ub[static_cast<std::size_t>(b0) + i];
+        Uw[i] = Ub[static_cast<std::size_t>(faceLabels[i] - nIn)];
         fe[i].mass = mass[i];
         fe[i].d = d[i];
         fe[i].rho = rho[i];

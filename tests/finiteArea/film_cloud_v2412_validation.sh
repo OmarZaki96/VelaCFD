@@ -24,13 +24,17 @@
 #           into the film (injectionOffset 5, minDiameter 1e-4), air as a
 #           const/hConst reactingMixture, and setTimeStepFaRegion keeping
 #           the film Courant number below regionFaMaxCo 0.02
+#   splash  reacting, with the film over two patches (v2412 builds a film
+#           per velocityFilmShell patch; the cloud and the written fields
+#           see the first) and splashBai interaction (8 m/s sprays: dry and
+#           wet splashing, wet bounce and spread)
 # 0.3 s; U, p, the film fields and the parcels (matched by origId) must
 # agree within 1e-8 of their largest reference value (they agree to ~1e-13).
 # This also covers v2412 coneInjection's injector order (shuffled with the
 # cloud's random numbers before each parcel).
 # Must-fail controls: absorb with limitHeight max 2.6e-4, bounce with
-# injectionOffset 1.6 and reacting with regionFaMaxCo 0.021 must FAIL
-# against the references.
+# injectionOffset 1.6, reacting with regionFaMaxCo 0.021 and splash with
+# Cf 0.61 must FAIL against the references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -369,20 +373,53 @@ EOF
     rm -f "${c:?}/constant/kinematicCloudProperties"
 }
 
+# toSplash dir: the reacting case with the film walls split into filmWalls
+# and filmWalls2 and splashBai parcels.
+toSplash() {
+    local c=$1
+    toReacting "$c"
+    sed -i 's/^    filmWalls { type wall; faces ((0 8 15 7) (6 14 15 7) (6 14 13 5)); }/    filmWalls { type wall; faces ((0 8 15 7) (6 14 15 7)); }\n    filmWalls2 { type wall; faces ((6 14 13 5)); }/' \
+        "$c/system/blockMeshDict"
+    { header dictionary faMeshDefinition
+      cat <<'EOF'
+polyMeshPatches (filmWalls filmWalls2);
+boundary
+{
+    top { type patch; ownerPolyPatch filmWalls2; neighbourPolyPatch top; }
+    bottom { type patch; ownerPolyPatch filmWalls; neighbourPolyPatch bottom; }
+    frontAndBack1 { type patch; ownerPolyPatch filmWalls; neighbourPolyPatch frontAndBack; }
+    frontAndBack2 { type patch; ownerPolyPatch filmWalls2; neighbourPolyPatch frontAndBack; }
+}
+EOF
+    } > "$c/system/finite-area/faMeshDefinition"
+    sed -i 's/^    filmWalls$/    "filmWalls.*"/; s/"(filmWalls|sides|frontAndBack)"/"(filmWalls.*|sides|frontAndBack)"/' "$c/0/U" "$c/0/p_rgh"
+    sed -i 's/"(bottom|frontAndBack)"/"(bottom|frontAndBack.*)"/; s/^    frontAndBack { type zeroGradient; }/    "frontAndBack.*" { type zeroGradient; }/' \
+        "$c/0/finite-area/hf_film" "$c/0/finite-area/Uf_film"
+    sed -i 's/Umag constant 2.0;/Umag constant 8.0;/; s/^    thermoSurfaceFilmCoeffs .*/    thermoSurfaceFilmCoeffs { interactionType splashBai; deltaWet 0.0002; Adry 2630; Awet 1320; Cf 0.6; }/' \
+        "$c/constant/reactingCloud1Properties"
+}
+
 # The case's cloud and application.
-cloudOf() { [ "$1" = reacting ] && echo reactingCloud1 || echo kinematicCloud; }
-appOf() { [ "$1" = reacting ] && echo reactingParcelFoam || echo kinematicParcelFoam; }
+cloudOf() { case $1 in reacting | splash) echo reactingCloud1 ;; *) echo kinematicCloud ;; esac; }
+appOf() { case $1 in reacting | splash) echo reactingParcelFoam ;; *) echo kinematicParcelFoam ;; esac; }
+# makeVariant dir name: the case of a variant.
+makeVariant() {
+    makeCase "$1" "$2"
+    case $2 in
+    reacting) toReacting "$1" ;;
+    splash) toSplash "$1" ;;
+    esac
+}
 
 GAS_FIELDS="U p"
 FILM_FIELDS="hf_film Uf_film pf_film phif_film phi2s_film"
 CLOUD_FILES="positions origId U d"
-CASES="absorb bounce reacting"
+CASES="absorb bounce reacting splash"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for name in $CASES; do
         of=$WORK/${name}_of
-        makeCase "$of" "$name"
-        [ "$name" = reacting ] && toReacting "$of"
+        makeVariant "$of" "$name"
         (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
             $(appOf "$name") > log.run 2>&1) || { echo "$name: OpenFOAM v2412 failed (see $of)"; exit 1; }
         rm -rf "${REF:?}/${name:?}"
@@ -421,8 +458,7 @@ compareCase() {  # label case-dir name
 
 fail=0
 for name in $CASES; do
-    makeCase "$WORK/$name" "$name"
-    [ "$name" = reacting ] && toReacting "$WORK/$name"
+    makeVariant "$WORK/$name" "$name"
     runCase "$WORK/$name" || { fail=1; continue; }
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
@@ -431,8 +467,7 @@ done
 control() {
     local name=$1 file=$2 expr=$3 label=$4
     local ctl=$WORK/${name}_control
-    makeCase "$ctl" "$name"
-    [ "$name" = reacting ] && toReacting "$ctl"
+    makeVariant "$ctl" "$name"
     cp "$ctl/$file" "$ctl/$file.orig"
     sed -i "$expr" "$ctl/$file"
     if cmp -s "$ctl/$file" "$ctl/$file.orig"; then
@@ -450,6 +485,7 @@ control absorb system/faOptions 's/max 0.00025;/max 0.00026;/' "limitHeight max 
 control bounce constant/kinematicCloudProperties 's/injectionOffset 1.5;/injectionOffset 1.6;/' \
     "injectionOffset 1.5 -> 1.6"
 control reacting system/controlDict 's/regionFaMaxCo 0.02;/regionFaMaxCo 0.021;/' "regionFaMaxCo 0.02 -> 0.021"
+control splash constant/reactingCloud1Properties 's/Cf 0.6;/Cf 0.61;/' "splashBai Cf 0.6 -> 0.61"
 
 [ $fail = 0 ] && echo "v2412 cloud-film coupling validation: PASS" ||
     { echo "v2412 cloud-film coupling validation: FAIL"; exit 1; }
