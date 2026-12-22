@@ -654,7 +654,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationXiFluid"
-title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels incl. multi-cycle with EGR reset, transported fu and egr, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_xifluid_validation.sh"
 estimate = 1

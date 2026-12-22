@@ -329,11 +329,26 @@ switches on round-off and the runs agree to ~1e-6):
   `start`, `duration`, `strength`) with the `cylindrical` or `spherical`
   `XiCorr` kernel correction; the cell zones come from
   `constant/zonesGenerator`. `planar` is refused: OpenFOAM 13 itself
-  cannot read its area. `multiCycleConstantbXiIgnition` (moving engine
-  meshes) is refused.
+  cannot read its area. `multiCycleConstantbXiIgnition` (`period`,
+  `combustionDuration`) ignites every period and, once a cycle's
+  combustion has lasted `combustionDuration`, resets the solver as
+  OpenFOAM 13 does at the first step past it: the burnt gas becomes exhaust
+  gas (`egr += (ft - fu)(1 + stoichiometricAirFuelMassRatio)`, `ft = fu`),
+  `b` and `Xi` go back to 1 (current and old time levels) and a transport
+  `Su` to the unstrained speed. It needs the `inhomogeneousEGRMixture`
+  (OpenFOAM 13 cannot reset the others) and Euler ddt. Engine cases that
+  use it (engine2Valve2D) still need the `multiValveEngine` mesh mover and
+  the meshToMesh topology changer, which are refused.
 - `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
-  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`). EGR mixtures
-  are refused.
+  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`).
+  `inhomogeneousEGRMixture` adds the exhaust gas fraction `egr`
+  (transported with the b diffusivity; in the mixture, the residual fuel
+  and the Gulder flame speed, whose equivalence ratio is
+  `stoic ft/(1 - ft - egr)` and residual fraction `egr`); RaviPetersen
+  with egr is refused, as OpenFOAM 13 does.
+- Before ignition (and between cycles) the unburnt enthalpy is set to the
+  enthalpy before the thermo is corrected, so Tu equals T on that step (as
+  OpenFOAM 13; v1912's XiFoam corrects the thermo first).
 - `hConst` or `janaf` thermo; hConst and eConst energies use `Tref` =
   298.15 K by default in every Foundation case.
 - `turbulence off` in a RAS model keeps the model with its initial

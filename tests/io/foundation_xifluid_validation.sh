@@ -17,7 +17,20 @@
 #     Xi equilibrium with the cubic profile, kEpsilon with turbulence off
 #     (nut frozen at its initial value), and the ignition starting at the
 #     sixth step (before it fu = ft and the b diffusivity is alphaEff) with
-#     the spherical XiCorr.
+#     the spherical XiCorr;
+#   - multicycle: OpenFOAM 13's inhomogeneousEGRMixture (exhaust gas
+#     fraction egr, transported; in the mixture, the residual fuel and the
+#     Gulder flame speed) with the multiCycleConstantbXiIgnition fvModel:
+#     three ignitions (every 6.3e-5 s), and after 4.3e-5 s of each cycle's
+#     combustion the solver resets (burnt gas becomes exhaust gas, b and Xi
+#     back to 1), twice; between the cycles it is not ignited. The fields
+#     are compared after the first cycle, its reset and the pause (6e-5 s):
+#     the second ignition starts in a moving gas with b exactly 1 ahead of
+#     the kernel, and there OpenFOAM 13 itself is round-off chaotic (initial
+#     egr changed by 1e-12 gives 8e-2 in b). The steps on which the b
+#     equation is solved (ignited) are compared over all 14 steps. The heat
+#     release is small: OpenFOAM 13 keeps hau at the reset, so the unburnt
+#     temperature of the burnt cells drops by the heat of combustion.
 # A closed 2-D box (symmetry planes), ignition in its corner, two PIMPLE outer
 # iterations per step, tight solver tolerances. ha and hau are upwind in the
 # multivariate scheme div(phi,ft_b_ha_hau), and Xi, k and epsilon are upwind:
@@ -26,8 +39,9 @@
 # mesh points are OpenFOAM 13 blockMesh's (stored): ahead of the flame b is
 # exactly 1, its gradient is a sum of face areas, and the flame normal
 # grad(b)/|grad(b)| there is the round-off of the face areas.
-# Must-fail controls: ignition strength 2 -> 2.002 (homogeneous) and
-# RaviPetersen TRef 300 -> 300.3 (stratified).
+# Must-fail controls: ignition strength 2 -> 2.002 (homogeneous),
+# RaviPetersen TRef 300 -> 300.3 (stratified), initial egr 0.05 -> 0.0505 and
+# combustion duration 4.3e-5 -> 3.3e-5 (reset a step earlier) (multicycle).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -47,6 +61,7 @@ TOL=${VELA_XIFLUID_TOL:-1e-8}
 DT=1e-05
 NSTEPS=12
 END=0.00012
+MCEND=0.00014
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -61,7 +76,20 @@ field() {  # file class dims internal [patch type]
 }
 
 names() {  # case
-    if [ "$1" = homogeneous ]; then echo "U p T Tu b Xi k epsilon nut alphat"; else echo "U p T Tu b ft fu alphat rho"; fi
+    case $1 in
+        homogeneous) echo "U p T Tu b Xi k epsilon nut alphat" ;;
+        stratified) echo "U p T Tu b ft fu alphat rho" ;;
+        *) echo "U p T Tu b ft fu egr Xi k epsilon nut alphat rho" ;;
+    esac
+}
+
+compareTime() {  # case
+    if [ "$1" = multicycle ]; then echo 6e-05; else echo "$END"; fi
+}
+
+# The times of the steps that solve the b equation (ignited), from a log.
+ignitedTimes() {  # log
+    awk '/^Time = /{t=$3; sub(/s$/, "", t)} /Solving for b,/{if (t != last) {print t; last=t}}' "$1"
 }
 
 hConst() {  # W Cp Hf
@@ -70,6 +98,8 @@ hConst() {  # W Cp Hf
 
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
+    local end=$END nsteps=$NSTEPS
+    if [ "$k" = multicycle ]; then end=$MCEND; nsteps=2; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -89,8 +119,8 @@ EOF
     { header dictionary controlDict
       cat <<EOF
 solver XiFluid;
-startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT $DT;
-writeControl timeStep; writeInterval $NSTEPS; purgeWrite 0;
+startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT $DT;
+writeControl timeStep; writeInterval $nsteps; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
@@ -107,6 +137,7 @@ divSchemes
     {
         ft limitedLinear01 1;
         fu limitedLinear01 1;
+        egr limitedLinear01 1;
         b limitedLinear01 1;
         ha upwind;
         hau upwind;
@@ -132,8 +163,8 @@ solvers
 {
     "(p|rho)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "(p|rho)Final" { $p; }
-    "(U|ft|fu|b|Su|Xi|ha|hau|k|epsilon)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|ft|fu|b|Su|Xi|ha|hau|k|epsilon)Final" { $U; }
+    "(U|ft|fu|egr|b|Su|Xi|ha|hau|k|epsilon)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|ft|fu|egr|b|Su|Xi|ha|hau|k|epsilon)Final" { $U; }
 }
 PIMPLE { nOuterCorrectors 2; nCorrectors 1; nNonOrthogonalCorrectors 0; }
 EOF
@@ -142,10 +173,65 @@ EOF
       echo 'ignition { type cylinder; zoneType cell; moveUpdate false; point1 (0 0 -1); point2 (0 0 1); radius 0.0008; }'
     } > "$c/constant/zonesGenerator"
 
-    local strength=2 tref=300
+    local strength=2 tref=300 egr0=0.05 combustion=4.3e-05
     if [ "$ctl" = 1 ] && [ "$k" = homogeneous ]; then strength=2.002; fi
     if [ "$ctl" = 1 ] && [ "$k" = stratified ]; then tref=300.3; fi
-    if [ "$k" = homogeneous ]; then
+    if [ "$ctl" = 1 ] && [ "$k" = multicycle ]; then egr0=0.0505; fi
+    if [ "$ctl" = 2 ] && [ "$k" = multicycle ]; then combustion=3.3e-05; fi
+    if [ "$k" = multicycle ]; then
+        { header dictionary physicalProperties
+          cat <<EOF
+thermoType
+{
+    type heheuPsiThermo; mixture inhomogeneousEGRMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy absoluteEnthalpy;
+}
+stoichiometricAirFuelMassRatio 15.675;
+fuel { $(hConst 44.0 1700 -2350000) }
+oxidant { $(hConst 28.9 1000 0) }
+burntProducts { $(hConst 28.5 1300 -200000) }
+EOF
+        } > "$c/constant/physicalProperties"
+        { header dictionary combustionProperties
+          cat <<'EOF'
+laminarFlameSpeed
+{
+    model unstrained;
+    unstrainedLaminarFlameSpeed
+    {
+        model Gulder; fuel Propane;
+        Propane { W 0.446; eta 0.12; xi 4.95; alpha 1.77; beta -0.2; f 2.3; }
+    }
+}
+flameWrinkling
+{
+    model transport;
+    equilibrium { model Gulder; }
+    profile { model linear; }
+    generationRate { model KTS; }
+}
+EOF
+        } > "$c/constant/combustionProperties"
+        { header dictionary fvModels
+          cat <<EOF
+ignition
+{
+    type multiCycleConstantbXiIgnition; cellZone ignition;
+    start 0; duration 2.5e-05; strength 2; period 6.3e-05; combustionDuration $combustion;
+    XiCorr { type cylindrical; cellZone all; thickness 0.00025; cylinderFraction 0.25; }
+}
+EOF
+        } > "$c/constant/fvModels"
+        { header dictionary momentumTransport
+          echo 'simulationType RAS; RAS { model LaunderSharmaKE; turbulence on; printCoeffs off; }'
+        } > "$c/constant/momentumTransport"
+        local ftm
+        ftm=$(python3 -c 'n=24
+print("nonuniform List<scalar> %d(%s)" % (n*n, " ".join("%.17g" % (0.05 + 0.025*(i + 0.5)/n) for j in range(n) for i in range(n))))')
+        field "$c/0/ft" volScalarField '[0 0 0 0 0 0 0]' "$ftm"
+        field "$c/0/fu" volScalarField '[0 0 0 0 0 0 0]' "$ftm"
+        field "$c/0/egr" volScalarField '[0 0 0 0 0 0 0]' "uniform $egr0"
+    elif [ "$k" = homogeneous ]; then
         { header dictionary physicalProperties
           cat <<EOF
 thermoType
@@ -255,7 +341,7 @@ print("nonuniform List<scalar> %d(%s)" % (n*n, " ".join("%.17g" % (0.05 + 0.025*
     field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0'
 }
 
-CASES="homogeneous stratified"
+CASES="homogeneous stratified multicycle"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
@@ -264,7 +350,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed ($k)"; exit 1; }
         mkdir -p "$REF/$k"
-        for f in $(names "$k"); do gzip -9 -c "$WORK/ref-$k/$END/$f" > "$REF/$k/$f.gz"; done
+        [ "$k" = multicycle ] && ignitedTimes "$WORK/ref-$k/log.foamRun" > "$REF/$k/ignited"
+        for f in $(names "$k"); do gzip -9 -n -c "$WORK/ref-$k/$(compareTime "$k")/$f" > "$REF/$k/$f.gz"; done
     done
     gzip -9 -c "$WORK/ref-homogeneous/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -279,28 +366,40 @@ runVela() {  # dir
 
 fail=0
 for k in $CASES; do
-    r="$WORK/reference-$k/$END"
+    end=$(compareTime "$k")
+    r="$WORK/reference-$k/$end"
     rm -rf "$WORK/reference-$k"; mkdir -p "$r"
     for f in $(names "$k"); do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
 
     setUp "$WORK/case-$k" "$k" 0
     runVela "$WORK/case-$k"
     # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/case-$k/$END" "$r" "$TOL" $(names "$k"); then
+    if python3 "$FIELDS" "$WORK/case-$k/$end" "$r" "$TOL" $(names "$k"); then
         echo "PASS $k"
     else
         echo "FAIL $k"; fail=1
     fi
-
-    setUp "$WORK/control-$k" "$k" 1
-    runVela "$WORK/control-$k"
-    # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/control-$k/$END" "$r" "$TOL" $(names "$k") > "$WORK/control-$k/compare.log" 2>&1; then
-        cat "$WORK/control-$k/compare.log"
-        echo "must-fail control PASSED: the comparison cannot see the $k control"; fail=1
-    else
-        echo "PASS must-fail control ($k)"
+    if [ "$k" = multicycle ]; then
+        if ignitedTimes "$WORK/case-$k/log.vela" | diff - "$REF/$k/ignited"; then
+            echo "PASS $k ignited steps ($(tr '\n' ' ' < "$REF/$k/ignited"))"
+        else
+            echo "FAIL $k ignited steps"; fail=1
+        fi
     fi
+
+    controls=1
+    [ "$k" = multicycle ] && controls="1 2"
+    for n in $controls; do
+        setUp "$WORK/control$n-$k" "$k" "$n"
+        runVela "$WORK/control$n-$k"
+        # shellcheck disable=SC2046
+        if python3 "$FIELDS" "$WORK/control$n-$k/$end" "$r" "$TOL" $(names "$k") > "$WORK/control$n-$k/compare.log" 2>&1; then
+            cat "$WORK/control$n-$k/compare.log"
+            echo "must-fail control PASSED: the comparison cannot see the $k control $n"; fail=1
+        else
+            echo "PASS must-fail control $n ($k)"
+        fi
+    done
 done
 
 [ "$fail" = 0 ] && echo "== foundation XiFluid validation: PASS" || { echo "== foundation XiFluid validation: FAIL"; exit 1; }
