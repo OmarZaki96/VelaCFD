@@ -129,6 +129,9 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // The wall distance computed again from scratch (as at construction,
+    // no warm start), its equation's sources now set up.
+    virtual void recomputeWallDistance() { meshMoved(); }
     // The mass leaving a surface film into the gas in its last step, per
     // boundary face (device, boundary-face numbering; null: none), for the
     // nutkFilmWallFunction patches.

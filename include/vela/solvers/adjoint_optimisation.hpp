@@ -443,14 +443,27 @@ private:
     std::unique_ptr<TopO> topO_;
     void readTopO(const io::Dictionary& designVariables);
     void topOUpdate(const std::vector<scalar>& correction);
-    void topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result, bool isTopoField);
+    void topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result, bool isTopoField,
+                        scalar minSetValue = 0, bool fixValues = true);
+    void readLevelSet(const io::Dictionary& designVariables);
+    void levelSetUpdate(const std::vector<scalar>& correction, bool initial = false);
     void topOSensitivities();
     void topOUpdateDesign();
     std::vector<scalar> nullSpaceCorrection();
     void writeTopOUniform() const;
     void readTopOLoop(const io::Dictionary& opt);
     void writeTopOFields(std::vector<io::FieldData>& data) const;
-    void writeTopOIsoSurface() const;
+    // An origin of the level-set distance wave: a mesh face, the point it
+    // starts from and its squared distance from it.
+    struct TopOSeed {
+        label face;
+        Vec3 origin;
+        scalar distSqr;
+    };
+    void writeTopOIsoSurface(std::vector<TopOSeed>* seeds = nullptr) const;
+    // FaceCellWave of wallPointData from the seeds: each cell's squared
+    // distance to its nearest seed origin (negative when unreached).
+    std::vector<scalar> topOSeedWave(const std::vector<TopOSeed>& seeds) const;
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);

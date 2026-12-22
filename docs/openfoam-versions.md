@@ -692,8 +692,18 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   linear/losses, losses-massConstr and uniformity-losses tutorials agree with
   v2412 to 9e-13 over two cycles; the BP ones agree to 1e-12 after the first
   cycle (ISQP then amplifies round-off).
-  Refused: line searches for topology designs, MMA, level-set designs,
-  and restarts of a topology run.
+  Level-set designs (`designVariables` of `type levelSet`, `updateMethod
+  MMA`) run laminar and with Spalart-Allmaras: the design starts as the
+  wall distance, is Helmholtz-filtered, and its zero contour seeds a
+  signed distance whose smoothed (`sigmoidal` or `smooth`) Heaviside sets
+  `beta`; MMA is Svanberg's method with v2412's asymptote and move-limit
+  rules and its `uniform/updateMethodDict` state. The tutorials' volume
+  constraint uses the `stepRamp` Function1, which is now read everywhere.
+  Laminar R_05x_NB_01x agrees with v2412 to 3e-13 and turbulent
+  R_05x_NB_01 to 2e-11 over two cycles.
+  Refused: line searches for topology designs, MMA with
+  `dynamicRhoInitialisation`, level-set designs in parallel runs, and
+  restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

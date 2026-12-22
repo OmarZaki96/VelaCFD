@@ -1008,6 +1008,7 @@ public:
     bool supportsMeshMotion() const override { return true; }
     // The wall distance follows the mesh.
     void meshMoved() override;
+    void recomputeWallDistance() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;

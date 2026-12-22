@@ -562,8 +562,9 @@ bool AdjointOptimisationSolver::translateV2412OptimisationDict(io::Dictionary& d
     if (const io::Entry* t = dv.findEntry("type")) {
         (void)t;
         const std::string type = dv.get<std::string>("type");
-        if (type == "topO") {
-            // Porosity-based topology optimisation: read by readTopO.
+        if (type == "topO" || type == "levelSet") {
+            // Porosity-based and level-set topology optimisation: read by
+            // readTopO.
             if (dv.get<std::string>("sensitivityType") != "topO")
                 io::refuse("sensitivityType " + dv.get<std::string>("sensitivityType"),
                            "optimisationDict: topO design variables with sensitivityType " +
@@ -571,7 +572,7 @@ bool AdjointOptimisationSolver::translateV2412OptimisationDict(io::Dictionary& d
             shapeType = "topO";
         } else if (type != "shape") {
             io::refuse("designVariables type " + type,
-                       "optimisationDict: designVariables type " + type + " (shape and topO are supported)");
+                       "optimisationDict: designVariables type " + type + " (shape, topO and levelSet are supported)");
         } else {
             shapeType = dv.get<std::string>("shapeType");
         }

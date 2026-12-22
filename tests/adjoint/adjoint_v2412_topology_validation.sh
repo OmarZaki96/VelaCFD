@@ -32,6 +32,10 @@
 #   saMass2D     sa2D with a second adjoint solver on the same primal (the
 #                flowRatePartition constraint of darcyBP2D): one adjoint
 #                Spalart-Allmaras model and eikonal equation per solver
+#   levelSet2D   nullSpace2D as a level-set design (wall-distance start,
+#                Helmholtz-filtered aTilda, signed distances from its zero
+#                iso-surface, sigmoidalHeaviside) updated by MMA, with a
+#                stepRamp volume target
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -42,8 +46,9 @@
 # and vertices from the .stl);
 # number layout must match.
 # Must-fail controls: nullSpace2D with maxInitChange 1e-3 relative larger,
-# isqp2D with the penalty c 1% larger, and sa2D without the porosity term of
-# the adjoint eikonal equation, must FAIL.
+# isqp2D with the penalty c 1% larger, sa2D without the porosity term of
+# the adjoint eikonal equation, and levelSet2D with a 1% wider Heaviside
+# band, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the meshes are still made by the given VelaCFD build).
@@ -72,9 +77,11 @@ case, name = sys.argv[1], sys.argv[2]
 isqp = {'isqp2D': 'nullSpace2D', 'isqpBP2D': 'darcyBP2D'}
 update = name in isqp
 sa = name in ('sa2D', 'saMass2D')
+# A level-set design updated by MMA.
+ls = name == 'levelSet2D'
 # Two adjoint solvers on one primal: the losses and a flow-split constraint.
 mass = isqp.get(name, name) in ('darcyBP2D', 'saMass2D')
-name = isqp.get(name, 'nullSpace2D' if sa else name)
+name = isqp.get(name, 'nullSpace2D' if sa or ls else name)
 threeD = name == 'box3D'
 
 def header(cls, obj, loc=None):
@@ -213,9 +220,11 @@ if mass:
                              'outletPatches (outlet1 outlet2); targetFractions (0.3 0.7); target 1e-5; '
                              'normalise true; }\n', True)
 percentage = {'nullSpace2D': 0.45, 'darcyBP2D': 0.4, 'box3D': 0.2}[name]
+vpct = (f'{{ type scale; scale {{ type stepRamp; start 0; duration 3; interval 1; }} '
+        f'value {{ type constant; value constant {percentage}; }} }}' if ls else percentage)
 solvers += ('vol\n{\n    active true;\n    type null;\n    isConstraint true;\n    objectives\n    {\n'
             '        type geometric;\n        objectiveNames\n        {\n'
-            f'            vol {{ weight 1; type topOVolume; percentage {percentage}; }}\n        }}\n    }}\n}}\n')
+            f'            vol {{ weight 1; type topOVolume; percentage {vpct}; }}\n        }}\n    }}\n}}\n')
 indent = lambda t, n: ''.join(' ' * n + l if l.strip() else l for l in t.splitlines(True))
 reg = ('regularise true;\n    growFromWalls true;\n    ' +
        ('radius 0.08;' if name == 'box3D' else 'meanRadiusMult 10;') + '\n    function tanh;\n    b 20;\n')
@@ -228,6 +237,12 @@ elif name == 'nullSpace2D':
     isqpKeys = 'preconditioner diag;\nincludeExtraVars true;\nc 2;\n'
 else:
     isqpKeys = 'preconditioner ShermanMorrison;\nincludeExtraVars true;\n'
+# levelSet2D: the level set starts as the wall distance; sigmoidal
+# Heaviside over one mean cell width.
+lsDesign = indent('type levelSet;\nsensitivityType topO;\n' + fixed +
+                  'regularisation\n{\n    regularise true;\n    meanRadiusMult 5;\n}\n'
+                  'interpolation\n{\n    function sigmoidalHeaviside;\n    meanRadiusMult 1;\n}\n'
+                  'initialisation\n{\n    method meshWave;\n}\nbetaMax 2500;\n', 8)
 put('system/optimisationDict', 'dictionary',
     'optimisationManager steadyOptimisation;\n\nprimalSolvers\n{\n    op1\n    {\n        active true;\n'
     '        type incompressible;\n        solver simple;\n' +
@@ -235,9 +250,11 @@ put('system/optimisationDict', 'dictionary',
                                  (' "nuTilda.*" 1e-12;' if sa else '')), 8) + '    }\n}\n\n'
     'adjointManagers\n{\n    adjManager1\n    {\n        primalSolver op1;\n        adjointSolvers\n        {\n' +
     indent(solvers, 12) + '        }\n    }\n}\n\n'
-    'optimisation\n{\n    designVariables\n    {\n        type topO;\n        sensitivityType topO;\n' +
-    indent(fixed + 'regularisation\n{\n    ' + reg + '}\n' + beta + 'maxInitChange 0.2;\n', 8) + '    }\n'
-    '    updateMethod\n    {\n        method ' + ('ISQP' if update else 'nullSpace') + ';\n' + indent(isqpKeys, 8) + '    }\n}\n')
+    'optimisation\n{\n    designVariables\n    {\n' + (lsDesign if ls else
+    '        type topO;\n        sensitivityType topO;\n' +
+    indent(fixed + 'regularisation\n{\n    ' + reg + '}\n' + beta + 'maxInitChange 0.2;\n', 8)) + '    }\n'
+    '    updateMethod\n    {\n        method ' + ('MMA' if ls else 'ISQP' if update else 'nullSpace') + ';\n' +
+    indent('eta 1;\n' if ls else isqpKeys, 8) + '    }\n}\n')
 
 # Fields.
 uas = ['Uaas1', 'Uamass'] if name == 'darcyBP2D' else ['Ua']
@@ -416,7 +433,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D saMass2D"}
+CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D saMass2D levelSet2D"}
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v adjointOptimisationFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -468,5 +485,20 @@ grep -q "nuaTilda);" "$c/system/fvOptions"
 (cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
 extract "$c" "$c.out"
 if compare "$DATA/sa2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== must-fail control: levelSet2D with a Heaviside band 1% wider"
+c="$WORK/control_band"
+prepare levelSet2D "$c"
+python3 - "$c/system/optimisationDict" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = re.sub(r'(function sigmoidalHeaviside;\s*meanRadiusMult) 1;', r'\1 1.01;', s)
+assert s2 != s
+open(p, 'w').write(s2)
+PY
+(cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
+extract "$c" "$c.out"
+if compare "$DATA/levelSet2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "adjoint_v2412_topology_validation: PASS" || { echo "adjoint_v2412_topology_validation: FAIL"; exit 1; }

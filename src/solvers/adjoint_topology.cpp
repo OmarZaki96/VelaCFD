@@ -26,7 +26,9 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -40,68 +42,6 @@ scalar sumOf(const std::vector<scalar>& v) {
     scalar s = 0;
     for (scalar x : v) s += x;
     return parallel::sum(s);
-}
-
-// Solves A x = b (m x m, row major) by LU decomposition with implicit
-// partial pivoting and one back-substitution (OpenFOAM's solve of a
-// scalarSquareMatrix: LUDecompose, LUBacksubstitute).
-std::vector<scalar> luSolve(std::vector<scalar> a, std::vector<scalar> b) {
-    const std::size_t m = b.size();
-    std::vector<scalar> vv(m);
-    std::vector<std::size_t> piv(m, 0);
-    for (std::size_t i = 0; i < m; ++i) {
-        scalar big = 0;
-        for (std::size_t j = 0; j < m; ++j) big = std::max(big, std::abs(a[i * m + j]));
-        if (big == 0) throw std::runtime_error("nullSpace: singular matrix");
-        vv[i] = scalar(1) / big;
-    }
-    for (std::size_t j = 0; j < m; ++j) {
-        for (std::size_t i = 0; i < j; ++i) {
-            scalar sum = a[i * m + j];
-            for (std::size_t k = 0; k < i; ++k) sum -= a[i * m + k] * a[k * m + j];
-            a[i * m + j] = sum;
-        }
-        std::size_t iMax = 0;
-        scalar big = 0;
-        for (std::size_t i = j; i < m; ++i) {
-            scalar sum = a[i * m + j];
-            for (std::size_t k = 0; k < j; ++k) sum -= a[i * m + k] * a[k * m + j];
-            a[i * m + j] = sum;
-            const scalar t = vv[i] * std::abs(sum);
-            if (t >= big) {
-                big = t;
-                iMax = i;
-            }
-        }
-        piv[j] = iMax;
-        if (j != iMax) {
-            for (std::size_t k = 0; k < m; ++k) std::swap(a[j * m + k], a[iMax * m + k]);
-            vv[iMax] = vv[j];
-        }
-        if (a[j * m + j] == 0) a[j * m + j] = scalar(1e-15);
-        if (j != m - 1) {
-            const scalar r = scalar(1) / a[j * m + j];
-            for (std::size_t i = j + 1; i < m; ++i) a[i * m + j] *= r;
-        }
-    }
-    std::size_t ii = 0;
-    for (std::size_t i = 0; i < m; ++i) {
-        const std::size_t ip = piv[i];
-        scalar sum = b[ip];
-        b[ip] = b[i];
-        if (ii != 0) {
-            for (std::size_t j = ii - 1; j < i; ++j) sum -= a[i * m + j] * b[j];
-        } else if (sum != 0) {
-            ii = i + 1;
-        }
-        b[i] = sum;
-    }
-    for (std::size_t i = m; i-- > 0;) {
-        scalar sum = b[i];
-        for (std::size_t j = i + 1; j < m; ++j) sum -= a[i * m + j] * b[j];
-        b[i] = sum / a[i * m + i];
-    }
-    return b;
 }
 
 // OpenFOAM's Field<scalar> output in a log line: N(a b c).
@@ -150,6 +90,29 @@ MeshDirections meshDirections(const fv::FvContext& ctx, const std::vector<Vec3>&
     return d;
 }
 
+// sigmoidalHeaviside (width dNB) and smoothHeaviside (steepness b(t), t
+// the time, 1 at time 0): the fluid indicator of a signed distance.
+scalar heavisideValue(bool sigmoidal, scalar dNB, const fv::Function1<scalar>* b, scalar arg, double time) {
+    if (sigmoidal) {
+        const scalar pi = scalar(3.14159265358979323846);
+        const scalar r = scalar(0.5) * (scalar(1) + arg / dNB + std::sin(pi * arg / dNB) / pi);
+        return std::max(std::min(scalar(1), r), scalar(0));
+    }
+    const scalar bv = b->value(time == 0 ? 1. : time);
+    return scalar(0.5) * (scalar(1) + std::tanh(bv * arg));
+}
+
+scalar heavisideDerivative(bool sigmoidal, scalar dNB, const fv::Function1<scalar>* b, scalar arg, double time) {
+    if (sigmoidal) {
+        const scalar pi = scalar(3.14159265358979323846);
+        const scalar lim = std::max(std::min(dNB, arg), -dNB);
+        return scalar(0.5) * (scalar(1) + std::cos(pi * lim / dNB)) / dNB;
+    }
+    const scalar bv = b->value(time == 0 ? 1. : time);
+    const scalar th = std::tanh(bv * arg);
+    return scalar(0.5) * bv * (scalar(1) - th * th);
+}
+
 scalar comp(const Vec3& v, int k) { return k == 0 ? v.x : (k == 1 ? v.y : v.z); }
 
 }  // namespace
@@ -163,7 +126,10 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
     const auto& patches = ctx.patches();
     topO_ = std::make_unique<TopO>();
     TopO& t = *topO_;
-    log_ << "designVariables type : topO\n";
+    t.levelSet = dv.getOrDefault<std::string>("type", "topO") == "levelSet";
+    log_ << "designVariables type : " << (t.levelSet ? "levelSet" : "topO") << "\n";
+    if (t.levelSet && parallel::nRanks() > 1)
+        io::refuse("levelSet decomposed", "a level-set topology optimisation of a decomposed case");
     // sensitivityTopO: includeDistance defaults to the adjoint turbulence
     // model's (true for adjointSpalartAllmaras); adjointEikonalSolver's
     // epsilon defaults to the wall distance's advectionDiffusion one.
@@ -277,8 +243,8 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
 
     // fieldRegularisation.
     const io::Dictionary& rd = dv.subDict("regularisation");
-    t.regularise = rd.getOrDefault<bool>("regularise", false);
-    t.project = rd.getOrDefault<bool>("project", t.regularise);
+    t.regularise = rd.getOrDefault<bool>("regularise", false) || t.levelSet;
+    t.project = !t.levelSet && rd.getOrDefault<bool>("project", t.regularise);
     t.growFromWalls = rd.getOrDefault<bool>("growFromWalls", false);
     const std::string radiusType = rd.getOrDefault<std::string>("type", "isotropic");
     log_ << "regularisationRadius type " << radiusType << "\n";
@@ -329,6 +295,10 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
         if (std::filesystem::exists(start + "/" + f))
             io::refuse("topO restart", std::string("a topology optimisation starting from ") + startTimeName_ + "/" +
                                            f + " (initial or restart design fields)");
+    if (t.levelSet) {
+        readLevelSet(dv);
+        return;
+    }
     if (t.regularise) t.alphaTilda = std::make_unique<fv::volScalarField>(ctx, "alphaTilda", scalar(0), "fixedValue");
     t.beta = std::make_unique<fv::volScalarField>(ctx, "beta", scalar(0), "zeroGradient");
 
@@ -369,6 +339,10 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
 
 void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction) {
     TopO& t = *topO_;
+    if (t.levelSet) {
+        levelSetUpdate(correction);
+        return;
+    }
     const label nc = ctx_->nCells();
     // updateField: bounded to [0, 1] (adjointPorousZones only, when given).
     const auto bounded = [&](label c) {
@@ -413,12 +387,152 @@ void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction
     writeTopOIsoSurface();
 }
 
+// levelSetDesignVariables: the level-set values start as the wall distance
+// (initialisation: a patchDistMethod, meshWave), bounded by plus or minus
+// their maximum (plus SMALL); the first, zero, update gives aTilda, the
+// signed distances and beta.
+void AdjointOptimisationSolver::readLevelSet(const io::Dictionary& dv) {
+    TopO& t = *topO_;
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nc = ctx.nCells();
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    // interpolation: the Heaviside function of the signed distances.
+    const io::Dictionary& id = dv.subDict("interpolation");
+    const std::string fn = id.get<std::string>("function");
+    log_ << "topOInterpolationFunction type : " << fn << "\n";
+    if (fn == "sigmoidalHeaviside") {
+        t.sigmoidal = true;
+        if (id.findEntry("d")) {
+            t.dNB = id.get<scalar>("d");
+        } else {
+            // computeNearBandWidth: the mean cell volume per unit depth of
+            // the first empty direction, to the 1/nGeometricD, times
+            // meanRadiusMult (2).
+            scalar sumV = 0;
+            for (label c = 0; c < nc; ++c) sumV += m.V[c];
+            scalar avgV = parallel::sum(sumV) / parallel::sum(static_cast<scalar>(nc));
+            const MeshDirections md = meshDirections(ctx, polyMesh_->points);
+            for (int d = 0; d < 3; ++d)
+                if (md.gd[d] == -1) {
+                    avgV /= comp(md.span, d);
+                    break;
+                }
+            const scalar width = std::pow(avgV, scalar(1) / scalar(md.nGeometricD));
+            const scalar mult = id.findEntry("meanRadiusMult") ? id.get<scalar>("meanRadiusMult")
+                                                               : id.getOrDefault<scalar>("scale", 2);
+            t.dNB = mult * width;
+        }
+    } else if (fn == "smoothHeaviside") {
+        t.sigmoidal = false;
+        t.heavisideB = std::shared_ptr<fv::Function1<scalar>>(fv::Function1<scalar>::New("b", id));
+    } else {
+        io::refuse("levelSet interpolation " + fn,
+                   "level-set interpolation function " + fn + " (sigmoidalHeaviside and smoothHeaviside)");
+    }
+    t.fixATildaValues = dv.getOrDefault<bool>("fixATildaValues", true);
+    if (dv.getOrDefault<bool>("writeAllDistanceFields", false))
+        io::refuse("writeAllDistanceFields", "levelSet writeAllDistanceFields (every intermediate field)");
+    const std::string start = case_.dataDir() + "/" + startTimeName_;
+    for (const char* f : {"aTilda", "aTilda.gz", "signedDistances", "signedDistances.gz", "alpha", "alpha.gz"})
+        if (std::filesystem::exists(start + "/" + f))
+            io::refuse("levelSet restart", std::string("a level-set topology optimisation starting from ") +
+                                               startTimeName_ + "/" + f);
+    t.aTilda = std::make_unique<fv::volScalarField>(ctx, "aTilda", scalar(0), "zeroGradient");
+    t.signedDistances = std::make_unique<fv::volScalarField>(ctx, "signedDistances", scalar(0), "zeroGradient");
+    t.beta = std::make_unique<fv::volScalarField>(ctx, "beta", scalar(0), "calculated");
+
+    // readField: the wall distance.
+    const io::Dictionary& init = dv.subDict("initialisation");
+    const std::string method = init.getOrDefault<std::string>("method", "meshWave");
+    if (method != "meshWave")
+        io::refuse("levelSet initialisation " + method,
+                   "level-set initialisation method " + method + " (only meshWave)");
+    const bool correctWalls = init.getOrDefault<bool>("correctWalls", true);
+    const MeshGeometry geo = computeGeometry(*polyMesh_);
+    const models::WallDistance wd = models::meshWaveWallDistance(*polyMesh_, geo, correctWalls);
+    t.alpha.assign(wd.cells.begin(), wd.cells.end());
+    scalar maxDist = -std::numeric_limits<scalar>::max();
+    for (scalar v : t.alpha) maxDist = std::max(maxDist, v);
+    maxDist = parallel::max(maxDist);
+    t.lowerBound = -maxDist - small;
+    t.upperBound = maxDist + small;
+
+    // setActiveDesignVariables (the IO cells are not design variables).
+    std::vector<char> isActive(static_cast<std::size_t>(nc), 1);
+    if (!t.adjointPorous.empty()) {
+        for (const auto& z : t.adjointPorous) t.active.insert(t.active.end(), z.begin(), z.end());
+    } else {
+        for (const auto& z : t.fixedZero)
+            for (label c : z) isActive[c] = 0;
+        for (const auto& z : t.fixedPorous)
+            for (label c : z) isActive[c] = 0;
+        for (label c : t.ioCells) isActive[c] = 0;
+        for (label c = 0; c < nc; ++c)
+            if (isActive[c]) t.active.push_back(c);
+    }
+    fv::TopOBinding b;
+    b.beta = [this]() { return static_cast<const scalar*>(topO_->beta->internal().data()); };
+    b.betaMax = t.betaMax;
+    for (const auto& o : fvOptions_->options()) fv::bindTopOSource(*o, b);
+    // v2412 builds the level set before the turbulence models: their first
+    // wall distance (meshWave predictor, then the sourced equation) already
+    // sees this design.
+    levelSetUpdate(std::vector<scalar>(static_cast<std::size_t>(nc), 0), true);
+}
+
+// levelSetDesignVariables::update: alpha += correction; aTilda: alpha
+// filtered (the IO and fixed-zero cells held at the upper bound); the
+// signed distances from aTilda's zero iso-surface (a FaceCellWave from the
+// cut faces and the fluid walls); beta = 1 - H(distance) with the fixed
+// cells reset; the wall distance follows.
+void AdjointOptimisationSolver::levelSetUpdate(const std::vector<scalar>& correction, bool initial) {
+    TopO& t = *topO_;
+    const label nc = ctx_->nCells();
+    for (label c = 0; c < nc; ++c) t.alpha[c] += correction[c];
+    std::vector<scalar> at;
+    topORegularise(t.alpha, at, true, t.upperBound, t.fixATildaValues);
+    mem::synchronize();
+    for (label c = 0; c < nc; ++c) t.aTilda->internal().data()[c] = at[c];
+    t.aTilda->correctBoundaryConditions();
+    log_ << "Re-initilising the level-set distance field\n\n";
+    std::vector<TopOSeed> seeds;
+    writeTopOIsoSurface(&seeds);
+    const std::vector<scalar> d2 = topOSeedWave(seeds);
+    mem::synchronize();
+    scalar* sd = t.signedDistances->internal().data();
+    for (label c = 0; c < nc; ++c)
+        if (d2[c] >= 0) sd[c] = (at[c] >= 0 ? scalar(1) : scalar(-1)) * std::sqrt(d2[c]);
+    t.signedDistances->correctBoundaryConditions();
+    // updateBeta, applyFixedPorosityValues.
+    mem::synchronize();
+    scalar* beta = t.beta->internal().data();
+    const double time = time_->value();
+    for (label c = 0; c < nc; ++c)
+        beta[c] = scalar(1) - heavisideValue(t.sigmoidal, t.dNB, t.heavisideB.get(), sd[c], time);
+    for (label c : t.ioCells) beta[c] = 0;
+    for (const auto& z : t.fixedZero)
+        for (label c : z) beta[c] = 0;
+    for (std::size_t z = 0; z < t.fixedPorous.size(); ++z)
+        for (label c : t.fixedPorous[z]) beta[c] = t.fixedPorousValues[z] >= 0 ? scalar(0) : scalar(1);
+    t.beta->correctBoundaryConditions();
+    const label active = activePrimal_;
+    for (label k = 0; k < nPrimalSolvers(); ++k) {
+        activatePrimal(k);
+        if (initial)
+            turbulence_->recomputeWallDistance();
+        else
+            turbulence_->meshMoved();
+    }
+    activatePrimal(active);
+}
+
 // Helmholtz::regularise: (1 - r^2 laplacian) result = source, iterated
 // until the initial residual drops below the tolerance, with the fixed
 // cells (IOcells, fixed zones) set. On a topology field with growFromWalls
 // the walls hold wallValue.
 void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result,
-                                               bool isTopoField) {
+                                               bool isTopoField, scalar minSetValue, bool fixValues) {
     const TopO& t = *topO_;
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
@@ -437,7 +551,7 @@ void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source
     std::vector<scalar> maskH(static_cast<std::size_t>(nc), 0), valH(static_cast<std::size_t>(nc), 0);
     for (label c : t.ioCells) {
         maskH[c] = 1;
-        valH[c] = 0;
+        valH[c] = minSetValue;
     }
     for (std::size_t z = 0; z < t.fixedPorous.size(); ++z)
         for (label c : t.fixedPorous[z]) {
@@ -447,7 +561,7 @@ void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source
     for (const auto& z : t.fixedZero)
         for (label c : z) {
             maskH[c] = 1;
-            valH[c] = 0;
+            valH[c] = minSetValue;
         }
     const Array<scalar> mask(maskH), vals(valH), src(source);
     const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(sqr(radius),bTilda)");
@@ -456,7 +570,7 @@ void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source
         fv::fvScalarMatrix M = fv::fvm::Sp(scalar(1), bTilda);
         M.addSource(src, 1);
         M -= fv::fvm::laplacian(t.radius * t.radius, bTilda, ls, gs);
-        M.setValues(mask, vals);
+        if (fixValues) M.setValues(mask, vals);
         const auto perf = M.solve(linearSolver("bTilda"));
         logSolve(perf, false);
         const scalar residual = perf.empty() ? 0 : std::abs(perf[0].initialResidual);
@@ -569,16 +683,25 @@ void AdjointOptimisationSolver::topOSensitivities() {
             for (label c : z) mask[c] = 1;
         for (label c = 0; c < nc; ++c) sens[c] *= mask[c];
     }
-    // fieldRegularisation::postProcessSens.
-    if (t.project && !t.interp.isLinear()) {
+    if (t.levelSet) {
+        // levelSetDesignVariables::assembleSensitivities: times
+        // -dH/d(distance), filtered, times the cell volumes.
+        mem::synchronize();
+        const scalar* sd = t.signedDistances->internal().data();
+        for (label c = 0; c < nc; ++c) sens[c] *= -heavisideDerivative(t.sigmoidal, t.dNB, t.heavisideB.get(), sd[c], time_->value());
+        topORegularise(sens, sens, false);
+        for (label c = 0; c < nc; ++c) sens[c] *= m.V[c];
+    } else if (t.project && !t.interp.isLinear()) {
         const std::vector<scalar> arg =
             t.regularise ? std::vector<scalar>(t.alphaTilda->internal().data(), t.alphaTilda->internal().data() + nc)
                          : t.alpha;
         const scalar bv = t.interp.bDerivative(time_->value());
         for (label c = 0; c < nc; ++c) sens[c] *= t.interp.derivative(arg[c], bv);
     }
-    if (t.regularise) topORegularise(sens, sens, false);
-    for (label c = 0; c < nc; ++c) sens[c] *= m.V[c];
+    if (!t.levelSet) {
+        if (t.regularise) topORegularise(sens, sens, false);
+        for (label c = 0; c < nc; ++c) sens[c] *= m.V[c];
+    }
 
     if (activeAdjoint_ < static_cast<label>(v2412Derivatives_.size())) {
         v2412Derivatives_[static_cast<std::size_t>(activeAdjoint_)] = sens;
@@ -595,9 +718,10 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
     const io::Dictionary& um = opt.subDict("updateMethod");
     updateMethod_ = um.get<std::string>("method");
     log_ << "updateMethod type : " << updateMethod_ << "\n";
-    if (updateMethod_ != "nullSpace" && updateMethod_ != "ISQP")
+    if (t.levelSet ? updateMethod_ != "MMA" : updateMethod_ != "nullSpace" && updateMethod_ != "ISQP")
         io::refuse("updateMethod " + updateMethod_,
-                   "topology optimisation with updateMethod " + updateMethod_ + " (nullSpace or ISQP)");
+                   std::string(t.levelSet ? "level-set" : "porosity") + " topology optimisation with updateMethod " +
+                       updateMethod_ + (t.levelSet ? " (only MMA)" : " (nullSpace or ISQP)"));
     if (um.findEntry("eta")) {
         eta_ = um.get<scalar>("eta");
         etaSet_ = true;
@@ -608,6 +732,22 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
     if (io::fileExists(umd)) io::refuse("updateMethodDict", "restarting a topology optimisation");
     const label nc = ctx_->nCells();
     t.correction.assign(static_cast<std::size_t>(nc), 0);
+    if (updateMethod_ == "MMA") {
+        if (!t.maxInitChangeSet && !etaSet_)
+            throw std::runtime_error("Neither eta (updateMethod) or maxInitChange (designVariables) is set.");
+        const io::Dictionary* cd = um.findDict("MMA");
+        const std::size_t nv = t.alpha.size();
+        const std::vector<scalar> lower(nv, t.lowerBound), upper(nv, t.upperBound);
+        Mma::Inputs in;
+        in.x = &t.alpha;
+        in.active = &t.active;
+        in.lowerBounds = &lower;
+        in.upperBounds = &upper;
+        t.mma = std::make_shared<Mma>();
+        t.mma->read(cd ? *cd : um, in, static_cast<std::size_t>(nConstraintValues()), true);
+        log_ << "lineSearch type : none\nNo line search method specified. Proceeding with constant step\n";
+        return;
+    }
     if (updateMethod_ == "ISQP") {
         if (!t.maxInitChangeSet && !etaSet_)
             throw std::runtime_error("Neither eta (updateMethod) or maxInitChange (designVariables) is set.");
@@ -1038,6 +1178,20 @@ void AdjointOptimisationSolver::topOUpdateDesign() {
         in.upperBounds = &upper;
         in.time = time_->value();
         correction = t.isqp->computeCorrection(in, eta_, log_);
+    } else if (t.mma) {
+        const std::size_t nv = t.alpha.size();
+        const std::vector<scalar> lower(nv, t.lowerBound), upper(nv, t.upperBound);
+        Mma::Inputs in;
+        in.x = &t.alpha;
+        in.active = &t.active;
+        in.objectiveValue = objectiveValue_;
+        in.objectiveDerivatives = &objectiveSens_;
+        in.constraintValues = &constraintValues_;
+        in.constraintDerivatives = &constraintSens_;
+        in.lowerBounds = &lower;
+        in.upperBounds = &upper;
+        in.time = time_->value();
+        correction = t.mma->computeCorrection(in, log_);
     } else {
         correction = nullSpaceCorrection();
     }
@@ -1063,6 +1217,7 @@ void AdjointOptimisationSolver::topOUpdateDesign() {
     }
     t.correction = correction;
     topOUpdate(correction);
+    if (t.levelSet) t.alphaWriteIndex = time_->timeIndex();
     if (v2412Layout_) writeCpuCostRow(1, false);
 }
 
@@ -1071,6 +1226,14 @@ void AdjointOptimisationSolver::topOUpdateDesign() {
 void AdjointOptimisationSolver::writeTopOFields(std::vector<io::FieldData>& data) const {
     const TopO& t = *topO_;
     if (t.alphaTilda) data.push_back(toFieldData(*t.alphaTilda, dimensions(0, 0, -1)));
+    if (t.aTilda) data.push_back(toFieldData(*t.aTilda, dimensions(0, 0, 0)));
+    if (t.signedDistances) data.push_back(toFieldData(*t.signedDistances, dimensions(0, 0, 0)));
+    if (t.levelSet && t.alphaWriteIndex == time_->timeIndex()) {
+        fv::volScalarField alpha(*ctx_, "alpha", scalar(0), "calculated");
+        mem::synchronize();
+        for (label c = 0; c < ctx_->nCells(); ++c) alpha.internal().data()[c] = t.alpha[c];
+        data.push_back(toFieldData(alpha, dimensions(0, 1, 0)));
+    }
     data.push_back(toFieldData(*t.beta, dimensions(0, 0, 0)));
 }
 
@@ -1089,11 +1252,22 @@ void AdjointOptimisationSolver::writeTopOUniform() const {
         return k;
     };
     const auto scalarList = [&](const std::vector<scalar>& v) { return v2412ScalarList(v, o); };
+    // levelSetDesignVariables::writeData: the bounds, then alpha.
+    const std::string bounds =
+        t.levelSet ? entry("lowerBound") + num(t.lowerBound) + ";\n" + entry("upperBound") + num(t.upperBound) + ";\n"
+                   : std::string();
     io::writeFileContents(base + "/topOVars",
-                          io::fileHeader("topO", tn + "/uniform", "topOVars", o) + entry("alpha") +
-                              scalarList(t.alpha) + ";\n" + io::fileFooter(),
+                          io::fileHeader(t.levelSet ? "levelSet" : "topO", tn + "/uniform", "topOVars", o) + bounds +
+                              entry("alpha") + scalarList(t.alpha) + ";\n" + io::fileFooter(),
                           o.compress);
     if (!steadyOpt_) return;
+    if (t.mma) {
+        const std::string um = t.mma->writeData(etaSet_, eta_, scalarList, [this](scalar v) { return num(v); });
+        io::writeFileContents(
+            base + "/updateMethodDict",
+            io::fileHeader(updateMethod_, tn + "/uniform", "updateMethodDict", o) + um + io::fileFooter(), o.compress);
+        return;
+    }
     if (t.isqp) {
         const std::string um = t.isqp->writeData(etaSet_, eta_, scalarList, [this](scalar v) { return num(v); });
         io::writeFileContents(

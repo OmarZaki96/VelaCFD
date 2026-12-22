@@ -13,6 +13,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/topo_interpolation.hpp"
 #include "vela/solvers/adjoint_isqp.hpp"
+#include "vela/solvers/adjoint_mma.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
 
 namespace vela::solvers {
@@ -53,6 +54,19 @@ struct AdjointOptimisationSolver::TopO {
     // Index subsets (flow constraints, lower bounds, upper bounds).
     std::array<std::vector<label>, 3> iTilda, iTildaEps, iHat, iRange;
     std::vector<scalar> correction;  // one value per cell
+    // Level-set designs (designVariables type levelSet): alpha holds the
+    // level-set values, aTilda their Helmholtz-filtered values, whose zero
+    // iso-surface is the fluid-solid interface; signedDistances the signed
+    // distance from it, mapped to beta = 1 - H(distance) by a smoothed
+    // Heaviside (sigmoidalHeaviside of width dNB, or smoothHeaviside).
+    bool levelSet = false, fixATildaValues = true, sigmoidal = true;
+    scalar lowerBound = 0, upperBound = 0, dNB = 0;
+    std::shared_ptr<fv::Function1<scalar>> heavisideB;
+    std::unique_ptr<fv::volScalarField> aTilda, signedDistances;
+    std::shared_ptr<Mma> mma;  // updateMethod MMA
+    // levelSetDesignVariables::writeDesignVars: alpha is written with the
+    // fields of the time of a design update.
+    label alphaWriteIndex = -1;
 };
 
 }  // namespace vela::solvers
