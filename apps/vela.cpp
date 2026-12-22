@@ -767,10 +767,11 @@ std::string applicationOf(const std::string& caseDir) {
         bool anyFilm = false, anyFluid = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid" && m != "film")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid, solid and film regions run as chtMultiRegionFoam)");
+                                                    " (fluid, multicomponentFluid, solid and film regions run as "
+                                                    "chtMultiRegionFoam)");
             anyFilm = anyFilm || m == "film";
             anyFluid = anyFluid || m == "fluid";
         }
@@ -778,7 +779,8 @@ std::string applicationOf(const std::string& caseDir) {
         (void)anyFluid;
         bool steady = false;
         for (const io::Entry* e : rs->entries()) {
-            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
+                continue;
             try {
                 const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
                 if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
@@ -1089,6 +1091,13 @@ int runCase(const apps::Options& o, std::ostream& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // -fileHandler, -ioRanks and -roots (any application or utility).
+    try {
+        io::fileHandler::takeOptions(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
+        return 1;
+    }
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
     if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);

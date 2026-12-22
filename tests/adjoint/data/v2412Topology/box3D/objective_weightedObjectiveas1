@@ -1,0 +1,4 @@
+   # weightedObjective      losses  uniformity        mass 
+   1           1           1           0           0 
+   2    0.999966    0.999966           0           0 
+   3    0.999743    0.999743           0           0 

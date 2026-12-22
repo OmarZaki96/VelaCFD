@@ -69,6 +69,7 @@ set(VELA_HOST_SOURCES
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
+  src/io/file_handler.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp
   src/io/case.cpp
@@ -154,6 +155,7 @@ set(VELA_CUDA_SOURCES
   src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
@@ -196,6 +198,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_turbulence.cpp
   src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
+  src/solvers/adjoint_topology.cpp
+  src/solvers/adjoint_topology_iso.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
@@ -262,6 +266,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
+  src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
@@ -317,6 +322,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
   src/utilities/field_files.cpp
+  src/utilities/cloud_files.cpp
   src/utilities/subset_mesh.cpp
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
