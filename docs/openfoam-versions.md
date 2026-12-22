@@ -315,6 +315,17 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 - `prghEntrainmentPressure` (the entrainment total pressure under
   `p_rgh`) and solid-body `rotatingMotion` with a `scale` omega whose scale
   or value is constant (OpenFOAM 13 integrates those; v1912 cannot).
+- `simulationType twoPhaseTransport` (the compressibleVoF climbingRod
+  tutorial): each phase reads `constant/momentumTransport.<phase>` and is
+  laminar `Stokes` (OpenFOAM 13's interpolated `alpha rho nu`) or
+  `Maxwell` (`sigma.<phase>` transported with `alphaRhoPhi.<phase>`), with
+  the `phaseLimitStabilisation` fvModel. Static meshes only. Matches
+  OpenFOAM 13 to ~1e-9 over 10 steps. On the tutorial's open top with no
+  flow, the sign of a ~1e-16 face flux picks the
+  `pressureInletOutletVelocity` condition, so the two codes part there
+  at the second step; with a closed lid they agree to 2e-8. The temperature
+  in cells with a nearly empty phase differs by up to ~1e-8 relative, with
+  or without this model.
 
 Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few

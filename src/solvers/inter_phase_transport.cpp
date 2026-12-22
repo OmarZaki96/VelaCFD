@@ -314,7 +314,8 @@ void InterSolver::correctPhaseTransport13(bool finalIter) {
                            gradU.internal().data(), eqn.ldu().diag().data(), eqn.source().data());
         const double relax = fv::relaxFactor(case_.fvSolution(), "equations", n, finalIter);
         if (relax > 0) eqn.relax(static_cast<scalar>(relax));
-        logSolve(eqn.solve(linearSolver(finalIter ? n + "Final" : n)));
+        // Maxwell::correct solves with the name "sigma" (of any phase).
+        logSolve(eqn.solve(linearSolver(finalIter ? "sigmaFinal" : "sigma")));
     }
 }
 

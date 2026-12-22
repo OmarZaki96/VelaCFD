@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validation gate of OpenFOAM 13's `simulationType twoPhaseTransport;` in
-# incompressibleVoF cases (the form of the climbingRod tutorial): each phase
+# incompressibleVoF and compressibleVoF cases (the form of the two climbingRod
+# tutorials): each phase
 # reads its own constant/momentumTransport.<phase>, the momentum stress is
 # the sum of the phases' alpha-weighted stresses times their densities, and
 # a Maxwell phase transports its own stress sigma.<phase> with the phase
@@ -19,6 +20,11 @@
 #   maxwell  liquid Maxwell (with phaseLimitStabilisation, stress advected
 #            with linearUpwind and a cellLimited gradient), air Stokes
 #   stokes   both phases Stokes (laminar default)
+#   compressibleMaxwell  maxwell in compressibleVoF (rhoConst phases with
+#            constant transport, the energy equation at rest); the top is a
+#            no-slip lid under a fixed total pressure, because on an open top
+#            with no flow the sign of a ~1e-16 face flux picks the velocity
+#            condition (OpenFOAM 13 itself flips it with round-off)
 # Must-fail control: maxwell with lambda 0.0202 (of 0.02) must not match.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
@@ -43,9 +49,10 @@ header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
 }
 
-# makeCase dir model (maxwell|stokes)
+# makeCase dir model (maxwell|stokes|compressibleMaxwell)
 makeCase() {
-    local c=$1 model=$2
+    local c=$1 model=$2 comp=0
+    if [ "$model" = compressibleMaxwell ]; then model=maxwell; comp=1; fi
     mkdir -p "$c/0" "$c/constant" "$c/system"
     # Wedge of 5 degrees about the y axis: radius 0.004..0.03, height 0.04.
     local s=0.04361938736533600 k=0.99904822158185780
@@ -76,8 +83,8 @@ regions ( boxToCell { box (-1 -1 -1) (1 0.025 1); fieldValues (volScalarFieldVal
 EOF
     } > "$c/system/setFieldsDict"
     { header dictionary controlDict
+      if [ $comp = 1 ]; then echo "solver compressibleVoF;"; else echo "solver incompressibleVoF;"; fi
       cat <<EOF
-solver incompressibleVoF;
 startFrom startTime; startTime 0; stopAt endTime; endTime $END_TIME; deltaT 0.001;
 writeControl timeStep; writeInterval 10;
 writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 10;
@@ -88,22 +95,36 @@ EOF
       cat <<'EOF'
 ddtSchemes { default Euler; }
 gradSchemes { default Gauss linear; limited cellLimited Gauss linear 1; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
 divSchemes
 {
     default none;
     div(rhoPhi,U) Gauss linearUpwindV grad(U);
     div(phi,alpha) Gauss interfaceCompression vanLeer 1;
+EOF
+      if [ $comp = 1 ]; then
+          cat <<'EOF'
+    div(alphaRhoPhi,e) Gauss linearUpwind grad(e);
+    div(alphaRhoPhi,T) Gauss upwind;
+    div(phi,p) Gauss upwind;
+    div(rhoPhi,K) Gauss upwind;
+    div(alphaRhoPhi.liquid,sigma.liquid) Gauss linearUpwind limited;
+    div(((alpha.liquid*rho.liquid)*sigma.liquid)) Gauss linear;
+    div((((alpha.liquid*rho.liquid)*nuM)*grad(U))) Gauss linear;
+    div((((alpha.liquid*rho.liquid)*(mu.liquid|rho.liquid))*dev2(T(grad(U))))) Gauss linear;
+}
+EOF
+      else
+          cat <<'EOF'
     div(alphaPhi.liquid,sigma.liquid) Gauss linearUpwind limited;
     div((alpha.liquid*sigma.liquid)) Gauss linear;
     div(((alpha.liquid*nuM)*grad(U))) Gauss linear;
-    div(((alpha.air*nuEff.air)*dev2(T(grad(U))))) Gauss linear;
-    div(((alpha.liquid*nuEff.liquid)*dev2(T(grad(U))))) Gauss linear;
     div(((alpha.liquid*nu.liquid)*dev2(T(grad(U))))) Gauss linear;
 }
-laplacianSchemes { default Gauss linear corrected; }
-interpolationSchemes { default linear; }
-snGradSchemes { default corrected; }
 EOF
+      fi
     } > "$c/system/fvSchemes"
     { header dictionary fvSolution
       cat <<'EOF'
@@ -117,7 +138,7 @@ solvers
     "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "sigma.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(sigma|T).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF
@@ -146,12 +167,33 @@ EOF
     { header dictionary phaseProperties
       echo "phases (liquid air); sigma 0.03;"
     } > "$c/constant/phaseProperties"
-    { header dictionary physicalProperties.liquid
-      echo "viscosityModel constant; nu 2e-3; rho 900;"
-    } > "$c/constant/physicalProperties.liquid"
-    { header dictionary physicalProperties.air
-      echo "viscosityModel constant; nu 1.5e-5; rho 1.2;"
-    } > "$c/constant/physicalProperties.air"
+    local p0=0 top='type pressureInletOutletVelocity; value uniform (0 0 0);'
+    if [ $comp = 1 ]; then
+        p0=1e5 top='type noSlip;'
+        local tt='thermoType { type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+            equationOfState rhoConst; specie specie; energy sensibleInternalEnergy; }'
+        { header dictionary physicalProperties.liquid
+          echo "$tt mixture { specie { molWeight 18; } equationOfState { rho 900; }"
+          echo "thermodynamics { Cp 4000; hf 0; } transport { mu 1.8; Pr 3; } }"
+        } > "$c/constant/physicalProperties.liquid"
+        { header dictionary physicalProperties.air
+          echo "$tt mixture { specie { molWeight 28.9; } equationOfState { rho 1.2; }"
+          echo "thermodynamics { Cp 1007; hf 0; } transport { mu 1.8e-05; Pr 0.7; } }"
+        } > "$c/constant/physicalProperties.air"
+        { header volScalarField T
+          echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField {"
+          echo "outerWall { type zeroGradient; } bottom { type zeroGradient; } rod { type zeroGradient; }"
+          echo "atmosphere { type inletOutlet; inletValue uniform 300; value uniform 300; }"
+          echo "back { type wedge; } front { type wedge; } }"
+        } > "$c/0/T"
+    else
+        { header dictionary physicalProperties.liquid
+          echo "viscosityModel constant; nu 2e-3; rho 900;"
+        } > "$c/constant/physicalProperties.liquid"
+        { header dictionary physicalProperties.air
+          echo "viscosityModel constant; nu 1.5e-5; rho 1.2;"
+        } > "$c/constant/physicalProperties.air"
+    fi
     local wedges='back { type wedge; } front { type wedge; }'
     local walls='outerWall { type zeroGradient; } bottom { type zeroGradient; } rod { type zeroGradient; }'
     { header volScalarField alpha.liquid
@@ -162,17 +204,17 @@ EOF
       echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField {"
       echo "rod { type rotatingWallVelocity; origin (0 0 0); axis (0 1 0); omega 30; value uniform (0 0 0); }"
       echo "outerWall { type noSlip; } bottom { type noSlip; }"
-      echo "atmosphere { type pressureInletOutletVelocity; value uniform (0 0 0); } $wedges }"
+      echo "atmosphere { $top } $wedges }"
     } > "$c/0/U"
     { header volScalarField p_rgh
-      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0; boundaryField {"
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform $p0; boundaryField {"
       echo "rod { type fixedFluxPressure; } outerWall { type fixedFluxPressure; } bottom { type fixedFluxPressure; }"
-      echo "atmosphere { type prghTotalPressure; p0 uniform 0; value uniform 0; } $wedges }"
+      echo "atmosphere { type prghTotalPressure; p0 uniform $p0; value uniform $p0; } $wedges }"
     } > "$c/0/p_rgh"
     { header volScalarField p
-      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0; boundaryField {"
-      echo "rod { type calculated; value uniform 0; } outerWall { type calculated; value uniform 0; }"
-      echo "bottom { type calculated; value uniform 0; } atmosphere { type calculated; value uniform 0; } $wedges }"
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform $p0; boundaryField {"
+      echo "rod { type calculated; value uniform $p0; } outerWall { type calculated; value uniform $p0; }"
+      echo "bottom { type calculated; value uniform $p0; } atmosphere { type calculated; value uniform $p0; } $wedges }"
     } > "$c/0/p"
     if [ "$model" = maxwell ]; then
         { header volSymmTensorField sigma.liquid
@@ -183,8 +225,13 @@ EOF
 }
 
 fieldsOf() {  # name
-    if [ "$1" = maxwell ]; then echo "U p_rgh p alpha.liquid sigma.liquid"; else echo "U p_rgh p alpha.liquid"; fi
+    case $1 in
+        maxwell) echo "U p_rgh p alpha.liquid sigma.liquid" ;;
+        compressibleMaxwell) echo "U p_rgh p T alpha.liquid sigma.liquid" ;;
+        *) echo "U p_rgh p alpha.liquid" ;;
+    esac
 }
+CASES="maxwell stokes compressibleMaxwell"
 
 setUp() {  # name -> $WORK/<name>
     rm -rf "${WORK:?}/$1"
@@ -193,7 +240,7 @@ setUp() {  # name -> $WORK/<name>
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for name in maxwell stokes; do
+    for name in $CASES; do
         setUp "$name"
         c=$WORK/$name
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 &&
@@ -227,7 +274,7 @@ compare() {  # label vela-time-dir ref-name
     fi
 }
 
-for name in maxwell stokes; do
+for name in $CASES; do
     setUp "$name"
     runVela "$name"
     compare "$name" "$WORK/$name/$END_TIME" "$name" || fail=1
