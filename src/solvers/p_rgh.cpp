@@ -153,8 +153,7 @@ scalar IncompressibleSolver::cellValue(const fv::volScalarField& f, label cell) 
     return parallel::sum(v);
 }
 
-void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter) {
-    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|)
+fv::volVectorField IncompressibleSolver::pRghForce() const {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const auto ff = pRghFaceForce();
@@ -168,7 +167,14 @@ void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool fina
         parallel_for(
             v.m.nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? (a[f] - b[f]) * v.m.magSf[f] : scalar(0); });
     }
-    const auto rhs = fv::fvc::reconstruct(fl);
+    return fv::fvc::reconstruct(fl);
+}
+
+void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter) {
+    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|)
+    std::unique_ptr<fv::volVectorField> now;
+    if (!netForce_) now = std::make_unique<fv::volVectorField>(pRghForce());
+    const fv::volVectorField& rhs = netForce_ ? *netForce_ : *now;
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), rhs.internal()));

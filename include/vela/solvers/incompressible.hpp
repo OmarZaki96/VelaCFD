@@ -321,6 +321,9 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    // Multi-region coupling: the velocity field (its conditions) and its file data.
+    fv::volVectorField& velocityField() { return *U_; }
+    const io::FieldData& velocityData() const { return Udata_; }
     const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
@@ -381,7 +384,10 @@ public:
     // Face force per unit area of the p_rgh equations: -ghf snGrad(rho)
     // with rho = pRghDensity() (interFoam adds surface tension).
     virtual fv::surfaceScalarField pRghFaceForce() const;
-    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|).
+    // reconstruct((faceForce - snGrad(p_rgh)) |Sf|) at the current fields.
+    fv::volVectorField pRghForce() const;
+    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|), or == netForce_
+    // when it is set.
     void solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter);
     // The p_rgh corrector (pEqn.H of interFoam and the Boussinesq solvers):
     // phig = rAUf faceForce |Sf|, laplacian(rAUf, p_rgh) == div(phiHbyA),
@@ -886,6 +892,10 @@ protected:
     void readActiveBaffles();
     void updateActiveBaffles();
     std::unique_ptr<fv::volVectorField> U_;
+    // OpenFOAM 13 isothermalFluid's netForce: the relaxed net
+    // pressure-buoyancy force of the last p_rgh corrector, which the next
+    // momentum predictor solves against (null: not used).
+    std::unique_ptr<fv::volVectorField> netForce_;
     // SRF solvers build HbyA as a copy of the velocity with its conditions
     // (no constrainHbyA): assigning rAU*H keeps fixed values and blends
     // inletOutlet-type conditions, valueFraction*refValue + (1 -

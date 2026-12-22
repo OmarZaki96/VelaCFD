@@ -770,9 +770,8 @@ std::string applicationOf(const std::string& caseDir) {
             anyFilm = anyFilm || m == "film";
             anyFluid = anyFluid || m == "fluid";
         }
-        if (anyFilm && anyFluid)
-            io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: film regions next to "
-                                                      "fluid regions (film transfer models) are not supported yet");
+        (void)anyFilm;
+        (void)anyFluid;
         bool steady = false;
         for (const io::Entry* e : rs->entries()) {
             if (rs->get<std::string>(e->keyword()) != "fluid") continue;

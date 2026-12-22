@@ -316,7 +316,7 @@ void IsothermalFilmSolver::initFilmMesh() {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         const bool wall = p.type == "filmWall" || p.type == "mappedFilmWall";
-        if (!wall && p.type != "filmSurface") continue;
+        if (!wall && p.type != "filmSurface" && p.type != "mappedFilmSurface") continue;
         if (wall) {
             wallPatches_.push_back(static_cast<label>(i));
             nWall += p.size;
@@ -784,7 +784,12 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     t.snGradAlpha = Array<scalar>(nf);
     t.alphaf = Array<scalar>(nf);
     // pe = p (no film momentum sources); pc = -laplacian(sigma, delta).
+    // p.correctBoundaryConditions() evaluates the patches in order; a
+    // mappedFilmPressure patch (last: extrudeToRegionMesh's surface) then
+    // writes the fluid's pressure into its face cells, i.e. into every film
+    // cell, after the other patches took their (previous) cell values.
     p_->correctBoundaryConditions();
+    if (beforePe_) beforePe_();
     fv::volScalarField sig(ctx, "sigma", sigma_, "calculated");
     fv::volScalarField lap = fv::fvc::laplacian(sig, *delta_, schemes_.laplacian("laplacian(sigma,delta)"));
     Array<scalar> q(nc), xs(nc);
