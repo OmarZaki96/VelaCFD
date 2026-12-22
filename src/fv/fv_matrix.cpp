@@ -719,7 +719,7 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
-    if (const Overset* ov = ctx.overset()) {
+    if (const Overset* ov = plainSolve_ ? nullptr : ctx.overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {
             if (psi_->patchField(i).type() == "overset") return solveOverset(solver, su, *ov);
         }

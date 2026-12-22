@@ -458,6 +458,9 @@ protected:
     Array<Vec3> cnRhoUf_;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
+    // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
+    // (mesh.fvMesh::solve; the overset patches zero gradient).
+    bool pcorrOversetRows_ = true;
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;

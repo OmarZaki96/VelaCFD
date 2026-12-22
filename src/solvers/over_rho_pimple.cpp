@@ -167,6 +167,17 @@ OverRhoPimpleSolver::~OverRhoPimpleSolver() { ctx_->setOverset(nullptr); }
 Array<scalar> OverRhoPimpleSolver::faceMask(const Array<scalar>& cellMask) const {
     Array<scalar> fm(ctx_->nFaces());
     detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
+    // v2412: localMin across the overset patches gives 0 there.
+    if (io::v2412Dialect()) {
+        std::vector<scalar> h = fm.toHost();
+        const label ni = ctx_->nInternalFaces();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U_->patchField(i);
+            if (pf.type() != "overset") continue;
+            for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(ni + pf.boundaryStart() + k)] = 0;
+        }
+        fm.assign(h);
+    }
     return fm;
 }
 

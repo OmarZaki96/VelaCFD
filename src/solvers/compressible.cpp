@@ -3172,15 +3172,18 @@ void CompressibleSolver::correctPhiAfterMotion() {
                 pf.size(), VELA_LAMBDA(label k) { ph[s0 + k] = rb[b0 + k] * dot(ub[b0 + k], v.m.Sf[s0 + k]); });
         }
     }
-    // pcorr: zero, fixed where p fixes its value, zero gradient elsewhere.
+    // pcorr: zero, fixed where p fixes its value (calculated included),
+    // zero gradient elsewhere. p is the thermodynamic pressure (p_rgh
+    // solvers too).
+    const fv::volScalarField& pt = pt_ ? *pt_ : p;
     std::vector<fv::PatchFieldSpec<scalar>> specs(static_cast<std::size_t>(p.nPatches()));
     for (label i = 0; i < p.nPatches(); ++i) {
         specs[i].fieldName = "pcorr";
-        if (p.patchField(i).fixesValue()) {
+        if (pt.patchField(i).fixesValue()) {
             specs[i].type = "fixedValue";
             specs[i].value.assign(1, scalar(0));
         } else if (ctx.patches()[i].type == "overset") {
-            // overRhoPimpleDyMFoam: pcorr keeps p's overset patches.
+            // pcorr keeps p's overset patches (a constraint type).
             specs[i].type = "overset";
         } else {
             specs[i].type = "zeroGradient";
@@ -3210,9 +3213,10 @@ void CompressibleSolver::correctPhiAfterMotion() {
             scalar* D = E.ldu().diag().data();
             parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { D[c] += rDt * ps[c] * v.m.V[c]; });
         }
-        fv::volScalarField divPhi = fv::fvc::div(*phi_);
-        if (v2412OversetCtx(ctx)) ctx.overset()->interpolate(divPhi.internal().data());
+        // fvc::div(phi) is surfaceIntegrate(phi), never interpolated.
+        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
         E.addSource(divPhi.internal(), -1);
+        E.setPlainSolve(!pcorrOversetRows_);
         E.addSource(divRhoU_, 1);
         logSolve(E.solve(linearSolver("pcorr")), false);
         if (nonOrth == nNonOrth) {
