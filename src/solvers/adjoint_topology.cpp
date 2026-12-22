@@ -553,13 +553,7 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
         if (!t.maxInitChangeSet && !etaSet_)
             throw std::runtime_error("Neither eta (updateMethod) or maxInitChange (designVariables) is set.");
         const io::Dictionary* cd = um.findDict("ISQP");
-        const label active = activeAdjoint_;
-        std::size_t nConstraints = 0;
-        for (label k = 0; k < nAdjointSolvers(); ++k) {
-            activateAdjoint(k);
-            if (isConstraint_) ++nConstraints;
-        }
-        activateAdjoint(active);
+        const auto nConstraints = static_cast<std::size_t>(nConstraintValues());
         t.isqp = std::make_shared<Isqp>();
         // topODesignVariables: bounds 0 and 1.
         t.isqp->read(cd ? *cd : um, static_cast<std::size_t>(nc), t.active.size(), nConstraints, true, log_);

@@ -17,12 +17,15 @@
 
 namespace vela::solvers {
 
+class Isqp;
+
 // A scalar list entry of the v2412 uniform files: "uniform v" when every
 // value is the same (and uniformAllowed), else "nonuniform List<scalar>",
 // binary when the case writes binary (the caller appends ";").
+std::string v2412ScalarList(const std::vector<scalar>& v, const io::WriteOptions& o, bool uniformAllowed = true);
+
 // updateMethod::inv: the inverse of a row-major m x m matrix.
 std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m);
-std::string v2412ScalarList(const std::vector<scalar>& v, const io::WriteOptions& o, bool uniformAllowed = true);
 
 class AdjointOptimisationSolver : public SimpleSolver {
 public:
@@ -77,6 +80,8 @@ public:
         bool normalise = false, hasNormFactor = false;
         // target (v2412): subtracted from JCycle when the objective is a constraint.
         bool hasTarget = false;
+        bool hasTargetLeft = false;  // v2412 double-sided constraint: the left bound
+        scalar targetLeft = 0;
         scalar target = 0;
         scalar normFactor = 1;
         // flowRatePartition: inlet patches, target fractions, the outlet
@@ -227,6 +232,27 @@ private:
     // hessianInv_, dumpingThreshold in dampingGamma_) and constraintProjection.
     std::vector<std::vector<scalar>> constraintSensOld_;
     std::vector<scalar> lamdas_;
+    // v2412 updateMethod ISQP for shape designs (adjoint_shape_isqp.cpp);
+    // its coefficients (updateMethod::coeffsDict) and the design
+    // variables' bounds (volumetricBSplinesDesignVariables).
+    std::shared_ptr<Isqp> isqp_;
+    const io::Dictionary* isqpCoeffs_ = nullptr;
+    struct ShapeBoundSpec {
+        bool hasList = false, hasScalar = false, hasCP = false;
+        std::vector<scalar> list;
+        scalar value = 0;
+        Vec3 cp{};
+    } boundSpec_[2];  // lower, upper
+    bool nonOverlappingCPs_ = false, updateBounds_ = true, boundsRead_ = false, boundsInit_ = false;
+    std::vector<scalar> dvLower_, dvUpper_;  // empty: no bound
+    // v2412 optimisation/convergence (designVariablesUpdate::checkConvergence).
+    struct {
+        bool designVariables = false, objective = false;
+        scalar designVariablesTol = 0, objectiveTol = 0, feasibilityTol = 1e-6;
+    } convergence_;
+    bool objectiveOldSet_ = false, optimisationConverged_ = false;
+    scalar objectiveOld_ = 0;
+    bool checkConvergenceV2412(const std::vector<scalar>& correction);
     scalar mu_ = 0, sqpDelta_ = 0.1, objectiveValue_ = 0;
     bool useCorrection_ = true, meritFileStarted_ = false;
     // Line search (ArmijoConditions with a bisection or quadratic step
@@ -271,7 +297,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false, isNull = false;
+        bool isConstraint = false, isDoubleSided = false, isNull = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         const io::Dictionary* controls = nullptr;
@@ -304,6 +330,7 @@ private:
     void aggregateSensitivities();
     std::string fieldSuffix_;    // the active solver's field suffix (useSolverNameForFields)
     bool isConstraint_ = false;  // the active solver is a constraint
+    bool isDoubleSided_ = false;  // ... a v2412 double-sided constraint (isConstraint_ false)
     bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
@@ -360,6 +387,12 @@ private:
     std::vector<scalar> sqpCorrection();
     void writeMeritFunction(double cycle = -1);  // cycle: the row label (default time - 1)
     void lineSearchUpdate(std::vector<scalar>& direction);
+    void readShapeBounds(const io::Dictionary& meshMovement);
+    void initShapeBounds();
+    void updateShapeBounds();
+    std::vector<scalar> shapeDesignVariables() const;
+    std::vector<scalar> shapeIsqpCorrection();
+    void writeShapeBounds(std::string& designVariablesFile, const io::WriteOptions& o) const;
     // Bounded control-point movement of a correction (one entry per control
     // point of all boxes).
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
@@ -391,12 +424,16 @@ private:
     // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
     // follow the field names.
     std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
-    scalar JCycle(const Objective& o) const {
+    // negate: the left side of a double-sided constraint, targetLeft - J.
+    scalar JCycle(const Objective& o, bool negate = false) const {
         scalar j = mean_.average ? o.JMean : o.J;
-        if (o.hasTarget) j -= o.target;
+        if (o.hasTarget) j = negate ? -j + o.targetLeft : j - o.target;
         return o.hasNormFactor ? j / o.normFactor : j;
     }
     void readAdjointFields();
+    // The constraint values: one per single-sided constraint solver, then
+    // two per double-sided one (adjointSolverManager::nConstraints).
+    label nConstraintValues() const;
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
     void normaliseObjectives();
