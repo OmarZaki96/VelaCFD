@@ -286,6 +286,10 @@ Foundation files that are read:
   with `simpleRho` or when `limitPressure` clipped the pressure.
 - `fanPressureJump` (a `fanCurve` of the volumetric flow rate, or a
   `jumpTable` of the face velocity; `reverse`).
+- `prghCyclicPressure` (p_rgh on a cyclic pair along gravity, as the
+  incompressibleVoF trayedPipe tutorial): each side has its own jump,
+  recomputed from the pressure solution whenever the p_rgh equation is built,
+  with the owner patch's `rho` and `rhoInf`. Serial runs only.
 
 The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its

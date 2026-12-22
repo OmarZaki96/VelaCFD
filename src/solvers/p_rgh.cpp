@@ -516,8 +516,21 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
     }
     // The other conditions take their values for this step (updateCoeffs);
     // fixedFluxPressure keeps its previous (or, after a mesh refinement,
-    // mapped) value until the solve.
-    correctBoundaryKeepingFixedFluxValues(p);
+    // mapped) value until the solve. OpenFOAM 13's prghCyclicPressure looks
+    // up phiHbyA, rAUf and ghf while it updates.
+    {
+        fv::FieldRegistry& reg = ctx_->registry();
+        std::vector<std::string> added;
+        const std::pair<const char*, const fv::surfaceScalarField*> named[] = {
+            {"phiHbyA", &phiHbyA}, {"rAUf", &rAUf}, {"ghf", ghf_.get()}};
+        for (const auto& [name, f] : named) {
+            if (!f || reg.surfaceScalar(name)) continue;
+            reg.add(name, *f);
+            added.emplace_back(name);
+        }
+        correctBoundaryKeepingFixedFluxValues(p);
+        for (const std::string& n : added) reg.remove(n);
+    }
     return out;
 }
 

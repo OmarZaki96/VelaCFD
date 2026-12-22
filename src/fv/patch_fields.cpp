@@ -675,6 +675,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "swirlFanVelocity",
             "fan",
             "fanPressureJump",
+            "prghCyclicPressure (OpenFOAM 13 p_rgh)",
             "porousBafflePressure",
             "activeBaffleVelocity, activePressureForceBaffleVelocity (pimpleFoam, simpleFoam, PDRFoam)",
             "fanPressure",
@@ -839,6 +840,16 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (t == "energyJump" || t == "energyJumpAMI")
                 return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec, JumpCyclicPatchField::Kind::energyJump,
                                                               t == "energyJumpAMI");
+        }
+        if (t == "prghCyclicPressure") {
+            if constexpr (std::is_same_v<T, scalar>) {
+                if (p.type != "cyclic")
+                    io::refuse("jumpCyclic", "patch " + p.name + ": prghCyclicPressure needs a cyclic patch");
+                return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec,
+                                                              JumpCyclicPatchField::Kind::prghCyclicPressure);
+            } else {
+                wrongRank<T>(t, p, "scalar");
+            }
         }
         if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" || t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {

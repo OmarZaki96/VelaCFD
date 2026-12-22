@@ -352,6 +352,13 @@ script = "tests/multiphase/compressible_openfoam_validation.sh"
 estimate = 8
 
 [[gate]]
+name = "foundationPrghCyclic"
+title = "OpenFOAM 13 prghCyclicPressure (periodic p_rgh along gravity, incompressibleVoF) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_prgh_cyclic_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationCompressibleVoF"
 title = "OpenFOAM 13 compressibleVoF cases against stored OpenFOAM 13 results"
 shard = "multiphase-a"
