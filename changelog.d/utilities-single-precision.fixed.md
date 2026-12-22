@@ -1,1 +1,0 @@
-- Several mesh and surface utilities (surfaceConvert, transformPoints, deformedGeom, surfaceInertia, surfaceMeshImport, the cell cutter) compile again in single-precision builds.

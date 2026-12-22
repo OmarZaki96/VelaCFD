@@ -1,1 +1,0 @@
-- `nonEquilibriumReversiblethirdBodyArrheniusReaction` (CHEMKIN `REV` on third-body reactions), with separate forward and reverse efficiencies: the chemFoam ic8h18 and nc7h16 tutorials now run.

@@ -28,6 +28,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -35,6 +36,7 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/utilities/cloud_files.hpp"
 
 namespace vela::lagrangian {
 
@@ -48,11 +50,7 @@ constexpr scalar kPi = scalar(3.14159265358979323846);
 // Tokens of an OpenFOAM list file after its FoamFile header: numbers,
 // words and the characters ( ) { }.
 std::vector<std::string> listTokens(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("cannot read " + path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string t = ss.str();
+    std::string t = cloudFileText(path);
     std::string clean;
     for (std::size_t i = 0; i < t.size(); ++i) {
         if (t.compare(i, 2, "//") == 0) {
@@ -230,9 +228,10 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
                 nTotal = taggedParcelsToInject(in, 0.0, in.duration - in.SOI);
             else if (0.0 < in.duration) {
                 // PatchInjection::parcelsToInject(0, duration) (steady: (0,
-                // 1)): draws the cloud's first random number.
+                // 1)): draws the cloud's first random number (globalPosition:
+                // the master's).
                 const double nParcels = (transient_ ? in.duration : 1.0) * in.parcelsPerSecond;
-                const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+                const double rndPos = 0.0 + globalSample01() * (1.0 - 0.0);
                 nTotal = static_cast<label>(std::floor(nParcels));
                 if (nTotal > 0 && nParcels - double(nTotal) > rndPos) ++nTotal;
             }
@@ -2491,9 +2490,9 @@ void KinematicCloud::readProperties() {
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         // The carrier viscosity's field name (thermo:mu for a thermo's mu;
         // OpenFOAM Foundation names it mu in every cloud).
-        const std::string mun = !muName_.empty() ? muName_
+        const std::string mun = !muName_.empty()                                                           ? muName_
                                 : reacting_.kind != CloudKind::kinematic && !(is && is->found("mu" + sfx)) ? "thermo:mu"
-                                                                                                        : "mu";
+                                                                                                           : "mu";
         interpMu_ = interpolationKind(is, mun + sfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
@@ -2604,7 +2603,8 @@ void KinematicCloud::readProperties() {
                 if (film_.parcelsPerSplash < 1 || film_.parcelsPerSplash > kMaxSplash)
                     refuse("parcelsPerSplash", rel + ": parcelsPerSplash must be 1 to " + std::to_string(kMaxSplash));
                 if (reacting_.liquids.liquids.empty())
-                    throw std::runtime_error(rel + ": splashBai needs the carrier's liquids (thermophysicalProperties)");
+                    throw std::runtime_error(rel +
+                                             ": splashBai needs the carrier's liquids (thermophysicalProperties)");
             }
         } else if (fm != "none") {
             refuse("surfaceFilmModel", rel + ": surfaceFilmModel " + fm + " is not supported yet (none, " +
@@ -3230,7 +3230,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const bool filmK = film_.interaction >= 0 && film_.patch >= 0 && !correct;
     const bool filmSplash = filmK && film_.interaction == 2;
     const bool kids =
-        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) || filmSplash;
+        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) ||
+        filmSplash;
     const label childCap = kids ? n * (filmSplash ? film_.parcelsPerSplash : 1) + 256 : 0;
     if (kids) {
         childCount_.assign(std::vector<label>{0});
@@ -3448,6 +3449,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 sysEsc[i] = 0;
                 swp[i] = 0;
                 if (fFace) fFace[i] = -1;
+                // The sub-model masses of this move (none for a parcel
+                // removed before it).
+                if (pcMass) pcMass[i] = 0;
+                if (dvMass) {
+                    dvMass[i] = 0;
+                    srMass[i] = 0;
+                }
                 if (!keep[i]) continue;
                 TrackState s = st[i];
                 Vec3 Up = U[i];
@@ -3896,12 +3904,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const double Wec = (dry ? fAdry : fAwet) * std::pow(La, -0.183);
                                     double mRatio = -1;
                                     if (dry) {
-                                        if (We < Wec)
-                                            {
+                                        if (We < Wec) {
                                             absorb = true;
                                             absorbM = scalar(mTot);
-                                        }
-                                        else
+                                        } else
                                             mRatio = 0.2 + 0.6 * (fOf13 ? rndD[0].sample01Of13() : rndD[0].sample01());
                                     } else if (We < 2) {
                                         {
@@ -3924,7 +3930,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     } else {
                                         mRatio = 0.2 + 0.9 * (fOf13 ? rndD[0].sample01Of13() : rndD[0].sample01());
                                     }
-                                                                        if (mRatio >= 0) {
+                                    if (mRatio >= 0) {
                                         // splashInteraction
                                         CloudRandom& rg = rndD[0];
                                         Vec3 t1{};
@@ -3980,9 +3986,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const double EKs = EKIn + ESigmaIn - ESigmaSec - Ed;
                                         if (EKs <= 0) {
                                             {
-                                            absorb = true;
-                                            absorbM = scalar(mTot);
-                                        }
+                                                absorb = true;
+                                                absorbM = scalar(mTot);
+                                            }
                                         } else {
                                             const double logD = std::log(double(d));
                                             const double coeff2 = std::log(dNew[0]) - logD + 1e-150;
@@ -4007,8 +4013,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                           : (rg.sample01() * (50 - 5) + 5) * kPiD / 180;
                                                 const scalar al = scalar(std::sin(thetaSi));
                                                 const scalar dc = scalar(std::cos(thetaSi));
-                                                const Vec3 nrm = al * (t1 * scalar(std::cos(phiSi)) +
-                                                                       t2 * scalar(std::sin(phiSi)));
+                                                const Vec3 nrm =
+                                                    al * (t1 * scalar(std::cos(phiSi)) + t2 * scalar(std::sin(phiSi)));
                                                 Vec3 dir = dc * nfm;
                                                 dir += nrm;
                                                 dir = dir / std::sqrt(dotOF(dir, dir));
@@ -4018,8 +4024,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 bool okc = true;
                                                 track(m, sc, fr * (posC - posCf), 0, okc);
                                                 if (!okc) ok = false;
-                                                Vec3 Uc2 = dir * scalar(magCfUt + magUns0 * (std::log(dNew[q]) - logD) /
-                                                                                       coeff2);
+                                                Vec3 Uc2 = dir * scalar(magCfUt +
+                                                                        magUns0 * (std::log(dNew[q]) - logD) / coeff2);
                                                 if (gd0 == -1 && nGD < 3) Uc2.x = 0;
                                                 if (gd1 == -1 && nGD < 3) Uc2.y = 0;
                                                 if (gd2 == -1 && nGD < 3) Uc2.z = 0;
@@ -4285,17 +4291,21 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         const auto h = c.toHost();
         return static_cast<long long>(*std::max_element(h.begin(), h.begin() + n));
     };
+    bool wallOver = false, collectOver = false;
     if (whN && maxCount(whN_) > kWallHits)
-        throw SlotOverflow("cloud " + name_ + ": a parcel hit the boundary more than " + std::to_string(kWallHits) +
-                               " times in one move (particleErosion/patchCollisionDensity; not supported)",
-                           2, maxCount(whN_));
+        wallOver = slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel hit the boundary more than " +
+                                                 std::to_string(kWallHits) +
+                                                 " times in one move (particleErosion/patchCollisionDensity; not "
+                                                 "supported)",
+                                             2, maxCount(whN_)));
     if (vfN) accumulateTheta(n);
     if (pcN && maxCount(pcN_) > kCollectHits)
-        throw SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
-                               std::to_string(kCollectHits) + " times in one move (not supported)",
-                           3, maxCount(pcN_));
-    if (whN) collectWallHits(n);
-    if (pcN) collectCollectorHits(n);
+        collectOver =
+            slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
+                                          std::to_string(kCollectHits) + " times in one move (not supported)",
+                                      3, maxCount(pcN_)));
+    if (whN && !wallOver) collectWallHits(n);
+    if (pcN && !collectOver) collectCollectorHits(n);
     if (rnd13K)
         rnd13_.setState(rndDevice_.toHost()[0].state());
     else if (rndK)
@@ -4382,11 +4392,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
             for (label k = 0; k < n; ++k) {
                 const label c = nh[static_cast<std::size_t>(k)];
-                if (c > kTrackHits)
-                    throw SlotOverflow("cloud " + name_ + ": particleTracks sampled a parcel more than " +
-                                           std::to_string(kTrackHits) +
-                                           " times in one move (not supported; raise trackInterval)",
-                                       1, *std::max_element(nh.begin(), nh.begin() + n));
+                if (c > kTrackHits &&
+                    slotOverflow(SlotOverflow("cloud " + name_ + ": particleTracks sampled a parcel more than " +
+                                                  std::to_string(kTrackHits) +
+                                                  " times in one move (not supported; raise trackInterval)",
+                                              1, *std::max_element(nh.begin(), nh.begin() + n))))
+                    break;
                 for (label h = 0; h < c; ++h) {
                     tracksFn_->samples.push_back(
                         rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
@@ -5019,7 +5030,8 @@ void KinematicCloud::attachFilm(const std::vector<std::string>& patchNames) {
 
 void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw) {
     if (film_.patch < 0) throw std::logic_error("cloud " + name_ + ": setFilmState before attachFilm");
-    if (delta.size() != static_cast<std::size_t>(filmNf_.size()) || Uw.size() != static_cast<std::size_t>(filmNf_.size()))
+    if (delta.size() != static_cast<std::size_t>(filmNf_.size()) ||
+        Uw.size() != static_cast<std::size_t>(filmNf_.size()))
         throw std::logic_error("cloud " + name_ + ": setFilmState: wrong patch size");
     filmDelta_.assign(delta);
     filmUw_.assign(Uw);
@@ -7161,7 +7173,8 @@ void KinematicCloud::injectSteady(double time) {
             newParcels = static_cast<label>(in.positions.size());
         } else if (0.0 < in.duration) {
             const double nParcels = 1.0 * in.parcelsPerSecond;
-            const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+            // rndGen().globalPosition: the master's draw.
+            const double rndPos = 0.0 + globalSample01() * (1.0 - 0.0);
             newParcels = static_cast<label>(std::floor(nParcels));
             if (newParcels > 0 && nParcels - double(newParcels) > rndPos) ++newParcels;
         }
@@ -7236,7 +7249,16 @@ void KinematicCloud::injectSteady(double time) {
             ++added;
             massAdded += double(npS) * (rhoP * vp);
         }
-        // postInjectCheck
+        // postInjectCheck: the totals of all processors.
+        if (parallel::active()) {
+            const std::vector<double> all = parallel::allGathervOf(std::vector<double>{massAdded, double(added)});
+            massAdded = 0;
+            added = 0;
+            for (std::size_t r = 0; r + 1 < all.size(); r += 2) {
+                massAdded += all[r];
+                added += static_cast<label>(all[r + 1]);
+            }
+        }
         if (added > 0)
             log_ << "\nCloud: " << name_ << " injector: " << in.name << "\n    Added " << added << " new parcels\n\n";
         in.parcelsAddedTotal += added;
@@ -7285,7 +7307,7 @@ void KinematicCloud::steadyEvolve(double time) {
     // Pstream::myProcNo()), so every evolve after the first starts from the
     // seed; the first one continues the constructor's draws (a spray
     // cloud's averageParcelMass).
-    c.rnd = CloudRandom(0);
+    c.rnd = CloudRandom(parallel::active() ? static_cast<std::uint32_t>(parallel::myRank()) : 0u);
     c.injectors = injectors_;
     c.stickMass = stickMass_;
     c.escapeMass = escapeMass_;
@@ -7336,7 +7358,29 @@ void KinematicCloud::steadyEvolve(double time) {
             if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
             if (coupled_) resetSources();
             injectSteady(time);
+            deferOverflow_ = parallel::active();
+            overflowNeed_.fill(0);
             linearTrack(static_cast<scalar>(maxTrackTime_));
+            deferOverflow_ = false;
+            if (parallel::active()) {
+                // A slot overflow on any processor: all start again.
+                long long need[4];
+                for (int k = 0; k < 4; ++k) {
+                    const auto all = parallel::allGather(overflowNeed_[static_cast<std::size_t>(k)]);
+                    need[k] = *std::max_element(all.begin(), all.end());
+                }
+                int kind = -1;
+                for (int k = 3; k >= 0; --k)
+                    if (need[k] > 0) kind = k;
+                if (kind >= 0) {
+                    int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
+                    for (int k = 0; k < 4; ++k)
+                        if (k != kind && need[k] > 0)
+                            *slots[k] =
+                                static_cast<int>(std::max<long long>(2LL * *slots[k], (long long)need[k] * 3 / 2));
+                    throw SlotOverflow("cloud " + name_ + ": parcel hit slots overflowed", kind, (long long)need[kind]);
+                }
+            }
             if (coupled_) relaxSources();
             info();
             if (voidFraction_) finishTheta();
@@ -7344,6 +7388,7 @@ void KinematicCloud::steadyEvolve(double time) {
             log_ << evolveLog.str();
             break;
         } catch (const SlotOverflow& e) {
+            deferOverflow_ = false;
             log_.rdbuf(logBuf);
             int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
             int& cap = *slots[e.kind];
@@ -7447,18 +7492,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
-        const label nSub = collision_->nSubCycles(parcels_, deltaT);
-        if (parallel::active()) {
-            // v1912 sub-cycles each processor by its own parcels (no
-            // reduction); processors that disagree cannot exchange their
-            // referred parcels.
-            const auto all = parallel::allGather(static_cast<long long>(nSub));
-            if (std::any_of(all.begin(), all.end(), [&](long long x) { return x != all[0]; }))
-                refuse("parallel", "cloud " + name_ +
-                                       ": the processors need different numbers of move-collide sub-cycles "
-                                       "(OpenFOAM v1912 sub-cycles each processor on its own and then pairs up "
-                                       "exchanges of different sub-cycles); a smaller deltaT avoids it");
-        }
+        // PairCollision::nSubCycles: the pair and wall models' counts are
+        // each reduced with max over the processors (a processor without
+        // parcels counts 1).
+        label nSub = collision_->nSubCycles(parcels_, deltaT);
+        if (parallel::active()) nSub = static_cast<label>(parallel::max(static_cast<scalar>(nSub)));
         if (nSub > 1) log_ << "    " << nSub << " move-collide subCycles\n";
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
         // On a moving mesh each sub-cycle tracks through its part of the
@@ -8034,7 +8072,7 @@ void KinematicCloud::info() const {
          << "    Linear momentum                 = " << vec(mom) << "\n"
          << "   |Linear momentum|                = " << num(magMom) << "\n"
          << "    Linear kinetic energy           = " << num(ke) << "\n"
-         << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n";
+         << "    Average particle per parcel     = " << num(nParcels == 0 ? 0.0 : nSum / double(nParcels)) << "\n";
     for (const Injector& in : injectors_)
         log_ << "    Injector " << in.name << ":\n"
              << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
@@ -8102,6 +8140,18 @@ void KinematicCloud::info() const {
         if (!T.empty()) {
             Tmin = *std::min_element(T.begin(), T.end());
             Tmax = *std::max_element(T.begin(), T.end());
+        }
+        if (parallel::active()) {
+            // The extremes over every processor holding parcels.
+            const bool any = parallel::sum((long long)(T.empty() ? 0 : 1)) > 0;
+            const double lo = parallel::min(T.empty() ? 1e300 : Tmin);
+            const double hi = parallel::max(T.empty() ? -1e300 : Tmax);
+            Tmin = any ? lo : 0.0;
+            Tmax = any ? hi : 0.0;
+            // Sub-model masses: the stored value plus every processor's
+            // accumulation since the last write.
+            for (WriteSum* w : {&phaseChangeMass_, &devolatilisationMass_, &surfaceReactionMass_})
+                w->reduce(parallel::sum(static_cast<scalar>(w->cur)));
         }
         log_ << "    Temperature min/max             = " << num(Tmin) << ", " << num(Tmax) << "\n";
         if (reacting_.kind != CloudKind::thermo)
@@ -8327,6 +8377,15 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
     return o;
 }
 
+bool KinematicCloud::slotOverflow(const SlotOverflow& e) {
+    // Decomposed steady evolves: every processor must start the evolve
+    // again together, so the overflow waits for steadyEvolve's check.
+    if (!deferOverflow_) throw e;
+    long long& need = overflowNeed_[static_cast<std::size_t>(e.kind)];
+    need = std::max(need, e.need);
+    return true;
+}
+
 void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const int kPostHits = postSlots_;
     // CloudFunctionObjectList::postPatch in OpenFOAM's order: the parcels in
@@ -8350,10 +8409,11 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
     for (label i = 0; i < n; ++i) {
         const label c = cnt[static_cast<std::size_t>(i)];
-        if (c > kPostHits)
-            throw SlotOverflow("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
-                                   std::to_string(kPostHits) + " times in one move (not supported)",
-                               0, *std::max_element(cnt.begin(), cnt.begin() + n));
+        if (c > kPostHits &&
+            slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
+                                          std::to_string(kPostHits) + " times in one move (not supported)",
+                                      0, *std::max_element(cnt.begin(), cnt.begin() + n))))
+            return;
         for (label k = 0; k < c; ++k) {
             const std::size_t slot = static_cast<std::size_t>(i) * kPostHits + static_cast<std::size_t>(k);
             const PostHit& h = rec[slot];
@@ -9477,6 +9537,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
     const std::string out = dir + "/lagrangian/" + name_;
     std::filesystem::create_directories(out);
+    // writeFormat binary: the parcel files are written as text with every
+    // digit, then rewritten in binary (below).
+    const bool binary = case_.control().writeFormat == "binary";
+    const int listPrec = binary ? 17 : prec;
     const auto st = parcels_.state.toHost();
     const auto U = parcels_.U.toHost();
     const auto d = parcels_.d.toHost();
@@ -9488,10 +9552,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const auto tid = parcels_.typeId.toHost();
     const auto act = parcels_.active.toHost();
     const std::string cls = "Cloud<basicKinematicCollidingParcel>";
-    auto vec = [prec](const Vec3& v) {
-        return "(" + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + ")";
+    auto vec = [listPrec](const Vec3& v) {
+        return "(" + fmt(v.x, listPrec) + " " + fmt(v.y, listPrec) + " " + fmt(v.z, listPrec) + ")";
     };
-    auto sc = [prec](scalar x) { return fmt(x, prec); };
+    auto sc = [listPrec](scalar x) { return fmt(x, listPrec); };
     auto lb = [](label x) { return std::to_string(x); };
     // positions (Cartesian, with the cell) and coordinates (barycentric).
     {
@@ -9502,8 +9566,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/positions", cls, loc, "positions", pos, [](const std::string& x) { return x; });
         std::vector<std::string> co;
         for (const TrackState& s : st)
-            co.push_back("(" + fmt(s.y.a, prec) + " " + fmt(s.y.b, prec) + " " + fmt(s.y.c, prec) + " " +
-                         fmt(s.y.d, prec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
+            co.push_back("(" + fmt(s.y.a, listPrec) + " " + fmt(s.y.b, listPrec) + " " + fmt(s.y.c, listPrec) + " " +
+                         fmt(s.y.d, listPrec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
                          std::to_string(s.tetPt));
         writeList(out + "/coordinates", cls, loc, "coordinates", co, [](const std::string& x) { return x; });
     }
@@ -9657,7 +9721,29 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             [&](std::size_t a, std::size_t b) { return sameValue(h.wallData[a], h.wallData[b]); });
     }
 
-    if (parcels_.size() == 0) {
+    // The collated file handler writes a block for every processor, so a
+    // processor without parcels writes empty lists.
+    const bool collated =
+        parallel::active() && io::fileHandler::settings().kind == io::fileHandler::Kind::collated;
+    if (binary) binaryCloudFiles(out, loc);
+    if (collision_ && collated) {
+        // PairCollision's InteractionLists hold the referred parcels in a
+        // cloud "referredParticleCloud" (emptied after each collision step):
+        // empty lists of the parcel's files.
+        const std::string rname = "referredParticleCloud";
+        const std::string rout = dir + "/lagrangian/" + rname;
+        std::filesystem::create_directories(rout);
+        io::WriteOptions o;
+        o.binary = binary;
+        for (const auto& e : std::filesystem::directory_iterator(out)) {
+            const std::string obj = e.path().filename().string();
+            if (!utilities::cloud::supported(utilities::cloud::fileClass(e.path().string()), obj)) continue;
+            const auto l = utilities::cloud::readList(e.path().string());
+            utilities::cloud::writeList(rout + "/" + obj, utilities::cloud::emptyLike(l),
+                                        dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + rname, o);
+        }
+    }
+    if (parcels_.size() == 0 && !collated) {
         // Cloud::writeObject writes no parcel files for an empty cloud (on
         // this processor); the uniform properties below still are.
         std::error_code ec;
@@ -9673,6 +9759,19 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         std::ofstream os(udir + "/cloudProperties");
         header(os, "dictionary", uloc, "cloudProperties");
+        os << "geometry        coordinates;\n\n"
+           << particleCountEntries()
+           << "\n// ************************************************************************* //\n";
+    }
+    if (collision_) {
+        // The referred-parcel cloud's uniform properties: the same
+        // particle counts (particle::particleCount_ is one counter for all
+        // clouds of a processor).
+        const std::string rloc = time + "/uniform/lagrangian/referredParticleCloud";
+        const std::string rdir = dir + "/uniform/lagrangian/referredParticleCloud";
+        std::filesystem::create_directories(rdir);
+        std::ofstream os(rdir + "/cloudProperties");
+        header(os, "dictionary", rloc, "cloudProperties");
         os << "geometry        coordinates;\n\n"
            << particleCountEntries()
            << "\n// ************************************************************************* //\n";
@@ -9867,8 +9966,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         filmSplashed_ = 0;
         filmInjected_ = 0;
     }
-    // OpenFOAM writes no parcel files for an empty cloud.
-    if (parcels_.size() == 0) {
+    // OpenFOAM writes no parcel files for an empty cloud (but the collated
+    // handler writes empty lists).
+    if (parcels_.size() == 0 && !collated) {
         std::filesystem::remove_all(out);
         std::error_code ec;
         std::filesystem::remove(dir + "/lagrangian", ec);  // only if now empty

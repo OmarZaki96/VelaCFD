@@ -50,8 +50,9 @@ ColdEngineSolver::ColdEngineSolver(const std::string& caseDir, std::ostream& log
 void CompressibleSolver::openEngineSummary(bool withB) {
     // startSummary.H.
     log_ << "Total cylinder mass: " << num(parallel::sum(volumeSum(*ctx_, rho_->internal().data()))) << "\n";
-    if (parallel::master()) {
-        engineSummary_ = std::make_unique<std::ofstream>(case_.dir() + "/logSummary." + startTimeName_ + ".dat");
+    // Every processor writes its own copy (OFstream in runTime.path()).
+    {
+        engineSummary_ = std::make_unique<std::ofstream>(case_.dataDir() + "/logSummary." + startTimeName_ + ".dat");
         *engineSummary_ << "# CA" << "      p" << "        T" << "       u'";
         if (withB) *engineSummary_ << "        c";
         *engineSummary_ << "\n";
@@ -65,12 +66,13 @@ void CompressibleSolver::writeEngineSummary(const fv::volScalarField* b) {
     const scalar meanT = volumeSum(ctx, thermo_->T().internal().data()) / V;
     scalar meanup = 0;
     if (turbulence_) {
-        if (const fv::volScalarField* k = turbulence_->findField("k")) meanup = volumeSqrtSum(ctx, k->internal().data()) / V;
+        if (const fv::volScalarField* k = turbulence_->findField("k"))
+            meanup = volumeSqrtSum(ctx, k->internal().data()) / V;
     }
     log_ << "Mean pressure:" << num(meanp) << "\nMean temperature:" << num(meanT) << "\nMean u':" << num(meanup)
          << "\n";
     const scalar meanB = b ? volumeSum(ctx, b->internal().data()) / V : 0;
-    if (parallel::master() && engineSummary_) {
+    if (engineSummary_) {
         *engineSummary_ << num(engineTheta()) << "\t" << num(meanp) << "\t" << num(meanT) << "\t" << num(meanup);
         if (b) *engineSummary_ << "\t" << num(1 - meanB);
         *engineSummary_ << "\n" << std::flush;
@@ -85,8 +87,7 @@ void CompressibleSolver::moveEngineMesh() {
     if (const auto* em = dynamic_cast<const EngineMotion*>(laplacianMotion_.get())) {
         log_ << "deltaZ = " << num(em->deltaZ()) << "\n";
         if (em->layered())
-            log_ << "clearance: " << num(em->clearance()) << "\nPiston speed = " << num(em->pistonSpeed())
-                 << " m/s\n";
+            log_ << "clearance: " << num(em->clearance()) << "\nPiston speed = " << num(em->pistonSpeed()) << " m/s\n";
     }
     profileMark("mesh motion");
 }

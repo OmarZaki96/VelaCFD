@@ -17,6 +17,11 @@
 
 namespace vela::solvers {
 
+// A scalar list entry of the v2412 uniform files: "uniform v" when every
+// value is the same (and uniformAllowed), else "nonuniform List<scalar>",
+// binary when the case writes binary (the caller appends ";").
+std::string v2412ScalarList(const std::vector<scalar>& v, const io::WriteOptions& o, bool uniformAllowed = true);
+
 class AdjointOptimisationSolver : public SimpleSolver {
 public:
     AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log);
@@ -68,12 +73,19 @@ public:
         // v2412 normalisation: J and every derivative divided by normFactor
         // (the first JCycle/weight unless given).
         bool normalise = false, hasNormFactor = false;
+        // target (v2412): subtracted from JCycle when the objective is a constraint.
+        bool hasTarget = false;
+        scalar target = 0;
         scalar normFactor = 1;
         // flowRatePartition: inlet patches, target fractions, the outlet
         // fractions (patchValues) and their differences to the targets.
         std::vector<label> inletPatches;
         std::vector<scalar> targetFractions, flowRateDiff;
         scalar inletFlowRate = 0;
+        // topOVolume / topOSolidVolume: target fraction, dJ/dbeta (uniform).
+        std::shared_ptr<fv::Function1<scalar>> percentage;
+        bool percentInDenom = true;
+        scalar dJdb = 0;
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
@@ -84,9 +96,16 @@ public:
     std::vector<scalar> pressureSource(label patchi) const;
     // Gradient of the adjoint velocity at the faces of a patch, as
     // adjointBoundaryCondition::computePatchGrad.
+    // The PolyMesh face of a face in the FvMesh numbering (patch starts):
+    // they differ in decomposed runs, where processor faces are internal.
+    label polyFaceOf(label f) const { return ctx_->mesh().polyFaces()[static_cast<std::size_t>(f)]; }
     std::vector<Tensor> patchGradUa(label patchi) const;
+    void moveDecomposable(const PolyMesh& pm, const std::vector<Vec3>& oldPoints);
     // adjointOutletVelocity::assignBoundaryValue on patch `patchi`.
     void adjointOutletVelocityValue(label patchi, Vec3* out) const;
+    // adjointOutletVelocityFlux on patch `patchi`.
+    void adjointOutletFluxValue(label patchi, Vec3* out) const;
+    void outletFluxMomentumSource(fv::fvVectorMatrix& M) const;
     // adjointOutletPressure::updateCoeffs on patch `patchi`.
     void adjointOutletPressureValue(label patchi, scalar* out) const;
     // adjointWallVelocity::updateCoeffs.
@@ -109,6 +128,10 @@ public:
         scalar Cw1 = 0, Cw2 = scalar(0.3), Cw3 = scalar(2.0), Cv1 = scalar(7.1), Cs = scalar(0.3);
         std::vector<scalar> mask;  // cells, then boundary faces
         std::vector<Tensor> gradU, msMult;
+        // Decomposed runs: momentumSourceMult as a processor patch holds it
+        // (OpenFOAM zeroes r and its derivatives on every patch), per cell
+        // for the neighbouring processor.
+        std::vector<Tensor> msMultProc;
         std::vector<SymmTensor> symmProdU;
         std::vector<Vec3> gradNuTilda;
         std::vector<scalar> Stilda, r, fw, prodDestr, Cdnut;
@@ -126,6 +149,10 @@ private:
     label primalIters_ = 0, adjointIters_ = 0;
     const io::Dictionary* primalResidualControl_ = nullptr;
     const io::Dictionary* adjointResidualControl_ = nullptr;
+    // The active adjoint solver's solutionControls (momentumPredictor,
+    // consistent, nNonOrthogonalCorrectors); the primal one is
+    // SimpleSolver::solutionControls_.
+    const io::Dictionary* adjointControls_ = nullptr;
     std::vector<Objective> objectives_;
     std::string atcModel_;
     Array<scalar> atcLimiter_;
@@ -253,6 +280,7 @@ private:
         bool isConstraint = false, isNull = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
+        const io::Dictionary* controls = nullptr;
         std::vector<Objective> objectives;
         std::string atcModel;
         Array<scalar> atcLimiter;
@@ -296,6 +324,7 @@ private:
         std::string name, suffix;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
+        const io::Dictionary* controls = nullptr;
         io::FieldData Udata, pdata;
         std::unique_ptr<fv::volVectorField> U;
         std::unique_ptr<fv::volScalarField> p;
@@ -369,13 +398,28 @@ private:
     // follow the field names.
     std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
     scalar JCycle(const Objective& o) const {
-        const scalar j = mean_.average ? o.JMean : o.J;
+        scalar j = mean_.average ? o.JMean : o.J;
+        if (o.hasTarget) j -= o.target;
         return o.hasNormFactor ? j / o.normFactor : j;
     }
     void readAdjointFields();
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
     void normaliseObjectives();
+    void topOVolumeObjective(Objective& o, bool updateDerivatives);
+    // Topology optimisation (v2412 designVariables type topO, adjoint_topology.cpp).
+    struct TopO;
+    std::unique_ptr<TopO> topO_;
+    void readTopO(const io::Dictionary& designVariables);
+    void topOUpdate(const std::vector<scalar>& correction);
+    void topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result, bool isTopoField);
+    void topOSensitivities();
+    void topOUpdateDesign();
+    std::vector<scalar> nullSpaceCorrection();
+    void writeTopOUniform() const;
+    void readTopOLoop(const io::Dictionary& opt);
+    void writeTopOFields(std::vector<io::FieldData>& data) const;
+    void writeTopOIsoSurface() const;
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
@@ -403,6 +447,9 @@ private:
     void readVolBSplines();
     void applyRestartPoints();
     void readRestartState();
+    void readRestartStateV1912();
+    void restartSensitivitiesV1912();
+    bool restartSensitivitiesPending_ = false;
     bool restartOpt_ = false, restartPointsApplied_ = false;
     void readBezier();
     // Control-point sensitivities of a parameterised type into

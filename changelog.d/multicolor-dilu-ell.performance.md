@@ -1,1 +1,0 @@
-- The multicolour DIC/DILU preconditioner reads each colour's rows from a sliced ELLPACK copy split into earlier- and later-colour entries, so the forward and backward sweeps make coalesced loads and skip the colour test. On an A100, interFoam damBreak runs 21% faster per step at 20k cells and 32% faster at 1M cells. Results are bit-identical.
