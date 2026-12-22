@@ -821,6 +821,13 @@ script = "tests/lagrangian/engine_validation.sh"
 estimate = 80
 
 [[gate]]
+name = "cloudFunctionsV2412"
+title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "filter"
 title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
 shard = "multiphase-a"

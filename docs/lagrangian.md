@@ -182,8 +182,22 @@ write, sampled on the face before the patch interaction, one line each
 (time, processor, then every property of OpenFOAM's `writeProperties`, or
 those matching `fields`), under a header naming them, as OpenFOAM v1912
 (steady clouds: the samples of the write iteration's evolve only). Kinematic,
-thermo and reacting (single or multiphase) clouds; colliding, MPPIC and
+thermo and reacting (single or multiphase) clouds, and colliding clouds
+without a collision model; colliding clouds with collisions, MPPIC and
 heterogeneous clouds and sprays with child parcels refuse them for now.
+OpenFOAM v2412's `particlePostProcessing` (its `patches` form) writes the
+same samples, with the parcel's `UCorrect`, as v2412 does:
+`<patch>.dat`, a `# Time` header padded to the write precision followed by
+the property names as a quoted string, and each line's time in scientific
+notation, a tab, then the record.
+
+The v2412 `ReynoldsNumber` and `WeberNumber` cloud functions (`sigma`) of
+kinematic clouds write the `Re` and `We` parcel fields at write times. As in
+v2412, every parcel's number uses the carrier density, velocity and
+viscosity left in the evolve's tracking data, which are those of the last
+parcel moved, not its own. Thermo, reacting, spray, MPPIC and colliding
+(with collisions) clouds refuse them for now. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
 master gathers the processors' `patchPostProcessing` samples (processor

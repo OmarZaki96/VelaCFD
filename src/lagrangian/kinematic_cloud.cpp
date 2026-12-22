@@ -2656,17 +2656,24 @@ void KinematicCloud::readProperties() {
             if (type == "particleTrap" || removes)
                 refuse("cloudFunctions", rel + ": cloud function " + type + (removes ? " with removeCollected" : "") +
                                              " changes the parcels and is not supported yet");
-            if (type == "patchPostProcessing") {
+            if (type == "patchPostProcessing" || type == "particlePostProcessing") {
+                const bool v2412 = type == "particlePostProcessing";
+                // v2412's ParticleCollector-style selection: patches only.
+                if (v2412 && fd->found("faceZones"))
+                    refuse("cloudFunctions", rel + ": particlePostProcessing on faceZones is not supported yet");
                 // PatchPostProcessing: maxStoredParcels (read as a scalar,
                 // truncated), optional fields filter, patches (wordRes over
                 // the patch names, in boundary order).
-                if (colliding_ || mppicCloud_ || reacting_.kind == CloudKind::heterogeneous ||
+                // A CollidingCloud without a collision model tracks as a
+                // plain one (its collision fields stay zero).
+                if ((colliding_ && collision_) || mppicCloud_ || reacting_.kind == CloudKind::heterogeneous ||
                     (reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)))
                     refuse("cloudFunctions", rel +
-                                                 ": patchPostProcessing of colliding, MPPIC, heterogeneous or "
+                                                 ": " + type + " of colliding, MPPIC, heterogeneous or "
                                                  "child-making spray clouds is not supported yet");
                 PatchPostProcessingFn f;
                 f.name = name;
+                f.v2412 = v2412;
                 f.maxStored = static_cast<label>(fd->get<double>("maxStoredParcels"));
                 const auto readWordRes = [&](const std::string& key) {
                     std::vector<std::pair<bool, std::string>> out;
@@ -2692,6 +2699,23 @@ void KinematicCloud::readProperties() {
                 f.data.resize(f.patches.size());
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 postFns_.push_back(std::move(f));
+                continue;
+            }
+            if (type == "ReynoldsNumber" || type == "WeberNumber") {
+                // KinematicReynoldsNumber / KinematicWeberNumber; the thermo
+                // and reacting clouds' versions use other carrier values.
+                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) ||
+                    !transient_)
+                    refuse("cloudFunctions", rel + ": cloud function " + type +
+                                                 " of a thermo, reacting, MPPIC, colliding or steady cloud is not "
+                                                 "supported yet");
+                if (type == "ReynoldsNumber") {
+                    reOn_ = true;
+                } else {
+                    weOn_ = true;
+                    weSigma_ = fd->get<double>("sigma");
+                }
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
             if (type == "particleTracks" && !tracksFn_ && !mppicCloud_ && !colliding_ &&
@@ -3185,6 +3209,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const char* wFix = wallVel ? wallFix_.data() : nullptr;
     label* wHit = wallVel ? wallHit_.data() : nullptr;
     const scalar meshDt = static_cast<scalar>(meshDeltaT_);
+    // ReynoldsNumber/WeberNumber: each parcel's last carrier values.
+    scalar* lcP = nullptr;
+    if ((reOn_ || weOn_) && !correct && !thermoCloud) {
+        lastCarrier_.resize(6 * n);
+        if (n > 0) {
+            scalar* l = lastCarrier_.data();
+            parallel_for(n, VELA_LAMBDA(label i) { l[6 * i + 5] = 0; });
+            lcP = l;
+        }
+    }
     const scalar* rc = rho_->data();
     const Vec3* uc = U_->data();
     const scalar* mc = mu_->data();
@@ -3553,6 +3587,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         // (KinematicParcel)
                         if (cvsc && !thermoCloud) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
+                        if (lcP) {
+                            scalar* l = lcP + 6 * i;
+                            l[0] = rhoc;
+                            l[1] = Uc.x;
+                            l[2] = Uc.y;
+                            l[3] = Uc.z;
+                            l[4] = muc;
+                            l[5] = 1;
+                        }
                         if (thermoCloud) {
                             // ReactingParcel::cellValueSourceCorrection: only
                             // once the cell holds transferred mass, the carrier
@@ -4285,6 +4328,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         }
     }
     if (postRec && !correct) collectPostHits(P);
+    if (lcP) captureLastCarrier(n);
     if (fpRec) {
         // The masses in parcel and crossing order (OpenFOAM's sums).
         const auto nh = fhN_.toHost();
@@ -7385,6 +7429,10 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     // (a moving mesh's, after mesh.update()).
     if (cellValueSourceCorrection_ && mesh_.moving()) cellV_.assign(mesh_.geometry().cellVolumes);
     curTime_ = time;
+    // A new trackingData each evolve: zero carrier values until a parcel
+    // sets them.
+    tdRhoc_ = tdMuc_ = 0;
+    tdUc_ = Vec3{0, 0, 0};
     if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
     if (reacting_.spray && reacting_.atomization != 0 && pc_) {
         // ThermoCloud::preEvolve: pAmbient = the mean carrier pressure.
@@ -7479,8 +7527,41 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     info();
     if (voidFraction_) finishTheta();
+    if (reOn_ || weOn_) dimensionlessNumbers();
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
+}
+
+void KinematicCloud::captureLastCarrier(label n) {
+    // The parcels move in order: the trackingData keeps the values of the
+    // last one that set them.
+    if (n <= 0) return;
+    const auto l = lastCarrier_.toHost();
+    for (label i = n - 1; i >= 0; --i) {
+        const std::size_t k = 6 * static_cast<std::size_t>(i);
+        if (l[k + 5] == 0) continue;
+        tdRhoc_ = l[k];
+        tdUc_ = Vec3{l[k + 1], l[k + 2], l[k + 3]};
+        tdMuc_ = l[k + 4];
+        return;
+    }
+}
+
+void KinematicCloud::dimensionlessNumbers() {
+    // KinematicParcel::Re = rhoc |U - Uc| d / max(muc, ROOTVSMALL) and
+    // We = rhoc |U - Uc|^2 d / max(sigma, ROOTVSMALL), with the
+    // trackingData's carrier values (shared by all parcels).
+    const auto U = parcels_.U.toHost();
+    const auto d = parcels_.d.toHost();
+    const double rootVSmall = 1e-150;
+    reField_.assign(U.size(), 0);
+    weField_.assign(U.size(), 0);
+    for (std::size_t k = 0; k < U.size(); ++k) {
+        const Vec3 dU = U[k] - tdUc_;
+        const scalar m2 = dotOF(dU, dU);
+        reField_[k] = static_cast<scalar>(tdRhoc_ * std::sqrt(m2) * d[k] / std::max<double>(tdMuc_, rootVSmall));
+        weField_[k] = static_cast<scalar>(tdRhoc_ * m2 * d[k] / std::max(weSigma_, rootVSmall));
+    }
 }
 
 KinematicCloud::SteadyFnState KinematicCloud::storeSteadyFns() const {
@@ -8274,6 +8355,16 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
     prop("age", names ? "" : num(h.age), 1);
     prop("tTurb", names ? "" : num(h.tTurb), 1);
     prop("UTurb", names ? "" : vec(h.UTurb), 3);
+    // v2412 KinematicParcel adds the (MPPIC) velocity correction, zero in
+    // the clouds these functions run on.
+    if (f.v2412) prop("UCorrect", names ? "" : vec(Vec3{0, 0, 0}), 3);
+    if (colliding_) {
+        // CollidingParcel: force, angular momentum and torque (zero without
+        // a collision model, the only colliding case these functions run).
+        prop("f", names ? "" : vec(Vec3{0, 0, 0}), 3);
+        prop("angularMomentum", names ? "" : vec(Vec3{0, 0, 0}), 3);
+        prop("torque", names ? "" : vec(Vec3{0, 0, 0}), 3);
+    }
     if (reacting_.kind == CloudKind::kinematic) return o;
     prop("T", names ? "" : num(h.T), 1);
     prop("Cp", names ? "" : num(h.Cp), 1);
@@ -8390,13 +8481,34 @@ void KinematicCloud::writePostFns(double time) {
                                 io::timeName(time, case_.control());
         std::filesystem::create_directories(dir);
         for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
-            std::ofstream os(dir + "/" + mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name + ".post");
-            os << "# Time currentProc " << f.header << "\n";
+            const std::string& pn = mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name;
+            std::ofstream os(dir + "/" + pn + (f.v2412 ? ".dat" : ".post"));
+            if (f.v2412) {
+                // writeFile::writeCommented ("#", then "Time" left-aligned
+                // in writePrecision + 6 characters), then the header as a
+                // quoted string (it starts with its separator).
+                std::string t = "Time";
+                t.resize(std::max<std::size_t>(t.size(), static_cast<std::size_t>(prec + 6)), ' ');
+                os << "# " << t << " currentProc";
+                if (!f.header.empty()) os << " \"" << f.header << "\"";
+                os << "\n";
+            } else {
+                os << "# Time currentProc " << f.header << "\n";
+            }
             std::vector<std::size_t> idx(f.times[lp].size());
             for (std::size_t k = 0; k < idx.size(); ++k) idx[k] = k;
             std::stable_sort(idx.begin(), idx.end(),
                              [&](std::size_t a, std::size_t b) { return f.times[lp][a] < f.times[lp][b]; });
-            for (std::size_t k : idx) os << fmt(f.times[lp][k], prec) << ' ' << f.data[lp][k] << "\n";
+            for (std::size_t k : idx) {
+                if (f.v2412) {
+                    // writeFile streams are scientific.
+                    char t[64];
+                    std::snprintf(t, sizeof t, "%.*e", prec, f.times[lp][k]);
+                    os << t << '\t' << f.data[lp][k] << "\n";
+                } else {
+                    os << fmt(f.times[lp][k], prec) << ' ' << f.data[lp][k] << "\n";
+                }
+            }
             f.times[lp].clear();
             f.data[lp].clear();
         }
@@ -9500,6 +9612,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     writeList(out + "/age", "scalarField", loc, "age", age, sc);
     writeList(out + "/tTurb", "scalarField", loc, "tTurb", parcels_.tTurb.toHost(), sc);
     writeList(out + "/UTurb", "vectorField", loc, "UTurb", parcels_.UTurb.toHost(), vec);
+    if (reOn_ && reField_.size() == U.size()) writeList(out + "/Re", "scalarField", loc, "Re", reField_, sc);
+    if (weOn_ && weField_.size() == U.size()) writeList(out + "/We", "scalarField", loc, "We", weField_, sc);
     writeList(out + "/origId", "labelField", loc, "origId", oid, lb);
     writeList(out + "/origProcId", "labelField", loc, "origProcId", opr, lb);
     writeList(out + "/typeId", "labelField", loc, "typeId", tid, lb);
