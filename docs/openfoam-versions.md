@@ -73,9 +73,12 @@ solves its species as OpenFOAM 13 does (one `div(phi,Yi_h)` scheme for the
 species and the energy, unity-Lewis diffusion with kappa/Cp, the `Yi`
 solver settings; gate foundationMulticomponentRegion, next to a film and a
 solid, 1e-11). Such a region in a case with film regions may hold the
-`clouds` fvModel: an uncoupled (`coupled no`) `reactingCloud` that
-evolves once per time step before the predictors, as OpenFOAM 13's
-`clouds::correct`. Its `surfaceFilmModel cloudFilmTransfer` with the film
+`clouds` fvModel (also from `#includeModel clouds`): a `reactingCloud`
+that evolves once per time step before the predictors, as OpenFOAM 13's
+`clouds::correct`. A coupled cloud (`coupled yes`, explicit source terms)
+puts its mass into rhoEqn and the p_rgh equation, its momentum into U, its
+species into Yi and its enthalpy into he (semiImplicit schemes are refused
+in a region). Its `surfaceFilmModel cloudFilmTransfer` with the film
 region's `filmCloudTransfer` fvModel puts the parcels that hit the film
 patch into the film (interactionType `absorb` or `bounce`): mass,
 momentum relative to the wall velocity (its film-normal part enters the
@@ -92,8 +95,13 @@ in the next time step (same gate, a hanging film). interactionType
 `splashBai` splashes as OpenFOAM 13 does: its draws come from the cloud's
 generator (the one that picks the injectors), its tangent directions from
 the face normal alone, and the step's parcels are all injected before they
-move (same gate). Coupled clouds and the other ejection models are not
-supported yet.
+move (same gate). The other ejection models are not supported yet.
+multiRegion/film hotBoxes and splashPanel match OpenFOAM 13 with tight
+solver tolerances (splashPanel's injector sits on cell edges, where the
+tracking's ties leave its parcels 1e-6 apart; moved off them they agree to
+1e-12). A film's symmetry planes take OpenFOAM 13's constraint: zero snGrad
+of p, rho and alpha, and `rAU*H()` without its normal part. OpenFOAM 13's
+`mappedExtrudedWall` is a wall (wall functions, wall distance).
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType

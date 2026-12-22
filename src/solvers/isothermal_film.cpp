@@ -903,12 +903,19 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
                 qq[c] = maxS(dotV(n[c], g), scalar(0)) * vb[c];
             });
     }
-    // alpha patches: zero snGrad for zeroGradient ones.
+    // alpha patches: zero snGrad for zeroGradient ones (1). On symmetry
+    // planes (2) every scalar's snGrad is zero (basicSymmetry::snGrad), for
+    // the stored boundary values of p (taken before the mappedFilmPressure
+    // patch updated the cells) too.
     std::vector<scalar> zg(static_cast<std::size_t>(nb), scalar(0));
     for (label i = 0; i < alpha_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = alpha_->patchField(i);
         if (pf.type() != "zeroGradient") continue;
         for (label k = 0; k < pf.size(); ++k) zg[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+    }
+    for (const Patch& pt : ctx.patches()) {
+        if (pt.type != "symmetry" && pt.type != "symmetryPlane") continue;
+        for (label k = 0; k < pt.size; ++k) zg[static_cast<std::size_t>(pt.start - ctx.nInternalFaces() + k)] = 2;
     }
     Array<scalar> zgA(zg);
     const scalar* x = xs.data();
@@ -949,6 +956,10 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
             rf[f] = rb[b];
             pr[f] = qq[o];
             af[f] = ab[b];
+            if (zga[b] == scalar(2)) {
+                sp[f] = sr[f] = sa[f] = 0;
+                return;
+            }
             // (pe + pc) on the boundary: p's value plus the cell's pc.
             sp[f] = dc * ((pb[b] + (-pc[o])) - x[o]);  // pc = -lap
             sr[f] = dc * (rb[b] - ri[o]);
@@ -1032,12 +1043,16 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                     r[c] = scalar(1) / a[c];
                     hb[c] = r[c] * h[c];
                 });
+            // 1: U's value (not assignable); 2: a symmetry plane, where
+            // rAU*H() takes the constraint (its normal part removed).
             std::vector<scalar> fixedU(static_cast<std::size_t>(nb), scalar(0));
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.assignable()) continue;
+                const bool sym = pf.type() == "symmetry" || pf.type() == "symmetryPlane";
+                if (pf.assignable() && !sym) continue;
                 for (label k = 0; k < pf.size(); ++k)
-                    fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+                    fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] =
+                        pf.assignable() ? scalar(2) : scalar(1);
             }
             const Array<scalar> fx(fixedU);
             const scalar* fxp = fx.data();
@@ -1045,7 +1060,18 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
             Vec3* hbb = HbyA.boundary().data();
             const label nInt = m.nInternalFaces;
             parallel_for(
-                nb, VELA_LAMBDA(label b) { hbb[b] = fxp[b] != scalar(0) ? ub[b] : hb[m.owner[nInt + b]]; });
+                nb, VELA_LAMBDA(label b) {
+                    const label f = nInt + b;
+                    const Vec3 hc = hb[m.owner[f]];
+                    if (fxp[b] == scalar(1)) {
+                        hbb[b] = ub[b];
+                    } else if (fxp[b] == scalar(2)) {
+                        const Vec3 n = m.Sf[f] / m.magSf[f];
+                        hbb[b] = hc - n * dotV(n, hc);
+                    } else {
+                        hbb[b] = hc;
+                    }
+                });
         }
         // alphaf, alpharAUf (constrained), phig, phi.
         Array<scalar> alphaf = t.alphaf.clone();

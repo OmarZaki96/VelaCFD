@@ -1,0 +1,1 @@
+- OpenFOAM 13 film regions with symmetry planes no longer flow out through them (zero scalar snGrad and constrained `rAU*H()` there); `mappedExtrudedWall` patches count as walls; OpenFOAM 13 parcels limit their substeps as `maxCo/min(max(|s|/l, rootSmall), rootGreat)`.

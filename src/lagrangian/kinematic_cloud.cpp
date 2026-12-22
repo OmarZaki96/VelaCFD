@@ -3285,6 +3285,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const double fDeltaWet = film_.deltaWet, fAdry = film_.Adry, fAwet = film_.Awet, fCfc = film_.Cf;
     const int fPps = film_.parcelsPerSplash;
     const bool fOf13 = filmK && film_.of13;
+    // OpenFOAM 13 MomentumParcel::move limits the fraction as
+    // maxCo/min(max(|s|/l, rootSmall), rootGreat) (v1912: maxCo l/max(small l, |s|)).
+    const bool maxCo13 = foundation_;
     const thermo::LiquidMixtureView* fLiq = filmSplash || fOf13 ? liquidView_.data() : nullptr;
     const scalar* fPc = filmSplash || fOf13 ? pc_->data() : nullptr;
     const scalar* fM0 = filmSplash && P.mass0.size() == n ? P.mass0.data() : nullptr;
@@ -3486,7 +3489,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                     }
                     scalar f = 1 - s.stepFraction;
                     f = f < maxCo ? f : maxCo;
-                    {
+                    if (maxCo13) {
+                        // rootSmall = sqrt(DBL_EPSILON) = 2^-26, rootGreat = 2^26.
+                        const scalar ms = std::sqrt(dotOF(sv, sv));
+                        scalar r = ms / l;
+                        r = r > scalar(1.4901161193847656e-08) ? r : scalar(1.4901161193847656e-08);
+                        r = r < scalar(67108864.0) ? r : scalar(67108864.0);
+                        const scalar lim = maxCo / r;
+                        f = f < lim ? f : lim;
+                    } else {
                         const scalar ms = std::sqrt(dotOF(sv, sv));
                         const scalar den = kTrackSmall * l > ms ? kTrackSmall * l : ms;
                         const scalar lim = maxCo * l / den;

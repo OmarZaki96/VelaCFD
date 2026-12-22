@@ -53,13 +53,23 @@ public:
     bool foundationHydrostaticInitialisation();
 
     // OpenFOAM 13 clouds fvModel in a multicomponentFluid region: the cloud
-    // "cloud" of constant/<region>/cloudProperties (one-way: the carrier
-    // takes none of its sources). setUp once; evolve is clouds::correct (once
-    // per time step, before the predictors); write into <time>/<region>.
+    // "cloud" of constant/<region>/cloudProperties. setUp once; evolve is
+    // clouds::correct (once per time step, before the predictors); write
+    // into <time>/<region>.
     void setUpFoundationCloud();
     lagrangian::KinematicCloud* foundationCloud();
     void evolveFoundationCloud();
     void writeFoundationCloud(const std::string& regionTimeDir) const;
+    // A coupled region cloud's sources (the clouds fvModel's addSup, explicit
+    // schemes): SU(U) in the momentum, Sh(he) in the energy, SYi in the
+    // species; V Srho (null without a coupled cloud) in rhoEqn and the p_rgh
+    // equation.
+    void addMomentumSource(fv::fvVectorMatrix& UEqn) override;
+    void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
+    const scalar* regionCloudRhoSource() const;
+    bool regionCloudCoupled() const;
+    // rho (U.g) and the coupled region cloud's Sh(he).
+    void addCloudEnergySource(fv::fvScalarMatrix& E);
 
 protected:
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;

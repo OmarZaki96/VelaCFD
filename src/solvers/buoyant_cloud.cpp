@@ -3,8 +3,9 @@
 //
 // OpenFOAM 13's clouds fvModel in a multicomponentFluid region of a
 // foamMultiRun case: the Lagrangian cloud evolves in clouds::correct (once
-// per time step) on the region's carrier fields. Only uncoupled clouds
-// (solution coupled no) for now: the carrier equations take no sources.
+// per time step) on the region's carrier fields. A coupled cloud's sources
+// (explicit schemes) enter the carrier's continuity, p_rgh, momentum,
+// species and energy equations.
 #include <memory>
 #include <ostream>
 #include <stdexcept>
@@ -27,6 +28,8 @@ struct BuoyantSolver::RegionCloud {
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp;
     Array<scalar> Cpc, kappac, rhoP, muP;
     Array<Vec3> UP;
+    // V Srho = sum rhoTrans/dt (the explicit Srho matrix's source).
+    Array<scalar> rhoSrc;
 };
 
 void BuoyantSolver::setUpFoundationCloud() {
@@ -48,8 +51,10 @@ void BuoyantSolver::setUpFoundationCloud() {
     rc->cloud = std::make_unique<lagrangian::KinematicCloud>("cloud", case_, *rc->trackMesh, g_, log_, "", false,
                                                              lagrangian::CloudKind::reacting, false);
     lagrangian::KinematicCloud& c = *rc->cloud;
-    if (c.coupled())
-        io::refuse("clouds", where + ": coupled clouds (solution coupled yes) in a region are not supported yet");
+    if (c.coupled() &&
+        (c.semiImplicitU() || c.semiImplicitH() || c.semiImplicitRho() || c.semiImplicitYi()))
+        io::refuse("sourceTerms", where + ": semiImplicit cloud source terms in a region are not supported yet "
+                                          "(explicit)");
     if (c.dispersion()) io::refuse("clouds", where + ": cloud dispersion models in a region are not supported yet");
     if (c.reactingSettings().radiation)
         io::refuse("clouds", where + ": cloud radiation in a region is not supported yet");
@@ -116,6 +121,70 @@ void BuoyantSolver::evolveFoundationCloud() {
                          rc.muP.size() ? &rc.muP : nullptr);
     }
     c.evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
+    if (!c.coupled()) return;
+    // ReactingCloud::Srho(rho), explicit: the species' rhoTrans over dt, in
+    // rhoEqn (continuitySource_) and the p_rgh equation.
+    const label nc = ctx_->nCells();
+    if (rc.rhoSrc.size() != nc) rc.rhoSrc = Array<scalar>(nc);
+    const int ns = static_cast<int>(thermo_->nSpecies());
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* rt = c.rhoTrans().data();
+    scalar* rs = rc.rhoSrc.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            scalar sum = 0;
+            for (int k = 0; k < ns; ++k) sum += rt[static_cast<std::size_t>(k) * nc + i];
+            rs[i] = -(-sum / dt);
+        });
+    continuitySource_ = rc.rhoSrc.data();
+}
+
+bool BuoyantSolver::regionCloudCoupled() const { return regionCloud_ && regionCloud_->cloud->coupled(); }
+
+const scalar* BuoyantSolver::regionCloudRhoSource() const {
+    return regionCloudCoupled() && regionCloud_->rhoSrc.size() ? regionCloud_->rhoSrc.data() : nullptr;
+}
+
+void BuoyantSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
+    // == fvModels.source(rho, U): MomentumCloud::SU(U), explicit:
+    // source += UTrans/dt.
+    if (!regionCloudCoupled()) return;
+    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const Vec3* ut = c.UTrans().data();
+    Vec3* S = UEqn.source().data();
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { S[i] = S[i] - (Vec3{} - ut[i] / dt); });
+}
+
+void BuoyantSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    // == fvModels.source(rho, Yi): ReactingCloud::SYi(i, Yi), explicit:
+    // source += rhoTrans_i/dt.
+    if (!regionCloudCoupled()) return;
+    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    const label nc = ctx_->nCells();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* rt = c.rhoTrans().data() + static_cast<std::size_t>(specie) * nc;
+    scalar* S = eqn.source().data();
+    parallel_for(nc, VELA_LAMBDA(label i) { S[i] -= -rt[i] / dt; });
+}
+
+void BuoyantSolver::addCloudEnergySource(fv::fvScalarMatrix& E) {
+    // == rho*(U & g) + fvModels.source(rho, he): the field is moved into the
+    // cloud's Sh(he) matrix (explicit: source -hsTrans/dt), then subtracted.
+    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* hs = c.hsTrans().data();
+    const scalar* r = rho_->internal().data();
+    const Vec3* u = U_->internal().data();
+    const Vec3 g = g_;
+    scalar* S = E.source().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label i) {
+            scalar rs = -hs[i] / dt;
+            rs -= m.V[i] * (r[i] * dot(u[i], g));
+            S[i] -= rs;
+        });
 }
 
 void BuoyantSolver::writeFoundationCloud(const std::string& regionTimeDir) const {

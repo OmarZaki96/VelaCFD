@@ -27,6 +27,10 @@
 # parcels, compared with OpenFOAM 13's). A third run splashes the drops
 # (interactionType splashBai: OpenFOAM 13's draws from the cloud generator
 # and its tangent directions; the splash parcels' count compared).
+# A fourth run couples the cloud both ways (coupled yes,
+# cellValueSourceCorrection, RanzMarshall heat transfer, liquidEvaporation):
+# its mass, momentum, species and energy sources enter the air's rhoEqn,
+# p_rgh, U, Yi and he equations.
 # Must-fail control: drop velocity towards the film 20 -> 20.2 m/s.
 #
 # The meshes (box blockMesh, panel and film extruded by OpenFOAM 13's
@@ -74,8 +78,8 @@ solvers() {  # tolerance-tight solver entries for the given field regexes
     done
 }
 
-setUp() {  # dir [drop velocity] [drip|splash]
-    local c=$1 cs=0.005 h2o=0.05 ud=${2:-20} gz=0 delta0=0 eject= hit="interactionType absorb;"
+setUp() {  # dir [drop velocity] [drip|splash|coupled]
+    local c=$1 cs=0.005 h2o=0.05 ud=${2:-20} gz=0 delta0=0 eject= hit="interactionType absorb;" coupled=no ui=cell htm=none pcm=none extra=
     # drip: gravity tilted so that the film hangs under the panel, a film
     # thicker than deltaStable at the start, and dripping ejection on.
     if [ "${3:-}" = drip ]; then
@@ -84,6 +88,14 @@ setUp() {  # dir [drop velocity] [drip|splash]
     fi
     # splash: splashBai (Bai and Gosman): dry splashes on the bare panel,
     # bounces, spreads and wet splashes where the inlet's film has come.
+    # coupled: the drops' mass, momentum and energy go into the air too
+    # (cellValueSourceCorrection, U interpolated cellPoint).
+    # The drops also take heat from the air and evaporate.
+    if [ "${3:-}" = coupled ]; then
+        coupled=yes ui=cellPoint htm=RanzMarshall pcm=liquidEvaporation
+        extra="RanzMarshallCoeffs { BirdCorrection true; }
+    liquidEvaporationCoeffs { enthalpyTransfer enthalpyDifference; activeLiquids (H2O); }"
+    fi
     [ "${3:-}" = splash ] && hit="interactionType splashBai; deltaWet 2e-4; Adry 2630; Awet 1320; Cf 0.6;"
     rm -rf "$c"
     for d in 0/box 0/film 0/panel constant/box constant/film constant/panel system/box system/film system/panel; do
@@ -204,7 +216,7 @@ type reactingCloud;
 libs ("libfilmCloudTransfer.so");
 solution
 {
-    coupled no; transient yes; cellValueSourceCorrection no; maxCo 0.3;
+    coupled $coupled; transient yes; cellValueSourceCorrection $coupled; maxCo 0.3;
     sourceTerms
     {
         schemes
@@ -212,7 +224,7 @@ solution
             rho explicit 1; U explicit 1; Yi explicit 1; h explicit 1; radiation explicit 1;
         }
     }
-    interpolationSchemes { rho cell; U cell; mu cell; T cell; Cp cell; kappa cell; p cell; }
+    interpolationSchemes { rho cell; U $ui; mu cell; T cell; Cp cell; kappa cell; p cell; }
     integrationSchemes { U Euler; T analytical; }
 }
 constantProperties { rho0 1000; T0 300; Cp0 4187; constantVolume false; }
@@ -229,15 +241,16 @@ subModels
     }
     dispersionModel none;
     patchInteractionModel standardWallInteraction;
-    heatTransferModel none;
+    heatTransferModel $htm;
     compositionModel singlePhaseMixture;
-    phaseChangeModel none;
+    phaseChangeModel $pcm;
     stochasticCollisionModel none;
     surfaceFilmModel cloudFilmTransfer;
     radiation off;
     standardWallInteractionCoeffs { type rebound; }
     singlePhaseMixtureCoeffs { phases ( liquid { H2O 1; } ); }
     cloudFilmTransferCoeffs { $hit }
+    $extra
 }
 cloudFunctions {}
 EOF2
@@ -415,7 +428,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     done
     # The dripping and splashing runs on the same meshes, with the number of
     # parcels that dripped or splashed.
-    for v in drip splash; do
+    for v in drip splash coupled; do
         setUp "$WORK/$v" 20 $v
         mkdir -p "$REF/$v/film" "$REF/$v/box"
         for r in box film panel; do cp -r "$WORK/ref/constant/$r/polyMesh" "$WORK/$v/constant/$r/"; done
@@ -425,6 +438,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in U p_rgh phi T H2O O2; do gzip -9 -n -c "$WORK/$v/$END/box/$f" > "$REF/$v/box/$f.gz"; done
         key="New film detached parcels"
         [ $v = splash ] && key="New film splash parcels"
+        [ $v = coupled ] && key="Current number of parcels"
         grep "$key" "$WORK/$v/log.foamMultiRun" | tail -1 | awk '{print $NF}' > "$REF/$v/parcels"
     done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
@@ -453,7 +467,7 @@ rm -rf "$WORK/reference"
 for r in box film panel; do mkdir -p "$WORK/reference/$r"; done
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/box/$f.gz" > "$WORK/reference/box/$f"; done
-for v in drip splash; do
+for v in drip splash coupled; do
     mkdir -p "$WORK/reference/$v/film" "$WORK/reference/$v/box"
     for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/$v/film/$f.gz" > "$WORK/reference/$v/film/$f"; done
     for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/$v/box/$f.gz" > "$WORK/reference/$v/box/$f"; done
@@ -467,12 +481,14 @@ runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS film clouds"; else echo "FAIL film clouds"; fail=1; fi
 # Dripping: the film hangs under the panel (gravity tilted) and starts
 # thicker than deltaStable, so every film cell drips into the cloud.
-# Splashing: splashBai instead of absorb.
-for v in drip splash; do
+# Splashing: splashBai instead of absorb. Coupled: a two-way cloud whose
+# drops also heat up and evaporate.
+for v in drip splash coupled; do
     setUp "$WORK/$v" 20 $v
     runVela "$WORK/$v"
     key="- parcels ejected"
     [ $v = splash ] && key="- new splash parcels"
+    [ $v = coupled ] && key="Current number of parcels"
     np=$(grep -- "$key" "$WORK/$v/log.vela" | tail -1 | awk '{print $NF}')
     # The splashes leave films of 1e-7 m on the dry panel, whose velocity
     # (a balance of large drop momenta and wall drag) amplifies round-off
