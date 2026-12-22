@@ -418,6 +418,14 @@ Foundation files that are read:
   gradient on the other patches, `nutMaxCoeff` (RAS dictionary, default
   1e5), and the face-centre formula. Other RAS models keep v1912's forms;
   compressible Foundation cases keep v1912's turbulence forms throughout.
+- LES (kEqn, dynamicKEqn, WALE) in Foundation cases uses OpenFOAM 13's
+  small (machine epsilon) and vSmall (least normal double), the default
+  kMin of small, and its `bound()`, which also forces every patch value,
+  fixed values included, from the clipped cells. `turbulentInlet` draws
+  from OpenFOAM 13's random generator. dynamicKEqn's dynamic Ce amplifies
+  round-off by about 100 times a step where its KK sits at the floor, so a
+  `limitedLinear` convection of k can drift from OpenFOAM 13 near a step
+  lip after a few steps; with `linear` it matches.
 - `flowRateInletVelocity` `profile` (`laminarBL`, `turbulentBL`, or a
   Function1 of the normalised wall distance) with `meanVelocity`, as
   OpenFOAM 13.
