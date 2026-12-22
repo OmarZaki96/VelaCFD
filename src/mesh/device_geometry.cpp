@@ -1,0 +1,120 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Compiled for CUDA with --fmad=false: the geometry must match the host's
+// bit for bit, and a fused multiply-add rounds once where the host rounds
+// twice.
+#include "vela/mesh/device_geometry.hpp"
+
+#include <algorithm>
+
+#include "vela/core/exec.hpp"
+#include "vela/mesh/geometry_kernels.hpp"
+
+namespace vela {
+
+DeviceGeometry::DeviceGeometry(const PolyMesh& mesh)
+    : nP_(mesh.nPoints()), nF_(mesh.nFaces()), nIF_(mesh.nInternalFaces()), nC_(mesh.nCells) {
+    faceOff_.assign(mesh.faceOffsets);
+    faceVerts_.assign(mesh.faceVertices);
+    // Per cell, the faces it owns and the faces it neighbours, each in
+    // increasing order (the order of computeGeometry's loops).
+    std::vector<label> ownOff(static_cast<std::size_t>(nC_) + 1, 0), neiOff(static_cast<std::size_t>(nC_) + 1, 0);
+    for (label f = 0; f < nF_; ++f) ++ownOff[mesh.owner[f] + 1];
+    for (label f = 0; f < nIF_; ++f) ++neiOff[mesh.neighbour[f] + 1];
+    for (label c = 0; c < nC_; ++c) {
+        ownOff[c + 1] += ownOff[c];
+        neiOff[c + 1] += neiOff[c];
+    }
+    std::vector<label> ownFaces(static_cast<std::size_t>(nF_)), neiFaces(static_cast<std::size_t>(nIF_));
+    {
+        std::vector<label> fill(ownOff.begin(), ownOff.end() - 1);
+        for (label f = 0; f < nF_; ++f) ownFaces[fill[mesh.owner[f]]++] = f;
+        fill.assign(neiOff.begin(), neiOff.end() - 1);
+        for (label f = 0; f < nIF_; ++f) neiFaces[fill[mesh.neighbour[f]]++] = f;
+    }
+    ownOff_.assign(ownOff);
+    ownFaces_.assign(ownFaces);
+    neiOff_.assign(neiOff);
+    neiFaces_.assign(neiFaces);
+    Cf_ = Array<Vec3>(nF_);
+    Sf_ = Array<Vec3>(nF_);
+    sv_ = Array<scalar>(nF_);
+    C_ = Array<Vec3>(nC_);
+    V_ = Array<scalar>(nC_);
+}
+
+bool DeviceGeometry::matches(const PolyMesh& mesh) const {
+    return mesh.nPoints() == nP_ && mesh.nFaces() == nF_ && mesh.nInternalFaces() == nIF_ && mesh.nCells == nC_;
+}
+
+void DeviceGeometry::compute(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, bool foundation) {
+    p0_.assign(p0);
+    p1_.assign(p1);
+    const label* off = faceOff_.data();
+    const label* fv = faceVerts_.data();
+    const Vec3* q0 = p0_.data();
+    const Vec3* q1 = p1_.data();
+    Vec3* cf = Cf_.data();
+    Vec3* sf = Sf_.data();
+    scalar* sv = sv_.data();
+    parallel_for(
+        nF_, VELA_LAMBDA(label f) {
+            const label* v = fv + off[f];
+            const label n = off[f + 1] - off[f];
+            geom::faceCentreAndArea(v, n, q1, foundation, cf[f], sf[f]);
+            sv[f] = geom::faceSweptVolume(v, n, q0, q1);
+        });
+    // Cells: pyramids from each face to the face-centre average, summed in
+    // the host's order (computeGeometry).
+    const label* oo = ownOff_.data();
+    const label* of = ownFaces_.data();
+    const label* no = neiOff_.data();
+    const label* nf = neiFaces_.data();
+    Vec3* C = C_.data();
+    scalar* V = V_.data();
+    parallel_for(
+        nC_, VELA_LAMBDA(label c) {
+            Vec3 est{};
+            for (label i = oo[c]; i < oo[c + 1]; ++i) est += cf[of[i]];
+            for (label i = no[c]; i < no[c + 1]; ++i) est += cf[nf[i]];
+            const label nCellFaces = (oo[c + 1] - oo[c]) + (no[c + 1] - no[c]);
+            est /= scalar(nCellFaces > 1 ? nCellFaces : 1);
+            Vec3 cc{};
+            scalar vol = 0;
+            for (label i = oo[c]; i < oo[c + 1]; ++i) {
+                const label f = of[i];
+                const Vec3& Cf = cf[f];
+                const scalar pyr = dot(sf[f], Cf - est);
+                const Vec3 pc = scalar(0.75) * Cf + scalar(0.25) * est;
+                cc += pyr * pc;
+                vol += pyr;
+            }
+            for (label i = no[c]; i < no[c + 1]; ++i) {
+                const label f = nf[i];
+                const Vec3& Cf = cf[f];
+                const scalar pyr = dot(sf[f], est - Cf);
+                const Vec3 pc = scalar(0.75) * Cf + scalar(0.25) * est;
+                cc += pyr * pc;
+                vol += pyr;
+            }
+            if ((vol < 0 ? -vol : vol) > geom::vSmall) {
+                cc /= vol;
+            } else {
+                cc = est;
+            }
+            C[c] = cc;
+            V[c] = vol * (scalar(1) / scalar(3));
+        });
+}
+
+MeshGeometry DeviceGeometry::toHost() const {
+    MeshGeometry g;
+    g.faceCentres = Cf_.toHost();
+    g.faceAreas = Sf_.toHost();
+    g.cellCentres = C_.toHost();
+    g.cellVolumes = V_.toHost();
+    return g;
+}
+
+}  // namespace vela

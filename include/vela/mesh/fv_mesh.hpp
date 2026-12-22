@@ -3,11 +3,13 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -205,6 +207,7 @@ private:
     std::vector<Patch> patches_;
     Couplings couplings_;
     MeshGeometry geometry_;
+    std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;

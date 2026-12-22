@@ -3,7 +3,11 @@
 #include "vela/mesh/fv_mesh.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
+#include <string>
 
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
@@ -223,6 +227,28 @@ void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
                               sizeof(scalar) * static_cast<std::size_t>(n));
 }
 
+namespace {
+bool envFlag(const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v && std::string(v) != "0";
+}
+
+// VELA_CHECK_DEVICE_GEOMETRY: the backend geometry against the host loops,
+// bit for bit.
+void checkDeviceGeometry(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const std::vector<scalar>& sv,
+                         const MeshGeometry& g) {
+    const std::vector<scalar> hsv = faceSweptVolumes(moved, oldPoints, moved.points);
+    const MeshGeometry h = computeGeometry(moved);
+    const auto same = [](const auto& a, const auto& b) {
+        return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), sizeof(a[0]) * a.size()) == 0);
+    };
+    const bool ok = same(sv, hsv) && same(g.faceCentres, h.faceCentres) && same(g.faceAreas, h.faceAreas) &&
+                    same(g.cellCentres, h.cellCentres) && same(g.cellVolumes, h.cellVolumes);
+    std::fprintf(stderr, "VELA_CHECK_DEVICE_GEOMETRY: %s\n", ok ? "identical" : "DIFFERENT");
+    if (!ok) throw std::runtime_error("device geometry differs from the host geometry");
+}
+}  // namespace
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {
@@ -249,8 +275,25 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
 
-    const std::vector<scalar> sv = faceSweptVolumes(moved, oldPoints, moved.points);
-    geometry_ = computeGeometry(moved);
+    // The geometry on the backend (bit for bit the host's), unless face
+    // areas need the cyclicACMI overlap scaling. VELA_HOST_GEOMETRY=1 keeps
+    // the host loops; VELA_CHECK_DEVICE_GEOMETRY=1 compares the two.
+    static const bool hostOnly = envFlag("VELA_HOST_GEOMETRY");
+    static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");
+    const bool acmi =
+        std::any_of(moved.patches.begin(), moved.patches.end(), [](const Patch& p) { return p.type == "cyclicACMI"; });
+    std::vector<scalar> sv;
+    if (!hostOnly && !acmi) {
+        if (!deviceGeometry_ || !deviceGeometry_->matches(moved))
+            deviceGeometry_ = std::make_unique<DeviceGeometry>(moved);
+        deviceGeometry_->compute(oldPoints, moved.points, foundationGeometry());
+        sv = deviceGeometry_->sweptVolumes();
+        geometry_ = deviceGeometry_->toHost();
+        if (check) checkDeviceGeometry(moved, oldPoints, sv, geometry_);
+    } else {
+        sv = faceSweptVolumes(moved, oldPoints, moved.points);
+        geometry_ = computeGeometry(moved);
+    }
     // The faces and their cells stay; coupled (AMI) faces change only their
     // donors and transforms, which build() uploads again.
     const std::vector<label> ghostFaces = std::move(couplings_.ghostFace);
