@@ -74,6 +74,10 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   patches are taken as one patch, so a cell in a corner between two wall
   patches measures to the nearest face of either (v2412
   `useCombinedWallPatch`).
+- **omegaWallFunction `blending`**: v2412's `stepwise`, `binomial` (with
+  exponent `n`, default 2; the default blending), `max`, `exponential` and
+  `tanh` forms of the wall-cell omega; G is set by the wall function except
+  in the viscous sublayer of `stepwise`. Gate `omegaBlending2412`.
 - **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.

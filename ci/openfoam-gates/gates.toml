@@ -870,6 +870,13 @@ script = "tests/solvers/dfm2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "omegaBlending2412"
+title = "OpenFOAM v2412 omegaWallFunction blending (stepwise, binomial n, max, exponential, tanh) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/omega_blending2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

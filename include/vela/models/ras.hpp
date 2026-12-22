@@ -677,7 +677,7 @@ protected:
     Array<scalar> yCells_, yBoundary_;
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
-    Array<scalar> wallBeta1_, wallBlended_;
+    Array<scalar> wallBeta1_, wallBlended_, wallBlendN_;
 };
 
 // OpenFOAM kOmegaSSTSato (two-phase Euler liquids): kOmegaSST with the

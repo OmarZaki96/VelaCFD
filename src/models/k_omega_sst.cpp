@@ -98,6 +98,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     std::vector<bool> omegaWall(patches.size(), false);
     std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
+    std::vector<scalar> blendN(beta1.size(), 2);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& ot = omegaData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
@@ -109,10 +110,32 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
             for (const char* key : {"Cmu", "kappa", "E"}) d.getOrDefault<double>(key, 0);
             const scalar b = coeff(d, "beta1", scalar(0.075));
             // v1912 blends by default; OpenFOAM 13 switches by yPlusLam.
-            const scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
+            scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
+            scalar n = 2;
+            if (io::v2412Dialect()) {
+                // v2412 wallFunctionBlenders: `blending` (default binomial)
+                // with exponent n (default 2) for binomial.
+                const std::string bt = d.getOrDefault<std::string>("blending", "binomial");
+                if (bt == "stepwise") {
+                    bl = 0;
+                } else if (bt == "binomial") {
+                    bl = 5;
+                    n = coeff(d, "n", scalar(2));
+                } else if (bt == "max") {
+                    bl = 2;
+                } else if (bt == "exponential") {
+                    bl = 3;
+                } else if (bt == "tanh") {
+                    bl = 4;
+                } else {
+                    io::refuse("omegaWallFunction", "blending " + bt + " on patch " + patches[i].name +
+                                                        " (v2412 offers stepwise, binomial, max, exponential, tanh)");
+                }
+            }
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
                 beta1[f - nIn] = b;
                 blended[f - nIn] = bl;
+                blendN[f - nIn] = n;
             }
         } else if (ot.find("WallFunction") != std::string::npos) {
             throw std::runtime_error(model + ": omega boundary condition " + ot + " is not implemented");
@@ -127,6 +150,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     }
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
+    wallBlendN_.assign(blendN);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
     if (wallDistance) {
@@ -299,6 +323,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     const scalar* y = wall_.y.data();
     const scalar* bt = wallBeta1_.data();
     const scalar* bl = wallBlended_.data();
+    const scalar* bn = wallBlendN_.data();
     const scalar* ki = k_.internal().data();
     const scalar* nutb = nut_.boundary().data();
     const Vec3* Ui = U_.internal().data();
@@ -323,8 +348,26 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
                 const scalar omegaVis = 6 * nu / (bt[b] * sqrS(y[b]));
                 const scalar omegaLog = sk / (Cmu25 * kappa * y[b]);
                 bool includeG = true;
-                if (bl[b] != 0) {
+                // Blending codes: 1 v1912 blended, 5 v2412 binomial (n),
+                // 2 max, 3 exponential, 4 tanh, 0 stepwise.
+                const scalar code = bl[b];
+                if (code == 1) {
                     om += w * std::sqrt(sqrS(omegaVis) + sqrS(omegaLog));
+                } else if (code == 5) {
+                    const scalar n = bn[b];
+                    om += w * std::pow(std::pow(omegaVis, n) + std::pow(omegaLog, n), scalar(1) / n);
+                } else if (code == 2) {
+                    om += w * (omegaVis > omegaLog ? omegaVis : omegaLog);
+                } else if (code == 3) {
+                    const scalar gam = scalar(0.01) * sqrS(sqrS(yPlus)) / (1 + 5 * yPlus);
+                    const scalar invGam = scalar(1) / (gam + detail::kRootVSmall);
+                    om += w * (omegaVis * std::exp(-gam) + omegaLog * std::exp(-invGam));
+                } else if (code == 4) {
+                    const scalar b1 = omegaVis + omegaLog;
+                    const scalar b2 =
+                        std::pow(std::pow(omegaVis, scalar(1.2)) + std::pow(omegaLog, scalar(1.2)), scalar(1.0 / 1.2));
+                    const scalar ph = std::tanh(sqrS(sqrS(scalar(0.1) * yPlus)));
+                    om += w * (ph * b1 + (1 - ph) * b2);
                 } else if (ypl < yPlus) {
                     om += w * omegaLog;
                 } else {
