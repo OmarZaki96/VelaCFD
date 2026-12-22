@@ -583,6 +583,13 @@ script = "tests/io/foundation_reverse_burner_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationSteadyHeatTransfer"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_steady_heat_transfer_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFilmClouds"
 title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"

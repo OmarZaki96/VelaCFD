@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases: enthalpy now includes the equation-of-state departure (`Boussinesq`, `rhoConst`, `incompressiblePerfectGas`, `perfectFluid`), and `compressible::alphatJayatillekeWallFunction` uses OpenFOAM 13's form (it gave zero wall alphat).

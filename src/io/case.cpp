@@ -246,6 +246,15 @@ void setFoundationDialect(bool on) {
     setFoundationGeometry(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+
+namespace {
+bool& steadyCorrectorsFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
+bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
 bool& v2412Flag() {
     static bool on = false;
@@ -774,7 +783,7 @@ void Case::reloadSystem() {
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
-                n && n->isStream() && toString(n->stream()) != "1")
+                n && n->isStream() && toString(n->stream()) != "1" && !foundationSteadyCorrectors())
                 notices().approximated(solution, "PIMPLE/nCorrectors",
                                        "a steady run corrects the pressure once per iteration (v1912 SIMPLE); "
                                        "the converged solution is the same");
