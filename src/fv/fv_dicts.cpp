@@ -243,7 +243,17 @@ double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, co
     // On the final outer iteration only "<name>Final" applies (patterns and
     // "default" included), so the final iteration is unrelaxed unless a
     // Final factor is given, as in OpenFOAM v1912 and OpenFOAM-dev.
-    const std::string key = final ? name + "Final" : name;
+    std::string key = final ? name + "Final" : name;
+    // OpenFOAM Foundation (GeometricField/fvMatrix::relaxationFactor): on the
+    // final iteration "<name>Final" (or a default) applies when given,
+    // otherwise "<name>" itself.
+    if (final && io::foundationDialect()) {
+        const io::Dictionary* rf = fvSolution.findDict("relaxationFactors");
+        const io::Dictionary* sec = rf ? rf->findDict(kind) : nullptr;
+        const io::Dictionary* d = sec ? sec : rf;
+        const bool finalGiven = d && (d->findEntry(key, false, true, false) || (sec && sec->found("default", false)));
+        if (!finalGiven) key = name;
+    }
     // OpenFOAM v2412: a factor may be a Function1 of time ("U table ((0
     // 0.4) (0.5 0.7));"), evaluated at the current time.
     if (const io::Dictionary* rf = fvSolution.findDict("relaxationFactors")) {

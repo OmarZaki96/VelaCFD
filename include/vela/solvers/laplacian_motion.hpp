@@ -55,6 +55,12 @@ struct MotionSolveServices {
     // The solver's fields and time (lumpedPointDisplacement: pressure
     // forces, time stamps, stop requests); may be null.
     functionObjects::Host* host = nullptr;
+    // sixDoFRigidBodyDisplacement: the fluid force and moment about cofR on
+    // a patch (OpenFOAM forces with rho, rhoInf), and the previous step.
+    std::function<void(label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& force,
+                       Vec3& moment)>
+        patchForce;
+    double deltaT0 = 0;
 };
 
 class LaplacianMotion {

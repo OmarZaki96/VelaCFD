@@ -14,6 +14,8 @@
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
 #     XiModel algebraic, to 0.5 ms, with the XiReactionRate function
 #     object (St and wdot);
+#   - moriyoshiHomogeneousPart2: the upwind case restarted from
+#     OpenFOAM's 1 ms results with a 10 us time step, 20 steps;
 #   - moriyoshiHomogeneousHydrogen(Lean): RaviPetersen flame speed of
 #     hydrogen, in and below its tabulated equivalence-ratio range;
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
@@ -134,7 +136,7 @@ PY
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=()
+declare -A tolerance=() mesher=() component=()
 FIELDS="U p T Tu b Xi Su St k epsilon nut alphat phi rho"
 
 c="$WORK/moriyoshiHomogeneous"
@@ -196,6 +198,26 @@ endTime "$c" 0.0005
 hydrogen "$c" 0.4
 cases+=("moriyoshiHomogeneousHydrogenLean 0.0005 $FIELDS")
 tolerance[moriyoshiHomogeneousHydrogenLean]=1e-9
+
+# moriyoshiHomogeneousPart2 (the tutorial Allrun's second case): the
+# upwind case restarted from OpenFOAM's 1 ms results (latestTime) with the
+# time step doubled to 10 us, 20 steps. Needs moriyoshiHomogeneousUpwind's
+# OpenFOAM run, which comes first in the case loop.
+c="$WORK/moriyoshiHomogeneousPart2"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+fd -entry startFrom -set latestTime "$c/system/controlDict"
+fd -entry deltaT -set 1e-05 "$c/system/controlDict"
+endTime "$c" 0.0012
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+part2Mesh() {  # case
+    local src="$WORK/moriyoshiHomogeneousUpwind/0.001"
+    [ -d "$src" ] || { echo "moriyoshiHomogeneousPart2 needs moriyoshiHomogeneousUpwind's OpenFOAM run ($src)"; return 1; }
+    (cd "$1" && blockMesh > log.blockMesh 2>&1) && cp -r "$src" "$1/"
+}
+cases+=("moriyoshiHomogeneousPart2 0.0012 $FIELDS")
+tolerance[moriyoshiHomogeneousPart2]=1e-9
+mesher[moriyoshiHomogeneousPart2]=part2Mesh
 
 xidym() {  # case
     fd -entry application -set XiDyMFoam "$1/system/controlDict"
@@ -279,7 +301,6 @@ annularMesh() {  # case (the if/|| caller turns off set -e, hence the && chain)
         python3 "$HERE/perturb_u.py" .
     )
 }
-declare -A mesher=() component=()
 if [ -d "$ATUT" ]; then
     c="$WORK/annularCombustorTurbine"
     rm -rf "$c" && cp -r "$ATUT" "$c" && chmod -R u+w "$c"
