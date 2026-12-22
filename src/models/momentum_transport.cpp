@@ -7,6 +7,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
@@ -128,6 +129,13 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const bool split = foundation_;
         parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(split ? scalar(1) : nui[c], gi[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(split ? scalar(1) : nub[b], gb[b]); });
+    }
+    // OpenFOAM v2412 overset: the stress field takes donor values in the
+    // interpolated cells (v1912 keeps the product of the interpolated
+    // nuEff and grad(U) there).
+    if (io::v2412Dialect()) {
+        const fv::Overset* ov = U.context().overset();
+        if (ov && !ov->solving()) ov->interpolate(tau.internal().data());
     }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam

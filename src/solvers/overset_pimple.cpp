@@ -31,6 +31,7 @@
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -295,6 +296,11 @@ void interpolateModelFields(const fv::Overset& ov, const models::IncompressibleM
         auto& m = const_cast<fv::volScalarField&>(*f);
         ov.interpolate(m.internal().data());
         if (m.oldTimeRef().size() == n) ov.interpolate(m.oldTimeRef().data());
+    }
+    // OpenFOAM's nuEff() is nut + nu on demand, so it sees the interpolated
+    // nut; Vela keeps nuEff as a field.
+    if (const auto* ev = dynamic_cast<const models::EddyViscosity*>(&turb)) {
+        const_cast<models::EddyViscosity*>(ev)->updateNuEff();
     }
 }
 
