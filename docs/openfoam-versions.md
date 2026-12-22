@@ -535,6 +535,33 @@ yet: film transfer fvModels to fluid or VoF regions (refused), and
 `vela extrudeToRegionMesh` does not read OpenFOAM 13's film extrusion
 dictionary yet (make the film mesh with OpenFOAM 13).
 
+## v2412 overset cases
+
+Overset cases written for v2412 (a controlDict banner of v2412 or later, or
+the v2412 `holeLayers`/`useLayer` keys) run with v2412's overset rules:
+the inverseDistance POROUS cells and hole handling, the coupled overset patch
+(no convection through it, zero flux, the cell value as its face value), and
+v2412's interpolation of every field-operation result at the acceptor cells
+(one pass per operation, which matters for acceptors whose donors are
+acceptors themselves). Validated against v2412, with tight solver
+tolerances, on the tutorials of overPimpleDyMFoam, overSimpleFoam,
+overRhoPimpleDyMFoam, overRhoSimpleFoam, overBuoyantPimpleDyMFoam,
+overInterDyMFoam (simpleRotor, twoSimpleRotors, twoSquaresOutDomain,
+floatingBody, floatingBodyWithSpring, rigidBodyHull),
+overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overLaplacianDyMFoam and
+overPotentialFoam.
+
+- `staticOversetFvMesh`: the stencil is built once and fields are not
+  interpolated by a mesh update.
+- `fluxCorrection true` (or `massCorrection`) on a scalar overset patch, with
+  an optional `zone`: after every matrix product the interpolated cells of
+  the zone are shifted so the flux through the fringe balances, as v2412's
+  overset patch does. PBiCGStab only, serial only; other solvers refuse it.
+- Open: when cells change type (a new acceptor, or a hole that opens), the
+  first step after it can differ by about 1e-8 (simpleRotor, rotatingSquare).
+- Gate: `tests/solvers/overset_v2412_validation.sh` compares against stored
+  v2412 results.
+
 ## v2412-only applications
 
 - **Multi-world runs** (`-world <name>` under `mpirun -app`, coupled by

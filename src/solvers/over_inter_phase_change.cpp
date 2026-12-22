@@ -30,6 +30,8 @@ OverInterPhaseChangeSolver::OverInterPhaseChangeSolver(const std::string& caseDi
             io::refuse("interPhaseChangeFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
                                                       " must be Euler in overInterPhaseChangeDyMFoam cases");
     }
+    // createDyMControls.H reads ddtCorr (this solver's pEqn has none).
+    if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) (void)d->getOrDefault<bool>("ddtCorr", true);
     if (!fvOptions_->empty())
         io::refuse("interPhaseChangeFoamFvOptions",
                    "fvOptions in overInterPhaseChangeDyMFoam cases are not implemented yet");

@@ -1119,8 +1119,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
-                                   Sp.data(), SuC.data(), mRho);
+                // interPhaseChangeFoam passes the accumulated alpha flux as
+                // the limiter's phi (outflow test on boundary faces); the VoF
+                // solvers pass the unlimited high-order flux.
+                fv::mules::correct(alpha1, rDt, phaseChangeForm ? *alphaPhi10_ : alphaPhiUn, corr, alphaMax_, 0,
+                                   mulesControls_, alphaRDeltaT(), Sp.data(), SuC.data(), mRho);
             } else {
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
                                    nullptr, nullptr, mRho);
