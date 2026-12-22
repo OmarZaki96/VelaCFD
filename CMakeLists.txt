@@ -87,7 +87,6 @@ set(VELA_HOST_SOURCES
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
   src/fv/schemes.cpp
-  src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
   src/models/wall_functions.cpp
   src/fv/coded_library.cpp
@@ -129,6 +128,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
   src/fv/fv_context.cpp
+  src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp

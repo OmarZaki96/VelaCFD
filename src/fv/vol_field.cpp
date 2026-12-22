@@ -109,6 +109,23 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
     jumpOwners_ = jumpCyclicOwners(patches_, false);
 }
 
+namespace {
+// x[slots[k]] = v[k] (free functions: device lambdas cannot live in
+// private members).
+template <class T>
+void scatterSlots(T* x, const Array<label>& slots, const Array<T>& v) {
+    const label* sl = slots.data();
+    const T* vv = v.data();
+    parallel_for(slots.size(), VELA_LAMBDA(label k) { x[sl[k]] = vv[k]; });
+}
+template <class T>
+void gatherSlots(const T* x, const Array<label>& slots, Array<T>& v) {
+    const label* sl = slots.data();
+    T* vv = v.data();
+    parallel_for(slots.size(), VELA_LAMBDA(label k) { vv[k] = x[sl[k]]; });
+}
+}  // namespace
+
 template <class T>
 void VolField<T>::fillGhosts() const {
     T* x = const_cast<T*>(internal_.data());
@@ -118,11 +135,7 @@ void VolField<T>::fillGhosts() const {
     } else if constexpr (std::is_same_v<T, Vec3>) {
         for (label i : jumpOwners_) static_cast<const JumpCyclicVectorPatchField&>(*patches_[i]).applyToGhosts(x);
     }
-    if (frozenSlots_.size() > 0) {
-        const label* sl = frozenSlots_.data();
-        const T* fv = frozenValues_.data();
-        parallel_for(frozenSlots_.size(), VELA_LAMBDA(label k) { x[sl[k]] = fv[k]; });
-    }
+    if (frozenSlots_.size() > 0) scatterSlots(x, frozenSlots_, frozenValues_);
 }
 
 template <class T>
@@ -131,10 +144,7 @@ void VolField<T>::freezeGhosts(const Array<label>& slots) {
     fillGhosts();
     if (slots.size() == 0) return;
     Array<T> vals(slots.size());
-    const label* sl = slots.data();
-    const T* x = internal_.data();
-    T* v = vals.data();
-    parallel_for(slots.size(), VELA_LAMBDA(label k) { v[k] = x[sl[k]]; });
+    gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = slots.clone();
     frozenValues_ = std::move(vals);
 }

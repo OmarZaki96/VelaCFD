@@ -347,8 +347,7 @@ public:
     const std::vector<std::string>& cloudNames() const override { return cloudNames_; }
     const fv::volScalarField* incidentRadiation() const override { return G_.get(); }
     const fv::volScalarField* G() const override { return G_.get(); }
-
-protected:
+    // Public: holds device lambdas.
     void calculate(bool finalIter) override;
 
 private:

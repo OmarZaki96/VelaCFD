@@ -7089,9 +7089,11 @@ void KinematicCloud::steadyEvolve(double time) {
             deferOverflow_ = false;
             if (parallel::active()) {
                 // A slot overflow on any processor: all start again.
-                double need[4];
-                for (int k = 0; k < 4; ++k) need[k] = double(overflowNeed_[static_cast<std::size_t>(k)]);
-                parallel::max(need, 4);
+                long long need[4];
+                for (int k = 0; k < 4; ++k) {
+                    const auto all = parallel::allGather(overflowNeed_[static_cast<std::size_t>(k)]);
+                    need[k] = *std::max_element(all.begin(), all.end());
+                }
                 int kind = -1;
                 for (int k = 3; k >= 0; --k)
                     if (need[k] > 0) kind = k;
@@ -7881,7 +7883,7 @@ void KinematicCloud::info() const {
             // Sub-model masses: the stored value plus every processor's
             // accumulation since the last write.
             for (WriteSum* w : {&phaseChangeMass_, &devolatilisationMass_, &surfaceReactionMass_})
-                w->reduce(parallel::sum(w->cur));
+                w->reduce(parallel::sum(static_cast<scalar>(w->cur)));
         }
         log_ << "    Temperature min/max             = " << num(Tmin) << ", " << num(Tmax) << "\n";
         if (reacting_.kind != CloudKind::thermo)

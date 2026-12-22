@@ -670,6 +670,8 @@ protected:
     Array<label> procFaces_;
     Array<scalar> procY_;
     void setProcessorWallDistance(const WallDistance& wd);
+
+public:  // device lambdas
     // DkEff/DomegaEff processor-patch values: alpha(F1p) nut + nu from the
     // neighbour cell's k, omega, CDkOmega, nut and nu with the face's y.
     // omegaP, cdP: omega's and CDkOmega's processor-patch values.
@@ -677,6 +679,8 @@ protected:
                               Array<scalar>& out) const;
     // A field's ghost values at procFaces_ (updateGhosts first).
     void ghostValues(const fv::volScalarField& f, Array<scalar>& out) const;
+
+protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
