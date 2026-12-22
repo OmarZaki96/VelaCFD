@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VelaCFD: fluid dynamics solved on the GPU</title>
+<meta name="description" content="VelaCFD is a CFD solver built for NVIDIA GPUs that runs OpenFOAM cases as they are. Source available, free for noncommercial use.">
+<!-- The site address appears only in the next four tags. Every other link is relative. -->
+<link rel="canonical" href="https://velacfd.com/">
+<meta property="og:url" content="https://velacfd.com/">
+<meta property="og:image" content="https://velacfd.com/video/jet.jpg">
+<meta name="twitter:image" content="https://velacfd.com/video/jet.jpg">
+<meta property="og:type" content="website">
+<meta property="og:title" content="VelaCFD: fluid dynamics solved on the GPU">
+<meta property="og:description" content="A CFD solver built for NVIDIA GPUs that runs OpenFOAM cases as they are.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="brand" href="#top" aria-label="VelaCFD home">
+    <svg viewBox="4 3 23 22" aria-hidden="true"><path d="M14 3C22 9 26.500 17 26 25L14 25Z"/><path d="M11.500 8C11.500 14 9.500 20 4.500 25L11.500 25Z"/></svg>
+    VelaCFD</a>
+  <nav aria-label="Main">
+    <a href="#speed">Speed</a>
+    <a href="#films">Simulations</a>
+    <a href="#openfoam">OpenFOAM cases</a>
+    <a href="#more">Extras</a>
+    <a href="#start">Get started</a>
+    <a class="gh" href="https://github.com/OmarZaki96/VelaCFD">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <video class="clip" poster="video/jet.jpg" muted loop playsinline preload="metadata" aria-label="Vortices rolling up over the wings of a fighter jet at a high angle of attack, coloured by flow speed"><source src="video/jet.mp4" type="video/mp4"></video>
+  <div class="hero-text">
+    <h1>Fluid dynamics, solved on the&nbsp;GPU</h1>
+    <p>VelaCFD runs your OpenFOAM cases on NVIDIA GPUs. Same case folders, same dictionaries, results you can open in ParaView.</p>
+    <p class="actions"><a class="button" href="#start">Get started</a><a class="plain" href="https://github.com/OmarZaki96/VelaCFD">Read the source</a></p>
+  </div>
+  <button class="pause" type="button" aria-pressed="false">Pause videos</button>
+</section>
+
+<section class="speed" id="speed">
+  <div class="intro">
+    <h2>Five to seven times faster than 20 CPU cores</h2>
+    <p>On 4.9 million cells, one A100 finishes a steady iteration in about 0.11 seconds. OpenFOAM on 20 cores takes 0.66 to 0.75, and SPUMA, the GPU port of OpenFOAM, takes 0.41 to 0.55 on the same A100.</p>
+    <p>The lead depends on the case. It narrows on small transient runs, so pick one close to yours.</p>
+  </div>
+  <div class="chart">
+    <fieldset class="pick" id="pick-case"><legend>Flow</legend></fieldset>
+    <fieldset class="pick" id="pick-cells"><legend>Mesh size</legend></fieldset>
+    <div id="bars" role="img" aria-live="polite"></div>
+    <p class="fine" id="bars-note"></p>
+    <details>
+      <summary>All results and how they were measured</summary>
+      <div class="scroll"><table id="results"></table></div>
+      <p class="fine" id="method"></p>
+      <p class="fine">All runs are the OpenFOAM pitzDaily backward-facing step, refined, in double precision with the same schemes and tolerances. Final residuals agree between the codes. Very small cases gain little from a GPU: on a 4,000-cell heated room, VelaCFD on an A100 took 8 ms per step and OpenFOAM took 7 ms on one core. SPUMA is written for much larger meshes than most of these.</p>
+    </details>
+  </div>
+</section>
+
+<section class="films" id="films">
+  <h2>One solver, many kinds of flow</h2>
+  <p class="lead">Every clip here was computed with VelaCFD. The car and the jet are our own models.</p>
+
+  <figure class="film wide" id="car">
+    <video class="clip" poster="video/car.jpg" muted loop playsinline preload="none" aria-label="Turbulent wake behind an open-wheel race car"><source src="video/car.mp4" type="video/mp4"></video>
+    <figcaption><h3>Race car on a moving road</h3><p>The wheels turn and the road moves. Surfaces show vortices, coloured by air speed.</p>
+      <div class="scale speedmap"><span>still</span><i></i><span>1.6 × car speed</span></div></figcaption>
+  </figure>
+
+  <figure class="film" id="dam">
+    <video class="clip" poster="video/dam.jpg" muted loop playsinline preload="none" aria-label="A column of water collapses and hits a block"><source src="video/dam.mp4" type="video/mp4"></video>
+    <figcaption><h3>Dam break</h3><p>A column of water collapses onto a block. Water and air are solved together.</p></figcaption>
+  </figure>
+
+  <figure class="film" id="mix">
+    <video class="clip" poster="video/mix.jpg" muted loop playsinline preload="none" aria-label="Vortices peel off the blades of an impeller turning in a round tank"><source src="video/mix.mp4" type="video/mp4"></video>
+    <figcaption><h3>Rotating mixer</h3><p>The inner mesh turns with the impeller and exchanges flow with the still outer mesh. Vortices peel off each blade: orange spins anticlockwise, blue clockwise.</p></figcaption>
+  </figure>
+
+  <figure class="film wide step" id="step">
+    <video class="clip" poster="video/step.jpg" muted loop playsinline preload="none" aria-label="Shock waves form and reflect in a Mach 3 wind tunnel with a step"><source src="video/step.mp4" type="video/mp4"></video>
+    <figcaption><h3>Mach 3 over a step</h3><p>Shock waves form ahead of a step in a supersonic tunnel and bounce between the walls. Colour shows density, and bright lines mark the shocks.</p></figcaption>
+  </figure>
+
+  <figure class="film wide spray" id="spray">
+    <video class="clip" poster="video/spray.jpg" muted loop playsinline preload="none" aria-label="Fuel droplets are injected into hot air, evaporate and ignite"><source src="video/spray.mp4" type="video/mp4"></video>
+    <figcaption><h3>Fuel spray and ignition</h3><p>Heptane droplets break up, evaporate and burn in hot compressed air. The glow marks gas hotter than 900 K, and the blue specks are droplets.</p></figcaption>
+  </figure>
+</section>
+
+<section class="split" id="openfoam">
+  <div>
+    <h2>Bring the case you already have</h2>
+    <p>Point <code>vela</code> at an OpenFOAM case folder. It reads the mesh, the fields and the dictionaries, picks the matching solver and writes ordinary time folders.</p>
+    <p>If a setting cannot be applied exactly, VelaCFD tells you before the run starts. If that setting would change the answer, it stops and names it.</p>
+  </div>
+<pre tabindex="0" aria-label="Terminal example"><code><b>$</b> cd motorBike
+<b>$</b> vela blockMesh
+<b>$</b> vela snappyHexMesh -overwrite
+<b>$</b> vela            <i># the solver in controlDict, on the GPU</i>
+<b>$</b> paraview case.foam</code></pre>
+  <div class="points">
+    <div><h3>The solvers you know</h3><p>Incompressible and compressible flow, multiphase, heat transfer, combustion and particles, under the names you already use: <code>simpleFoam</code>, <code>interFoam</code>, <code>reactingFoam</code> and so on.</p></div>
+    <div><h3>The tools around them</h3><p><code>blockMesh</code>, <code>snappyHexMesh</code>, <code>setFields</code>, <code>decomposePar</code> and the rest of the everyday utilities are built in, so many workflows need no OpenFOAM installation.</p></div>
+    <div><h3>Move back and forth</h3><p>OpenFOAM can restart from VelaCFD's time folders, and VelaCFD from OpenFOAM's. Mesh in one, solve in the other, compare whenever you like.</p></div>
+    <div><h3>Checked against OpenFOAM</h3><p>Automated tests run OpenFOAM and VelaCFD on the same tutorial cases and compare the fields. Each solver's page shows how close they are.</p></div>
+  </div>
+  <p class="fine">OpenFOAM v1912 is the reference. Cases written for newer releases are read too, though not every newer feature is covered. The <a href="https://github.com/OmarZaki96/VelaCFD/blob/main/docs/features.md">feature list</a> says exactly what is supported.</p>
+</section>
+
+<section class="why" id="more">
+  <h2>What VelaCFD adds</h2>
+  <div class="points">
+    <div><h3>The solve stays in GPU memory</h3><p>Mesh, fields, matrices and linear solvers live on the device. Data goes back to the CPU for files and log output, and for a few steps such as rebuilding a moving mesh. For more than one GPU, decompose the case and run it under MPI as usual.</p></div>
+    <div><h3>Many small cases at once</h3><p><code>vela ensemble</code> runs a whole design sweep side by side on one GPU. Each case gives exactly what it would give alone.</p></div>
+    <div><h3>Its own poly-hexcore mesher</h3><p><code>vela polyHexcoreMesh</code> fills the volume with cubes and fits polyhedra to the surface, with optional wall layers. It is experimental, so check the mesh before you rely on it.</p></div>
+    <div><h3>Both OpenFOAM families, one program</h3><p>Cases from openfoam.com and from the OpenFOAM Foundation have drifted apart. <code>vela</code> reads both dialects, including the Foundation's newer <code>foamRun</code> cases.</p></div>
+    <div><h3>It catches your typos</h3><p>A misspelt keyword is reported before the run starts, with the name you probably meant. Add <code>-strict</code> and the run stops until every setting is understood.</p></div>
+    <div><h3>Same input, same bits</h3><p>Run a case twice on the same GPU and you get identical results, down to the last bit. A difference between two runs means something in the case changed.</p></div>
+  </div>
+</section>
+
+<section class="split" id="start">
+  <div>
+    <h2>Get started</h2>
+    <p>You need Linux, an NVIDIA GPU, CUDA 12 or newer, CMake 3.24 and a C++17 compiler. There is also a CPU build for trying things out without a GPU.</p>
+    <p><a href="https://github.com/OmarZaki96/VelaCFD/blob/main/docs/migrating-from-openfoam.md">Moving from OpenFOAM</a><br><a href="https://github.com/OmarZaki96/VelaCFD/tree/main/docs">Documentation</a><br><a href="https://github.com/OmarZaki96/VelaCFD/releases">Releases</a></p>
+  </div>
+  <div class="codebox"><button type="button" class="copy">Copy</button>
+<pre tabindex="0" aria-label="Build commands"><code id="build">git clone https://github.com/OmarZaki96/VelaCFD
+cd VelaCFD
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/vela -case path/to/case</code></pre></div>
+</section>
+
+<section class="licence" id="licence">
+  <h2>Free for research, teaching and personal projects</h2>
+  <p>The source is public under the PolyForm Noncommercial licence. Using VelaCFD in or for a business needs a commercial licence. Write to <a href="mailto:contact@velacfd.com">contact@velacfd.com</a> and say what you would like to do.</p>
+</section>
+</main>
+
+<footer>
+  <p>VelaCFD is in early development. Check results that matter against a second source.</p>
+  <p>OpenFOAM® is a registered trademark of OpenCFD Ltd. VelaCFD is not approved or endorsed by OpenCFD Ltd or the OpenFOAM Foundation, and contains no OpenFOAM source code. NVIDIA and CUDA are trademarks of NVIDIA Corporation.</p>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>

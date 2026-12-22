@@ -1,0 +1,26 @@
+{
+  "about": "Median wall time per SIMPLE iteration (iterations 11 to 60 of 100) or per time step (of 40). Replace this file to update the chart and the table.",
+  "main": {
+    "date": "15 December 2026",
+    "gpu": "NVIDIA A100 80GB PCIe",
+    "cpu": "AMD EPYC 9454",
+    "versions": "VelaCFD main at 4a140a1 (between 0.5 and 0.6), OpenFOAM v2412, SPUMA with its GPU smoothers"
+  },
+  "cases": [
+    { "id": "laminar", "name": "Steady laminar", "app": "simpleFoam", "unit": "per iteration" },
+    { "id": "kEpsilon", "name": "Steady turbulent (k-epsilon)", "app": "simpleFoam", "unit": "per iteration" },
+    { "id": "transient", "name": "Transient turbulent", "app": "pimpleFoam", "unit": "per time step" }
+  ],
+  "results": [
+    { "case": "laminar", "cells": 12225, "cores": 1, "vela": 0.00267, "spuma": 0.0483, "openfoam": 0.0109 },
+    { "case": "laminar", "cells": 110025, "cores": 6, "vela": 0.00664, "spuma": 0.11802, "openfoam": 0.02727 },
+    { "case": "laminar", "cells": 990225, "cores": 20, "vela": 0.02100, "spuma": 0.18015, "openfoam": 0.09073 },
+    { "case": "laminar", "cells": 4890000, "cores": 20, "vela": 0.11518, "spuma": 0.55295, "openfoam": 0.65870 },
+    { "case": "kEpsilon", "cells": 12225, "cores": 1, "vela": 0.00358, "spuma": 0.06894, "openfoam": 0.01755 },
+    { "case": "kEpsilon", "cells": 110025, "cores": 6, "vela": 0.00581, "spuma": 0.07479, "openfoam": 0.03245 },
+    { "case": "kEpsilon", "cells": 990225, "cores": 20, "vela": 0.02434, "spuma": 0.12886, "openfoam": 0.10766 },
+    { "case": "kEpsilon", "cells": 4890000, "cores": 20, "vela": 0.10916, "spuma": 0.40658, "openfoam": 0.75408 },
+    { "case": "transient", "cells": 110025, "cores": 6, "vela": 0.06214, "spuma": 1.19620, "openfoam": 0.08342 },
+    { "case": "transient", "cells": 990225, "cores": 20, "vela": 0.21626, "spuma": 2.75570, "openfoam": 0.35198 }
+  ]
+}
