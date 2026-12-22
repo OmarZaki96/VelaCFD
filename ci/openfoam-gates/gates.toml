@@ -457,6 +457,13 @@ script = "tests/stressAnalysis/openfoam_validation.sh"
 estimate = 6
 
 [[gate]]
+name = "foundationSolidDisplacement"
+title = "OpenFOAM 13 solidDisplacement module validation"
+shard = "heat-a"
+script = "tests/stressAnalysis/foundation_solid_displacement_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "heatTransfer"
 title = "Buoyant heat-transfer validation against OpenFOAM"
 shard = "heat-b"
