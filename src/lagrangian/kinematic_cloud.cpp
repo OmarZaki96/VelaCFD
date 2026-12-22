@@ -3275,8 +3275,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     scalar* fPres = filmK ? filmPres_.data() : nullptr;
     scalar* fEn = filmK ? filmEnergy_.data() : nullptr;
     Vec3* fMom = filmK ? filmMom_.data() : nullptr;
-    const label fPatch = filmK ? film_.patch : -2;
-    const label fStart = filmK ? mesh_.mesh().patches[static_cast<std::size_t>(film_.patch)].start : 0;
+    const label* fKOfB = filmK ? filmKOfB_.data() : nullptr;
     const int fInt = film_.interaction;
     const scalar* fDelta = filmK ? filmDelta_.data() : nullptr;
     const Vec3* fUw = filmK ? filmUw_.data() : nullptr;
@@ -3862,10 +3861,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         } else if (onBoundaryFace(m, s)) {
                             s.tetFace = s.face;
                             const label patch = m.facePatch[s.face - m.nInternalFaces];
-                            if (patch == fPatch) {
+                            const label pf = fKOfB ? fKOfB[s.face - m.nInternalFaces] : -1;
+                            if (pf >= 0) {
                                 // ThermoSurfaceFilm::transferParcel (consumes
                                 // the interaction).
-                                const label pf = s.face - fStart;
                                 const Vec3 nf = fNf[pf];
                                 const Vec3 Upw = fUw[pf];
                                 const double kPiD = 3.14159265358979323846;
@@ -4985,28 +4984,37 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
 
 }  // namespace
 
-void KinematicCloud::attachFilm(const std::string& patchName) {
-    // The film's primary patch: its unit face normals (pp.faceNormals) and
-    // face centres.
+void KinematicCloud::attachFilm(const std::vector<std::string>& patchNames) {
+    // The film's primary patches: their faces numbered on in the order
+    // given (k), with their unit face normals and face centres.
     const PolyMesh& pm = mesh_.mesh();
-    label polyPatch = -1;
-    for (std::size_t k = 0; k < pm.patches.size(); ++k)
-        if (pm.patches[k].name == patchName) polyPatch = static_cast<label>(k);
-    if (polyPatch < 0) throw std::logic_error("cloud " + name_ + ": attachFilm: no patch " + patchName);
-    film_.patch = polyPatch;
-    const Patch& pp = pm.patches[static_cast<std::size_t>(polyPatch)];
+    const label nIn = pm.nInternalFaces();
+    std::vector<label> kOfB(static_cast<std::size_t>(pm.nFaces() - nIn), -1);
     std::vector<Vec3> nf, cf;
-    for (label f = 0; f < pp.size; ++f) {
-        const auto gf = static_cast<std::size_t>(pp.start + f);
-        const Vec3 a = mesh_.geometry().faceAreas[gf];
-        const scalar m = std::sqrt(dotOF(a, a));
-        nf.push_back(a / m);
-        cf.push_back(mesh_.geometry().faceCentres[gf]);
+    filmFaces_.clear();
+    film_.patch = -1;
+    for (const std::string& patchName : patchNames) {
+        label polyPatch = -1;
+        for (std::size_t k = 0; k < pm.patches.size(); ++k)
+            if (pm.patches[k].name == patchName) polyPatch = static_cast<label>(k);
+        if (polyPatch < 0) throw std::logic_error("cloud " + name_ + ": attachFilm: no patch " + patchName);
+        if (film_.patch < 0) film_.patch = polyPatch;
+        const Patch& pp = pm.patches[static_cast<std::size_t>(polyPatch)];
+        for (label f = 0; f < pp.size; ++f) {
+            const auto gf = static_cast<std::size_t>(pp.start + f);
+            kOfB[gf - static_cast<std::size_t>(nIn)] = static_cast<label>(filmFaces_.size());
+            filmFaces_.push_back(pp.start + f);
+            const Vec3 a = mesh_.geometry().faceAreas[gf];
+            const scalar m = std::sqrt(dotOF(a, a));
+            nf.push_back(a / m);
+            cf.push_back(mesh_.geometry().faceCentres[gf]);
+        }
     }
+    filmKOfB_.assign(kOfB);
     filmNf_.assign(nf);
     filmCf_.assign(cf);
-    filmDelta_.assign(std::vector<scalar>(static_cast<std::size_t>(pp.size), scalar(0)));
-    filmUw_.assign(std::vector<Vec3>(static_cast<std::size_t>(pp.size), Vec3{}));
+    filmDelta_.assign(std::vector<scalar>(filmFaces_.size(), scalar(0)));
+    filmUw_.assign(std::vector<Vec3>(filmFaces_.size(), Vec3{}));
 }
 
 void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw) {
@@ -5180,6 +5188,63 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
         if (in.injectorCell == -2) throw std::runtime_error(where + ": cannot find the parcel injection cell");
         p = ps[0];
         in.position = D3v{double(p.x), double(p.y), double(p.z)};
+    }
+}
+
+// OpenFOAM v1912 coneInjection (ConeInjection): injectors at the points of
+// positionAxis, each parcel's direction at a random angle between
+// thetaInner and thetaOuter from its injector's axis, speed Umag; the
+// number of parcels follows the injected volume fraction of
+// parcelsPerInjector per injector.
+void KinematicCloud::readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d) {
+    const std::string where = rel + ": " + in.name;
+    // positionAxis: ((position) (axis)) pairs.
+    std::vector<double> num;
+    for (const io::Token& t : d.lookupStream("positionAxis")) {
+        const std::string w = io::toString(io::TokenList{t});
+        if (w == "(" || w == ")") continue;
+        num.push_back(std::stod(w));
+    }
+    if (num.empty() || num.size() % 6)
+        throw std::runtime_error(where + ": positionAxis: a list of ((position) (axis)) pairs expected");
+    in.duration = userToSeconds(d.get<double>("duration"));
+    in.parcelsPerInjector = d.get<double>("parcelsPerInjector");
+    in.flowRateProfile = readTimeFunction(d, "flowRateProfile", where, case_.userTimeScale());
+    in.coneUmag = readTimeFunction(d, "Umag", where, case_.userTimeScale());
+    in.thetaInner = readTimeFunction(d, "thetaInner", where, case_.userTimeScale());
+    in.thetaOuter = readTimeFunction(d, "thetaOuter", where, case_.userTimeScale());
+    // The constructor: each axis normalised, a tangent from random vectors
+    // (owner rndGen sample01<vector>: x, y, z) until not parallel to it.
+    for (std::size_t i = 0; i < num.size(); i += 6) {
+        D3v n{num[i + 3], num[i + 4], num[i + 5]};
+        const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+        n = m < 1e-150 ? D3v{} : D3v{n.x / m, n.y / m, n.z / m};
+        D3v tangent;
+        double magT = 0;
+        while (magT < 1e-15) {
+            D3v v;
+            v.x = rnd_.sample01();
+            v.y = rnd_.sample01();
+            v.z = rnd_.sample01();
+            const double vd = v.x * n.x + v.y * n.y + v.z * n.z;
+            tangent = D3v{v.x - vd * n.x, v.y - vd * n.y, v.z - vd * n.z};
+            magT = std::sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z);
+        }
+        const D3v t1{tangent.x / magT, tangent.y / magT, tangent.z / magT};
+        in.conePos.push_back(D3v{num[i], num[i + 1], num[i + 2]});
+        in.coneAxis.push_back(n);
+        in.coneTan1.push_back(t1);
+        in.coneTan2.push_back(D3v{n.y * t1.z - n.z * t1.y, n.z * t1.x - n.x * t1.z, n.x * t1.y - n.y * t1.x});
+    }
+    in.volumeTotal = in.flowRateProfile.integrate(0.0, in.duration);
+    // updateMesh: the injector cells.
+    std::vector<Vec3> ps;
+    for (const D3v& p : in.conePos)
+        ps.push_back(Vec3{static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z)});
+    in.coneCells = findOwnedCells(ps);  // -1: another processor's
+    for (std::size_t i = 0; i < ps.size(); ++i) {
+        if (in.coneCells[i] == -2) throw std::runtime_error(where + ": cannot find the parcel injection cell");
+        in.conePos[i] = D3v{double(ps[i].x), double(ps[i].y), double(ps[i].z)};
     }
 }
 
@@ -5659,14 +5724,16 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.lookupFields = type[0] == 'k' ? 5 : type[0] == 't' ? 7 : type == "reactingLookupTableInjection" ? 8 : 11;
     } else if (type == "coneInjection" && foundation_) {
         in.type = 3;
+    } else if (type == "coneInjection") {
+        in.type = 7;
     } else if (type == "injectedParticleInjection" && !foundation_)
         in.type = 4;
     else if (type == "injectedParticleDistributionInjection" && !foundation_)
         in.type = 5;
     else
         refuse("injectionModels", rel + ": injection model " + type +
-                                      " is not supported yet (manualInjection, patchInjection, coneNozzleInjection, "
-                                      "injectedParticleInjection, injectedParticleDistributionInjection, "
+                                      " is not supported yet (manualInjection, patchInjection, coneInjection, "
+                                      "coneNozzleInjection, injectedParticleInjection, injectedParticleDistributionInjection, "
                                       "<kind>LookupTableInjection)");
     if (foundation_ && in.type == 2)
         refuse("injectionModels", rel + ": OpenFOAM Foundation injection model " + type +
@@ -5735,7 +5802,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         injectors_.push_back(std::move(in));
         return;
     }
-    if (in.type != 2 && in.type != 3) in.U0 = d.get<Vec3>("U0");
+    if (in.type != 2 && in.type != 3 && in.type != 7) in.U0 = d.get<Vec3>("U0");
     const io::Dictionary& sd = d.subDict("sizeDistribution");
     const std::string st = sd.get<std::string>("type");
     if (foundation_) {
@@ -5867,6 +5934,11 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     }
     if (in.type == 3) {
         readFoundationCone(in, rel, d);
+        injectors_.push_back(std::move(in));
+        return;
+    }
+    if (in.type == 7) {
+        readConeV1912(in, rel, d);
         injectors_.push_back(std::move(in));
         return;
     }
@@ -6323,8 +6395,7 @@ void KinematicCloud::injectFromFilm() {
     // after the parcels in flight and move over the whole step.
     if (film_.interaction < 0 || filmEject_.empty()) return;
     const PolyMesh& pm = mesh_.mesh();
-    const Patch& pp = pm.patches[static_cast<std::size_t>(film_.patch)];
-    if (static_cast<label>(filmEject_.size()) != pp.size)
+    if (filmEject_.size() != filmFaces_.size())
         throw std::logic_error("cloud " + name_ + ": setFilmEjection: wrong patch size");
     const std::vector<scalar> dFilm = filmDelta_.toHost();
     const double pi = 3.14159265358979323846;
@@ -6332,16 +6403,16 @@ void KinematicCloud::injectFromFilm() {
     hn.nY = parcels_.nY;
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
-    for (label j = 0; j < pp.size; ++j) {
-        const FilmEject& e = filmEject_[static_cast<std::size_t>(j)];
+    for (std::size_t j = 0; j < filmFaces_.size(); ++j) {
+        const FilmEject& e = filmEject_[j];
         // OpenFOAM 13: the faces with ejected mass.
         if (film_.of13 ? !(e.mass > 0) : !(e.d > 0)) continue;
-        const auto gf = static_cast<std::size_t>(pp.start + j);
+        const auto gf = static_cast<std::size_t>(filmFaces_[j]);
         const label cell = pm.owner[gf];
         const Vec3 Sf = mesh_.geometry().faceAreas[gf];
         const Vec3 Cf = mesh_.geometry().faceCentres[gf];
         const double magSf = std::sqrt(double(dotOF(Sf, Sf)));
-        const double offset = std::max(e.d, double(dFilm[static_cast<std::size_t>(j)]));
+        const double offset = std::max(e.d, double(dFilm[j]));
         const double o = 1.1 * offset;
         const Vec3 p{static_cast<scalar>(double(Cf.x) - o * double(Sf.x) / magSf),
                      static_cast<scalar>(double(Cf.y) - o * double(Sf.y) / magSf),
@@ -6549,6 +6620,16 @@ void KinematicCloud::inject(double time, double deltaT) {
             } else if (in.type == 5) {
                 newParcels = taggedParcelsToInject(in, t0, t1);
                 volume = taggedVolumeToInject(in, t0, t1);
+            } else if (in.type == 7) {
+                // ConeInjection (v1912): ceil(n parcelsPerInjector V(0,
+                // t1)/volumeTotal) less the parcels injected so far.
+                if (t0 >= 0.0 && t0 < in.duration) {
+                    const double frac = in.flowRateProfile.integrate(0.0, t1) / in.volumeTotal;
+                    const auto target = static_cast<label>(
+                        std::ceil(double(in.conePos.size()) * in.parcelsPerInjector * frac));
+                    newParcels = target - in.parcelsAddedTotal;
+                    volume = in.flowRateProfile.integrate(t0, t1);
+                }
             } else if (in.type == 2) {
                 // ConeNozzleInjection: parcelsPerSecond (no extra parcel),
                 // the volume of the flow rate profile
@@ -6680,6 +6761,12 @@ void KinematicCloud::inject(double time, double deltaT) {
                         throw std::runtime_error("cloud " + name_ + ": injector " + in.name +
                                                  ": cannot find parcel injection cell for (" + std::to_string(p.x) +
                                                  " " + std::to_string(p.y) + " " + std::to_string(p.z) + ")");
+                } else if (in.type == 7) {
+                    const std::size_t i = static_cast<std::size_t>(k) % in.conePos.size();
+                    p = Vec3{static_cast<scalar>(in.conePos[i].x), static_cast<scalar>(in.conePos[i].y),
+                             static_cast<scalar>(in.conePos[i].z)};
+                    cell = in.coneCells[i];
+                    if (cell < 0) continue;  // another processor's
                 } else if (in.type == 2) {
                     // ConeNozzleInjection::setPositionAndCell
                     const double beta = 2.0 * pi * globalSample01();
@@ -6795,6 +6882,28 @@ void KinematicCloud::inject(double time, double deltaT) {
                     }
                     U = Vec3{static_cast<scalar>(Umag * dirVec.x), static_cast<scalar>(Umag * dirVec.y),
                              static_cast<scalar>(Umag * dirVec.z)};
+                    dk = sampleSize(in);
+                } else if (in.type == 7) {
+                    // ConeInjection::setProperties (v1912): the cone angle,
+                    // the azimuth, the velocity, then the size.
+                    const std::size_t i = static_cast<std::size_t>(k) % in.conePos.size();
+                    const double t = timeInj - in.SOI;
+                    const double ti = in.thetaInner.value(t), to = in.thetaOuter.value(t);
+                    const double coneAngle = (ti + rnd_.sample01() * (to - ti)) * pi / 180.0;
+                    const double alpha = std::sin(coneAngle), dcorr = std::cos(coneAngle);
+                    const double beta = 2.0 * pi * rnd_.sample01();
+                    const double cb = std::cos(beta), sb = std::sin(beta);
+                    const D3v& a = in.coneAxis[i];
+                    const D3v& t1 = in.coneTan1[i];
+                    const D3v& t2 = in.coneTan2[i];
+                    const D3v nrm{alpha * (t1.x * cb + t2.x * sb), alpha * (t1.y * cb + t2.y * sb),
+                                  alpha * (t1.z * cb + t2.z * sb)};
+                    D3v dv{dcorr * a.x + nrm.x, dcorr * a.y + nrm.y, dcorr * a.z + nrm.z};
+                    const double mdv = std::sqrt(dv.x * dv.x + dv.y * dv.y + dv.z * dv.z);
+                    dv = mdv < 1e-150 ? D3v{} : D3v{dv.x / mdv, dv.y / mdv, dv.z / mdv};
+                    const double Umag = in.coneUmag.value(t);
+                    U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
+                             static_cast<scalar>(Umag * dv.z)};
                     dk = sampleSize(in);
                 } else if (in.type == 4) {
                     U = in.ipU[static_cast<std::size_t>(in.ipCurrent)];
@@ -7039,9 +7148,9 @@ void KinematicCloud::injectSteady(double time) {
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
     for (Injector& in : injectors_) {
         if (time < in.SOI) continue;
-        if (in.type == 2)
-            refuse("injectionModels",
-                   "cloud " + name_ + ": coneNozzleInjection in a steady cloud is not supported yet");
+        if (in.type == 2 || in.type == 7)
+            refuse("injectionModels", "cloud " + name_ + ": " + (in.type == 2 ? "coneNozzle" : "cone") +
+                                          "Injection in a steady cloud is not supported yet");
         in.massTotal = in.massFlowRate.value(time);
         in.time0 = 0;
         label added = 0;
