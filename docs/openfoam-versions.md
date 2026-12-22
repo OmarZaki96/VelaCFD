@@ -68,6 +68,12 @@ by hand.
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or
 `chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
 `steadyState`; regionSolvers stands in for `constant/regionProperties`.
+A transient `multicomponentFluid` region is a fluid region that also
+solves its species as OpenFOAM 13 does (one `div(phi,Yi_h)` scheme for the
+species and the energy, unity-Lewis diffusion with kappa/Cp, the `Yi`
+solver settings; gate foundationMulticomponentRegion, next to a film and a
+solid, 1e-11). Clouds in such a region (the multiRegion/film tutorials'
+`clouds` fvModel and cloud/film transfer) are not supported yet.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
