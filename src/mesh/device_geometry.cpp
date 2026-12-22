@@ -108,6 +108,58 @@ void DeviceGeometry::compute(const std::vector<Vec3>& p0, const std::vector<Vec3
         });
 }
 
+void DeviceGeometry::assemble(const FvArrays& a) const {
+    const label nC = a.nCells, nIF = a.nInternalFaces, nPI = a.nInternalFaces - a.nGhosts;
+    const label* pf = a.polyFace;
+    const label* own = a.owner;
+    const label* nei = a.neighbour;
+    const scalar* cw = a.coupledWeight;
+    const Vec3* cd = a.coupledDelta;
+    const Vec3* pCf = Cf_.data();
+    const Vec3* pSf = Sf_.data();
+    const Vec3* pC = C_.data();
+    const scalar* pV = V_.data();
+    const scalar* psv = sv_.data();
+    Vec3* Sf = a.Sf;
+    Vec3* Cf = a.Cf;
+    Vec3* C = a.C;
+    scalar* V = a.V;
+    scalar* magSf = a.magSf;
+    scalar* w = a.weights;
+    scalar* dc = a.deltaCoeffs;
+    scalar* ndc = a.nonOrthDeltaCoeffs;
+    scalar* sv = a.sweptVolumes;
+    parallel_for(
+        nC, VELA_LAMBDA(label c) {
+            C[c] = pC[c];
+            V[c] = pV[c];
+        });
+    if (a.nGhosts > 0) {
+        const label* gvc = a.ghostVolumeCell;
+        parallel_for(
+            a.nGhosts, VELA_LAMBDA(label g) {
+                C[nC + g] = pC[own[nPI + g]] + cd[g];
+                V[nC + g] = pV[gvc[g]];
+            });
+    }
+    parallel_for(
+        a.nFaces, VELA_LAMBDA(label f) {
+            const label q = pf[f];
+            const label o = own[f];
+            const int kind = f < nPI ? 0 : f < nIF ? 1 : 2;
+            const label k = f - nPI;
+            const geom::FaceCoeffs r = geom::faceCoeffs(kind, pSf[q], pCf[q], pC[o], kind == 0 ? pC[nei[f]] : Vec3{},
+                                                        kind == 1 ? cw[k] : scalar(0), kind == 1 ? cd[k] : Vec3{});
+            Sf[f] = pSf[q];
+            Cf[f] = pCf[q];
+            magSf[f] = r.magSf;
+            w[f] = r.weight;
+            dc[f] = r.deltaCoeff;
+            ndc[f] = r.nonOrthDeltaCoeff;
+            sv[f] = psv[q];
+        });
+}
+
 MeshGeometry DeviceGeometry::toHost() const {
     MeshGeometry g;
     g.faceCentres = Cf_.toHost();

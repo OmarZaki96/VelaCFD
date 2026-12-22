@@ -132,5 +132,39 @@ VELA_HD inline scalar faceSweptVolume(const label* v, label n, const Vec3* p0, c
     return s;
 }
 
+// The interpolation weight and delta coefficients of a face, as
+// FvMesh::build computes them. kind: 0 internal (Cn used), 1 coupled
+// (cw, cd: the coupling's weight and delta), 2 plain boundary.
+struct FaceCoeffs {
+    scalar magSf, weight, deltaCoeff, nonOrthDeltaCoeff;
+};
+VELA_HD inline FaceCoeffs faceCoeffs(int kind, const Vec3& Sf, const Vec3& Cf, const Vec3& Co, const Vec3& Cn,
+                                     scalar cw, const Vec3& cd) {
+    FaceCoeffs r;
+    r.magSf = mag(Sf);
+    const Vec3 nf = Sf / (r.magSf < scalar(1e-300) ? scalar(1e-300) : r.magSf);  // std::max
+    Vec3 d;
+    if (kind == 0) {
+        // OpenFOAM surfaceInterpolation::makeWeights
+        const scalar dOwn = std::abs(dot(Sf, Cf - Co));
+        const scalar dNei = std::abs(dot(Sf, Cn - Cf));
+        r.weight = (dOwn + dNei > 0) ? dNei / (dOwn + dNei) : scalar(0.5);
+        d = Cn - Co;
+    } else if (kind == 1) {
+        r.weight = cw;
+        d = cd;
+    } else {
+        r.weight = 1;
+        // OpenFOAM fvPatch::delta(): patch-normal component of Cf - C.
+        d = nf * dot(nf, Cf - Co);
+    }
+    const scalar md = mag(d);
+    const scalar magD = md < scalar(1e-300) ? scalar(1e-300) : md;  // std::max
+    r.deltaCoeff = 1 / magD;
+    const scalar nd = dot(nf, d), lo = scalar(0.05) * magD;
+    r.nonOrthDeltaCoeff = 1 / (nd < lo ? lo : nd);  // std::max
+    return r;
+}
+
 }  // namespace geom
 }  // namespace vela

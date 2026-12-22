@@ -157,6 +157,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     });
 
     if (!sameTopology) {
+        polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
         // Cell -> faces CSR, faces of each cell in increasing face order.
         // Faces of empty patches are left out: they carry no flux and every
         // consumer weighted them by zero (FvView::boundaryActive), so dropping
@@ -196,19 +197,12 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     deltaCoeffs_.assign(dc);
     nonOrthDeltaCoeffs_.assign(ndc);
     if (boundaryCoupling_) boundaryCorrVecs_.assign(bk);
-    if (nG > 0) {
-        donorOffsets_.assign(cp.donorOffsets);
-        if (!cp.donorCells.empty()) {
-            donorCells_.assign(cp.donorCells);
-            donorWeights_.assign(cp.donorWeights);
-        }
-        ghostTransform_.assign(cp.ghostTransform);
-        if (!cp.transforms.empty()) transforms_.assign(cp.transforms);
-    }
+    uploadCouplings();
 }
 
 void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     if (faces.empty()) return;
+    if (geometryStale_) refreshHostGeometry();
     std::vector<scalar> magSf = magSf_.toHost();
     for (const auto& [f, s] : faces) {
         geometry_.faceAreas.at(f) = s;
@@ -235,10 +229,11 @@ bool envFlag(const char* name) {
 
 // VELA_CHECK_DEVICE_GEOMETRY: the backend geometry against the host loops,
 // bit for bit.
-void checkDeviceGeometry(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const std::vector<scalar>& sv,
-                         const MeshGeometry& g) {
+void checkDeviceGeometry(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const DeviceGeometry& dg) {
     const std::vector<scalar> hsv = faceSweptVolumes(moved, oldPoints, moved.points);
     const MeshGeometry h = computeGeometry(moved);
+    const std::vector<scalar> sv = dg.sweptVolumes();
+    const MeshGeometry g = dg.toHost();
     const auto same = [](const auto& a, const auto& b) {
         return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), sizeof(a[0]) * a.size()) == 0);
     };
@@ -262,7 +257,9 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
     }
     if (newTimeStep || !moving_) {
-        oldFaceCentres_ = geometry_.faceCentres;
+        if (oldCf_.size() != Cf_.size()) oldCf_ = Array<Vec3>(Cf_.size());
+        if (Cf_.size() > 0) mem::copyBackendToBackend(oldCf_.data(), Cf_.data(), sizeof(Vec3) * Cf_.size());
+        oldFaceCentresStale_ = true;
         if (hasV00cn_ && V00cn_.size() == V0_.size() && V0_.size() > 0)
             mem::copyBackendToBackend(V00cn_.data(), V0_.data(), sizeof(scalar) * V0_.size());
         if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
@@ -274,29 +271,58 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         presetV0_ = false;
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
+    moving_ = true;
 
     // The geometry on the backend (bit for bit the host's), unless face
-    // areas need the cyclicACMI overlap scaling. VELA_HOST_GEOMETRY=1 keeps
-    // the host loops; VELA_CHECK_DEVICE_GEOMETRY=1 compares the two.
+    // areas need the cyclicACMI overlap scaling or faces have boundary
+    // couplings (built on the host). VELA_HOST_GEOMETRY=1 keeps the host
+    // loops; VELA_CHECK_DEVICE_GEOMETRY=1 compares the two every move.
     static const bool hostOnly = envFlag("VELA_HOST_GEOMETRY");
-    static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");
     const bool acmi =
         std::any_of(moved.patches.begin(), moved.patches.end(), [](const Patch& p) { return p.type == "cyclicACMI"; });
+    if (!hostOnly && !acmi && !boundaryCoupling_ && moveOnDevice(moved, oldPoints, couplings)) return;
+
     std::vector<scalar> sv;
-    if (!hostOnly && !acmi) {
-        if (!deviceGeometry_ || !deviceGeometry_->matches(moved))
-            deviceGeometry_ = std::make_unique<DeviceGeometry>(moved);
-        deviceGeometry_->compute(oldPoints, moved.points, foundationGeometry());
+    bool sameTopology = false;
+    if (deviceGeometry_ && !hostOnly && !acmi && !boundaryCoupling_) {
+        // New coupled faces (moveOnDevice built the couplings): the FvMesh
+        // arrays are built again on the host from the device geometry.
         sv = deviceGeometry_->sweptVolumes();
         geometry_ = deviceGeometry_->toHost();
-        if (check) checkDeviceGeometry(moved, oldPoints, sv, geometry_);
     } else {
         sv = faceSweptVolumes(moved, oldPoints, moved.points);
         geometry_ = computeGeometry(moved);
+        // The faces and their cells stay; coupled (AMI) faces change only
+        // their donors and transforms, which build() uploads again.
+        const std::vector<label> ghostFaces = std::move(couplings_.ghostFace);
+        const label nGhosts = couplings_.nGhosts;
+        if (couplings) {
+            if (couplings->nGhosts != nGhosts) {
+                throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
+            }
+            couplings_ = *couplings;
+        } else {
+            couplings_ = buildCouplings(moved, geometry_);
+        }
+        sameTopology = couplings_.ghostFace == ghostFaces;
     }
+    geometryStale_ = false;
+    build(moved, sameTopology);
+    std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
+    for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
+    sweptVolumes_.assign(swept);
+}
+
+bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings) {
+    static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");
+    if (!deviceGeometry_ || !deviceGeometry_->matches(moved)) deviceGeometry_ = std::make_unique<DeviceGeometry>(moved);
+    deviceGeometry_->compute(oldPoints, moved.points, foundationGeometry());
+    if (check) checkDeviceGeometry(moved, oldPoints, *deviceGeometry_);
+
     // The faces and their cells stay; coupled (AMI) faces change only their
-    // donors and transforms, which build() uploads again.
-    const std::vector<label> ghostFaces = std::move(couplings_.ghostFace);
+    // donors and transforms. The couplings are built on the host from the
+    // geometry (only meshes with coupled patches download it).
+    const std::vector<label> ghostFaces = couplings_.ghostFace;
     const label nGhosts = couplings_.nGhosts;
     if (couplings) {
         if (couplings->nGhosts != nGhosts) {
@@ -304,13 +330,75 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         }
         couplings_ = *couplings;
     } else {
-        couplings_ = buildCouplings(moved, geometry_);
+        const bool coupled = std::any_of(moved.patches.begin(), moved.patches.end(),
+                                         [](const Patch& p) { return isCoupledPatchType(p.type); });
+        couplings_ = buildCouplings(moved, coupled ? deviceGeometry_->toHost() : MeshGeometry{});
     }
-    build(moved, couplings_.ghostFace == ghostFaces);
-    std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
-    for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
-    sweptVolumes_.assign(swept);
-    moving_ = true;
+    // New coupled faces: the FvMesh arrays are built again on the host.
+    if (couplings_.ghostFace != ghostFaces) return false;
+
+    const Couplings& cp = couplings_;
+    const label nG = cp.nGhosts;
+    const label nPI = nInternalFaces_ - nG;
+    if (polyFaceDev_.size() != nFaces_) polyFaceDev_.assign(polyFace_);
+    if (nG > 0) {
+        coupledWeightDev_.assign(cp.weight);
+        coupledDeltaDev_.assign(cp.delta);
+        std::vector<label> gvc(static_cast<std::size_t>(nG));
+        for (label g = 0; g < nG; ++g) {
+            const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
+            gvc[g] = d1 > d0 ? cp.donorCells[d0] : moved.owner[polyFace_[nPI + g]];
+        }
+        ghostVolumeCellDev_.assign(gvc);
+    }
+    if (sweptVolumes_.size() != nFaces_) sweptVolumes_ = Array<scalar>(nFaces_);
+    DeviceGeometry::FvArrays a;
+    a.nCells = nCells_;
+    a.nGhosts = nG;
+    a.nFaces = nFaces_;
+    a.nInternalFaces = nInternalFaces_;
+    a.polyFace = polyFaceDev_.data();
+    a.owner = owner_.data();
+    a.neighbour = neighbour_.data();
+    a.coupledWeight = coupledWeightDev_.data();
+    a.coupledDelta = coupledDeltaDev_.data();
+    a.ghostVolumeCell = ghostVolumeCellDev_.data();
+    a.Sf = Sf_.data();
+    a.Cf = Cf_.data();
+    a.C = C_.data();
+    a.V = V_.data();
+    a.magSf = magSf_.data();
+    a.weights = weights_.data();
+    a.deltaCoeffs = deltaCoeffs_.data();
+    a.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
+    a.sweptVolumes = sweptVolumes_.data();
+    deviceGeometry_->assemble(a);
+    uploadCouplings();
+    geometryStale_ = true;
+    return true;
+}
+
+void FvMesh::refreshHostGeometry() const {
+    geometry_.faceAreas = Sf_.toHost();
+    geometry_.faceCentres = Cf_.toHost();
+    geometry_.cellCentres = C_.toHost();
+    geometry_.cellCentres.resize(static_cast<std::size_t>(nCells_));
+    geometry_.cellVolumes = V_.toHost();
+    geometry_.cellVolumes.resize(static_cast<std::size_t>(nCells_));
+    geometryStale_ = false;
+}
+
+void FvMesh::uploadCouplings() {
+    const Couplings& cp = couplings_;
+    if (cp.nGhosts > 0) {
+        donorOffsets_.assign(cp.donorOffsets);
+        if (!cp.donorCells.empty()) {
+            donorCells_.assign(cp.donorCells);
+            donorWeights_.assign(cp.donorWeights);
+        }
+        ghostTransform_.assign(cp.ghostTransform);
+        if (!cp.transforms.empty()) transforms_.assign(cp.transforms);
+    }
 }
 
 void FvMesh::requestV00() const {

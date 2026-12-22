@@ -29,6 +29,22 @@ public:
     void compute(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, bool foundation);
 
     MeshGeometry toHost() const;
+
+    // The FvMesh arrays of the last compute (FvMesh::build's numbering and
+    // formulas): faces in polyFace order, ghost cells after the cells.
+    struct FvArrays {
+        label nCells = 0, nGhosts = 0, nFaces = 0, nInternalFaces = 0;
+        const label* polyFace = nullptr;
+        const label* owner = nullptr;
+        const label* neighbour = nullptr;
+        const scalar* coupledWeight = nullptr;   // per ghost
+        const Vec3* coupledDelta = nullptr;      // per ghost
+        const label* ghostVolumeCell = nullptr;  // per ghost: the cell whose volume it takes
+        Vec3 *Sf = nullptr, *Cf = nullptr, *C = nullptr;
+        scalar *V = nullptr, *magSf = nullptr, *weights = nullptr, *deltaCoeffs = nullptr,
+               *nonOrthDeltaCoeffs = nullptr, *sweptVolumes = nullptr;
+    };
+    void assemble(const FvArrays& a) const;
     std::vector<scalar> sweptVolumes() const { return sv_.toHost(); }
 
 private:
