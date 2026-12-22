@@ -251,6 +251,13 @@ script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
 
 [[gate]]
+name = "multiFieldValueV2412"
+title = "v2412 multiFieldValue function object (pitzDaily) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/functionObjects/multi_field_value_v2412_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "hydrostaticPressure"
 title = "hydrostaticPressure function object validation against OpenFOAM"
 shard = "heat-a"

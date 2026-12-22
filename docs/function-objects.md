@@ -827,6 +827,18 @@ from its first step. Other condition types are refused.
   combines the two results of each field. The regions write their own
   tables under `<name>.region1` and `<name>.region2` (a volFieldValue
   region without a header and with right-aligned times, as v1912).
+- `multiFieldValue` (OpenFOAM v2412; `operation` sum, add, subtract, divide,
+  cmptDivide, min, max or average; `functions`: function object
+  dictionaries with scalar or vector results, such as surfaceFieldValue
+  and volFieldValue, each optionally with `resultFields`): runs the
+  functions at its own write times and combines their result entries in
+  turn (entry i of every function), writing `multiFieldValue.dat` with one
+  `Group<i>` column per entry. A function's entries are its results grouped
+  by type (scalars first when its first result is a scalar), as v2412 lists
+  them; vector results take writePrecision significant digits, as v2412
+  reads them back. divide divides by |value| + SMALL, cmptDivide each
+  component by itself ± SMALL. `writeToFile no` (any function object)
+  writes no table.
 
 ## limitFields, reference, momentum, abort, setTimeStep and other utilities
 

@@ -1326,6 +1326,23 @@ private:
     bool headerWritten_ = false;
 };
 
+// multiFieldValue (OpenFOAM v2412): runs its `functions` (scalar or vector
+// results) and combines their result entries entry by entry with
+// `operation` (sum/add, subtract, divide, cmptDivide, min, max, average).
+class MultiFieldValue : public FunctionObject {
+public:
+    MultiFieldValue(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "multiFieldValue"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string operation_;
+    std::vector<std::unique_ptr<FunctionObject>> functions_;
+    std::vector<std::vector<std::string>> resultFields_;
+    bool headerWritten_ = false;
+};
+
 // limitFields: clips scalar fields (cells and boundary values) and the
 // magnitude of vector cell values, in place.
 class LimitFields : public FunctionObject {
