@@ -633,8 +633,9 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         std::vector<std::string> add;
         if (ownGroup.count(type)) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
-        if (esi24 && type == "mappedWall") add = {"wall", "mappedPatch"};
-        if (esi24 && type == "mappedPatch") add = {"mappedPatch"};
+        const bool readGroups = esi24 && !(info && info->constructed);
+        if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
+        if (readGroups && type == "mappedPatch") add = {"mappedPatch"};
         bool missing = false;
         for (const std::string& a : add)
             missing = missing || std::find(groups.begin(), groups.end(), a) == groups.end();

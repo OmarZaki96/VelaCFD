@@ -1119,6 +1119,27 @@ oldInternalFaces. Only `-noFields` runs are supported yet. Gate
 damBreak3D, floatingObject and both potentialFreeSurface oscillating box
 tutorial runs are identical.
 
+### OpenFOAM v2412 cases
+
+On a v2412 case `vela subsetMesh` writes what v2412's does: the subset
+mesh's `polyMesh/pointMesh/boundary` (each patch's point patch type,
+`physicalType` and `inGroups`; an `overset` patch is a `patch` with the
+overset library loaded, else a `genericPatch`), sets in v2412's list form,
+the log line "Adding exposed internal faces to existing patch: X" (a
+missing `-patch` patch is created: "new patch: X"), the mapping warnings
+with v2412's source lines, and the patch types v2412 constructs in their
+own written form. A `uniformFixedValue` point patch gaining points is
+evaluated at the start time, its points of the internal field included.
+Refused: entries other than the value on exposed faces (v2412 leaves them
+uninitialised, e.g. an inletOutlet's inletValue), library types gaining
+faces other than fvMotionSolvers' `cellMotion` (the warning's file path
+is not decoded), a `pointMesh/boundary` already in the mesh. Gate
+`subsetMesh2412` (`tests/utilities/subset_mesh2412_validation.sh`):
+four runs on a case with cyclics, a cellZone, v2412 patch types, two
+cellSets and a point field, every file and log identical to v2412's, a
+refusal check and a must-fail control. All 24 tutorial subsetMesh calls
+the v2412 sweep reaches are identical.
+
 ### Validation
 
 The `subsetMesh` section of `tests/utilities/openfoam_validation.sh` runs

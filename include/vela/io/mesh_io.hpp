@@ -29,6 +29,9 @@ struct PatchInfo {
     // An OpenFOAM 13 non-conformal couple's original patch run as cyclicAMI:
     // its fields take the cyclicAMI condition whatever the field files give.
     bool nonConformalAsAMI = false;
+    // Made by a utility (OpenFOAM constructs it, not reads it): v2412's
+    // read-time groups (mappedPatch) are not added.
+    bool constructed = false;
 };
 
 struct Zone {
