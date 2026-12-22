@@ -401,6 +401,9 @@ private:
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();
+    void applyRestartPoints();
+    void readRestartState();
+    bool restartOpt_ = false, restartPointsApplied_ = false;
     void readBezier();
     // Control-point sensitivities of a parameterised type into
     // derivativeFiles_ (written as the given base names).

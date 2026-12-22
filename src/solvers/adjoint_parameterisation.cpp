@@ -207,34 +207,40 @@ void VolBSplinesBox::boundMovement(Vec3* mv) const {
     }
 }
 
+// NURBS3DVolume::coordinates and volumeDerivativeU/V/W, with OpenFOAM's
+// product order (cp * basisU * (basisW * basisV)) so that the Newton
+// mapping onto the box rounds the same way.
 Vec3 VolBSplinesBox::coordinates(const Vec3& u) const {
     Vec3 x{};
-    for (label k = 0; k < bw_.nCPs(); ++k)
-        for (label j = 0; j < bv_.nCPs(); ++j)
-            for (label i = 0; i < bu_.nCPs(); ++i)
-                x += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                     bw_.value(k, bw_.degree(), u.z);
+    for (label k = 0; k < bw_.nCPs(); ++k) {
+        const scalar bw = bw_.value(k, bw_.degree(), u.z);
+        for (label j = 0; j < bv_.nCPs(); ++j) {
+            const scalar bvw = bw * bv_.value(j, bv_.degree(), u.y);
+            for (label i = 0; i < bu_.nCPs(); ++i) x += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bvw;
+        }
+    }
     return x;
 }
 
 Tensor VolBSplinesBox::jacobian(const Vec3& u) const {
     Vec3 du{}, dv{}, dw{};
     const label nU = bu_.nCPs(), nV = bv_.nCPs(), nW = bw_.nCPs();
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                du += cps_[cpId(i, j, k)] * bu_.derivative(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                      bw_.value(k, bw_.degree(), u.z);
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                dv += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.derivative(j, bv_.degree(), u.y) *
-                      bw_.value(k, bw_.degree(), u.z);
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                dw += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                      bw_.derivative(k, bw_.degree(), u.z);
+    const label pU = bu_.degree(), pV = bv_.degree(), pW = bw_.degree();
+    for (label k = 0; k < nW; ++k) {
+        const scalar bw = bw_.value(k, pW, u.z), dbw = bw_.derivative(k, pW, u.z);
+        for (label j = 0; j < nV; ++j) {
+            const scalar bvw = bw * bv_.value(j, pV, u.y);
+            const scalar dvw = bw * bv_.derivative(j, pV, u.y);
+            const scalar wvd = dbw * bv_.value(j, pV, u.y);
+            for (label i = 0; i < nU; ++i) {
+                const Vec3& c = cps_[cpId(i, j, k)];
+                const scalar bu = bu_.value(i, pU, u.x);
+                du += c * bu_.derivative(i, pU, u.x) * bvw;
+                dv += c * bu * dvw;
+                dw += c * bu * wvd;
+            }
+        }
+    }
     return Tensor{du.x, dv.x, dw.x, du.y, dv.y, dw.y, du.z, dv.z, dw.z};
 }
 
@@ -326,6 +332,8 @@ void VolBSplinesBox::computeParametricCoordinates(const std::vector<Vec3>& point
                  std::numeric_limits<scalar>::max()};
         do {
             u += dot(inv(jacobian(u)), target - x);
+            if (std::getenv("VELA_DBG_PC") && map_[i] == std::atoi(std::getenv("VELA_DBG_PC")))
+                std::fprintf(stderr, "DBGPC it %d u %.17g %.17g %.17g x %.17g\n", (int)iter, u.x, u.y, u.z, x.x);
             if (boundParametric(u)) ++nBound;
             if (nBound > nMaxBound_) {
                 dropped[i] = 1;
