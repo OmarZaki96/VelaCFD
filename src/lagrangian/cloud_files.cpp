@@ -173,8 +173,11 @@ std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int
     return out;
 }
 
-TrackState locate13(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& pos, label cell, bool& onBoundary,
-                    bool* inCell) {
+TrackState locate13(const TrackMesh& mesh, const TrackMeshView& movingView, const Vec3& pos, label cell,
+                    bool& onBoundary, bool* inCell) {
+    // tracking::locate tracks at stepFraction 1: in the current mesh.
+    TrackMeshView view = movingView;
+    view.moving = false;
     const auto& co = mesh.cellOffsets();
     const auto& cf = mesh.cellFaces();
     const PolyMesh& pm = mesh.mesh();

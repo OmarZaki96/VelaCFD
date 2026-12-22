@@ -173,6 +173,16 @@ VELA_HD inline Vec3 position(const TrackMeshView& m, const TrackState& s) {
     return {baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y), baryDot(c.z, b.z, v1.z, v2.z, s.y)};
 }
 
+// particle::position as OpenFOAM writes it: at the end of the step
+// (stepFraction 1) from the current mesh even when it moves.
+VELA_HD inline Vec3 positionAtEnd(const TrackMeshView& m, const TrackState& s) {
+    if (!m.moving || s.stepFraction != scalar(1)) return position(m, s);
+    label tri[3];
+    faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
+    const Vec3 c = m.cellCentres[s.cell], b = m.points[tri[0]], v1 = m.points[tri[1]], v2 = m.points[tri[2]];
+    return {baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y), baryDot(c.z, b.z, v1.z, v2.z, s.y)};
+}
+
 VELA_HD inline Vec3 crossOF(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }

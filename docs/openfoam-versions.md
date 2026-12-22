@@ -90,8 +90,12 @@ supported; `subSolverTime` must be the start time. For these cases:
   at a time is the step before's), injected parcels are located from the
   cell centre tet by tet, collision sub-cycles track over step fractions
   with the full step's tangential overlap, wall directions are normalised
-  with DBL_EPSILON and wall faces use face::areaAndCentre centres.
-  Collision sub-cycles on a moving mesh are refused.
+  with DBL_EPSILON and wall faces use face::areaAndCentre centres. On a
+  moving mesh the sub-cycles track through the motion by step fraction,
+  manualInjection positions are located once in the mesh of the cloud's
+  construction (and then move with it), tets move between the mesh's old
+  and current cell centres and the last sub-cycle's collisions use
+  positions in the current mesh.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or

@@ -5912,6 +5912,20 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             in.cells.push_back(c);
         }
         in.positions = keptPos;
+        if (foundation_) {
+            const TrackMeshView hv = mesh_.hostView();
+            for (std::size_t k = 0; k < keptPos.size(); ++k) {
+                TrackState s;
+                if (in.cells[k] >= 0) {
+                    bool outside = false;
+                    s = locate13(mesh_, hv, keptPos[k], in.cells[k], outside);
+                    if (outside)
+                        throw std::runtime_error(rel + ": injection position " + std::to_string(k) +
+                                                 " could not be reached from its cell centre");
+                }
+                in.states13.push_back(s);
+            }
+        }
         // OpenFOAM 13 locates each position with a particle constructed
         // for it, which takes a particle id: the injected parcels' origIds
         // start after them.
@@ -6446,7 +6460,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     const auto flushInjected = [&]() {
         const label nNew = static_cast<label>(hn.size());
         if (nNew == 0) return;
-        if (foundation_ && !mesh_.moving()) {
+        if (foundation_) {
             // OpenFOAM 13 tracking::locate (from the cell centre, tet by tet).
             const TrackMeshView hv = mesh_.hostView();
             for (label i = 0; i < nNew; ++i) {
@@ -6693,6 +6707,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                     p = in.positions[static_cast<std::size_t>(k)];
                     cell = in.cells[static_cast<std::size_t>(k)];
                     if (cell < 0) continue;  // another processor's
+                    if (foundation_) {
+                        st13 = in.states13[static_cast<std::size_t>(k)];
+                        direct = true;
+                    }
                 } else if (in.type == 4) {
                     ++in.ipCurrent;
                     p = in.positions[static_cast<std::size_t>(in.ipCurrent)];
@@ -7439,12 +7457,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
         // OpenFOAM 13 tracks each sub-cycle over its range of the step's
         // fraction (k/n to (k+1)/n) with the whole step's track time.
-        if (foundation_ && nSub > 1 && mesh_.moving())
-            refuse("dynamicMesh", "cloud " + name_ + ": OpenFOAM 13 move-collide sub-cycles on a moving mesh");
-        // On a moving mesh each sub-cycle tracks through its part of the
-        // mesh motion (particle::stepFractionSpan, from the sub-cycle times
-        // as Time::subCycle and operator++ accumulate them).
-        const bool spans = nSub > 1 && mesh_.moving();
+        // On a moving mesh each v1912 sub-cycle tracks through its part of
+        // the mesh motion (particle::stepFractionSpan, from the sub-cycle
+        // times as Time::subCycle and operator++ accumulate them); OpenFOAM
+        // 13's step fractions already are the mesh motion's.
+        const bool spans = nSub > 1 && mesh_.moving() && !foundation_;
         const double meshDt0 = meshDeltaT_;
         double tSub = time - deltaT;
         if (mesh_.moving()) collision_->meshMoved();

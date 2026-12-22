@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -59,6 +60,7 @@ double minQuality(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, lab
 TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs,
                      const io::MeshExtras* extras)
     : mesh_(mesh), geometry_(geometry) {
+    if (foundationGeometry()) prevCentres_ = geometry.cellCentres;
     const bool par = parallel::active() && extras;
     parallel_ = par;
     const label nc = mesh.nCells, nf = mesh.nFaces(), ni = mesh.nInternalFaces();
@@ -385,9 +387,15 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
     oldPointsHost_ = oldPoints;
     ccOldHost_.resize(static_cast<std::size_t>(nc));
     ccNewHost_.resize(static_cast<std::size_t>(nc));
-    for (label c = 0; c < nc; ++c) {
-        ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
-        ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+    if (foundationGeometry()) {
+        ccOldHost_ = prevCentres_;
+        ccNewHost_ = geometry_.cellCentres;
+        prevCentres_ = geometry_.cellCentres;
+    } else {
+        for (label c = 0; c < nc; ++c) {
+            ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
+            ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+        }
     }
     points_.assign(mesh_.points);
     cellCentres_.assign(geometry_.cellCentres);

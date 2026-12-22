@@ -715,6 +715,9 @@ private:
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
+        // OpenFOAM 13: each position located once when the model is built
+        // (ManualInjection::topoChange), in the mesh of that time.
+        std::vector<TrackState> states13;
         std::vector<double> diameters;
         // patchInjection: patchInjectionBase's triangulated patch, a
         // constant flowRateProfile

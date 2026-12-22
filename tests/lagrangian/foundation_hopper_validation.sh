@@ -29,6 +29,12 @@
 # and keeps its fields (collision records included).
 # Case empty: the mapped cloud (restarted with its collision records,
 # forces and angular momenta) run for 100 steps.
+# Case rotate: the fill case with the whole mesh turning at 6 rad/s about
+# z (solidBody rotatingMotion): OpenFOAM 13's sub-cycles track through the
+# mesh motion by step fraction, the manual injection positions are located
+# once in the mesh of the model's construction, the tets move between the
+# mesh's old and current cell centres and the last sub-cycle's collisions
+# take the positions in the current mesh.
 # Must-fail control: the fill case with the particle density 964 -> 965.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun,
@@ -99,9 +105,17 @@ EOF
     } > "$c/system/blockMeshDict"
 }
 
-setUp() {  # dir fill|empty rho0
+setUp() {  # dir fill|empty|rotate rho0
     local c=$1 kind=$2 patches
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    if [ "$kind" = rotate ]; then
+        { header dictionary dynamicMeshDict
+          echo 'mover { type motionSolver; libs ("libfvMotionSolvers.so"); motionSolver solidBody;'
+          echo '    solidBodyMotionFunction rotatingMotion; cellZone all; origin (0.05 0.06 0); axis (0 0 1);'
+          echo '    omega 6; }'
+        } > "$c/constant/dynamicMeshDict"
+        kind=fill
+    fi
     writeBlockMeshDict "$c" "$kind"
     { header dictionary controlDict
       echo 'solver functions; subSolver incompressibleFluid;'
@@ -219,11 +233,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mapFieldsPar ../fill -sourceTime latestTime > log.mapFieldsPar 2>&1 &&
         mkdir -p ../map && cp -r 0/lagrangian ../map/ && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM empty failed"; exit 1; }
-    for ct in fill/0.005 fill/0.01 map/. empty/0.005; do
+    setUp "$WORK/ref/rotate" rotate 964
+    (cd "$WORK/ref/rotate" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM rotate failed"; exit 1; }
+    for ct in fill/0.005 fill/0.01 map/. empty/0.005 rotate/0.005 rotate/0.01; do
         d="$WORK/ref/$ct/lagrangian/cloud"
         [ "$ct" = map/. ] && d="$WORK/ref/map/lagrangian/cloud"
         name=$(echo "$ct" | tr '/' '.' | sed 's/\.\.$//')
-        for f in $STORE_FIELDS; do gzip -9 -c "$d/$f" > "$REF/$name.$f.gz"; done
+        for f in $STORE_FIELDS; do gzip -9 -n -c "$d/$f" > "$REF/$name.$f.gz"; done
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
@@ -260,6 +277,12 @@ setUp "$WORK/empty" empty 964
 if compare map "$WORK/empty/0/lagrangian/cloud"; then echo "PASS map"; else echo "FAIL map"; fail=1; fi
 (cd "$WORK/empty" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -20 "$WORK/empty/log.vela"; exit 1; }
 if compare empty.0.005 "$WORK/empty/0.005/lagrangian/cloud" "$TOL_EMPTY"; then echo "PASS empty"; else echo "FAIL empty"; fail=1; fi
+
+setUp "$WORK/rotate" rotate 964
+runVela "$WORK/rotate"
+ok=0
+for t in 0.005 0.01; do compare "rotate.$t" "$WORK/rotate/$t/lagrangian/cloud" || ok=1; done
+if [ $ok = 0 ]; then echo "PASS rotate"; else echo "FAIL rotate"; fail=1; fi
 
 setUp "$WORK/control" fill 965
 runVela "$WORK/control"

@@ -1200,6 +1200,9 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     {
         Vec3* xs = pos_.data();
         Vec3* om = omega_.data();
+        // OpenFOAM 13 sub-cycles end at step fractions k/n: the last one's
+        // positions come from the current mesh (particle::position).
+        const bool atEnd = foundation_;
         scalar* de = dEff_.data();
         scalar* ms = mass_.data();
         Vec3* AU = allU_.data();
@@ -1208,7 +1211,7 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
         // Each parcel's position and size once, not once per neighbour.
         parallel_for(
             n, VELA_LAMBDA(label i) {
-                xs[i] = position(m, st[i]);
+                xs[i] = atEnd ? positionAtEnd(m, st[i]) : position(m, st[i]);
                 const scalar di = dP[i];
                 const scalar mi = rhoP[i] * (kPi / scalar(6) * (di * di * di));
                 ms[i] = mi;

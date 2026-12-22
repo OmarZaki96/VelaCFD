@@ -50,7 +50,7 @@ TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view
 // it; otherwise from the tet that got furthest on through the mesh.
 // `onBoundary` is set when that ends on a boundary face (OpenFOAM's failed
 // locate). `inCell` (optional) tells whether a tet of `cell` itself held
-// it. Static meshes.
+// it. On a moving mesh, in its current geometry.
 TrackState locate13(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& position, label cell,
                     bool& onBoundary, bool* inCell = nullptr);
 // Marks a dictionary entry and everything in it as read (settings that
