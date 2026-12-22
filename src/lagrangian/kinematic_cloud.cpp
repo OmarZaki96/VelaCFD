@@ -494,6 +494,10 @@ struct ReactingKernel {
     PhaseChangeSettings pcs;
     double TMin = 200, TMax = 5000, pMin = 1000, minParcelMass = 1e-15;
     bool constantVolume = false, heatTransfer = false;
+    // volumeUpdateMethod updateRhoAndVol (OpenFOAM v2412).
+    bool updateRhoAndVol = false;
+    // The carrier density field (liquidEvapFuchsKnudsen: thermo.rho()).
+    const scalar* rhoCell = nullptr;
     int integT = 0;
     int nY = 0, idG = -1, idL = -1, idS = -1;
     int offG = 0, offL = 0, offS = 0, nG = 0, nL = 0, nS = 0;
@@ -903,18 +907,29 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     // Phase change of the liquid phase.
     const double YPhase = double(Y[K.idL]);
     double dMassPC[thermo::kMaxLiquids] = {};
-    if (K.pcs.model != 0 && !(YPhase < kThermoSmall)) {
+    // liquidEvapFuchsKnudsen (v2412) also condenses onto a dry parcel.
+    const bool fk = K.pcs.model == 3;
+    if (K.pcs.model != 0 && (fk || !(YPhase < kThermoSmall))) {
         double Yl[thermo::kMaxLiquids], X[thermo::kMaxLiquids];
         for (int i = 0; i < K.nL; ++i) Yl[i] = YL[i];
         liq.X(Yl, X);
-        const double Tvap = liq.Tpt(X);
+        const double Tvap = fk ? 0.0 : liq.Tpt(X);
         if (!(T0 < Tvap)) {
             const double TMaxPC = liq.pvInvert(pc, X);
             const double Tdash = T0 < TMaxPC ? T0 : TMaxPC;
             const double Tsdash = sv.Ts < TMaxPC ? sv.Ts : TMaxPC;
             CarrierCell gas = K.gas;
             gas.cell = cell;
-            phaseChangeCalculate(K.pcs, liq, gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            if (fk) {
+                const int lid = K.pcs.liqId[0], sid = K.pcs.solId;
+                const double liqMass = YPhase * double(YL[lid]) * mass0;
+                const double solMass = double(Y[K.idS]) * double(YS[sid]) * mass0;
+                phaseChangeFuchsKnudsen(K.pcs, liq.p[lid], K.sol[sid].W, gas, double(K.rhoCell[cell]), dt, Res,
+                                        sv.mus / sv.rhos, double(rhoP), d0, Tdash, Tsdash, pc, liqMass, solMass,
+                                        dMassPC);
+            } else {
+                phaseChangeCalculate(K.pcs, liq, gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            }
             double tot = 0;
             for (int i = 0; i < K.nL; ++i) {
                 const double cap = mass0 * YPhase * Yl[i];
@@ -1083,7 +1098,19 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         const double Yt = (y[0] + y[1]) + y[2];
         for (int j = 0; j < 3; ++j) Y[j] = scalar(y[j] / Yt);
     }
-    if (K.constantVolume)
+    if (K.updateRhoAndVol) {
+        // ReactingMultiphaseParcel::updatedDeltaVolume (v2412: its solid
+        // term adds the solid MASS change, as v2412 does).
+        double dVol = 0;
+        for (int i = 0; i < K.nG; ++i) dVol -= dMassDV[i] / double(K.gas.sp[K.gidG[i]].rho(scalar(pc), scalar(T0)));
+        for (int i = 0; i < K.nL; ++i) dVol -= dMassPC[i] / liq.p[i].rho(T0);
+        double sumSolid = 0;
+        for (int i = 0; i < K.nS; ++i) sumSolid += dMassSRSolid[i];
+        dVol += sumSolid;
+        const double rho1 = mass1 / (pi / 6.0 * (d0 * d0 * d0) + dVol);
+        rhoP = scalar(rho1);
+        d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
+    } else if (K.constantVolume)
         rhoP = scalar(mass1 / (pi / 6.0 * (d0 * d0 * d0)));
     else
         d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
@@ -2292,6 +2319,52 @@ KinematicCloud::SprayLiquid KinematicCloud::sprayLiquid(double pc, double T) con
     return r;
 }
 
+// CompositionModel::rho (v2412): the components' densities weighted by
+// their mole fractions in the initial composition.
+double KinematicCloud::compositionRho(double p, double T) const {
+    const ReactingSettings& r = reacting_;
+    const std::vector<double>& YMix = r.YMixture0;
+    double X[3][kMaxSrcM] = {};
+    std::size_t n[3] = {0, 0, 0};
+    double WInv = 0;
+    const int ids[3] = {r.idGas, r.idLiquid, r.idSolid};
+    for (int k = 0; k < 3; ++k) {
+        const int id = ids[k];
+        if (id < 0) continue;
+        const CompositionPhase& ph = r.phases[static_cast<std::size_t>(id)];
+        n[k] = ph.names.size();
+        for (std::size_t i = 0; i < n[k]; ++i) {
+            double W;
+            if (k == 0)
+                W = double(carrierPropsHost_[static_cast<std::size_t>(ph.carrierIds[i])].W);
+            else if (k == 1)
+                W = r.liquids.liquids[i].W;
+            else
+                W = r.solids[i].W;
+            X[k][i] = YMix[static_cast<std::size_t>(id)] * ph.Y0[i] / W;
+            WInv += X[k][i];
+        }
+    }
+    for (int k = 0; k < 3; ++k)
+        for (std::size_t i = 0; i < n[k]; ++i) X[k][i] /= (WInv + kThermoRootVSmall);
+    double rho = 0;
+    for (int k = 0; k < 3; ++k) {
+        if (ids[k] < 0) continue;
+        const CompositionPhase& ph = r.phases[static_cast<std::size_t>(ids[k])];
+        for (std::size_t i = 0; i < n[k]; ++i) {
+            double rhoi;
+            if (k == 0)
+                rhoi = double(carrierPropsHost_[static_cast<std::size_t>(ph.carrierIds[i])].rho(scalar(p), scalar(T)));
+            else if (k == 1)
+                rhoi = r.liquids.liquids[i].rho(T);
+            else
+                rhoi = r.solids[i].rho;
+            rho += X[k][i] * rhoi;
+        }
+    }
+    return rho;
+}
+
 void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
                                       const Array<scalar>* p, const std::vector<std::string>& species,
                                       const std::vector<thermo::ThermoProperties>& speciesProps,
@@ -2305,6 +2378,7 @@ void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar
     nCarrier_ = static_cast<int>(species.size());
     carrierNames_ = species;
     carrierProps_.assign(speciesProps);
+    carrierPropsHost_ = speciesProps;
     carrierYFields_ = Y;
     carrierYPtrs_.clear();
     for (const Array<scalar>* a : Y) carrierYPtrs_.push_back(a->data());
@@ -2514,7 +2588,10 @@ void KinematicCloud::readProperties() {
     }
     {
         const io::Dictionary& cp = dict.subDict("constantProperties");
-        rho0_ = static_cast<scalar>(cp.get<double>("rho0"));
+        // v2412 ReactingMultiphaseCloud: without rho0 the parcel density
+        // comes from the composition (CompositionModel::rho) at injection.
+        rho0FromComposition_ = reacting_.kind == CloudKind::reactingMultiphase && !cp.found("rho0");
+        rho0_ = rho0FromComposition_ ? scalar(-1) : static_cast<scalar>(cp.get<double>("rho0"));
         rhoMin_ = static_cast<scalar>(cp.getOrDefault<double>("rhoMin", 1e-15));
         parcelTypeId_ = cp.getOrDefault<label>("parcelTypeId", -1);
         alphaMax_ = static_cast<scalar>(cp.getOrDefault<double>("alphaMax", 1.0));
@@ -2976,6 +3053,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.pMin = r.pMin;
         RK.minParcelMass = r.minParcelMass;
         RK.constantVolume = r.constantVolume;
+        RK.updateRhoAndVol = r.updateRhoAndVol;
+        RK.rhoCell = rho_->data();
         RK.heatTransfer = r.heatTransfer;
         RK.integT = r.integT;
         RK.nY = r.nY();
@@ -5497,6 +5576,7 @@ void KinematicCloud::readInjectedParticles(Injector& in, const std::string& rel,
     in.ipVolume = std::move(volume);
     if (nRejected > 0) log_ << "    " << nRejected << " particles ignored, out of bounds\n";
     in.duration = in.ipTime.empty() ? 0.0 : *std::max_element(in.ipTime.begin(), in.ipTime.end());
+    if (rho0FromComposition_) refuse("rho0", rel + ": injectedParticleInjection needs rho0");
     in.massTotal = in.volumeTotal * double(rho0_);
 }
 
@@ -6741,6 +6821,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // setParcelThermoProperties: the density (spray parcels:
                 // the liquids' at the cell pressure and T0).
                 double rhoP = rho0_;
+                if (rho0FromComposition_) {
+                    if (pHost.empty()) pHost = pc_->toHost();
+                    rhoP = compositionRho(double(pHost[static_cast<std::size_t>(cell)]), reacting_.T0);
+                }
                 SprayLiquid sl{};
                 if (reacting_.spray) {
                     if (pHost.empty()) pHost = pc_->toHost();
@@ -7117,6 +7201,10 @@ void KinematicCloud::injectSteady(double time) {
             // setParcelThermoProperties (spray parcels: the liquids'
             // density at the cell pressure and T0), then setProperties.
             double rhoP = rho0_;
+            if (rho0FromComposition_) {
+                if (pHost.empty()) pHost = pc_->toHost();
+                rhoP = compositionRho(double(pHost[static_cast<std::size_t>(cell)]), reacting_.T0);
+            }
             SprayLiquid sl{};
             if (reacting_.spray) {
                 if (pHost.empty()) pHost = pc_->toHost();

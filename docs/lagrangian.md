@@ -520,7 +520,17 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 - `heatTransferModel RanzMarshall` (with or without `BirdCorrection`), Euler or
   analytical integration of `T`;
 - `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
-  `enthalpyTransfer latentHeat` or `enthalpyDifference`;
+  `enthalpyTransfer latentHeat` or `enthalpyDifference`; OpenFOAM v2412's
+  `liquidEvapFuchsKnudsen` (evaporation and condensation of a `(liquid
+  solid)` `solution`: `gamma`, `alpham`, `activityCoefficient Hoff` with
+  `ic`; it also runs on a parcel without liquid, and condensation is not
+  limited);
+- OpenFOAM v2412's `volumeUpdateMethod constantRho`, `constantVolume` or
+  `updateRhoAndVol` (the volume changes by each phase's mass change over
+  its density; the solid term adds the solid mass change, as v2412 does),
+  and no `rho0`: the parcel density is then the composition's
+  (`CompositionModel::rho`, the components' densities weighted by their
+  mole fractions, solids with `W`) at `T0` and the cell pressure;
 - carrier `T`, `Cp`, `kappa`, `p`, `rho` and `thermo:mu` interpolated with
   `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes;
 - two-way coupling (`coupled yes`): each parcel's evaporated mass (per
