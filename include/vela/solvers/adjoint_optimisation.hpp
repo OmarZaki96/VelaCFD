@@ -56,6 +56,9 @@ public:
         // objective's patches): dJ/dp, dJ/dv, dJ/dvn, dJ/dvt.
         std::vector<Vec3> dJdp, dJdv, dJdvt;
         std::vector<scalar> dJdvn;
+        // force and moment with adjointkOmegaSST: dJ/dnut on the boundary
+        // faces (objectiveForce/Moment::update_boundarydJdnut).
+        std::vector<scalar> dJdnut;
         // force and moment: direction, reference values, the moment's
         // rotation centre; 1/denominator of the coefficient.
         Vec3 direction{}, centre{};
@@ -123,6 +126,13 @@ public:
     // adjointOutletNuaTilda (farField false) and adjointFarFieldNuaTilda
     // (farField true) values.
     void adjointOutletNuaTildaValue(label patchi, bool farField, scalar* out) const;
+    // adjointOutletKa/Wa (farField false) and adjointFarFieldTMVar1/2
+    // (farField true) values; var 1 is ka, 2 is wa.
+    void adjointTMVarValue(label patchi, int var, bool farField, scalar* out) const;
+    // The primal flux over all faces (host).
+    const scalar* primalPhi() const;
+    // fvc::grad of the primal U on the boundary faces (adjointkOmegaSST).
+    std::vector<Tensor> sstPatchGradU() const;
 
     // Adjoint Spalart-Allmaras (adjointRASModel adjointSpalartAllmaras).
     // Fields over cells then boundary faces (nCells + nBoundaryFaces).
@@ -134,6 +144,29 @@ public:
         std::vector<SymmTensor> symmProdU;
         std::vector<Vec3> gradNuTilda;
         std::vector<scalar> Stilda, r, fw, prodDestr, Cdnut;
+        bool primalChanged = true;
+    };
+    // Adjoint k-omega SST (v2412 adjointkOmegaSST). Fields over cells then
+    // boundary faces, as the OpenFOAM member fields (calculated patches).
+    struct AdjointSST {
+        scalar kappa = scalar(0.41), alphaK1 = scalar(0.85), alphaK2 = 1, alphaOmega1 = scalar(0.5),
+               alphaOmega2 = scalar(0.856), gamma1 = scalar(5.0 / 9.0), gamma2 = scalar(0.44), beta1 = scalar(0.075),
+               beta2 = scalar(0.0828), betaStar = scalar(0.09), a1 = scalar(0.31), b1 = 1, c1 = 10;
+        std::vector<scalar> zeroFirstCell;
+        std::vector<label> firstCells;
+        std::vector<Tensor> gradU;
+        std::vector<Vec3> gradOmega, gradK;
+        std::vector<scalar> S2, S, GbyNu0, CDkOmega, CDkOmegaPlus, F1, F2, alphaK, alphaOmega, beta, gamma;
+        std::vector<scalar> c1F1, c2F1, c3F1, c4F1, c1Pk, c2Pk, c3Pk, c1nut, c2nut, c3nut, c1GP, c2GP;
+        std::vector<scalar> dnutdomega, dnutdk, DOmegaEff, DkEff;
+        // OpenFOAM class of each patch condition (isA<zeroGradient>: 0,
+        // isA<fixedValue>: 1, other: 2) of k, omega, nut and U, and the
+        // omegaWallFunction / nutkWallFunction patches.
+        std::vector<int> kBc, omegaBc, nutBc, UBc;
+        std::vector<char> omegaWF, nutkWF, kaqRWF;
+        // Interpolation of the named adjointkOmegaSST terms: reverseLinear
+        // unless interpolationSchemes names them.
+        bool revCoeffsDiff = true, revDivDRdGradOmega = true, revDivDRdGradK = true, revSource = true;
         bool primalChanged = true;
     };
 
@@ -281,6 +314,10 @@ private:
     const models::SpalartAllmaras* primalSA_ = nullptr;
     io::FieldData nuaData_;
     std::unique_ptr<fv::volScalarField> nuaTilda_;
+    std::unique_ptr<AdjointSST> sst_;
+    models::KOmegaSST* primalSST_ = nullptr;
+    io::FieldData kaData_, waData_;
+    std::unique_ptr<fv::volScalarField> ka_, wa_;
     std::vector<Vec3> adjMomentumBCSource_;  // per boundary face
     // Adjoint eikonal equation (distance sensitivities).
     bool includeDistance_ = false;
@@ -319,6 +356,9 @@ private:
         std::unique_ptr<AdjointSA> sa;
         io::FieldData nuaData, daData;
         std::unique_ptr<fv::volScalarField> nuaTilda, da;
+        std::unique_ptr<AdjointSST> sst;
+        io::FieldData kaData, waData;
+        std::unique_ptr<fv::volScalarField> ka, wa;
         std::vector<Vec3> adjMomentumBCSource;
         bool daCreated = false, daWritten = false;
     };
@@ -509,6 +549,22 @@ private:
     void saWallFunctionMomentumSource(fv::fvVectorMatrix& M) const;
     void saCorrect();
     std::vector<Tensor> saFISensitivityTerm() const;
+    // Adjoint k-omega SST (adjoint_komega_sst.cpp).
+    void sstRead(const io::Dictionary& adjointRASProperties);
+    void sstReadFields();
+    void sstUpdatePrimalRelatedFields();
+    Array<Vec3> sstMeanFlowSource();
+    void sstCorrect();
+    std::vector<Tensor> sstFISensitivityTerm() const;
+    std::vector<scalar> sstDNutdbMultU(const std::vector<Vec3>& Ua) const;
+    std::vector<scalar> sstDNutdbMult(const fv::volScalarField& primal, const std::vector<scalar>& adjoint,
+                                      const std::vector<scalar>& coeff) const;
+    std::vector<scalar> sstCoeffsDifferentiation(const fv::volScalarField& primal, const std::vector<scalar>& adjoint,
+                                                 const std::vector<int>& bc) const;
+    std::vector<scalar> sstDRdnut() const;
+    std::vector<scalar> sstDRdF1() const;
+    std::vector<scalar> sstF1Source(int var) const;
+    std::vector<scalar> sstCDkOmegaSource(int var) const;
     std::vector<scalar> saDistanceSensitivities() const;
     std::vector<Vec3> saWallShapeSensitivities() const;
     // The adjoint eikonal equation: solves for da with the source; the
