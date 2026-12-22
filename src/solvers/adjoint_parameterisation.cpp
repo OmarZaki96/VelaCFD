@@ -332,8 +332,6 @@ void VolBSplinesBox::computeParametricCoordinates(const std::vector<Vec3>& point
                  std::numeric_limits<scalar>::max()};
         do {
             u += dot(inv(jacobian(u)), target - x);
-            if (std::getenv("VELA_DBG_PC") && map_[i] == std::atoi(std::getenv("VELA_DBG_PC")))
-                std::fprintf(stderr, "DBGPC it %d u %.17g %.17g %.17g x %.17g\n", (int)iter, u.x, u.y, u.z, x.x);
             if (boundParametric(u)) ++nBound;
             if (nBound > nMaxBound_) {
                 dropped[i] = 1;
