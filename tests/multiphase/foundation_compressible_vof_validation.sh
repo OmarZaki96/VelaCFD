@@ -37,7 +37,11 @@
 #                 (about tenfold per step), so the case is compared to
 #                 MOVING_TOL. (With correctPhi VelaCFD is 5e-9 off OpenFOAM
 #                 13 per step, not yet explained.)
-# Must-fail controls: `bound` compared with the perfectFluid run at the same
+#   damping       perfectFluid with kEpsilon (wall functions) and OpenFOAM
+#                 13's compressible::VoFTurbulenceDamping (delta 1e-3):
+#                 epsilon gains interfaceFraction C2 (alpha1 rho1 nu1^2 +
+#                 alpha2 rho2 nu2^2) k/delta^4, 5 steps (k, epsilon too)
+# Must-fail controls: the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
 # time, the liquid with a constant sigma 0.07 against the liquid reference
 # and the moving tank rocking 1% further against the moving reference must
 # FAIL.
@@ -372,6 +376,29 @@ EOF
     sed -i 's/walls { type noSlip; }/walls { type movingWallVelocity; value uniform (0 0 0); }/' "$1/0/U"
 }
 
+addDamping() {  # dir: kEpsilon with interface turbulence damping
+    { header dictionary momentumTransport
+      echo "simulationType RAS; RAS { model kEpsilon; turbulence on; }"
+    } > "$1/constant/momentumTransport"
+    { header dictionary fvModels
+      echo "turbulenceDamping { type compressible::VoFTurbulenceDamping; delta ${2:-1e-3}; }"
+    } > "$1/constant/fvModels"
+    sed -i 's/^    div(phi,p) Gauss upwind;/&\n    div(rhoPhi,k) Gauss upwind;\n    div(rhoPhi,epsilon) Gauss upwind;/' "$1/system/fvSchemes"
+    sed -i 's/^    "T\.\*" {.*/&\n    "(k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }/' \
+        "$1/system/fvSolution"
+    turbField() {  # dir name value condition dimensions
+        { header volScalarField "$2"
+          echo "dimensions $5; internalField uniform $3;"
+          echo "boundaryField { walls { type $4; value uniform $3; } frontAndBack { type empty; } }"
+        } > "$1/0/$2"
+    }
+    turbField "$1" k 0.01 kqRWallFunction "[0 2 -2 0 0 0 0]"
+    turbField "$1" epsilon 0.1 epsilonWallFunction "[0 2 -3 0 0 0 0]"
+    turbField "$1" nut 0 nutkWallFunction "[0 2 -1 0 0 0 0]"
+    grep -q "div(rhoPhi,epsilon)" "$1/system/fvSchemes"
+    grep -q '"(k|epsilon).\*"' "$1/system/fvSolution"
+}
+
 addBound() {  # dir
     { header dictionary fvConstraints
       echo "boundp { type bound; field p; min 1e5; }"
@@ -385,6 +412,7 @@ CASES=(
     "liquid liquid 40 80 0.0001 1 no"
     "adaptive liquid 40 80 0.002 0.001 yes"
     "moving perfectFluid 20 40 0.0002 2 no motion"
+    "damping perfectFluid 20 40 0.0005 5 no damping"
 )
 # VoFCavitation cases: name model endTime
 CAV_CASES=(
@@ -394,11 +422,15 @@ CAV_CASES=(
 )
 endTimeOf() {
     case $1 in
-        perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
+        perfectFluid) echo 0.001 ;; bound | damping) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
         cavSchnerrSauer) echo 1e-07 ;; cav*) echo 5e-08 ;;
     esac
 }
-fieldsOf() { case $1 in cav*) echo "T U p_rgh alpha.vapour rho" ;; *) echo "$COMPARED" ;; esac; }
+fieldsOf() {
+    case $1 in
+        cav*) echo "T U p_rgh alpha.vapour rho" ;; damping) echo "$COMPARED k epsilon" ;; *) echo "$COMPARED" ;;
+    esac
+}
 
 setUp() {  # name -> $WORK/<name>
     local name water nx ny et wi adj b
@@ -409,6 +441,7 @@ setUp() {  # name -> $WORK/<name>
         makeCase "$WORK/$name" "$water" "$nx" "$ny" "$et" "$wi" "$adj"
         [ "$b" = bound ] && addBound "$WORK/$name"
         [ "$b" = motion ] && addMotion "$WORK/$name"
+        [ "$b" = damping ] && addDamping "$WORK/$name"
         return 0
     done
     local model
@@ -429,7 +462,7 @@ deltaTs() {  # log -> the deltaT values, one per line
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     if [ -z "${REF_CASES:-}" ]; then rm -rf "${REF:?}"; fi
     mkdir -p "$REF"
-    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving}; do
+    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving damping}; do
         setUp "$name"
         c=$WORK/$name
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/setFieldsDict ] || setFields > log.setFields 2>&1; } &&
@@ -471,7 +504,7 @@ compare() {  # label vela-time-dir ref-name [tol]
     fi
 }
 
-for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving; do
+for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving damping; do
     setUp "$name"
     runVela "$name"
     tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL; [ "$name" = moving ] && tol=$MOVING_TOL
@@ -530,6 +563,19 @@ if compare "control (Cv 1.01)" "$WORK/cavControl/1e-07" cavSchnerrSauer > "$WORK
     echo "must-fail control PASSED: the comparison cannot see the cavitation rate"; fail=1
 else
     echo "PASS must-fail control (cavitation Cv)"
+fi
+
+# Must-fail control: the damping thickness delta 1e-3 -> 1.1e-3 must not
+# match the reference.
+rm -rf "$WORK/dampingControl"; cp -r "$WORK/damping" "$WORK/dampingControl"; rm -rf "$WORK/dampingControl/0.0"*
+sed -i 's/delta 1e-3;/delta 1.1e-3;/' "$WORK/dampingControl/constant/fvModels"
+grep -q "delta 1.1e-3;" "$WORK/dampingControl/constant/fvModels"
+(cd "$WORK/dampingControl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for dampingControl"; exit 1; }
+if compare "control (delta 1.1e-3)" "$WORK/dampingControl/0.0005" damping > "$WORK/dampingControl/compare.log" 2>&1; then
+    cat "$WORK/dampingControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the turbulence damping"; fail=1
+else
+    echo "PASS must-fail control (damping delta 1.1e-3)"
 fi
 
 [ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }

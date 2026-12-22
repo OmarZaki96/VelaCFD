@@ -1,1 +1,0 @@
-- `overPotentialFoam`: potential flow on overset meshes (inverseDistance and cellVolumeWeight stencils), matching OpenFOAM v1912's cylinder tutorial run with the inverseDistance stencil.

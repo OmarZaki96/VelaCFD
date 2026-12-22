@@ -1,1 +1,0 @@
-- twoPhaseEulerFoam cases accept sensible-enthalpy phases (`energy sensibleEnthalpy`), with OpenFOAM v1912's shared `dpdt` field (validated on a bubble column with both phases on enthalpy).
