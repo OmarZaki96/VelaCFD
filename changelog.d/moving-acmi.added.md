@@ -1,1 +1,0 @@
-- Moving meshes with sliding `cyclicACMI` pairs (the oscillatingInletACMI2D tutorial, serial): the wall functions' ACMI weights follow each move and old-time velocities are interpolated across AMI pairs with the new weights, matching OpenFOAM v1912 to 1e-10.

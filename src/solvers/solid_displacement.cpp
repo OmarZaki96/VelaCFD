@@ -33,6 +33,14 @@ scalar readUniformProperty(const io::Dictionary& d, const std::string& file, con
     return static_cast<scalar>(p->get<double>("value"));
 }
 
+// OpenFOAM 13 constant/physicalProperties: `name { type uniform; value v; }`
+// or `name v;`.
+scalar readFoundationProperty(const io::Dictionary& d, const std::string& file, const std::string& key) {
+    if (d.findDict(key)) return readUniformProperty(d, file, key);
+    if (!d.found(key)) throw std::runtime_error(file + ": " + key + " not found");
+    return static_cast<scalar>(d.get<double>(key));
+}
+
 // sigmaD = mu twoSymm(G) + lambda I tr(G) on n values; with `exp`, also
 // exp = sigmaD - (2 mu + lambda) G (the explicit part of the stress).
 void sigmaKernel(label n, const Tensor* G, scalar mu, scalar lambda, scalar twoMuLambda, Tensor* sigma, Tensor* exp) {
@@ -119,6 +127,15 @@ void equilibriumKernel(label n, const Tensor* G, scalar mu, scalar lambda, scala
         });
 }
 
+// OpenFOAM 13 steady acceleration: D += (accFac - 1)*(D - D.oldTime()).
+void accelerateKernel(label n, scalar a, const Vec3* D0, Vec3* D) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 d = a * (D[i] - D0[i]);
+            D[i] += d;
+        });
+}
+
 void axpyKernel(label n, scalar a, const Vec3* x, Vec3* y) {
     parallel_for(n, VELA_LAMBDA(label i) { y[i] += a * x[i]; });
 }
@@ -171,9 +188,67 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
                                return s;
                            }()),
       equilibrium_(equilibrium) {
+    // OpenFOAM 13's solidDisplacement module: constant/physicalProperties
+    // (solidDisplacementThermo) and the PIMPLE controls.
+    foundation_ = !equilibrium_ && io::foundationDialect();
+    if (foundation_) {
+        readFoundationProperties();
+    } else {
+        readV1912Properties();
+    }
+}
+
+void SolidDisplacementSolver::readFoundationProperties() {
     const fv::FvContext& ctx = *ctx_;
     const io::ParseOptions& po = case_.parseOptions();
+    const std::string pfile = case_.constantDir() + "/physicalProperties";
+    if (!io::fileExists(pfile)) throw std::runtime_error(pfile + " not found");
+    static thread_local io::Dictionary phys;
+    phys = io::readDictionary(pfile, po);
+    io::notices().watch(phys, pfile, {});
+    rho_ = readFoundationProperty(phys, pfile, "rho");
+    const scalar Cv = readFoundationProperty(phys, pfile, "Cv");
+    const scalar kappa = readFoundationProperty(phys, pfile, "kappa");
+    const scalar rhoE = readFoundationProperty(phys, pfile, "E");
+    const scalar nu = readFoundationProperty(phys, pfile, "nu");
+    const scalar alphav = readFoundationProperty(phys, pfile, "alphav");
+    planeStress_ = phys.get<bool>("planeStress");
+    thermalStress_ = phys.get<bool>("thermalStress");
+    // OpenFOAM 13 keeps E and rho apart (rho d2dt2(D) == ...); the equations
+    // here are divided by rho as v1912's (E/rho), which only scales them.
+    const scalar E = rhoE / rho_;
+    mu_ = E / (scalar(2) * (scalar(1) + nu));
+    lambda_ = planeStress_ ? nu * E / ((scalar(1) + nu) * (scalar(1) - nu))
+                           : nu * E / ((scalar(1) + nu) * (scalar(1) - scalar(2) * nu));
+    threeK_ = planeStress_ ? E / (scalar(1) - nu) : E / (scalar(1) - scalar(2) * nu);
+    threeKalpha_ = threeK_ * alphav;
+    DT_ = kappa / (rho_ * Cv);
+    // The solid thermo reads T always; only thermal stress solves it (the
+    // solid module's energy equation, e = Cv (T - Tstd) with constant Cv).
+    Tdata_ = case_.readField("T", startTimeName_);
+    T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
+    ctx_->registry().add(*T_);
+    if (thermalStress_) DTField_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT_, "calculated");
+    const io::Dictionary& sd = stressDict();
+    compactNormalStress_ = sd.get<bool>("compactNormalStress");
+    accFac_ = static_cast<scalar>(sd.getOrDefault<double>("accelerationFactor", 1));
+    (void)sd.getOrDefault<double>("D", 0);
+    nOuter_ = static_cast<int>(sd.getOrDefault<label>("nOuterCorrectors", 1));
+    if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
+    // fvSchemes::steady(): d2dt2Schemes' default when given, else
+    // ddtSchemes'. Unsteady cases solve with the <field>Final solver
+    // controls (one outer corrector is the final one).
+    const io::Dictionary& fs = case_.fvSchemes();
+    std::string def;
+    for (const char* sec : {"ddtSchemes", "d2dt2Schemes"})
+        if (const io::Dictionary* d = fs.findDict(sec)) d->readIfPresent("default", def);
+    finalSuffix_ = def == "steadyState" ? "" : "Final";
+    readDisplacement();
+}
 
+void SolidDisplacementSolver::readV1912Properties() {
+    const fv::FvContext& ctx = *ctx_;
+    const io::ParseOptions& po = case_.parseOptions();
     log_ << "Reading mechanical properties\n\n";
     const std::string mfile = case_.constantDir() + "/mechanicalProperties";
     if (!io::fileExists(mfile)) throw std::runtime_error(mfile + " not found");
@@ -224,6 +299,16 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
             if (therm.findDict(key)) (void)readUniformProperty(therm, tfile, key);
     }
 
+    const io::Dictionary& sd = stressDict();
+    if (equilibrium_) accFac_ = static_cast<scalar>(sd.get<double>("accelerationFactor"));
+    compactNormalStress_ = equilibrium_ || sd.getOrDefault<bool>("compactNormalStress", true);
+    (void)sd.get<double>("D");
+    if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
+    readDisplacement();
+}
+
+void SolidDisplacementSolver::readDisplacement() {
+    const fv::FvContext& ctx = *ctx_;
     log_ << (equilibrium_ ? "Reading displacement field D\n\n" : "Reading field D\n\n");
     Ddata_ = case_.readField("D", startTimeName_);
     D_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, Ddata_));
@@ -254,12 +339,6 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
         cd.name = "Dcorr";
         Dcorr_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, cd));
     }
-
-    const io::Dictionary& sd = stressDict();
-    if (equilibrium_) accFac_ = static_cast<scalar>(sd.get<double>("accelerationFactor"));
-    compactNormalStress_ = equilibrium_ || sd.getOrDefault<bool>("compactNormalStress", true);
-    (void)sd.get<double>("D");
-    if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
 
     // The stress divergence is Gauss linear or Gauss cubic (others refused).
     // solidEquilibriumDisplacementFoam names it div((sigmaExp+sigmaD)).
@@ -329,8 +408,9 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
 SolidDisplacementSolver::~SolidDisplacementSolver() = default;
 
 const io::Dictionary& SolidDisplacementSolver::stressDict() const {
-    const io::Dictionary* d = case_.fvSolution().findDict("stressAnalysis");
-    if (!d) throw std::runtime_error("fvSolution: stressAnalysis not found");
+    const char* name = foundation_ ? "PIMPLE" : "stressAnalysis";
+    const io::Dictionary* d = case_.fvSolution().findDict(name);
+    if (!d) throw std::runtime_error(std::string("fvSolution: ") + name + " not found");
     return *d;
 }
 
@@ -346,9 +426,10 @@ void SolidDisplacementSolver::extraWriteData(std::vector<io::FieldData>& data) c
     const fv::FvContext& ctx = *ctx_;
     fv::VolField<SymmTensor> sigma(ctx, "sigma", SymmTensor{}, "calculated");
     fv::volScalarField sigmaEq(ctx, "sigmaEq", scalar(0), "calculated");
-    stressKernel(sigmaD_->internal().size(), sigmaD_->internal().data(), T_ ? T_->internal().data() : nullptr, rho_,
+    const bool th = T_ && thermalStress_;
+    stressKernel(sigmaD_->internal().size(), sigmaD_->internal().data(), th ? T_->internal().data() : nullptr, rho_,
                  threeKalpha_, sigma.internal().data(), sigmaEq.internal().data());
-    stressKernel(sigmaD_->boundary().size(), sigmaD_->boundary().data(), T_ ? T_->boundary().data() : nullptr, rho_,
+    stressKernel(sigmaD_->boundary().size(), sigmaD_->boundary().data(), th ? T_->boundary().data() : nullptr, rho_,
                  threeKalpha_, sigma.boundary().data(), sigmaEq.boundary().data());
     data.push_back(toFieldData(sigma, dimensions(1, -1, -2)));
     data.push_back(toFieldData(sigmaEq, dimensions(1, -1, -2)));
@@ -481,6 +562,10 @@ void SolidDisplacementSolver::iterate() {
         D0_.assign(D_->internalToHost());
     }
     if (T_) T_->storeOldTime();
+    if (foundation_) {
+        iterateFoundation();
+        return;
+    }
     const io::Dictionary& sd = stressDict();
     const int nCorr = static_cast<int>(sd.getOrDefault<label>("nCorrectors", 1));
     const double tol = sd.get<double>("D");
@@ -488,31 +573,12 @@ void SolidDisplacementSolver::iterate() {
     int iCorr = 0;
     double initialResidual = 0;
     do {
-        if (thermalStress_) {
-            // fvm::ddt(T) == fvm::laplacian(DT, T) + fvOptions(T)
-            fv::volScalarField& T = *T_;
-            fv::fvScalarMatrix TEqn = fv::fvm::ddt(T, time_->deltaT(), schemes_.ddt("ddt(T)"), time_->deltaT0());
-            TEqn -= fv::fvm::laplacian(*DTField_, T, schemes_.laplacian("laplacian(DT,T)"), schemes_.grad("grad(T)"));
-            fvOptions_->addSup(TEqn);
-            fvOptions_->constrain(TEqn);
-            logSolve(TEqn.solve(linearSolver("T")));
-            fvOptions_->correct(T);
-        }
+        if (thermalStress_) solveTemperature("T");
         updateTractions();
         fv::fvVectorMatrix DEqn = d2dt2();
         DEqn -= fv::fvm::laplacian(twoMuLambda, *D_, schemes_.laplacian("laplacian(DD,D)"), schemes_.grad("grad(D)"));
         DEqn.addSource(divSigmaExp_->internal(), 1);
-        if (thermalStress_) {
-            fv::volScalarField tkT(*ctx_, "(threeKalpha*T)", scalar(0), "calculated");
-            const std::vector<scalar> ti = T_->internalToHost(), tb = T_->boundaryToHost();
-            std::vector<scalar> a(ti.size()), b(tb.size());
-            for (std::size_t i = 0; i < ti.size(); ++i) a[i] = threeKalpha_ * ti[i];
-            for (std::size_t i = 0; i < tb.size(); ++i) b[i] = threeKalpha_ * tb[i];
-            tkT.setInternal(a);
-            tkT.boundary().assign(b);
-            const auto g = fv::fvc::grad(tkT, schemes_.grad("grad((threeKalpha*T))"));
-            DEqn.addSource(g.internal(), -1);
-        }
+        if (thermalStress_) addThermalStress(DEqn);
         const auto perf = DEqn.solve(linearSolver("D"));
         logSolve(perf);
         initialResidual = 0;
@@ -525,6 +591,68 @@ void SolidDisplacementSolver::iterate() {
         }
         updateSigma();
     } while (initialResidual > tol && ++iCorr < nCorr);
+    profileMark("stress analysis");
+}
+
+void SolidDisplacementSolver::solveTemperature(const std::string& solverName) {
+    // fvm::ddt(T) == fvm::laplacian(DT, T) + fvOptions(T)
+    fv::volScalarField& T = *T_;
+    fv::fvScalarMatrix TEqn = fv::fvm::ddt(T, time_->deltaT(), schemes_.ddt("ddt(T)"), time_->deltaT0());
+    TEqn -= fv::fvm::laplacian(*DTField_, T, schemes_.laplacian("laplacian(DT,T)"), schemes_.grad("grad(T)"));
+    fvOptions_->addSup(TEqn);
+    fvOptions_->constrain(TEqn);
+    logSolve(TEqn.solve(linearSolver(solverName)));
+    fvOptions_->correct(T);
+}
+
+void SolidDisplacementSolver::addThermalStress(fv::fvVectorMatrix& DEqn) {
+    // DEqn += fvc::grad(threeKalpha*T)
+    fv::volScalarField tkT(*ctx_, "(threeKalpha*T)", scalar(0), "calculated");
+    const std::vector<scalar> ti = T_->internalToHost(), tb = T_->boundaryToHost();
+    std::vector<scalar> a(ti.size()), b(tb.size());
+    for (std::size_t i = 0; i < ti.size(); ++i) a[i] = threeKalpha_ * ti[i];
+    for (std::size_t i = 0; i < tb.size(); ++i) b[i] = threeKalpha_ * tb[i];
+    tkT.setInternal(a);
+    tkT.boundary().assign(b);
+    const auto g = fv::fvc::grad(tkT, schemes_.grad("grad((threeKalpha*T))"));
+    DEqn.addSource(g.internal(), -1);
+}
+
+// OpenFOAM 13's solidDisplacement module per time step: the solid energy
+// equation (thermal stress), then one D solve per outer corrector (its
+// corrector loop lacks the `do`, so nCorrectors and the D tolerance change
+// nothing), the steady over-relaxation D += (accFac - 1)(D - D.oldTime())
+// (D.oldTime() is first made by that very expression, so not on a run's
+// first step), and the stress update.
+void SolidDisplacementSolver::iterateFoundation() {
+    const scalar twoMuLambda = scalar(2) * mu_ + lambda_;
+    const bool accelerate = steady_ && accFac_ > 1;
+    if (accelerate && haveDStart_) {
+        DStart_.assign(D_->internalToHost());
+        DStartB_.assign(D_->boundaryToHost());
+    }
+    for (int outer = 0; outer < nOuter_; ++outer) {
+        const std::string suffix = outer + 1 == nOuter_ ? finalSuffix_ : std::string();
+        if (thermalStress_) solveTemperature("e" + suffix);
+        updateTractions();
+        fv::fvVectorMatrix DEqn = d2dt2();
+        DEqn -= fv::fvm::laplacian(twoMuLambda, *D_, schemes_.laplacian("laplacian(DD,D)"), schemes_.grad("grad(D)"));
+        DEqn.addSource(divSigmaExp_->internal(), 1);
+        if (thermalStress_) addThermalStress(DEqn);
+        logSolve(DEqn.solve(linearSolver("D" + suffix)));
+        if (accelerate && haveDStart_) {
+            accelerateKernel(ctx_->nCells(), accFac_ - scalar(1), DStart_.data(), D_->internal().data());
+            accelerateKernel(D_->boundary().size(), accFac_ - scalar(1), DStartB_.data(), D_->boundary().data());
+        }
+        if (!compactNormalStress_) {
+            // divSigmaExp = div(DEqn.flux())
+            const auto fl = DEqn.flux();
+            const Array<Vec3> sum = fv::fvc::surfaceIntegrate(fl);
+            divideByVKernel(ctx_->nCells(), sum.data(), ctx_->view().m.V, divSigmaExp_->internal().data());
+        }
+        updateSigma();
+    }
+    haveDStart_ = true;
     profileMark("stress analysis");
 }
 

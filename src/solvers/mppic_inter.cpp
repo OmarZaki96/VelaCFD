@@ -144,9 +144,7 @@ void MPPICInterSolver::computeAlphacRho() {
 }
 
 void MPPICInterSolver::checkMPPICSupport() {
-    if (parallel::active())
-        io::refuse("parallel", "MPPICInterFoam cases in decomposed (-parallel) runs are not supported yet");
-    if (ctx_->nGhosts() > 0)
+    if (ctx_->nGhosts() > 0 && !parallel::active())
         io::refuse("coupledPatches", "MPPICInterFoam cases with coupled (cyclic, AMI) patches are not supported yet");
     if (lts_) io::refuse("MPPICInterFoamLTS", "local time stepping in MPPICInterFoam cases is not supported yet");
     if (meshDynamic()) io::refuse("dynamicMesh", "MPPICInterFoam runs on a static mesh");
@@ -417,10 +415,8 @@ std::unique_ptr<fv::fvVectorMatrix> MPPICInterSolver::assembleMomentum(bool fina
             const scalar* nbv = nu_->boundary().data();
             scalar* gi = gamma.internal().data();
             scalar* gb = gamma.boundary().data();
-            parallel_for(
-                nc, VELA_LAMBDA(label c) { gi[c] = ai[c] * ri[c] * ((ti ? ti[c] : scalar(0)) + ni[c]); });
-            parallel_for(
-                nb, VELA_LAMBDA(label b) { gb[b] = ab[b] * rb[b] * ((tb ? tb[b] : scalar(0)) + nbv[b]); });
+            parallel_for(nc, VELA_LAMBDA(label c) { gi[c] = ai[c] * ri[c] * ((ti ? ti[c] : scalar(0)) + ni[c]); });
+            parallel_for(nb, VELA_LAMBDA(label b) { gb[b] = ab[b] * rb[b] * ((tb ? tb[b] : scalar(0)) + nbv[b]); });
         }
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
@@ -474,9 +470,10 @@ std::unique_ptr<fv::fvVectorMatrix> MPPICInterSolver::assembleMomentum(bool fina
         parallel_for(nb, VELA_LAMBDA(label b) { fb[b] = rb[b] * sb[b]; });
         phicForces_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(F));
         scalar* pf = phicForces_->values().data();
-        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) {
-            if (v.active(f) == 0) pf[f] = 0;
-        });
+        parallel_for(
+            v.m.nFaces, VELA_LAMBDA(label f) {
+                if (v.active(f) == 0) pf[f] = 0;
+            });
     }
     return M;
 }
