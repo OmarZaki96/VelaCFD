@@ -98,13 +98,10 @@ protected:
 
 class FoundationIsotropicDamping final : public FoundationForcing {
 public:
-    FoundationIsotropicDamping(std::string name, std::string type, const io::Dictionary& dict,
-                               const OptionsHost& host)
+    FoundationIsotropicDamping(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FoundationForcing(std::move(name), std::move(type), dict, host), value_(readVec(coeffs(), "value")) {}
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
-    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
-        apply(eqn, rho.internal().data());
-    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
 private:
     // eqn == -fvm::Sp(c, U) + c value
@@ -144,9 +141,7 @@ public:
         gg_[5] = g.z * g.z / m2;
     }
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
-    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
-        apply(eqn, rho.internal().data());
-    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
 private:
     // eqn == -forceCoeff (gg & rho U)

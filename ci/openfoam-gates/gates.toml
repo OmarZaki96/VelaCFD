@@ -794,6 +794,13 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13Waves"
+title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/of13_waves_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"

@@ -422,7 +422,7 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`)
+  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`) the first step's old density is taken after the alpha solve (OpenFOAM 13 does not store it at start-up), Crank-Nicolson ddt0 fields advance once per time step (gate of13Waves), and
   `div(phi,alpha) Gauss interfaceCompression <scheme> <c>` is OpenFOAM
   13's own: the `<scheme>` face value plus c sign(phi) a(1-a) along the
   interface normal, clipped to [0, 1]. In the other VoF modules it runs as
@@ -730,6 +730,22 @@ switches on round-off and the runs agree to ~1e-6):
   every case (Foundation and v1912 alike).
 - alphat is predicted on the first PIMPLE outer iteration only
   (`transportPredictionFirst`, default on).
+
+### Waves (OpenFOAM 13)
+
+`constant/waveProperties` (Airy, Stokes2, Stokes5, solitary, as setWaves)
+drives OpenFOAM 13's `waveAlpha` and `waveVelocity` conditions (the
+level-set face fractions and averages of the gas and liquid velocities,
+`liquid` switch, fixedValueInletOutlet coefficients) and the
+`isotropicDamping` and `verticalDamping` fvModels (`lambda`,
+`lambdaBoundary`, `scale` Function1s of the distance from each `origin`
+along `direction`). OpenFOAM 13's `pressureInletOutletVelocity`
+`tangentialVelocity` is a Function1 of time; with it `totalPressure` and
+`prghTotalPressure` add `0.5 |tangentialVelocity|^2` on inflow faces, as
+OpenFOAM 13. `CrankNicolson ocCoeff <Function1>` (a ramped off-centring
+coefficient) is evaluated at the current time. The wave and waveSubSurface
+tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves); `waveForcing` and
+the `interfaceHeight` function object are not implemented yet.
 
 ### incompressibleVoF tutorials (OpenFOAM 13)
 

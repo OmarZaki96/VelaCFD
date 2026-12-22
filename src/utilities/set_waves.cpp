@@ -93,11 +93,21 @@ std::string valueText(const std::vector<double>& v, int nc, const char* vt, cons
 std::string function1Text(const io::Dictionary& d, const std::string& key, int nc, const io::WriteOptions& wo,
                           const std::string& where) {
     const io::Entry* e = d.findEntry(key);
-    if (!e || e->isDict()) refuse(where + "/" + key + ": only constant Function1 entries are supported");
-    const io::TokenList& tk = e->stream();
+    if (!e) refuse(where + "/" + key + ": only constant Function1 entries are supported");
     std::string type = "constant";
-    io::TokenList rest = tk;
-    if (!tk.empty() && tk[0].isWord()) {
+    io::TokenList rest;
+    if (e->isDict()) {
+        // { type constant|uniform; value X; } (as OpenFOAM 13 writes it).
+        const io::Dictionary& fd = e->dict();
+        type = fd.getOrDefault<std::string>("type", "");
+        const io::Entry* ve = fd.findEntry("value");
+        if ((type != "constant" && type != "uniform") || !ve || !ve->isStream())
+            refuse(where + "/" + key + ": only constant Function1 entries are supported");
+        rest = ve->stream();
+    }
+    const io::TokenList& tk = e->isDict() ? rest : e->stream();
+    if (!e->isDict()) rest = tk;
+    if (!e->isDict() && !tk.empty() && tk[0].isWord()) {
         type = tk[0].text;
         if (type != "constant" && type != "uniform")
             refuse(where + "/" + key + ": Function1 type " + type + " is not supported yet (constant is)");

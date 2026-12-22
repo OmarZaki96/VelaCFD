@@ -7,8 +7,8 @@
 // selection.
 #include "foundation_fv_models.hpp"
 
-#include <cctype>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>

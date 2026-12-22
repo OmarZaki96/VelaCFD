@@ -30,13 +30,15 @@ DdtScheme FvSchemes::ddt(const std::string& term) const {
     DdtScheme d = parseDdtScheme(e);
     if (!d.ocCoeffDict.empty()) {
         if (!time_)
-            io::refuse("ddtSchemes", "CrankNicolson with a time-varying ocCoeff (Function1) is not supported by this "
-                                     "solver; give the off-centring coefficient as a number (" + e + ")");
+            io::refuse("ddtSchemes",
+                       "CrankNicolson with a time-varying ocCoeff (Function1) is not supported by this "
+                       "solver; give the off-centring coefficient as a number (" +
+                           e + ")");
         const io::Dictionary od = io::parseDictionary(d.ocCoeffDict, "fvSchemes/ddtSchemes/" + term);
         d.psi = static_cast<scalar>(Function1<scalar>::New("ocCoeff", od)->value(time_()));
         if (d.psi < 0 || d.psi > 1)
-            throw std::runtime_error("fvSchemes: ddtSchemes/" + term + ": CrankNicolson ocCoeff = " +
-                                     std::to_string(d.psi) + " should be >= 0 and <= 1");
+            throw std::runtime_error("fvSchemes: ddtSchemes/" + term +
+                                     ": CrankNicolson ocCoeff = " + std::to_string(d.psi) + " should be >= 0 and <= 1");
     }
     return d;
 }

@@ -311,7 +311,6 @@ WaveMesh::WaveMesh(const PolyMesh& m, const MeshGeometry& g, bool tets) : mesh(m
     for (const Vec3& x : m.points) points.push_back(toP(x));
 }
 
-
 // levelSetFraction / levelSetAverage on the cells.
 std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<double>& hc, const std::vector<double>& hp,
                                  bool above) {
@@ -413,6 +412,5 @@ std::vector<P> faceAverage(const WaveMesh& wm, const Patch& pp, const std::vecto
     }
     return out;
 }
-
 
 }  // namespace vela::fv::waves13

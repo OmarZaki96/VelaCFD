@@ -38,8 +38,8 @@ struct State : RegistryObject {
     std::unique_ptr<WaveSuperposition> waves;
     const PolyMesh* mesh = nullptr;
     MeshGeometry geo;
-    std::unique_ptr<WaveMesh> faces;   // faces only
-    std::unique_ptr<WaveMesh> cells;   // with the tet decomposition
+    std::unique_ptr<WaveMesh> faces;  // faces only
+    std::unique_ptr<WaveMesh> cells;  // with the tet decomposition
 };
 
 const char* kKey = "waveSuperposition13";

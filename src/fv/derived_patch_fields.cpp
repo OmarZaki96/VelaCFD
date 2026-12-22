@@ -698,8 +698,8 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                                 patchFlux(args, phiName_), patchVectorValues(UName_), r.gravity(),
                                 static_cast<scalar>(r.ghRef()), refValue().data());
         if (const Function1<Vec3>* tv = piovTangential(ctx_, patchi_, UName_))
-            addTangentialK(size_, patchFlux(args, phiName_), patchValues(rhoName_),
-                           magSqr(tv->value(r.time())), refValue().data());
+            addTangentialK(size_, patchFlux(args, phiName_), patchValues(rhoName_), magSqr(tv->value(r.time())),
+                           refValue().data());
         return;
     }
     prghPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_), r.gravity(),
