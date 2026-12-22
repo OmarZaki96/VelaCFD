@@ -84,6 +84,9 @@ public:
     // Decomposed runs: donors on other processors are the stencil cells
     // nCells + slot (slot < nRemote()).
     bool distributed() const { return dec_ != nullptr; }
+    // Owner and neighbour of the internal faces (serial mesh).
+    const std::vector<label>& owners() const { return owner_; }
+    const std::vector<label>& neighbours() const { return neighbour_; }
     label nRemote() const { return remote_ ? remote_->nSlots() : 0; }
     // Cell types of the cell across each processor face (FvMesh coupled
     // face numbering, index f - nPolyInternalFaces); empty in serial runs.
@@ -119,6 +122,12 @@ public:
     // scales the fluxes on the faces between calculated and interpolated
     // cells so that the zone's fringe outflow balances its inflow.
     void adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) const;
+    // v2412's oversetAdjustPhi(phi, U, zoneId): one correction for the
+    // internal fringe faces of zone zoneId (all zones for -1), fluxes taken
+    // out of the calculated cell, massIn/(massOut + SMALL); processor
+    // fringe faces only for a given zone (counted on the calculated side,
+    // outflows scaled by the full factor).
+    void adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) const;
     // OpenFOAM's normalisation fix-up: cells with |norm| < SMALL get the
     // norm walked out from the non-hole cells across the hole cells (each
     // front cell takes the average of its set neighbours, in OpenFOAM's

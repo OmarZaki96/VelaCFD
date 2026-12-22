@@ -69,6 +69,15 @@ public:
     virtual void correctMixture();
     void correctInterface();
     virtual void updateRho();
+    // The MULES corrector's under-relaxation alpha1 = 0.5 alpha1 + 0.5
+    // alpha10 of the internal values; overset v2412 interpolates each
+    // operation's result at the acceptors.
+    virtual void blendAlphaCorrection(scalar* alpha1, const scalar* alpha10);
+    // alpha2 = 1 - alpha1 after an alpha solve.
+    virtual void correctAlpha2();
+    // The density whose snGrad enters the buoyancy face force (rho; v2412
+    // overInterDyMFoam: cellMask*rho). Null: rho.
+    virtual std::unique_ptr<fv::volScalarField> faceForceDensity() const { return nullptr; }
     // Surface tension minus gravity face force (per unit area):
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
     fv::surfaceScalarField pRghFaceForce() const override;
@@ -332,12 +341,26 @@ public:
     // a field whose evaluation interpolates the acceptor cells.
     void courantNumber(scalar& mean, scalar& max) const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
-    Array<scalar> maskedFluxSum() const;
+    // v2412 courant: phiMask = localMin(cellMask + interpolatedCells).
+    Array<scalar> maskedFluxSum(bool v24Courant = false) const;
+    // OpenFOAM v2412 (io::v2412Dialect()): every field result is
+    // interpolated at the acceptors, one pass per operation.
+    void correctMixture() override;
+    void updateRho() override;
+    void blendAlphaCorrection(scalar* alpha1, const scalar* alpha10) override;
+    void correctAlpha2() override;
+    std::unique_ptr<fv::volScalarField> faceForceDensity() const override;
+    // v2412: an overset patch's values follow its interpolated cells.
+    void oversetPatchFromCells(fv::volScalarField& f) const;
+    bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) override;
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
+    bool v24_ = false;
+    bool adjustFringe_ = false;
+    label adjustZone_ = -1;
     Array<scalar> divRhoPhi_;
     bool firstOversetUpdate_ = true;
     std::unique_ptr<fv::volScalarField> lastRAU_;  // rAU of the last corrector at a write time

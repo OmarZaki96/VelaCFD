@@ -160,7 +160,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     } else {
         createTurbulence();
     }
-    setupCorrectPhiAndMotion();
+    // v2412's overInterDyMFoam has no initial flux correction.
+    setupCorrectPhiAndMotion(!(overset_ && io::v2412Dialect()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -812,6 +813,12 @@ void InterSolver::solveAlpha(bool finalIter) {
     profileMark("alpha equation");
 }
 
+void InterSolver::correctAlpha2() { oneMinus(*alpha2_, *alpha1_); }
+
+void InterSolver::blendAlphaCorrection(scalar* ai, const scalar* a10) {
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
+}
+
 void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -963,7 +970,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         }
         // interPhaseChangeFoam leaves alpha2 at its start-of-equation value
         // until the first corrector (the compression flux uses it).
-        if (!phaseChangeForm) oneMinus(*alpha2_, alpha1);
+        if (!phaseChangeForm) correctAlpha2();
         correctMixture();
     }
 
@@ -1105,11 +1112,9 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c[f]; });
             } else {
                 // Under-relax the correction for all but the first corrector.
-                scalar* ai = alpha1.internal().data();
                 scalar* ab = alpha1.boundary().data();
-                const scalar* a10 = alpha10.data();
                 const scalar* a10b = alpha10B.data();
-                parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
+                blendAlphaCorrection(alpha1.internal().data(), alpha10.data());
                 // GeometricField assignment: v1912's mixedFvPatchField (and
                 // the conditions derived from it, e.g. variableHeightFlowRate)
                 // ignores it and keeps its last evaluated values;
@@ -1149,7 +1154,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                                          alphaRDeltaT(), nullptr, nullptr, mRho, mRho0);
             }
         }
-        oneMinus(*alpha2_, alpha1);
+        correctAlpha2();
         correctMixture();
     }
 
@@ -1227,7 +1232,10 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
     const std::string aName = alpha1_->name();
     const auto snA =
         fv::fvc::snGrad(*alpha1_, schemes_.snGrad("snGrad(" + aName + ")"), schemes_.grad("grad(" + aName + ")"));
-    const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(rho)"), schemes_.grad("grad(rho)"));
+    const std::unique_ptr<fv::volScalarField> dens = faceForceDensity();
+    const fv::volScalarField& rhoF = dens ? *dens : *rho_;
+    const auto snR = fv::fvc::snGrad(rhoF, schemes_.snGrad("snGrad(" + rhoF.name() + ")"),
+                                     schemes_.grad("grad(" + rhoF.name() + ")"));
     fv::surfaceScalarField out(ctx, "faceForce");
     scalar* o = out.values().data();
     const scalar* sk = sigmaKf.values().data();

@@ -540,6 +540,50 @@ void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) co
     scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi);
 }
 
+void Overset::adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) const {
+    const std::size_t nF = fringeFaces_.size();
+    if (nF == 0 && !dec_) return;
+    const label nAll = dec_ ? nInternalFaces + ctx_.mesh().nGhosts() : nInternalFaces;
+    std::vector<scalar> ph(static_cast<std::size_t>(nAll));
+    mem::copyBackendToHost(ph.data(), phi, sizeof(scalar) * static_cast<std::size_t>(nAll));
+    scalar massIn = 0, massOut = 0;
+    for (std::size_t i = 0; i < nF; ++i) {
+        const label f = fringeFaces_[i];
+        const bool internal = f < nInternalFaces;
+        if (internal ? (zoneId != -1 && fringeZone_[i] != zoneId) : (fringeZone_[i] != zoneId || !fringeCount_[i]))
+            continue;
+        // Out of the calculated cell (fringeSign_ is +1 where the owner is).
+        const scalar flux = internal ? -fringeSign_[i] * ph[f] : ph[f];
+        if (flux < 0)
+            massIn -= flux;
+        else
+            massOut += flux;
+    }
+    if (dec_) {
+        massIn = parallel::sum(massIn);
+        massOut = parallel::sum(massOut);
+    }
+    const scalar massCorr = massIn / (massOut + scalar(1e-15));
+    if (nF == 0) return;
+    const scalar r = std::sqrt(massCorr);
+    std::vector<scalar> scale(nF, scalar(1));
+    for (std::size_t i = 0; i < nF; ++i) {
+        const label f = fringeFaces_[i];
+        if (f < nInternalFaces) {
+            if (zoneId != -1 && fringeZone_[i] != zoneId) continue;
+            const scalar flux = -fringeSign_[i] * ph[f];
+            scale[i] = flux < 0 ? scalar(1) / r : r;
+        } else {
+            if (fringeZone_[i] != zoneId) continue;
+            const scalar flux = fringeSign_[i] > 0 ? ph[f] : -ph[f];
+            if (flux >= 0) scale[i] = massCorr;
+        }
+    }
+    Array<scalar> scaleD;
+    scaleD.assign(scale);
+    scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi);
+}
+
 template <class T>
 void Overset::interpolate(T* psi) const {
     const label nI = static_cast<label>(stencil_.interpolationCells.size());

@@ -11,6 +11,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -334,7 +335,7 @@ void addVolSource(const FvView v, T* source, const T* su, scalar coeff) {
 
 template <class T>
 void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S, const T* psi, const T* ic,
-                 scalar alpha) {
+                 scalar alpha, const scalar* coupledOff) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             const scalar D0 = D[c];
@@ -362,6 +363,13 @@ void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S,
                     const label bf = fc - v.m.nInternalFaces;
                     bMax += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
                     bMin += v.boundaryActive[bf] * cmptMin(ic[bf]);
+                    // v2412 overset patches are coupled: their boundary
+                    // coefficient (that of the zero neighbour, the
+                    // diagonal's magnitude) counts as off-diagonal.
+                    if (coupledOff && coupledOff[bf] != 0) {
+                        const scalar a = FieldTraits<T>::cmpt(ic[bf], 0);
+                        sumOff += a < 0 ? -a : a;
+                    }
                 }
             }
             scalar Dn = D0 + bMax;
@@ -592,8 +600,22 @@ void FvMatrix<T>::addSuSp(const Array<scalar>& susp) {
 template <class T>
 void FvMatrix<T>::relax(scalar alpha) {
     if (alpha <= 0) return;
+    Array<scalar> coupledOff;
+    if (io::v2412Dialect() && context().overset()) {
+        for (label i = 0; i < psi_->nPatches(); ++i) {
+            const PatchField<T>& pf = psi_->patchField(i);
+            if (pf.size() == 0 || pf.type() != "overset") continue;
+            if (coupledOff.size() == 0) {
+                coupledOff = Array<scalar>(context().nBoundaryFaces());
+                scalar* z = coupledOff.data();
+                parallel_for(coupledOff.size(), VELA_LAMBDA(label k) { z[k] = 0; });
+            }
+            scalar* c = coupledOff.data() + pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { c[k] = 1; });
+        }
+    }
     relaxKernel(context().view(), A_.view(), A_.diag().data(), source_.data(), psi_->internal().data(),
-                internalCoeffs_.data(), alpha);
+                internalCoeffs_.data(), alpha, coupledOff.size() ? coupledOff.data() : nullptr);
 }
 
 template <class T>
@@ -947,6 +969,29 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     ov.setSolving(true);
     psi_->correctBoundaryConditions();
     ov.setSolving(false);
+    // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
+    // to a calculated cell takes that cell's value, in internal-face order.
+    if (io::v2412Dialect() && !ov.distributed()) {
+        const std::vector<label>& ct = ov.stencil().cellTypes;
+        const std::vector<label>& own = ov.owners();
+        const std::vector<label>& nei = ov.neighbours();
+        std::vector<T> h = psi_->internal().toHost();
+        bool changed = false;
+        for (std::size_t f = 0; f < nei.size(); ++f) {
+            const label o = own[f], nb = nei[f];
+            if (ct[o] == overset::hole && ct[nb] == overset::calculated) {
+                h[static_cast<std::size_t>(o)] = h[static_cast<std::size_t>(nb)];
+                changed = true;
+            } else if (ct[o] == overset::calculated && ct[nb] == overset::hole) {
+                h[static_cast<std::size_t>(nb)] = h[static_cast<std::size_t>(o)];
+                changed = true;
+            }
+        }
+        if (changed) {
+            psi_->internal().assign(h);
+            psi_->updateGhosts();
+        }
+    }
     return perfs;
 }
 

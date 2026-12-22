@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // fvc::reconstruct (vela/fv/fvc.hpp): face fluxes to cell vectors.
-#include <cstdlib>
 #include <string>
 
 #include "vela/core/exec.hpp"
@@ -91,8 +90,8 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
         ov->interpolate(sT);
         ov->interpolate(sB);
     }
-    // OpenFOAM v2412 overset: inv(...) is a field result too, interpolated
-    // at the acceptors (the & product is not; the caller's
+    // OpenFOAM v2412 overset: inv(...) and the & product are field results
+    // too, interpolated at the acceptors (the caller's
     // correctBoundaryConditions pass on the result is left to it).
     if (overset && io::v2412Dialect()) {
         Array<Tensor> inv(v.m.nCells);
@@ -121,6 +120,7 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
                 r[c] = Vec3{I.xx * b.x + I.xy * b.y + I.xz * b.z, I.yx * b.x + I.yy * b.y + I.yz * b.z,
                             I.zx * b.x + I.zy * b.y + I.zz * b.z};
             });
+        ov->interpolate(r);
         out.correctBoundaryConditions();
         return out;
     }
