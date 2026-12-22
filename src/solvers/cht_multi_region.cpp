@@ -2911,10 +2911,12 @@ int ChtMultiRegionSolver::run() {
     // OpenFOAM 13 foamMultiRun cases of fluid and solid regions: its step
     // order (every region's predictors, then the pressure correctors), its
     // alphat timing and its solid energy placement.
-    if (transient_ && io::foundationCompressibleForms() && case_->control().dict.findDict("regionSolvers")) {
+    // Steady cases too: OpenFOAM 13 runs them through the same loop (its
+    // PIMPLE loop in SIMPLE mode).
+    if (io::foundationCompressibleForms() && case_->control().dict.findDict("regionSolvers")) {
         bool plain = true;
         for (const auto& rp : regions_)
-            if (!rp->solid && !rp->pimple) plain = false;
+            if (!rp->solid && !rp->pimple && !rp->simple) plain = false;
         if (plain) return runFoamMultiRun();
     }
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
@@ -3070,14 +3072,20 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                 if (rp->name == e->keyword()) order.push_back(rp.get());
     if (order.size() != regions_.size()) io::refuse("film", "film regions outside a foamMultiRun regionSolvers case");
     for (Region* r : order)
-        if (!r->solid && !r->film13 && !r->pimple)
+        if (!r->solid && !r->film13 && !r->pimple && !(r->simple && filmRegionNames_.empty()))
             io::refuse("film", "region " + r->name + ": film regions next to this kind of region are not supported yet");
+    // The fluid regions' stages (transient: an outer corrector; steady: an
+    // iteration).
+    const auto stages = [](Region* r) -> BuoyantSolver* {
+        return r->pimple ? static_cast<BuoyantSolver*>(r->pimple.get()) : r->simple.get();
+    };
     for (Region* r : order)
         if (r->fluid) r->fluid->keepThermoCp();
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
-    const label nOuter = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    const label nOuter =
+        pimple && transient_ ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
     const io::ControlDict& control = case_->control();
-    const bool adjust = control.adjustTimeStep;
+    const bool adjust = control.adjustTimeStep && transient_;
     const double maxDeltaT = control.dict.found("maxDeltaT") ? control.maxDeltaT : 1e300;
     const double maxCo = control.dict.getOrDefault<double>("maxCo", 1e300);
     std::vector<scalar> co(order.size(), 0);
@@ -3132,9 +3140,10 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         log_ << "Time = " << time_->timeName() << "s\n\n";
         mem::orderFreeBlocks();
         for (Region* r : order) {
-            if (r->solid) r->thermo->storeOldTimes();
+            if (r->solid && transient_) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
             if (r->pimple) r->pimple->beginStep();
+            if (r->simple) r->simple->clearSolverRecords();
             r->firstResiduals.clear();
         }
         for (label outer = 0; outer < nOuter; ++outer) {
@@ -3149,24 +3158,25 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
             }
             for (Region* r : order)
-                if (r->pimple) r->pimple->foundationTransportPredict(outer == 0);
+                if (BuoyantSolver* f = stages(r)) f->foundationTransportPredict(outer == 0);
             for (Region* r : order) {
                 if (r->film13) r->film13->momentumPredictor(finalIter);
-                if (r->pimple) r->pimple->foundationMomentum(finalIter);
+                if (BuoyantSolver* f = stages(r)) f->foundationMomentum(finalIter && transient_);
             }
             for (Region* r : order) {
                 if (r->film13)
                     r->film13->thermophysicalPredictor(finalIter);
-                else if (r->pimple)
-                    r->pimple->foundationEnergy(finalIter);
+                else if (BuoyantSolver* f = stages(r))
+                    f->foundationEnergy(finalIter && transient_);
                 else
-                    solveSolid(*r, finalIter);
+                    solveSolid(*r, finalIter && transient_);
             }
             for (Region* r : order) {
                 if (r->film13) r->film13->pressureCorrector(finalIter);
-                if (r->pimple) {
-                    r->pimple->foundationPressure(finalIter, finalIter);
-                    if (finalIter) r->pimple->rhoFromThermo();
+                if (BuoyantSolver* f = stages(r)) {
+                    // Steady (SIMPLE mode): no final-iteration settings.
+                    f->foundationPressure(finalIter && transient_, finalIter);
+                    if (finalIter && r->pimple) f->rhoFromThermo();
                 }
             }
         }
