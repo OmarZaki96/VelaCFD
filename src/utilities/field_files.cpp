@@ -1348,6 +1348,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             }
             setValue(v);
         }
+        if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+            // v2412's mixed also writes its source term (zero, never read).
+            const std::vector<double> zero(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
+            d.setText("source", size > 0 ? entryText(zero, nc, ltype, wo) : listText(zero, nc, ltype, wo));
+            reorder({"type", "refValue", "refGradient", "valueFraction", "source"}, {"value"}, {});
+        }
     } else if (t == "inletOutlet" || t == "outletInlet") {
         if (!has("value")) setValue(entryValues(t == "inletOutlet" ? "inletValue" : "outletValue"));
     } else if (t == "uniformFixedValue") {

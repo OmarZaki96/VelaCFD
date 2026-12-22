@@ -1372,3 +1372,10 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "mapFields2412"
+title = "mapFields without -consistent on OpenFOAM v2412 cases (volume fields, mixed patch, a Lagrangian cloud) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/map_fields2412_validation.sh"
+estimate = 1

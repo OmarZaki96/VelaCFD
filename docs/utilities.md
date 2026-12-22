@@ -9,7 +9,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 |---|---|---|
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
-| `vela mapFields` | mapFields | done (`-consistent`) |
+| `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict without patch maps, clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology) |
@@ -638,9 +638,26 @@ the target case.
   mapped (fixedValue too); the others keep their entries.
 - A field the target time lacks is created with the source's patch types.
 
+Without `-consistent` on OpenFOAM v2412 cases (the target's controlDict
+banner), Vela maps as v2412's mapFields does with a system/mapFieldsDict
+whose `patchMap` and `cuttingPatches` are empty, and prints its log:
+
+- Only the volume fields both cases have are mapped, cell by cell, as
+  above (`interpolate` or `mapNearest`). Patches keep what the target file
+  says, as reading leaves them (a mixed patch is re-evaluated from the
+  target's own cells and written with v2412's `source` entry). The
+  target's surface and point fields are renamed `<name>.unmapped`.
+- A Lagrangian cloud in the source time is mapped parcel by parcel: each
+  parcel is tracked from the centre of each target cell that maps to its
+  source cell, in ascending order, and the first track that reaches it
+  places it. Its label, scalar, vector and tensor fields and field-fields
+  are copied for the parcels found.
+
 Not supported yet (stop with `unsupported`): mapping without
-`-consistent` (system/mapFieldsDict `patchMap` and `cuttingPatches`),
-`-subtract`, regions and decomposed source or target cases.
+`-consistent` on v1912 cases, non-empty `patchMap` or `cuttingPatches`,
+`cellPointInterpolate` without `-consistent`, more than one cloud, binary
+clouds, a parcel no track reaches, `-subtract`, regions and decomposed
+source or target cases.
 
 Where a target cell centre lies exactly on a face between two source
 cells at the same distance (uniform meshes that are refinements of each
@@ -658,6 +675,15 @@ the default source time, sub-millimetre cells, pitzDaily after 20
 simpleFoam iterations mapped onto a coarser pitzDaily (wall functions,
 inlet and outlet types), a solved sheared 3D box onto another 3D box, a
 must-fail control and the refusal of non-consistent mapping.
+
+`tests/utilities/map_fields2412_validation.sh` (gate `mapFields2412`)
+compares the log and every file of the target case with what v2412 wrote
+for a skewed, graded block mapped onto a finer one (T, U and a mixed
+patch, a surface field, a cloud of 40 parcels with label, scalar, vector,
+label field-field and vector field-field fields), with `interpolate` and
+`mapNearest`, and a must-fail control (a target vertex moved by 0.01).
+The hopper tutorial's mapFields call (hopperInitialState onto
+hopperEmptying, 3300 parcels) is identical as well.
 
 ## checkMesh
 
