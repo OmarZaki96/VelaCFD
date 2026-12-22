@@ -858,7 +858,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     bool allGeometry = false, allTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
-    bool writeAll = false, latestTime = false;
+    bool writeAll = false, latestTime = false, noZero = false;
     std::string timeArg;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -893,6 +893,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 timeArg = argv[++i];
             } else if (s == "-latestTime") {
                 latestTime = true;
+            } else if (s == "-noZero") {
+                noZero = true;
             } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
                        s == "-region" || s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
@@ -943,7 +945,24 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             for (const io::TimeDir& td : io::listTimes(caseDir)) times.push_back(td.name);
         }
-        if (times.empty()) times.push_back("constant");
+        // -noZero: time 0 left out.
+        if (noZero)
+            times.erase(std::remove_if(times.begin(), times.end(),
+                                       [](const std::string& x) {
+                                           if (x == "constant") return false;
+                                           char* end = nullptr;
+                                           const double v = std::strtod(x.c_str(), &end);
+                                           return end && *end == '\0' && v == 0.0;
+                                       }),
+                        times.end());
+        if (times.empty()) {
+            const bool v24 = io::esiVersion() >= 2412;
+            std::cout << "--> FOAM Warning : \n    From " << (v24 ? "" : "function ")
+                      << "static Foam::instantList Foam::timeSelector::select0(Foam::Time&, "
+                         "const Foam::argList&)\n    in file db/Time/timeSelector.C at line "
+                      << (v24 ? "284" : "258") << "\n    No time specified or available, selecting 'constant'\n";
+            times.push_back("constant");
+        }
         // polyMesh::readUpdate between consecutive times: a new faces
         // instance is a topology change (checked again in full); moved points
         // alone (geometry checks only) are refused for now.
@@ -2398,7 +2417,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "\n";
         }
-        std::cout << (esi24 ? "End\n\n" : "End\n");
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela checkMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

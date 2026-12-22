@@ -662,7 +662,7 @@ must-fail control and the refusal of non-consistent mapping.
 ## checkMesh
 
 ```
-vela checkMesh [-case <dir>] [-constant] [-time <t>] [-latestTime] [-allGeometry] [-allTopology]
+vela checkMesh [-case <dir>] [-constant] [-time <t>] [-latestTime] [-noZero] [-allGeometry] [-allTopology]
                [-writeFields '(<fields>)'] [-writeAllFields]
 ```
 
@@ -723,9 +723,13 @@ patches, other wallDist methods and `-writeAllSurfaceFields` are refused.
 
 Times are picked as OpenFOAM's timeSelector does: constant with
 `-constant`, then every time directory (or those of `-time` /
-`-latestTime`); the report is for the first, read at its mesh instance
-(including points moved by moveDynamicMesh). Selections whose mesh
-changes from one time to the next are refused for now.
+`-latestTime`), without time 0 under `-noZero`; with none, constant and
+OpenFOAM's "No time specified or available" warning. The first is
+reported, read at its mesh instance (including points moved by
+moveDynamicMesh); a later time whose faces changed is checked again in
+full (with v2412's "Number of patches has changed" warning when they did).
+A later time whose points alone moved is refused (OpenFOAM checks only
+its geometry).
 
 Not supported yet (stop with `unsupported`): `-writeSets`, `-meshQuality`, `-region` and `-noTopology`.
 Quantities that are pure round-off (openness,
