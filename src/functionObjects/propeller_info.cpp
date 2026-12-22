@@ -156,7 +156,8 @@ private:
     std::unique_ptr<MeshGeometry> geometry_;
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<PatchForces> forces_;
-    std::unique_ptr<DatFile> perfFile_, wakeFile_, axialWakeFile_;
+    DatFile *perfFile_ = nullptr, *wakeFile_ = nullptr, *axialWakeFile_ = nullptr;
+    int precision_ = 6;  // the tables' writePrecision
     std::vector<std::pair<std::string, double>> state_;
 };
 
@@ -247,7 +248,7 @@ PropellerInfo::PropellerInfo(Host& host, std::string name, const io::Dictionary&
 
 std::string PropellerInfo::fmt(double v) const {
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.*e", std::max(1, host_.caseRef().control().writePrecision), v);
+    std::snprintf(buf, sizeof(buf), "%.*e", precision_, v);
     return buf;
 }
 
@@ -525,7 +526,8 @@ void PropellerInfo::execute() {
     forces_->compute(toVec3(cs_.origin), F, M);
 
     if (!perfFile_ && writePerformance_) {
-        perfFile_ = std::make_unique<DatFile>(host_, name_, "propellerPerformance");
+        perfFile_ = &file("propellerPerformance");
+        precision_ = perfFile_->precision();
         perfFile_->header("Propeller performance");
         perfFile_->headerValue("CofR", fmt(cs_.origin));
         perfFile_->headerValue("Radius", fmt(radius_));
@@ -534,8 +536,11 @@ void PropellerInfo::execute() {
         perfFile_->columns({"n", "URef", "J", "KT", "10*KQ", "eta0"});
     }
     if (writeWake_) {
-        if (!wakeFile_) wakeFile_ = std::make_unique<DatFile>(host_, name_, "wake");
-        if (!axialWakeFile_) axialWakeFile_ = std::make_unique<DatFile>(host_, name_, "axialWake");
+        if (!wakeFile_) {
+            wakeFile_ = &file("wake");
+            axialWakeFile_ = &file("axialWake");
+            precision_ = wakeFile_->precision();
+        }
         const std::vector<V3> U = sampleU();
         std::vector<V3> Ur(U.size());
         for (std::size_t i = 0; i < U.size(); ++i) Ur[i] = cs_.localVector(U[i]);

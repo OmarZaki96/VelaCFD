@@ -107,10 +107,10 @@ std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) 
 bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
-                 const std::string& timeDir)
-    : precision_(std::max(1, host.caseRef().control().writePrecision)) {
+                 const std::string& timeDir, int precision, bool write)
+    : precision_(precision >= 0 ? precision : std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
-    if (!parallel::master()) return;
+    if (!parallel::master() || !write) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
     const fs::path dir = fs::path(host.postProcessingDir()) / foName /
@@ -257,10 +257,29 @@ void FunctionObject::writeField(const io::FieldData& data) const {
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
 }
 
+// OpenFOAM's writeFile::read: writePrecision (default the controlDict's),
+// writeToFile (default true) and useUserTime (default true) of the objects
+// that write tables. Probes (files without extension) do not read them.
+void FunctionObject::readWriteFileOptions() {
+    if (writeFileRead_) return;
+    writeFileRead_ = true;
+    if (dict_.findEntry("writePrecision")) {
+        writePrecision_ = dict_.get<int>("writePrecision");
+        if (writePrecision_ < 0)
+            throw std::runtime_error("functions/" + name_ + "/writePrecision: must not be negative");
+    }
+    writeToFile_ = dict_.getOrDefault<bool>("writeToFile", true);
+    if (!dict_.getOrDefault<bool>("useUserTime", true) && host_.timeToUserTime(1.0) != 1.0)
+        io::refuse("functionObjects", "functions/" + name_ + ": useUserTime false with a user time (engine) case");
+}
+
 DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir);
+    if (!extension.empty()) readWriteFileOptions();
+    auto f = extension.empty() ? std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir)
+                               : std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir,
+                                                           writePrecision_, writeToFile_);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;

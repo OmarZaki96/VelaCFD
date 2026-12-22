@@ -19,7 +19,8 @@
 #   sampleDisk interpolationScheme cellPoint, which v2412 never reads.
 # - prop2: negative n, axis (0 0 -1), a given alphaAxis, URef from a table
 #   in time, an annulus r1 0.1 to r2 0.5 (partly outside the mesh: points
-#   left out, "undefined" in axialWake.dat), all walls, no surface.
+#   left out, "undefined" in axialWake.dat), all walls, no surface, its own
+#   writePrecision 9 (the tables; the results keep 16 digits).
 # - prop3: no wake fields, URef from prop1's UzMean result.
 # propellerPerformance.dat, wake.dat, axialWake.dat, the disk.vtp arrays
 # and the results in uniform/functionObjects/functionObjectProperties must
@@ -87,7 +88,7 @@ functions
     prop2
     {
         type propellerInfo; libs (forces); writeControl writeTime;
-        patches ("(lid|walls)"); rho rhoInf; rhoInf 1;
+        patches ("(lid|walls)"); rho rhoInf; rhoInf 1; writePrecision 9;
         URef table ((0 -0.3) (0.02 -0.5));
         writePropellerPerformance yes; radius 0.15; rotationMode specified;
         origin (0.41 0.553 0.61); n -12; axis (0 0 -1); alphaAxis (0 1 0.2);

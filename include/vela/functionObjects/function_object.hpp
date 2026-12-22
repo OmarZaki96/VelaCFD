@@ -338,8 +338,11 @@ public:
     // `extension` is ".dat" for tables; probes write one file per field
     // with no extension.
     // timeDir: the time directory, if not the start time.
+    // precision: the digits of the numbers (-1: the controlDict
+    // writePrecision); write false: nothing is written (writeToFile false).
     DatFile(const Host& host, const std::string& foName, const std::string& fileName,
-            const std::string& extension = ".dat", const std::string& timeDir = "");
+            const std::string& extension = ".dat", const std::string& timeDir = "", int precision = -1,
+            bool write = true);
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
@@ -458,6 +461,11 @@ protected:
     std::map<std::string, std::vector<double>> namedResults_;
 
 private:
+    // OpenFOAM's writeFile options of the object (writePrecision,
+    // writeToFile, useUserTime), read when its first table is made.
+    void readWriteFileOptions();
+    bool writeFileRead_ = false, writeToFile_ = true;
+    int writePrecision_ = -1;
     std::map<std::string, std::unique_ptr<DatFile>> files_;
 };
 
