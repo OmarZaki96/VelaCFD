@@ -1724,10 +1724,142 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
 
         // The octree.
         const io::Dictionary& dom = dict.subDict("domain");
-        const D3 dlo = getPoint(dom, "min"), dhi = getPoint(dom, "max");
-        const double h0 = dom.get<double>("cellSize");
+        const D3 dlo = getPoint(dom, "min");
+        D3 dhi = getPoint(dom, "max");
+        // cellSize h or (hx hy hz). Box-shaped (non-cubic) cells: the mesh
+        // is made in coordinates stretched by h/hk per axis, in which the
+        // cells are cubes of h = hx, and the points stretched back at the
+        // end. Cut-cell crossings and snapping are relative to cube edges,
+        // so they do not change; refinement compares the real normals.
+        D3 hk;
+        {
+            std::vector<double> v;
+            try {
+                v = {dom.get<double>("cellSize")};
+            } catch (const std::exception&) {
+                v = dom.get<std::vector<double>>("cellSize");
+            }
+            if (v.size() == 1)
+                hk = {v[0], v[0], v[0]};
+            else if (v.size() == 3)
+                hk = {v[0], v[1], v[2]};
+            else
+                throw std::runtime_error("domain cellSize: expected h or (hx hy hz)");
+            for (int k = 0; k < 3; ++k)
+                if (!(hk[k] > 0)) throw std::runtime_error("domain cellSize must be positive");
+        }
+        const double h0 = hk[0];
+        const D3 stretch{1.0, h0 / hk[1], h0 / hk[2]};
+        const bool boxCells = stretch[1] != 1.0 || stretch[2] != 1.0;
+        auto toCube = [&](const D3& x) {
+            return D3{dlo[0] + (x[0] - dlo[0]) * stretch[0], dlo[1] + (x[1] - dlo[1]) * stretch[1],
+                      dlo[2] + (x[2] - dlo[2]) * stretch[2]};
+        };
+        std::vector<D3> realNormal;
+        if (boxCells) {
+            if (addLayersOn && nLayers > 0)
+                io::refuse(kTool, "prism layers with non-cubic cells (cellSize (hx hy hz))");
+            dhi = toCube(dhi);
+            realNormal.reserve(tris.size());
+            for (Triangle& t : tris) {
+                realNormal.push_back(t.normal);
+                for (D3& q : t.p) q = toCube(q);
+                for (int d = 0; d < 3; ++d) {
+                    t.lo[d] = std::min({t.p[0][d], t.p[1][d], t.p[2][d]});
+                    t.hi[d] = std::max({t.p[0][d], t.p[1][d], t.p[2][d]});
+                }
+                const D3 n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+                const double mag = std::sqrt(dot(n, n));
+                t.normal = mag > 0 ? mul(1.0 / mag, n) : D3{0, 0, 0};
+            }
+            for (auto& [n, b] : boxes) {
+                (void)n;
+                b.lo = toCube(b.lo);
+                b.hi = toCube(b.hi);
+            }
+            std::cout << "Cells of " << hk[0] << " x " << hk[1] << " x " << hk[2]
+                      << ": meshed as cubes in stretched coordinates\n";
+        }
         std::array<int, 3> n0{};
         for (int k = 0; k < 3; ++k) n0[k] = std::max(1, static_cast<int>(std::ceil((dhi[k] - dlo[k]) / h0 - 1e-9)));
+        // Free edges of thin sheets. The cubes a sheet's free edge ends in
+        // cannot hold a wall (the sheet does not cut them through), so a
+        // meshed sheet stops on average half a cube short of its edge, and
+        // slots and holes in a sheet open up by a cube. The sheets are
+        // extended past their free edges by sheetEdgeExtension (a fraction
+        // of the edge's finest cube), in their own plane, so the lost and
+        // the added strips balance.
+        {
+            const double ext = dict.getOrDefault<double>("sheetEdgeExtension", 0.5);
+            if (ext < 0 || ext > 1) throw std::runtime_error("sheetEdgeExtension must be in [0, 1]");
+            std::map<std::pair<D3, D3>, std::vector<std::pair<int, int>>> edgeUse;  // sorted corners -> (tri, k)
+            const std::size_t nTris = tris.size();
+            for (std::size_t t = 0; t < nTris; ++t) {
+                if (tris[t].twin < static_cast<int>(t)) continue;  // one of each pair (twin > t)
+                for (int k = 0; k < 3; ++k) {
+                    D3 a = tris[t].p[k], b = tris[t].p[(k + 1) % 3];
+                    if (b < a) std::swap(a, b);
+                    edgeUse[{a, b}].emplace_back(static_cast<int>(t), k);
+                }
+            }
+            std::size_t nEdges = 0;
+            double length = 0;
+            if (ext > 0)
+                for (const auto& [e, uses] : edgeUse) {
+                    if (uses.size() != 1) continue;
+                    const auto [t, k] = uses.front();
+                    const Triangle src = tris[static_cast<std::size_t>(t)];
+                    const D3 a = src.p[k], b = src.p[(k + 1) % 3], c = src.p[(k + 2) % 3];
+                    const D3 ab = sub(b, a);
+                    const double lab = std::sqrt(dot(ab, ab));
+                    if (lab <= 0) continue;
+                    const D3 u = mul(1.0 / lab, ab);
+                    D3 out = sub(sub(a, c), mul(dot(sub(a, c), u), u));  // in plane, away from c
+                    const double lo = std::sqrt(dot(out, out));
+                    if (lo <= 0) continue;
+                    const double w = ext * h0 / static_cast<double>(1 << src.maxLevel);
+                    out = mul(w / lo, out);
+                    const D3 a2 = add(a, out), b2 = add(b, out);
+                    // The strip a b b2 a2 as two triangles, each with a
+                    // twin, oriented like the source triangle and its twin.
+                    const std::array<std::array<D3, 3>, 2> quads{{{a, b2, b}, {a, a2, b2}}};
+                    for (const auto& q : quads) {
+                        Triangle t1 = src, t2 = tris[static_cast<std::size_t>(src.twin)];
+                        t1.p[0] = q[0];
+                        t1.p[1] = q[1];
+                        t1.p[2] = q[2];
+                        t2.p[0] = q[0];
+                        t2.p[1] = q[2];
+                        t2.p[2] = q[1];
+                        for (Triangle* tp : {&t1, &t2})
+                            for (int d = 0; d < 3; ++d) {
+                                tp->lo[d] = std::min({tp->p[0][d], tp->p[1][d], tp->p[2][d]});
+                                tp->hi[d] = std::max({tp->p[0][d], tp->p[1][d], tp->p[2][d]});
+                            }
+                        D3 n1 = cross(sub(t1.p[1], t1.p[0]), sub(t1.p[2], t1.p[0]));
+                        const double m1 = std::sqrt(dot(n1, n1));
+                        if (m1 <= 0) continue;
+                        t1.normal = mul(1.0 / m1, n1);
+                        t2.normal = mul(-1.0 / m1, n1);
+                        if (dot(t1.normal, src.normal) < 0) {  // keep each copy's side
+                            std::swap(t1.p[1], t1.p[2]);
+                            std::swap(t2.p[1], t2.p[2]);
+                            t1.normal = mul(-1.0, t1.normal);
+                            t2.normal = mul(-1.0, t2.normal);
+                        }
+                        const int i1 = static_cast<int>(tris.size());
+                        t1.twin = i1 + 1;
+                        t2.twin = i1;
+                        tris.push_back(t1);
+                        tris.push_back(t2);
+                    }
+                    ++nEdges;
+                    length += lab;
+                }
+            if (nEdges)
+                std::cout << "Thin sheets: " << nEdges << " free edges (length " << length << ") extended by " << ext
+                          << " of their finest cube\n";
+        }
         mesher::Octree tree(dlo, h0, n0);
         int maxWanted = 0;
         for (const Triangle& t : tris) maxWanted = std::max(maxWanted, t.maxLevel);
@@ -1752,8 +1884,11 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                     for (int t : hits) {
                         const Triangle& tr = tris[static_cast<std::size_t>(t)];
                         want = std::max(want, tr.minLevel);
-                        if (!curved && dot(tr.normal, tris[static_cast<std::size_t>(hits[0])].normal) < cosFeature)
-                            curved = true;
+                        const auto nrm = [&](int i) -> const D3& {
+                            const auto u = static_cast<std::size_t>(i);
+                            return u < realNormal.size() ? realNormal[u] : tris[u].normal;
+                        };
+                        if (!curved && dot(nrm(t), nrm(hits[0])) < cosFeature) curved = true;
                     }
                     if (curved)
                         for (int t : hits) want = std::max(want, tris[static_cast<std::size_t>(t)].maxLevel);
@@ -1778,7 +1913,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
         // connected to locationInMesh.
         const std::size_t nLeaves = tree.size();
         std::vector<char> cut(nLeaves, 0), keep(nLeaves, 0);
-        const D3 loc = getPoint(dict, "locationInMesh");
+        const D3 loc = toCube(getPoint(dict, "locationInMesh"));
         const long seed = tree.findLeaf(loc);
         if (seed < 0) throw std::runtime_error("locationInMesh is outside the domain");
         auto cutAndKeep = [&]() {
@@ -1906,6 +2041,13 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                       << " of the local cell size, " << lst.collapsedPoints << " wall points without layers, "
                       << lst.shrinkPasses << " shrink passes\n";
         }
+
+        if (boxCells)
+            for (auto& q : mesh.points) {
+                q.x = static_cast<scalar>(dlo[0] + (static_cast<double>(q.x) - dlo[0]) / stretch[0]);
+                q.y = static_cast<scalar>(dlo[1] + (static_cast<double>(q.y) - dlo[1]) / stretch[1]);
+                q.z = static_cast<scalar>(dlo[2] + (static_cast<double>(q.z) - dlo[2]) / stretch[2]);
+            }
 
         const fs::path out = root / "constant" / "polyMesh";
         fs::create_directories(out);

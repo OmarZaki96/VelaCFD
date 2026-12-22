@@ -87,6 +87,11 @@ make_case "$WORK/cut3" 3 3 true "(-1.9 -1.9 -1.9)"
 check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
+# Box-shaped (non-cubic) background cells, as turbineSiting's blockMesh:
+# meshed as cubes in stretched coordinates, same checks.
+make_case "$WORK/box3" 3 3 true "(-1.9 -1.9 -1.9)"
+sed -i 's/cellSize 0.5;/cellSize (0.5 0.4 0.5);/' "$WORK/box3/system/polyHexcoreMeshDict"
+check cutCells_boxCells "$WORK/box3" 1e-3 pass 0
 # Prism layers: checkMesh and volume as above, and most of the wall covered.
 add_layers() {  # dir [extra layerControls]
     printf '%s\n' 'addLayers true;' 'layers { sphere { nSurfaceLayers 3; } }' \
@@ -124,7 +129,8 @@ check control_inside "$WORK/inside" 1e-3 fail 0
 # zero-thickness part, as motorBike's fairing) is meshed with fluid on both
 # sides: checkMesh and the volume as above (the plate has none), and each
 # side is a wall of its own patch covering the plate but for its rim (at
-# least 85% of its area, the cubes the plate's edge ends in get no wall),
+# least 95% of its area: the cubes the plate's edge ends in get no wall, and
+# the plate is extended past its edge by half a cube to make up for them),
 # the two sides with opposite area vectors. The must-fail control moves the
 # copy off the plate by 1e-4, so it is no longer a sheet.
 sheet_walls() {  # name dir plate-area expect(pass|fail)
@@ -135,7 +141,7 @@ a = {l.split()[0]: list(map(float, l.split()[2:])) for l in sys.stdin}
 p, s = a.get('sphere_plate', [0] * 4), a.get('sphere_plate-shadow', [0] * 4)
 want = $3
 gap = max(abs(x + y) for x, y in zip(p[1:], s[1:]))
-ok = 0.85 * want <= p[0] <= want and abs(p[0] - s[0]) <= 1e-12 * want and gap <= 1e-12 * want
+ok = 0.95 * want <= p[0] <= want and abs(p[0] - s[0]) <= 1e-12 * want and gap <= 1e-12 * want
 print('ok' if ok else 'plate walls %.6g and %.6g of %.6g, area vectors differ by %.3g' % (p[0], s[0], want, gap))")
     if [ "$4" = pass ]; then
         if [ "$res" = ok ]; then echo "ok   $1"; else echo "FAIL $1: $res"; fail=1; fi
@@ -151,6 +157,12 @@ make_case "$WORK/sheetGap" 3 3 true "(-1.9 -1.9 -1.9)"
 python3 "$HERE/poly_hexcore_cases.py" sheet "$WORK/sheetGap" 1e-4 >/dev/null
 (cd "$WORK/sheetGap" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || true
 sheet_walls control_sheetGap "$WORK/sheetGap" "$PLATE_AREA" fail
+# Must fail: no extension past the free edge (the plate loses its rim).
+make_case "$WORK/sheetNoExt" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 "$HERE/poly_hexcore_cases.py" sheet "$WORK/sheetNoExt" 0 >/dev/null
+echo 'sheetEdgeExtension 0;' >>"$WORK/sheetNoExt/system/polyHexcoreMeshDict"
+(cd "$WORK/sheetNoExt" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || true
+sheet_walls control_sheetNoExtension "$WORK/sheetNoExt" "$PLATE_AREA" fail
 
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

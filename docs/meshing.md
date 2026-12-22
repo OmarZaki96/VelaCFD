@@ -53,10 +53,12 @@ fixes and the GPU paths are still to come. What is implemented:
   make OpenFOAM diverge with either method.
 
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
-`searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
+`searchableBox`), `domain { min max cellSize }` (cellSize h, or (hx hy hz)
+for box-shaped cells: meshed as cubes in coordinates stretched per axis and
+stretched back, no prism layers then), `locationInMesh`,
 `refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
-`crossingClamp` (0.02) at the top level; `addLayers` (false),
+`crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { layerMethod surface; expansionRatio 1.2;
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
@@ -77,13 +79,21 @@ cell on the side a triangle's normal points to takes that triangle's
 patch. Lattice points whose sheet crossings are close (as `snapFraction`)
 move onto the sheet, so no slivers are cut off. Sheet patches get no prism
 layers. The cubes the sheet's free edge ends in keep one cell and no wall,
-so a rim up to one cube wide is lost (a curved test plate about 17 cubes
-across keeps 87% of its area). Before this, these parts mostly vanished:
+so a rim up to one cube wide would be lost (a curved test plate about 17
+cubes across kept 87% of its area). To make up for it the sheets are
+extended past their free edges, in their own plane, by
+`sheetEdgeExtension` (0.5) of the edge's finest cube; the plate now keeps
+98.5%. Before this, these parts mostly vanished:
 motorBike kept 8.4 m² of its 12.1 m² of wall (snappyHexMesh 11.2 m²), and
 its drag was too high, because the air passed through the fairing (with the
 parts removed snappyHexMesh's mesh gives Cd 0.494 instead of 0.414). Now
 10.9 m² are kept and Cd drops to 0.427, with 3 prism layers or without
-(snappyHexMesh 0.414, 3% lower). A copy that is not exactly coincident
+(snappyHexMesh 0.414, 3% lower), and 0.422 with the edge extension. One
+level finer (surface level (6 7)) poly-hexcore gives 0.404 and
+snappyHexMesh 0.413: snappyHexMesh is mesh-converged at the tutorial's
+levels and poly-hexcore is not yet. The front fairing carries about 3 N
+more pressure drag than on snappyHexMesh's mesh at both levels, with or
+without the extension; that difference is not explained yet. A copy that is not exactly coincident
 (even 1e-4 apart) is not a sheet and still vanishes.
 
 Known limits: thin or open parts of a surface that are not sheet pairs
