@@ -640,6 +640,13 @@ script = "tests/io/foundation_motion_solver_list_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationMovingMesh"
+title = "OpenFOAM 13 movingMesh module (inverseDistance diffusivity, cellMotion face average) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/solvers/foundation_moving_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFluidRAS"
 title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST) in a compressible fluid case against stored OpenFOAM 13 results"
 shard = "heat-b"

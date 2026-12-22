@@ -44,6 +44,17 @@ namespace vela::solvers {
 
 namespace {
 
+// A searchable triangulated surface: triSurfaceMesh (v1912), triSurface
+// (OpenFOAM 13).
+bool isTriSurfaceType(const std::string& t) { return t == "triSurfaceMesh" || t == "triSurface"; }
+
+// A surface file: constant/geometry (OpenFOAM 13) when it is there, else
+// constant/triSurface.
+std::string surfaceFilePath(const std::string& caseDir, const std::string& file) {
+    const std::string g = caseDir + "/constant/geometry/" + file;
+    return io::fileExists(g) ? g : caseDir + "/constant/triSurface/" + file;
+}
+
 // surfaceDisplacement (fixedNormal): the triangles of a triSurfaceMesh
 // binned on a grid in the plane normal to the projection direction, and
 // the signed distance along the direction to the nearest one hit by the
@@ -1068,10 +1079,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             if (keys.size() != 1)
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement with one geometry entry only is supported");
             const io::Dictionary& gd = geo.subDict(keys[0]);
-            if (gd.get<std::string>("type") != "triSurfaceMesh")
+            if (!isTriSurfaceType(gd.get<std::string>("type")))
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement geometry must be a triSurfaceMesh");
             const std::string file = gd.getOrDefault<std::string>("file", keys[0]);
-            const std::string sp = c.dir() + "/constant/triSurface/" + file;
+            const std::string sp = surfaceFilePath(c.dir(), file);
             if (file.size() < 4 || file.substr(file.size() - 4) != ".stl")
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement reads STL surfaces only so far");
             const utilities::TriSurfaceData surf =
@@ -1117,10 +1128,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             const io::Dictionary& geo = pd.dict.subDict("geometry");
             for (const std::string& key : geo.keys()) {
                 const io::Dictionary& gd = geo.subDict(key);
-                if (gd.get<std::string>("type") != "triSurfaceMesh")
+                if (!isTriSurfaceType(gd.get<std::string>("type")))
                     io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement geometry must be triSurfaceMesh");
                 const std::string file = gd.getOrDefault<std::string>("file", key);
-                const std::string sp = c.dir() + "/constant/triSurface/" + file;
+                const std::string sp = surfaceFilePath(c.dir(), file);
                 if (file.size() < 4 || file.substr(file.size() - 4) != ".stl")
                     io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement reads STL surfaces only so far");
                 const utilities::TriSurfaceData surf =
@@ -1839,9 +1850,14 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
             else if (p.type == "wall")
                 p.type = "patch";
         }
-        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true, cp.empty() ? nullptr : &cp);
+        // OpenFOAM 13 (fvPatchDistWave::calculate) takes the wave's cell
+        // distances without the near-wall correction, and the boundary faces
+        // their owner cell's (zeroGradient y).
+        const bool of13 = io::foundationDialect();
+        const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
         std::vector<scalar> yf(nF);
-        for (label f = 0; f < mesh.nFaces(); ++f) yf[f] = f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn];
+        for (label f = 0; f < mesh.nFaces(); ++f)
+            yf[f] = f < nIn ? interpolate(y.cells, f) : of13 ? y.cells[mesh.owner[f]] : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {
@@ -2272,6 +2288,27 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
                 Vec3 est = mesh.points[v[0]];
                 for (label j = 1; j < n; ++j) est += mesh.points[v[j]];
                 est /= scalar(n);
+                if (foundationGeometry()) {
+                    // OpenFOAM 13 face::average: the triangles' areas
+                    // projected on the face's mean normal (signed).
+                    Vec3 sumA{};
+                    for (label j = 0; j < n; ++j) {
+                        const Vec3& a = mesh.points[v[j]];
+                        sumA += cross(mesh.points[v[(j + 1) % n]] - a, est - a);
+                    }
+                    const scalar magA = mag(sumA);
+                    const Vec3 hat = magA > 0 ? sumA / magA : Vec3{};
+                    scalar sumAn = 0;
+                    T sumAnf{};
+                    for (label j = 0; j < n; ++j) {
+                        const label a = v[j], b = v[(j + 1) % n];
+                        const scalar an = dot(cross(mesh.points[b] - mesh.points[a], est - mesh.points[a]), hat);
+                        sumAn += an;
+                        sumAnf = sumAnf + an * (pointValues_[a] + pointValues_[b] + avg);
+                    }
+                    fv[k] = sumAn > scalar(1e-300) ? (scalar(1) / scalar(3)) * (sumAnf / sumAn) : avg;
+                    continue;
+                }
                 T sumAv{};
                 scalar sumA = 0;
                 for (label j = 0; j < n; ++j) {
