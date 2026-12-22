@@ -226,7 +226,7 @@ std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
 label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
                 const Controls& c, const std::vector<label>& checkFaces,
                 const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
-                std::vector<label>* insertOrder) {
+                std::vector<label>* insertOrder, bool leftAligned, const CoupledFaces* coupled) {
     if (insertOrder) insertOrder->clear();
     wrong.assign(static_cast<std::size_t>(m.nFaces()), 0);
     const label nInt = m.nInternalFaces();
@@ -236,6 +236,8 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     auto fa = [&](label f) { return v3(g.faceAreas[static_cast<std::size_t>(f)]); };
     auto fcen = [&](label f) { return v3(g.faceCentres[static_cast<std::size_t>(f)]); };
     auto pt = [&](label p) { return v3(m.points[static_cast<std::size_t>(p)]); };
+    auto isCoupled = [&](label f) { return coupled && f >= nInt && coupled->is(f); };
+    auto ncc = [&](label f) { return v3(coupled->neiCc[static_cast<std::size_t>(f)]); };
     label nWrong = 0;
     auto insert = [&](label f) {
         if (!wrong[static_cast<std::size_t>(f)]) {
@@ -247,9 +249,10 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     std::ostringstream os;
     os << std::left;
     // Numbers as OpenFOAM's Info prints them (6 significant digits).
-    auto num = [](double v, int w) {
+    auto num = [leftAligned](double v, int w) {
         std::ostringstream s;
-        s << std::left << std::setw(w) << v;
+        if (leftAligned) s << std::left;
+        s << std::setw(w) << v;
         return s.str();
     };
     os << "Checking faces in error :\n";
@@ -265,8 +268,12 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const double dDotS = dot(d, s) / (mag(d) * mag(s) + fk::vSmall());
             if (dDotS < thr) insert(f);
         };
-        for (label f : checkFaces)
-            if (f < nInt) check(f, fa(f), cc(nei(f)) - cc(own(f)));
+        for (label f : checkFaces) {
+            if (f < nInt)
+                check(f, fa(f), cc(nei(f)) - cc(own(f)));
+            else if (isCoupled(f))
+                check(f, fa(f), ncc(f) - cc(own(f)));
+        }
         for (const auto& [f0, f1] : baffles) check(f0, fa(f0), cc(own(f1)) - cc(own(f0)));
         report("    non-orthogonality > " + num(c.maxNonOrtho, 3), " degrees                        : ");
     }
@@ -288,6 +295,8 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             if (f < nInt) {
                 if (faceTetBad(m, c.minTetQuality, f, fcen(f), cc(nei(f)))) insert(f);
                 if (findSharedBasePoint(m, g, f, cc(nei(f)), c.minTetQuality) == -1) insert(f);
+            } else if (isCoupled(f)) {
+                if (findSharedBasePoint(m, g, f, ncc(f), c.minTetQuality) == -1) insert(f);
             } else if (findBasePoint(m, g, f, c.minTetQuality) == -1) {
                 insert(f);
             }
@@ -335,6 +344,8 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         for (label f : checkFaces) {
             if (f < nInt) {
                 if (faceSkewness(m, g, f, cc(own(f)), cc(nei(f))) > c.maxIntSkew) insert(f);
+            } else if (isCoupled(f)) {
+                if (faceSkewness(m, g, f, cc(own(f)), ncc(f)) > c.maxIntSkew) insert(f);
             } else if (boundaryFaceSkewness(m, g, f, cc(own(f))) > c.maxBounSkew) {
                 insert(f);
             }
@@ -353,8 +364,12 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const double w = std::min(dNei, dOwn) / (dNei + dOwn + fk::vSmall());
             if (w < c.minWeight) insert(f);
         };
-        for (label f : checkFaces)
-            if (f < nInt) check(f, cc(own(f)), cc(nei(f)));
+        for (label f : checkFaces) {
+            if (f < nInt)
+                check(f, cc(own(f)), cc(nei(f)));
+            else if (isCoupled(f))
+                check(f, cc(own(f)), ncc(f));
+        }
         for (const auto& [f0, f1] : baffles) check(f0, cc(own(f0)), cc(own(f1)));
         report("    faces with interpolation weights (0..1)  < " + num(c.minWeight, 5), "       : ");
     }
@@ -364,8 +379,12 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const double r = std::min(a, b) / (std::max(a, b) + fk::vSmall());
             if (r < c.minVolRatio) insert(f);
         };
-        for (label f : checkFaces)
-            if (f < nInt) check(f, vol(own(f)), vol(nei(f)));
+        for (label f : checkFaces) {
+            if (f < nInt)
+                check(f, vol(own(f)), vol(nei(f)));
+            else if (isCoupled(f))
+                check(f, vol(own(f)), std::abs(coupled->neiVol[static_cast<std::size_t>(f)]));
+        }
         for (const auto& [f0, f1] : baffles) check(f0, vol(own(f0)), vol(own(f1)));
         report("    faces with volume ratio of neighbour cells < " + num(c.minVolRatio, 5), "     : ");
     }
@@ -373,7 +392,9 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         for (label f : checkFaces) {
             const label n = m.faceSize(f);
             if (n <= 3) continue;
-            const V nf = f < nInt ? normalised(cc(nei(f)) - cc(own(f))) : normalised(fcen(f) - cc(own(f)));
+            const V nf = f < nInt        ? normalised(cc(nei(f)) - cc(own(f)))
+                         : isCoupled(f) ? normalised(ncc(f) - cc(own(f)))
+                                        : normalised(fcen(f) - cc(own(f)));
             if (nf.x == 0 && nf.y == 0 && nf.z == 0) continue;
             const label* v = m.face(f);
             for (label i = 0; i < n; ++i) {

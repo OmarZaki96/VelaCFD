@@ -2363,7 +2363,11 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
             // Compressible turbulence/thermo types live in libraries a
             // utility does not link: unregistered unless controlDict loads
             // libraries.
-            if (!e->isDict() && e->keyword().rfind("compressible::", 0) == 0 && !control.dict.findEntry("libs")) {
+            // foamyQuadMesh's own classes (libcv2DMesh) are never loaded
+            // by the other utilities.
+            static const std::set<std::string> mesherOnly = {"shortEdgeFilter2D"};
+            if (!e->isDict() && ((e->keyword().rfind("compressible::", 0) == 0 && !control.dict.findEntry("libs")) ||
+                                 mesherOnly.count(e->keyword()))) {
                 std::cout << "    " << e->keyword() << " (unregistered)\n";
                 continue;
             }

@@ -231,6 +231,9 @@ public:
     // OpenFOAM raises timePrecision at run time when a write-time name would
     // not tell neighbouring times apart (Time::operator++).
     void setTimePrecision(int p) { control_.timePrecision = p; }
+    // Time::readDict turns compression off for binary output (solvers; the
+    // utility gates expect compressed binary files).
+    void setWriteCompression(bool c) { control_.writeCompression = c; }
     // User time units per second (crank-angle engine time: 6 rpm): time
     // directory names, and the value and time steps of uniform/time, are in
     // user time; the times passed to writeTime are in seconds.
@@ -243,6 +246,8 @@ public:
 
     // Reads constant/polyMesh. Patch metadata is kept for field reading.
     const PolyMesh& readMesh(bool validate = true);
+    // The mesh readMesh read.
+    const PolyMesh& polyMesh() const { return mesh_; }
     // The polyMesh directory readMesh read (constant/polyMesh unless the
     // mesh is in a time directory, see io::meshInstanceDir).
     const std::string& meshDir() const { return meshDir_; }

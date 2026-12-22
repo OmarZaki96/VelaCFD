@@ -490,6 +490,10 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         for (const auto& f : positional) text += " \"" + f + "\" { mean yes; prime2Mean no; }";
         return text + " );\n}\n";
     }
+    if (directive == "includeModel" && name == "clouds" && open == std::string::npos) {
+        // OpenFOAM 13 etc/caseDicts/fvModels/clouds.
+        return "clouds\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n}\n";
+    }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;
     std::string type;
