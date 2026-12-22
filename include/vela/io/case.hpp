@@ -230,6 +230,8 @@ public:
 
     // Reads constant/polyMesh. Patch metadata is kept for field reading.
     const PolyMesh& readMesh(bool validate = true);
+    // The mesh readMesh read.
+    const PolyMesh& polyMesh() const { return mesh_; }
     // The polyMesh directory readMesh read (constant/polyMesh unless the
     // mesh is in a time directory, see io::meshInstanceDir).
     const std::string& meshDir() const { return meshDir_; }

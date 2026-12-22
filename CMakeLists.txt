@@ -262,6 +262,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
+  src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp

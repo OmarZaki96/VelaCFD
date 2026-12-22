@@ -471,6 +471,13 @@ script = "tests/heatTransfer/solar_validation.sh"
 estimate = 79
 
 [[gate]]
+name = "laserDTRM"
+title = "laserDTRM radiation validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/heatTransfer/laser_dtrm_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "thermo"
 title = "Frozen-flow energy (thermoFoam) validation against OpenFOAM"
 shard = "heat-a"
