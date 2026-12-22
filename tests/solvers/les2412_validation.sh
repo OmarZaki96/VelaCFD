@@ -18,11 +18,13 @@
 #
 # Case: a 3-D duct 1 x 0.5 x 0.4 (10 x 8 x 6 cells, graded), walls on four
 # sides, a uniform inlet and a swirling initial velocity, pimpleFoam with 3
-# steps of 0.005 s, every linear solver converged to 1e-14. Five variants:
+# steps of 0.005 s, every linear solver converged to 1e-14. Six variants:
 # sst (RAS kOmegaSST), slaNoShield (SpalartAllmarasDDES, SLADelta with
 # shielding false), dotSigma (SpalartAllmarasDDES, DeltaOmegaTilde,
 # useSigma), sstSigma (kOmegaSSTDDES, DeltaOmegaTilde, useSigma, with
-# turbulenceFields LESRegion) and iddesFe (SpalartAllmarasIDDES, fe false).
+# turbulenceFields LESRegion), slaCyclic (SpalartAllmarasDDES, SLADelta,
+# the z sides a cyclic pair whose faces join the neighbour average, a
+# non-uniform initial nuTilda) and iddesFe (SpalartAllmarasIDDES, fe false).
 # The fields at the last step must agree within 1e-8 of their largest
 # reference value, and the LESRegion patch values exactly.
 # Must-fail control: the sst case with a v1912 banner (the v1912 wall
@@ -78,12 +80,15 @@ variant() {
         sstSigma) TP='simulationType LES; LES { LESModel kOmegaSSTDDES; turbulence on; printCoeffs off;
   kOmegaSSTDDESCoeffs { useSigma true; } delta DeltaOmegaTilde; DeltaOmegaTildeCoeffs { } }'
              TF='LESRegion'; VARS='U p k omega nut turbulenceProperties:LESRegion' ;;
+        slaCyclic) TP='simulationType LES; LES { LESModel SpalartAllmarasDDES; turbulence on; printCoeffs off;
+  delta SLADelta; SLADeltaCoeffs { } }'
+             TF=''; VARS='U p nuTilda nut' ;;
         iddesFe) TP='simulationType LES; LES { LESModel SpalartAllmarasIDDES; turbulence on; printCoeffs off;
   SpalartAllmarasIDDESCoeffs { fe false; } delta IDDESDelta; }'
              TF=''; VARS='U p nuTilda nut' ;;
     esac
 }
-VARIANTS="sst slaNoShield dotSigma sstSigma iddesFe"
+VARIANTS="sst slaNoShield dotSigma sstSigma slaCyclic iddesFe"
 
 # makeCase dir variant version
 makeCase() {
@@ -104,9 +109,14 @@ vertices ((0 0 0) (1 0 0) (1 0.5 0) (0 0.5 0) (0 0 0.4) (1 0 0.4) (1 0.5 0.4) (0
 blocks (hex (0 1 2 3 4 5 6 7) (10 8 6) simpleGrading (1 ((0.5 0.5 3) (0.5 0.5 0.333)) 1.5));
 edges ();
 boundary ( inlet { type patch; faces ((0 4 7 3)); } outlet { type patch; faces ((1 2 6 5)); }
- walls { type wall; faces ((0 1 5 4) (3 7 6 2)); } sides { type wall; faces ((0 3 2 1) (4 5 6 7)); } );
+ walls { type wall; faces ((0 1 5 4) (3 7 6 2)); } SIDES );
 EOD
     } > "$c/system/blockMeshDict"
+    if [ "$2" = slaCyclic ]; then
+        sed -i 's/SIDES/sides1 { type cyclic; neighbourPatch sides2; faces ((0 3 2 1)); } sides2 { type cyclic; neighbourPatch sides1; faces ((4 5 6 7)); }/' "$c/system/blockMeshDict"
+    else
+        sed -i 's/SIDES/sides { type wall; faces ((0 3 2 1) (4 5 6 7)); }/' "$c/system/blockMeshDict"
+    fi
     { header dictionary fvSchemes
       cat <<'EOD'
 ddtSchemes { default backward; } gradSchemes { default Gauss linear; }
@@ -127,7 +137,11 @@ EOD
     { header dictionary transportProperties; echo 'transportModel Newtonian; nu 1e-05;'; } > "$c/constant/transportProperties"
     { header dictionary turbulenceProperties; echo "$TP"; } > "$c/constant/turbulenceProperties"
     local w
-    wall() { echo "  walls { type $1; $2 } sides { type $1; $2 }"; }
+    wall() {
+        if [ "$v" = slaCyclic ]; then echo "  walls { type $1; $2 } sides1 { type cyclic; } sides2 { type cyclic; }"
+        else echo "  walls { type $1; $2 } sides { type $1; $2 }"; fi
+    }
+    local v=$2
     { header volVectorField U; echo 'dimensions [0 1 -1 0 0 0 0];'; echo 'internalField nonuniform List<vector> 480 ('
       python3 -c "
 import math
@@ -151,7 +165,15 @@ for k in range(6):
               echo 'boundaryField { inlet { type fixedValue; value uniform 10; } outlet { type zeroGradient; }'
               wall omegaWallFunction "value uniform 10;"; echo '}'; } > "$c/0/omega" ;;
         *)
-            { header volScalarField nuTilda; echo 'dimensions [0 2 -1 0 0 0 0]; internalField uniform 4e-4;'
+            { header volScalarField nuTilda; echo 'dimensions [0 2 -1 0 0 0 0];'
+              if [ "$2" = slaCyclic ]; then
+                  # Non-uniform: a uniform field leaves the TVD limiter at
+                  # 0/0, where round-off decides the face weights.
+                  echo 'internalField nonuniform List<scalar> 480 ('
+                  python3 -c "
+for c in range(480): print(repr(4e-4*(1+0.3*((c*7919)%97)/97.0)))"
+                  echo ');'
+              else echo 'internalField uniform 4e-4;'; fi
               echo 'boundaryField { inlet { type fixedValue; value uniform 4e-4; } outlet { type zeroGradient; }'
               wall fixedValue "value uniform 0;"; echo '}'; } > "$c/0/nuTilda" ;;
     esac
