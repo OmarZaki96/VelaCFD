@@ -2668,8 +2668,8 @@ void KinematicCloud::readProperties() {
                 // plain one (its collision fields stay zero).
                 if ((colliding_ && collision_) || mppicCloud_ || reacting_.kind == CloudKind::heterogeneous ||
                     (reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)))
-                    refuse("cloudFunctions", rel +
-                                                 ": " + type + " of colliding, MPPIC, heterogeneous or "
+                    refuse("cloudFunctions", rel + ": " + type +
+                                                 " of colliding, MPPIC, heterogeneous or "
                                                  "child-making spray clouds is not supported yet");
                 PatchPostProcessingFn f;
                 f.name = name;
@@ -2704,8 +2704,7 @@ void KinematicCloud::readProperties() {
             if (type == "ReynoldsNumber" || type == "WeberNumber") {
                 // KinematicReynoldsNumber / KinematicWeberNumber; the thermo
                 // and reacting clouds' versions use other carrier values.
-                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) ||
-                    !transient_)
+                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) || !transient_)
                     refuse("cloudFunctions", rel + ": cloud function " + type +
                                                  " of a thermo, reacting, MPPIC, colliding or steady cloud is not "
                                                  "supported yet");
