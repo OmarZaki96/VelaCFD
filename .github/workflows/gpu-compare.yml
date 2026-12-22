@@ -14,6 +14,7 @@ env:
   CASES_IN: ${{ inputs.cases }}
 jobs:
   mesh:
+    if: inputs.frames_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -77,13 +78,13 @@ jobs:
         with: { name: frames, path: "out-*.tar", retention-days: 14, compression-level: 0, if-no-files-found: ignore }
   render:
     needs: [mesh, gpu]
-    if: always() && needs.mesh.result == 'success' && (needs.gpu.result == 'success' || inputs.frames_run != '')
+    if: always() && !cancelled() && (needs.gpu.result == 'success' || inputs.frames_run != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: cases }
+        with: { name: cases, run-id: "${{ inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { name: frames, run-id: "${{ inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd ffmpeg libosmesa6 libegl1 libgl1 && pip install -q numpy scipy scikit-image pyvista fast-simplification matplotlib pillow

@@ -29,7 +29,7 @@ def spray(c,t,out,k):
         m=c+'/constant/polyMesh/'; P=fg.points(m+'points'); off,v=fg.faces(m+'faces'); own=fg.labels(m+'owner'); nei=fg.labels(m+'neighbour'); fc=np.stack([np.add.reduceat(P[v,a],off[:-1]) for a in range(3)],1)/np.diff(off)[:,None]
         n=len(T); w=np.bincount(own,minlength=n)+np.bincount(nei,minlength=n); C=np.stack([(np.bincount(own,fc[:,a],n)+np.bincount(nei,fc[:len(nei),a],n))/w for a in range(3)],1)
         d=(.02/29,.001,.02/29); spray.o=np.ravel_multi_index(np.floor((C-[-.01,0,-.01])/d).astype(int).T,(29,100,29))
-    g=np.zeros(29*100*29,np.float32); g[spray.o]=T; g=g.reshape(29,100,29)[:,::-1]   # x, axial from nozzle, z
+    g=np.zeros(29*100*29,np.float32); g[spray.o]=T; g=g.reshape(29,100,29)[:,::-1]   # x, axial from nozzle, z (first 62 mm shown)
     e=np.clip((g-900)/1700,0,1)**1.3; glow=zoom(1-np.exp(-e.sum(2)*.075),(384/29,19.2),order=1,grid_mode=True,mode='nearest'); glow=gaussian_filter(glow,5)
     im=FIRE(glow).astype(np.float32)
     try:
@@ -40,10 +40,10 @@ def spray(c,t,out,k):
         lay=np.zeros((384,1920),np.float32); x=((p[:,0]+.01)/.02*384); y=((.1-p[:,1])/.1*1920); ok=(x>1)&(x<383)&(y>1)&(y<1919)
         np.add.at(lay,(x[ok].astype(int),y[ok].astype(int)),np.clip(D[ok]/4e-5,.15,2)); lay=gaussian_filter(lay,.9)*5+gaussian_filter(lay,3)*6
         a=np.clip(lay,0,1)[...,None]*.85; im=im*(1-a)+np.array([150,215,255])*a
-    save(np.clip(im,0,255).astype(np.uint8),out,k,1920,384)
+    save(np.clip(im[:,:1200],0,255).astype(np.uint8),out,k,1920,614)
 def field2(p,n):
     b=open(p,'rb').read(); m=re.compile(rb'\n(\d+)\s*\(').search(b,b.index(b'// * *')); return np.frombuffer(b,'<f8',int(m[1]),m.end())
-POS,POFF=31,1
+POS,POFF=31,2
 def mix(c,t,out,k):
     if not hasattr(mix,'f'):
         m=c+'/constant/polyMesh/'; off,v=fg.faces(m+'faces'); own=fg.labels(m+'owner'); s,n=155040,76800
@@ -81,5 +81,5 @@ H=float(os.environ.get('DAM_H','.0125'))
 if __name__=='__main__':
     n,out=sys.argv[1:3]; only=sys.argv[3] if len(sys.argv)>3 else None; a,b=map(int,(sys.argv[4] if len(sys.argv)>4 else '0/1').split('/')); os.makedirs(out,exist_ok=True); c=os.environ.get('CASES','cases')+'/'+n; T=times(c)
     for k,t in enumerate(T):
-        if (only and only!='all' and t!=only) or k%b!=a: continue
+        if (only and only!='all' and t!=only) or k%b!=a or (only=='all' and os.path.exists(f'{out}/{k:04d}.png')): continue
         globals()[n](c,t,out,k)

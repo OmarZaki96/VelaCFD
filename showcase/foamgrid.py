@@ -1,6 +1,6 @@
 """Sample a snappyHexMesh (octree) solution on uniform grids, without VTK's OpenFOAM reader."""
 import numpy as np, re
-from scipy.ndimage import zoom, distance_transform_edt, gaussian_filter
+from scipy.ndimage import zoom, distance_transform_edt, gaussian_filter, label
 from foam import field
 def _list(path, dt, width=1):
     b=open(path,'rb').read(); i=b.index(b'}',b.index(b'FoamFile'))+1
@@ -28,7 +28,7 @@ class Octree:
         for ids in (own,nei):
             for k in range(3): c[:,k]+=np.bincount(ids,fc[:len(ids),k],n)
             w+=np.bincount(ids,minlength=n)
-        c/=w[:,None]; s.box=np.array(box,float); s.o=np.array(origin); s.h={l:base/2**l for l in (lo,hi)}; s.lo,s.hi=lo,hi
+        c/=w[:,None]; s.box=np.array(box,float); s.o=np.array(origin); s.h={l:np.broadcast_to(np.asarray(base,float),(3,))/2**l for l in (lo,hi)}; s.lo,s.hi=lo,hi
         h=s.h[lo]; a=np.round((s.box[::2]-s.o)/h).astype(int); e=np.round((s.box[1::2]-s.o)/h).astype(int); s.n=e-a; s.a=a
         def idx(sel,l):
             f=2**(l-lo); i=np.floor((c[sel]-s.o)/s.h[l]).astype(int)-a*f; d=s.n*f; ok=((i>=0)&(i<d)).all(1)
@@ -43,7 +43,10 @@ class Octree:
         t=np.bincount(s.i10,v[s.c1],len(g)); k=s.cnt>0; g[k]=t[k]/s.cnt[k]
         up=zoom(g.reshape(s.n),s.f,order=1,grid_mode=True,mode='nearest')
         t=np.bincount(s.i1,v[s.c1],up.size).astype(np.float32)/s.cnt1; has=np.zeros(up.size,bool); has[s.i1]=True; has=has.reshape(up.shape)
-        up[has]=t.reshape(up.shape)[has]; up[s.fine&~has]=fill
+        up[has]=t.reshape(up.shape)[has]
+        if not hasattr(s,'solid'):   # voxels without a cell are the body, except stray single ones
+            l,n=label(s.fine&~has); k=np.bincount(l.ravel()); k[0]=0; s.solid=(k>200)[l]
+        up[s.solid]=fill
         return up
     @property
     def origin(s): return s.o+s.a*s.h[s.lo]+s.h[s.hi]/2
