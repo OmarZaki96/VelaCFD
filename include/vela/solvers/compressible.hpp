@@ -325,6 +325,9 @@ public:
     void correctReaction();
     // diffusionMulticomponent::correct (the chemistry's species rates).
     void correctDiffusionMulticomponent();
+    // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
+    void correctReaction13();
+    long long chemistryTimeIndex_ = -1;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
