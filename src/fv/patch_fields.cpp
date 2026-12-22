@@ -1008,12 +1008,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     // OpenFOAM Foundation (v10+) names v1912's mapped condition mappedValue.
-    if (t == "mapped" || (t == "mappedValue" && io::foundationDialect())) {
+    // OpenFOAM 13's mappedInternalValue: the same on a mappedInternal patch.
+    if (t == "mapped" || ((t == "mappedValue" || t == "mappedInternalValue") && io::foundationDialect())) {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, false,
-                                                         t == "mappedValue" ? "mappedValue" : nullptr);
+                                                         t == "mapped"        ? nullptr
+                                                         : t == "mappedValue" ? "mappedValue"
+                                                                              : "mappedInternalValue");
         }
     }
     if (t == "exprFixedValue" || t == "exprMixed") {

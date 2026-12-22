@@ -17,7 +17,7 @@ namespace vela {
 
 // ("mapped": OpenFOAM Foundation's name of mappedPatch.)
 bool isMappedPatchType(const std::string& type) {
-    return type == "mappedPatch" || type == "mappedWall" || type == "mapped";
+    return type == "mappedPatch" || type == "mappedWall" || type == "mapped" || type == "mappedInternal";
 }
 
 std::vector<Vec3> mappedSamplePoints(const Patch& p, const MeshGeometry& g) {
