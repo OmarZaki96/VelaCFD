@@ -511,19 +511,17 @@ bool AdjointOptimisationSolver::translateV2412OptimisationDict(io::Dictionary& d
             io::refuse("designVariables type " + type,
                        "optimisationDict: designVariables type " + type + " (only shape)");
         shapeType = dv.get<std::string>("shapeType");
-        // v2412's shape parameterisations (control-point derivatives in
-        // optimisation/derivatives, uniform/volumetricBSplines) are not
-        // ported yet.
-        if (!std::getenv("VELA_V2412_SHAPE_EXPERIMENT"))  // TEMP
-        io::refuse("v2412 shape design variables",
-                   "optimisationDict: designVariables type shape (" + shapeType + "), v2412 sensitivity maps only");
     }
-    // v2412 optimisation loops (designVariables moved by an update method,
-    // v2412's mesh movement and line search) are not ported yet.
-    if (!std::getenv("VELA_V2412_SHAPE_EXPERIMENT") && d.getOrDefault<std::string>("optimisationManager", "singleRun") != "singleRun")
-        io::refuse("v2412 optimisation loop", "optimisationDict: optimisationManager " +
-                                                  d.get<std::string>("optimisationManager") +
-                                                  " with v2412 designVariables (v2412 sensitivity maps only)");
+    // v2412 optimisation loops: volumetricBSplines design variables with a
+    // fixed step; Bezier design variables compute sensitivities only.
+    if (d.getOrDefault<std::string>("optimisationManager", "singleRun") != "singleRun") {
+        if (shapeType == "Bezier")
+            io::refuse("v2412 Bezier optimisation loop",
+                       "optimisationDict: a v2412 optimisation loop with Bezier design variables (sensitivities "
+                       "only)");
+        if (opt->findDict("lineSearch"))
+            io::refuse("v2412 line search", "optimisationDict: a line search in a v2412 optimisation loop");
+    }
     io::Dictionary sens;
     const std::string st = dv.get<std::string>("sensitivityType");
     if (st == "multiple") {
@@ -2237,6 +2235,22 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
         for (std::size_t k = 0; k < (o.type == "uniformityPatch" ? o.patches.size() : 0); ++k)
             for (scalar v : {mag(o.zoneUMean[k]), o.zoneUVar[k], std::sqrt(o.zoneUVar[k])})
                 f << std::setw(width) << fmtG(v, prec) << " ";
+        f << "\n";
+    }
+    if (objectives_.size() > 1 && parallel::master()) {
+        // objectiveManager::writeObjectives: weightedObjective<solver>, the
+        // weighted sum and each objective's JCycle (right-aligned).
+        std::ofstream f(objectiveDir_ + "/weightedObjective" + adjointName_,
+                        objectiveFileStarted_ ? std::ios::app : std::ios::trunc);
+        if (!objectiveFileStarted_) {
+            f << std::setw(4) << "#" << " " << std::setw(width0) << "weightedObjective" << " ";
+            for (const Objective& o : objectives_) f << std::setw(width0) << o.name << " ";
+            f << "\n";
+        }
+        scalar total = 0;
+        for (const Objective& o : objectives_) total += o.weight * JCycle(o);
+        f << std::setw(4) << fmtG(t, prec) << " " << std::setw(width0) << fmtG(total, prec) << " ";
+        for (const Objective& o : objectives_) f << std::setw(width0) << fmtG(o.weight * JCycle(o), prec) << " ";
         f << "\n";
     }
     objectiveFileStarted_ = true;
