@@ -7,6 +7,7 @@ on:
       cases: { description: "Cases to run, in order", default: "jet car dam step plume" }
       budget: { description: "Seconds of solver time on the pod", default: "1000" }
       frames_run: { description: "Render the frames of this earlier run instead of solving", default: "" }
+      cases_run: { description: "Reuse the meshed cases of this earlier run", default: "" }
       build_run: { description: "Run whose vela-build artifact to use", default: "51000528559" }
 permissions: { contents: write, actions: read }
 concurrency: { group: showcase, cancel-in-progress: false }
@@ -14,7 +15,7 @@ env:
   CASES_IN: ${{ inputs.cases }}
 jobs:
   mesh:
-    if: inputs.frames_run == ''
+    if: inputs.frames_run == '' && inputs.cases_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -33,7 +34,7 @@ jobs:
         with: { name: cases, path: cases.tzst, retention-days: 14, compression-level: 0 }
   gpu:
     needs: mesh
-    if: inputs.frames_run == ''
+    if: always() && !cancelled() && inputs.frames_run == '' && (needs.mesh.result == 'success' || inputs.cases_run != '')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -43,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: cases }
+        with: { name: cases, run-id: "${{ inputs.cases_run || github.run_id }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { name: vela-build, run-id: "${{ inputs.build_run }}", github-token: "${{ github.token }}" }
       - name: Trim the build to the vela binary
@@ -59,15 +60,18 @@ jobs:
           o="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
           echo "SSH=ssh $o -p $port -o ServerAliveInterval=30 $user@$ip" >> "$GITHUB_ENV"; echo "SCP=scp $o -P $port" >> "$GITHUB_ENV"; echo "DEST=$user@$ip" >> "$GITHUB_ENV"
       - name: Solve
-        timeout-minutes: 21
+        timeout-minutes: 15
         run: |
           for i in $(seq 1 30); do $SSH true && break; sleep 5; done
           $SSH "mkdir -p /tmp/show"; $SCP -r showcase "$DEST:/tmp/show/"; time $SCP vela-build.tgz cases.tzst "$DEST:/tmp/"
+          # Copy each case as soon as it is done, so a pod that disappears costs only the case it was on.
+          ( while sleep 10; do for c in $CASES_IN; do [ -f out-$c.tar ] || { $SSH "test -f /tmp/$c.done" && $SCP "$DEST:/tmp/out-$c.tar" part.tmp && mv part.tmp out-$c.tar && echo "fetched $c"; }; done; done ) 2>/dev/null &
           ci/gpu/stall-guard.sh 240 $SSH "ORDER='$CASES_IN' BUDGET='${{ inputs.budget }}' bash /tmp/show/showcase/pod.sh"
       - name: Fetch frames
         if: always() && steps.launch.outputs.id != ''
         timeout-minutes: 4
-        run: time $SCP "$DEST:/tmp/out-*.tar" .
+        run: |
+          for c in $CASES_IN; do [ -f out-$c.tar ] || { $SCP "$DEST:/tmp/out-$c.tar" part.tmp && mv part.tmp out-$c.tar; } || echo "no frames for $c"; done; rm -f part.tmp; ls -la out-*.tar
       - name: Terminate pod
         if: always()
         run: |
@@ -78,13 +82,13 @@ jobs:
         with: { name: frames, path: "out-*.tar", retention-days: 14, compression-level: 0, if-no-files-found: ignore }
   render:
     needs: [mesh, gpu]
-    if: always() && !cancelled() && (needs.gpu.result == 'success' || inputs.frames_run != '')
+    if: always() && !cancelled() && (needs.gpu.result != 'skipped' || inputs.frames_run != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: cases, run-id: "${{ inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
+        with: { name: cases, run-id: "${{ inputs.cases_run || inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { name: frames, run-id: "${{ inputs.frames_run || github.run_id }}", github-token: "${{ github.token }}" }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd ffmpeg libosmesa6 libegl1 libgl1 && pip install -q numpy scipy scikit-image pyvista fast-simplification matplotlib pillow
