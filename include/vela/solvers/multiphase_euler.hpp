@@ -61,6 +61,10 @@ public:
         Array<scalar> alphaStep0, alphaOld;
         Array<Vec3> U0B;
         Array<scalar> phi0;
+        // Crank-Nicolson old-old levels (cells; U also on boundary faces,
+        // phi on all faces).
+        OldOld<scalar> alpha00, phi00;
+        OldOld<Vec3> U00, U00B;
         // alphaContactAngle angles per patch, by interface.
         std::vector<std::vector<std::pair<std::pair<std::string, std::string>, ThetaProps>>> theta;
     };
@@ -122,6 +126,8 @@ public:
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
+    void readExtraRestartOldTimes() override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
 
 public:
@@ -153,6 +159,7 @@ private:
     scalar slamDampCoeff_ = 1, maxSlamVelocity_ = 0;
     bool slamDamp_ = false;
     label nAlphaSubCycles_ = 1;
+    bool cn_ = false;        // Crank-Nicolson ddt
     bool finalCorr_ = true;  // the last pressure corrector of the outer iteration
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_;
 };

@@ -36,6 +36,8 @@ class MulticolorDILUPreconditioner final : public Preconditioner {
 public:
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    // With the transposed matrix (the same reciprocal diagonal).
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
 
     std::vector<const void*> graphKey() const override;
     const scalar* reciprocalDiagonal() const { return rDinv_.data(); }
@@ -43,6 +45,10 @@ public:
 private:
     const LduMatrix* A_ = nullptr;
     Array<scalar> rDinv_;
+    // Colour-ordered copies for precondition(): 1/D* by position and the
+    // coefficients of Coloring::diluSrc (same values, same order).
+    Array<scalar> rDinvPos_;
+    Array<scalar> diluValues_;
 };
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).

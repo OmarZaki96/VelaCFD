@@ -72,6 +72,21 @@ struct OptionsHost {
     std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
     // The solver's flux phi (volumetric, or mass flux when rho is set).
     std::function<const surfaceScalarField*()> phi = {};
+    // The solver applies OpenFOAM 13 volumeSource continuity sources
+    // (FvOptions::addMassSource in its pressure equation).
+    bool volumeSources = false;
+    // The time step (incompressible solvers; OpenFOAM 13 OUForce).
+    std::function<double()> deltaT = {};
+    // controlDict writePrecision (files options write themselves).
+    int writePrecision = 6;
+    // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
+    // constant kinematic viscosities (OpenFOAM 13 VoFTurbulenceDamping).
+    struct VoFMixture {
+        const volScalarField* alpha1 = nullptr;
+        const volScalarField* alpha2 = nullptr;
+        scalar nu1 = 0, nu2 = 0;
+    };
+    std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -128,7 +143,7 @@ public:
     // active flag and timeStart/duration limits at the current time.
     bool isActive() const;
     // Index of `field` in the option's field list, or -1.
-    label applyToField(const std::string& field) const;
+    virtual label applyToField(const std::string& field) const;
 
     virtual void addSup(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
@@ -156,6 +171,21 @@ public:
     virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
         throw std::logic_error(name_ + ": not a porosity zone");
     }
+    // OpenFOAM's porosityModel::force(U, rho, mu), as the forces function
+    // object's porosity uses it: the force of the zone on the fluid in each
+    // of its cells, V (Cd & U), in zone cell order. U, rho, mu and V are
+    // host values of all cells. False for options that are no porosity zone.
+    virtual bool porosityForce(const std::vector<Vec3>& /*U*/, const std::vector<scalar>& /*rho*/,
+                               const std::vector<scalar>& /*mu*/, const std::vector<scalar>& /*V*/,
+                               std::vector<label>& /*cells*/, std::vector<Vec3>& /*force*/) const {
+        return false;
+    }
+    // The cells of a porosity zone (zone order); false for other options.
+    virtual bool porosityZoneCells(std::vector<label>& /*cells*/) const { return false; }
+    // Mass sources of the continuity and pressure equations (OpenFOAM 13
+    // massSource): adds each cell's mass rate (kg/s) to the device array S;
+    // false when the option has none.
+    virtual bool addMassSource(scalar* /*S*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -216,6 +246,18 @@ private:
     scalar residualAlpha_ = 0;
 };
 
+// type radiation (OpenFOAM radiation::fvOptions::radiation): the
+// solver's radiation model (constant/radiationProperties) corrects and adds
+// Sh to the energy equation. The option only stands for it: a solver that
+// supports it creates the model and sets `handled`; in any other solver
+// the energy equation refuses it.
+class RadiationOption final : public FvOption {
+public:
+    RadiationOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    void addSup(fvScalarMatrix& eqn, label fieldi) override;
+    bool handled = false;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
@@ -242,14 +284,24 @@ public:
         host_.phaseThermo = std::move(f);
     }
     void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
+    void setVoFMixture(std::function<OptionsHost::VoFMixture()> f) { host_.vofMixture = std::move(f); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
+    // fvOptions(rho) of reactingParcelFoam's rhoEqn (eqn on rho) and
+    // fvOptions(psi, p_rgh, rho.name()) of its pEqn (eqn on p_rgh): the
+    // sources of `field` added to eqn, unweighted (scalarSemiImplicitSource
+    // only). Returns whether any option names the field.
+    bool addSupNamed(fvScalarMatrix& eqn, const std::string& field);
     // The same without the density (fvOptions(psi) of an incompressible
     // equation in a solver whose momentum is density-weighted: the
     // turbulence equations of interFoam's mixture model).
     void addSupKinematic(fvScalarMatrix& eqn);
+    // The options' continuity mass sources (kg/s per cell) added to S (a
+    // device array of the cells); false when no option has one.
+    bool addMassSource(scalar* S);
+    bool hasMassSources() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -340,6 +392,23 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
 // explicitPorositySource (rhoPorousSimpleFoam).
 std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
                                            const OptionsHost& host);
+// OpenFOAM 13 volumeBlockage (type foundationVolumeBlockage; null for other types).
+std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, const std::string& type,
+                                                   const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 OUForce (type foundationOUForce; null for other types).
+// OpenFOAM 13 VoFTurbulenceDamping (type foundationVoFTurbulenceDamping; null
+// for other types).
+// OpenFOAM 13 solidThermalEquilibrium (type foundationSolidThermalEquilibrium).
+std::unique_ptr<FvOption> makeSolidThermalEquilibriumOption(const std::string& name, const std::string& type,
+                                                            const io::Dictionary& dict, const OptionsHost& host);
+std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name, const std::string& type,
+                                                         const io::Dictionary& dict, const OptionsHost& host);
+std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
+                                            const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
+// foundationVolumeSource; null for other types).
+std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
 

@@ -32,7 +32,7 @@ public:
     void courantNumberCentral(scalar& mean, scalar& max) const;
     // co: the Courant number of the current fluxes (rhoCentralFoam) or of
     // the previous step's (rhoCentralDyMFoam).
-    void setDeltaTCentral(scalar co);
+    void setDeltaTCentral(scalar co, bool initial = false);
     void setRDeltaTCentral();
     void step();
     // Conserved fields from the primitive ones (cells and boundary faces).
@@ -44,6 +44,12 @@ private:
     bool dynamicMesh_ = false;  // rhoCentralDyMFoam
     bool kurganov_ = true;
     bool inviscid_ = true;
+    // OpenFOAM Foundation shockFluid: K's old time is created lazily by the
+    // first fvc::ddt(rho, K), as a copy of the K just updated by the momentum
+    // solve, so the first step of a run sees K_0 = K.
+    bool lazyK0_ = false;
+    bool foundation_ = false;  // OpenFOAM 13 shockFluid forms
+    int nOuterCorrectors_ = 1;
     std::unique_ptr<fv::volVectorField> rhoU_;
     std::unique_ptr<fv::volScalarField> rhoE_;
     std::unique_ptr<fv::volTensorField> tauMC_;

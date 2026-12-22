@@ -318,33 +318,30 @@ int PotentialSolver::run() {
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         const overset::CellCellStencil& st = overset_->stencil();
         log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-        log_ << "Overset analysis : nCells : " << nc << "\n"
-             << "    calculated   : " << st.count(overset::calculated) << "\n"
-             << "    interpolated : " << st.count(overset::interpolated) << "\n"
-             << "    hole         : " << st.count(overset::hole) << "\n\n";
+        overset_->printAnalysis(log_);
         nCorr = dict().getOrDefault<label>("nCorrectors", 1);
     }
     if (pPot_->needReference()) adjustPhi(phi);
 
     for (label pisoCorr = 1; pisoCorr <= nCorr; ++pisoCorr) {
-    // overPotentialFoam: each corrector starts from the flux of U.
-    if (overset_) phi.values() = fv::fvc::flux(U).values().clone();
-    // Non-orthogonal velocity potential corrector loop.
-    for (label corr = 0; corr <= nNonOrth; ++corr) {
-        // fvm::laplacian(1, Phi) == fvc::div(phi)
-        fv::fvScalarMatrix M =
-            fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"), schemes_.grad("grad(Phi)"));
-        const auto divPhi = fv::fvc::div(phi);
-        M.addSource(divPhi.internal(), 1);
-        if (PhiRefCell >= 0) M.setReference(PhiRefCell, PhiRefValue);
-        logSolve(M.solve(linearSolver("Phi")));
-        if (corr == nNonOrth) {
-            const auto fl = M.flux();
-            scalar* ph = phi.values().data();
-            const scalar* f = fl.values().data();
-            parallel_for(ctx.nFaces(), VELA_LAMBDA(label i) { ph[i] -= f[i]; });
+        // overPotentialFoam: each corrector starts from the flux of U.
+        if (overset_) phi.values() = fv::fvc::flux(U).values().clone();
+        // Non-orthogonal velocity potential corrector loop.
+        for (label corr = 0; corr <= nNonOrth; ++corr) {
+            // fvm::laplacian(1, Phi) == fvc::div(phi)
+            fv::fvScalarMatrix M =
+                fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"), schemes_.grad("grad(Phi)"));
+            const auto divPhi = fv::fvc::div(phi);
+            M.addSource(divPhi.internal(), 1);
+            if (PhiRefCell >= 0) M.setReference(PhiRefCell, PhiRefValue);
+            logSolve(M.solve(linearSolver("Phi")));
+            if (corr == nNonOrth) {
+                const auto fl = M.flux();
+                scalar* ph = phi.values().data();
+                const scalar* f = fl.values().data();
+                parallel_for(ctx.nFaces(), VELA_LAMBDA(label i) { ph[i] -= f[i]; });
+            }
         }
-    }
 
     // Continuity error = weighted average of |div(phi)|.
     {
@@ -463,7 +460,7 @@ int PotentialSolver::run() {
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.setTimePrecision(time_->control().timePrecision);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
 
     if (opt.withFunctionObjects) endFunctionObjects();
     reportNotices(true);

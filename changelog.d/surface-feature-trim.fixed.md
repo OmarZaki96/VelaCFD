@@ -1,0 +1,1 @@
+- `vela surfaceFeatureExtract` trims feature lines with v1912's exact walk (from each unassigned feature edge, never starting at a feature point), so open-edge loops are no longer trimmed away (propeller tutorials); its log now prints the surface's vertices and bounding box, the switch words as read, and the initial feature set after trimming with its feature points.

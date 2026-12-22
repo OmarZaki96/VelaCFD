@@ -170,6 +170,9 @@ public:
     // from then on each new time step's movePoints copies V0 into it before
     // V0 takes the current volumes (fvMesh::storeOldVol).
     void requestV00() const;
+    bool hasV00cn() const { return hasV00cn_; }
+    // The old cell volumes (V before a static mesh first moves).
+    const Array<scalar>& V0() const { return moving_ || presetV0_ ? V0_ : V_; }
     // Crank-Nicolson time derivatives on this moving mesh: only solvers
     // validated against OpenFOAM's moving-mesh Crank-Nicolson set it.
     void allowCrankNicolsonMotion(bool on) const { crankNicolsonMotion_ = on; }
@@ -186,6 +189,10 @@ public:
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
     // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
     void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
+    // Replaces the delta coefficients (deltaCoeffs and nonOrthDeltaCoeffs)
+    // of faces start .. start+values.size()-1, on the device only (OpenFOAM
+    // 13's filmFvPatch, whose deltaCoeffs follow the film thickness).
+    void setFaceDeltaCoeffs(label start, const Array<scalar>& values);
     // PolyMesh face of each face of this numbering.
     const std::vector<label>& polyFaces() const { return polyFace_; }
 

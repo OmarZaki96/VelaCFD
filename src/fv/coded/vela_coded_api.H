@@ -918,6 +918,11 @@ public:
         : Field<T>(f), name_(name), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {}
     // A uniform field on the mesh (defined after fvMesh).
     volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v);
+    volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v, const word& patchType);
+    // A field of zeros (OpenFOAM leaves the values unset) with patches of
+    // the given type (calculated or zeroGradient).
+    volField(const IOobject& io, const fvMesh& mesh, const dimensionSet& d,
+             const word& patchType = "calculated");
 
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
@@ -966,6 +971,12 @@ public:
     // boundary conditions (the cell values are stored in the run first);
     // calculated values otherwise stay.
     void correctBoundaryConditions();
+    // Hands a field the code made to the run (OpenFOAM's store()): later
+    // calls find it with getObjectPtr/lookupObject, the function objects
+    // after this one (surfaces, probes, ...) sample it, and
+    // correctBoundaryConditions() evaluates its patches. It is not written
+    // unless the code writes it.
+    void store();
     // Writes the field to the current time directory: a field of the run
     // with its own boundary conditions (and its values stored in the run),
     // another field with calculated patches.
@@ -978,6 +989,7 @@ private:
     dimensionSet dims_;
     const fvMesh* mesh_ = nullptr;
     bool runField_ = false;
+    word patchType_ = "calculated";
 };
 using volScalarField = volField<scalar>;
 using volVectorField = volField<vector>;
@@ -1019,6 +1031,71 @@ private:
     std::vector<polyPatch> p_;
 };
 
+// A cell zone (OpenFOAM's cellZone): its cells, name and index in the
+// mesh's cellZones.
+class cellZone : public labelList {
+public:
+    cellZone(word name, labelList cells, label index)
+        : labelList(std::move(cells)), name_(std::move(name)), index_(index) {}
+    const word& name() const { return name_; }
+    label index() const { return index_; }
+
+private:
+    word name_;
+    label index_;
+};
+
+// The cell zones of a mesh, in the order of constant/polyMesh/cellZones.
+class cellZoneMesh : public std::vector<cellZone> {
+public:
+    label size() const { return static_cast<label>(std::vector<cellZone>::size()); }
+    const cellZone& operator[](label i) const { return at(static_cast<std::size_t>(i)); }
+    label findZoneID(const word& name) const {
+        for (label i = 0; i < size(); ++i)
+            if ((*this)[i].name() == name) return i;
+        return -1;
+    }
+    std::vector<word> names() const {
+        std::vector<word> n;
+        for (const cellZone& z : *this) n.push_back(z.name());
+        return n;
+    }
+};
+
+// Addressed elements of a field (OpenFOAM's UIndirectList).
+template <class T>
+class UIndirectList {
+public:
+    UIndirectList(Field<T>& values, const labelList& addr) : v_(values), a_(addr) {}
+    label size() const { return static_cast<label>(a_.size()); }
+    bool empty() const { return a_.empty(); }
+    T& operator[](label i) { return v_[a_.at(static_cast<std::size_t>(i))]; }
+    const T& operator[](label i) const { return v_[a_.at(static_cast<std::size_t>(i))]; }
+    UIndirectList& operator=(const T& x) {
+        for (label i : a_) v_[i] = x;
+        return *this;
+    }
+    UIndirectList& operator=(const Field<T>& x) {
+        if (x.size() != size()) throw std::runtime_error("UIndirectList: assigning a field of another size");
+        for (label i = 0; i < size(); ++i) (*this)[i] = x[i];
+        return *this;
+    }
+
+private:
+    Field<T>& v_;
+    const labelList& a_;
+};
+
+// Patch field type names, for the patch type of a new field.
+template <class T>
+struct calculatedFvPatchField {
+    static inline const word typeName{"calculated"};
+};
+template <class T>
+struct zeroGradientFvPatchField {
+    static inline const word typeName{"zeroGradient"};
+};
+
 // The mesh: cell centres and volumes, and for function objects the
 // boundary and the fields of the run.
 class fvMesh {
@@ -1029,6 +1106,12 @@ public:
           V_(detail::readField<scalar>(c.V, c.nCells)),
           time_(c),
           boundaryMesh_(c) {
+        for (int z = 0; z < c.nCellZones; ++z) {
+            labelList cells;
+            for (long k = c.cellZoneStart[z]; k < c.cellZoneStart[z + 1]; ++k)
+                cells.push_back(static_cast<label>(c.cellZoneCells[k]));
+            cellZones_.emplace_back(c.cellZoneNames[z], std::move(cells), z);
+        }
         std::vector<Field<vector>> Cb;
         for (int i = 0; i < c.nPatches; ++i) {
             const long n = c.patchSize[i], o = c.patchStart[i];
@@ -1048,6 +1131,7 @@ public:
     const Time& time() const { return time_; }
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
+    const cellZoneMesh& cellZones() const { return cellZones_; }
 
     template <class F>
     bool foundObject(const word& name) const {
@@ -1102,6 +1186,7 @@ private:
     Time time_;
     polyBoundaryMesh boundaryMesh_;
     std::vector<fvPatch> boundary_;
+    cellZoneMesh cellZones_;
     mutable std::vector<std::pair<word, std::shared_ptr<void>>> cache_;
 };
 
@@ -1111,6 +1196,18 @@ volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<
     std::vector<Field<T>> b;
     for (label i = 0; i < mesh.boundaryMesh().size(); ++i) b.emplace_back(mesh.boundaryMesh()[i].size(), v.value());
     boundary_ = Boundary(std::move(b));
+}
+
+template <class T>
+volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v, const word& patchType)
+    : volField(io, mesh, v) {
+    patchType_ = patchType;
+}
+
+template <class T>
+volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensionSet& d, const word& patchType)
+    : volField(io, mesh, dimensioned<T>(io.name(), d, Field<T>(1, Foam::zero{})[0])) {
+    patchType_ = patchType;
 }
 
 namespace detail {
@@ -1157,6 +1254,21 @@ void volField<T>::correctBoundaryConditions() {
         throw std::runtime_error("correctBoundaryConditions(): no field " + name_ + " in the run");
     for (int i = 0; i < c.nPatches && i < boundary_.size(); ++i)
         boundary_[i] = detail::readField<T>(bnd.data() + nc * c.patchStart[i], c.patchSize[i]);
+}
+
+template <class T>
+void volField<T>::store() {
+    if (runField_) return;  // already a field of the run
+    VelaCodedContext& c = detail::foContext("store()");
+    if (this->size() != c.nCells) throw std::runtime_error("store(): field " + name_ + " is not a cell field");
+    if (!c.registerField) throw std::runtime_error("store(): not available here");
+    constexpr int nc = detail::nComponents<T>();
+    std::vector<double> cells(static_cast<std::size_t>(nc * c.nCells));
+    detail::writeField(cells.data(), static_cast<const Field<T>&>(*this));
+    if (!c.registerField(c.host, name_.c_str(), nc, cells.data(), dims_.e, patchType_.c_str()))
+        throw std::runtime_error("store(): cannot register field " + name_ + " (a field of that name exists, or " +
+                                 "patch type " + patchType_ + " is not calculated or zeroGradient)");
+    runField_ = true;
 }
 
 template <class T>

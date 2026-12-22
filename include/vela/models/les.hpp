@@ -75,6 +75,9 @@ public:
     // nut from the model, then the nut wall functions; updates nuEff.
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
+    const Array<scalar>* lesDeltaField(const std::string& name) const override {
+        return name == "delta" ? &delta_ : nullptr;
+    }
 
     // Public for nvcc. Sets nut = 0 (or the given values) on active
     // boundary faces (OpenFOAM's delta is 0 there), applies the wall

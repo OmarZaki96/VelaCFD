@@ -214,6 +214,15 @@ void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     magSf_.assign(magSf);
 }
 
+void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
+    const label n = values.size();
+    if (n == 0) return;
+    if (start < 0 || start + n > nFaces_) throw std::out_of_range("FvMesh::setFaceDeltaCoeffs: faces out of range");
+    mem::copyBackendToBackend(deltaCoeffs_.data() + start, values.data(), sizeof(scalar) * static_cast<std::size_t>(n));
+    mem::copyBackendToBackend(nonOrthDeltaCoeffs_.data() + start, values.data(),
+                              sizeof(scalar) * static_cast<std::size_t>(n));
+}
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {
@@ -263,7 +272,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
 
 void FvMesh::requestV00() const {
     if (hasV00cn_ && V00cn_.size() == V_.size()) return;
-    const Array<scalar>& v0 = moving_ ? V0_ : V_;
+    const Array<scalar>& v0 = moving_ || presetV0_ ? V0_ : V_;
     V00cn_ = Array<scalar>(v0.size());
     if (v0.size() > 0) mem::copyBackendToBackend(V00cn_.data(), v0.data(), sizeof(scalar) * v0.size());
     hasV00cn_ = true;

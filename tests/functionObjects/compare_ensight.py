@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-# Compares the EnSight Gold output of an ensightWrite function object
-# (VelaCFD vs OpenFOAM, ascii or C binary): the same files, the same case
-# file (but its name, which starts with the case name), the same geometry
+# Compares the EnSight Gold output of an ensightWrite function object, or of
+# surfaces with surfaceFormat ensight (VelaCFD vs OpenFOAM, ascii or C
+# binary): the same files, the same case files (ensightWrite's one case file
+# by content only, as its name starts with the case name), the same
+# fieldsDict and time files, the same geometry
 # (the "Written by" line aside) and field values within a relative
 # tolerance of the largest value of each file (values are 6 digits in
 # ascii, Float32 in binary).
@@ -12,6 +14,11 @@ import sys
 
 KEYWORDS = {"part", "coordinates", "tetra4", "pyramid5", "penta6", "hexa8", "nfaced",
             "tria3", "quad4", "nsided"}
+
+
+def isGeometry(path):
+    name = os.path.basename(path)
+    return name == "geometry" or name.endswith(".mesh")
 
 
 def tokens(path):
@@ -31,7 +38,7 @@ def tokens(path):
                 out.append(s)
         return out
     out, pos = [], 0
-    geometry = os.path.basename(path) == "geometry"
+    geometry = isGeometry(path)
 
     def string():
         nonlocal pos
@@ -90,13 +97,17 @@ def fieldTokens(path, geom):
     data = open(path, "rb").read()
     if b"\0" not in data[:80]:
         return tokens(path)
-    nc = 3 if b"<vector>" in data[:80] else 1
-    counts, part, i = {}, None, 0
+    first = data[:80].split(b"\0")[0]
+    nc = 3 if b"<vector>" in first or first.strip() == b"vector" else 1
+    counts, npoints, part, i = {}, {}, None, 0
     while i < len(geom):
         if geom[i] == "part":
             part = int(geom[i + 1])
             i += 2
-        elif geom[i] in KEYWORDS and geom[i] != "coordinates":
+        elif geom[i] == "coordinates":
+            npoints[part] = int(geom[i + 1])
+            i += 2
+        elif geom[i] in KEYWORDS:
             counts.setdefault(part, []).append((geom[i], int(geom[i + 1])))
             i += 2
         else:
@@ -108,6 +119,13 @@ def fieldTokens(path, geom):
         (p,) = struct.unpack("<i", data[pos:pos + 4])
         pos += 4
         out.append(float(p))
+        if data[pos:pos + 80].split(b"\0")[0].strip() == b"coordinates":  # nodeValues
+            out.append("coordinates")
+            pos += 80
+            n = npoints[p]
+            out.extend(struct.unpack("<%df" % (n * nc), data[pos:pos + 4 * n * nc]))
+            pos += 4 * n * nc
+            continue
         for t, n in counts[p]:
             out.append(data[pos:pos + 80].split(b"\0")[0].decode().strip())
             pos += 80
@@ -126,22 +144,26 @@ def main():
         print(f"  file lists differ  FAILED\n    vela: {vfiles}\n    ref:  {files}")
         return 1
     geoms = {}
-    files.sort(key=lambda f: (os.path.basename(f) != "geometry", f))
+    files.sort(key=lambda f: (not isGeometry(f), f))
+    cases = [f for f in files if f.endswith(".case")]
+    vcases = [f for f in vfiles if f.endswith(".case")]
     for rel in files:
         rp = os.path.join(ref, rel)
         if rel.endswith(".case"):
-            vp = [os.path.join(vela, f) for f in vfiles if f.endswith(".case")][0]
-            same = open(vp).read() == open(rp).read()
+            # ensightWrite's single case file is named after the case.
+            vrel = rel if (len(cases) > 1 or rel in vcases) else vcases[0]
+            vp = os.path.join(vela, vrel)
+            same = os.path.exists(vp) and open(vp).read() == open(rp).read()
             print(f"  {rel}: {'OK' if same else 'differs  FAILED'}")
             ok &= same
             continue
         vp = os.path.join(vela, rel)
-        if os.path.basename(rel) == "time":
+        if os.path.basename(rel) in ("time", "fieldsDict"):
             same = open(vp).read() == open(rp).read()
             print(f"  {rel}: {'OK' if same else 'differs  FAILED'}")
             ok &= same
             continue
-        if os.path.basename(rel) == "geometry":
+        if isGeometry(rel):
             tv, tr = tokens(vp), tokens(rp)
             # the "Written by" line
             k = 2 if tr and tr[0] == "C Binary" else 1
@@ -158,7 +180,8 @@ def main():
                     print(f"    {len(tv)} vs {len(tr)} tokens")
             ok &= same
             continue
-        geom = next(iter(geoms.values()), None)
+        # The geometry beside the field (uncollated), else the series' one.
+        geom = geoms.get(os.path.dirname(rel), next(iter(geoms.values()), None))
         tv, tr = fieldTokens(vp, geom), fieldTokens(rp, geom)
         words = [(a, b) for a, b in zip(tv, tr) if isinstance(b, str)]
         nums = [(a, b) for a, b in zip(tv, tr) if not isinstance(b, str)]

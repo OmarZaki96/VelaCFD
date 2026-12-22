@@ -22,6 +22,14 @@ public:
     AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log);
     ~AdjointOptimisationSolver() override;
     int run() override;
+    // `vela computeSensitivities`: run() only evaluates the objectives and
+    // the sensitivities from the fields of the start time (v1912's
+    // computeSensitivities utility), solving nothing but the adjoint mesh
+    // movement.
+    // OpenFOAM v2412 optimisationDict layout (optimisation/designVariables):
+    // switches the case to the v2412 dialect before any model is built.
+    static void detectV2412Layout(const std::string& caseDir);
+    static void setSensitivitiesOnly(bool on) { sensitivitiesOnly_ = on; }
 
     // One adjointSimple iteration.
     void adjointIterate();
@@ -32,6 +40,7 @@ public:
         scalar weight = 1;
         std::vector<label> patches;
         scalar J = 0;
+        scalar JMean = 0;                 // with primal averaging (objective::accumulateJMean)
         std::vector<scalar> patchValues;  // PtLosses: |pt| per patch
         // Boundary derivatives, one value per boundary face (zero off the
         // objective's patches): dJ/dp, dJ/dv, dJ/dvn, dJ/dvt.
@@ -45,6 +54,26 @@ public:
         // Multipliers of d(Sf)/db and of dx/db taken directly (moment), one
         // per boundary face.
         std::vector<Vec3> dSdbMult, dxdbDirectMult;
+        // Volume-based objectives (v2412 uniformityCellZone): the cells of
+        // each zone and its statistics; the adjoint momentum source dJ/dv
+        // and the multiplier of div(dx/db) per cell (empty when unused).
+        std::vector<std::string> zoneNames;
+        std::vector<std::vector<label>> zoneCells;
+        std::vector<Vec3> zoneUMean;
+        std::vector<scalar> zoneUVar, zoneVol;
+        std::vector<Vec3> dJdvCell;
+        std::vector<scalar> divDxDbMult;
+        std::vector<scalar> dJdTMvar1Cell;     // source of the first adjoint turbulence equation
+        std::vector<Tensor> gradDxDbMultCell;  // added to the flow term (powerDissipation)
+        // v2412 normalisation: J and every derivative divided by normFactor
+        // (the first JCycle/weight unless given).
+        bool normalise = false, hasNormFactor = false;
+        scalar normFactor = 1;
+        // flowRatePartition: inlet patches, target fractions, the outlet
+        // fractions (patchValues) and their differences to the targets.
+        std::vector<label> inletPatches;
+        std::vector<scalar> targetFractions, flowRateDiff;
+        scalar inletFlowRate = 0;
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
@@ -113,16 +142,34 @@ private:
         scalar meshMovementTolerance = 1e-6, eikonalTolerance = 1e-6, eikonalEpsilon = 0.1;
         // The objective terms of the parameterised types (SIBase/FIBase).
         bool cpObjective = true;
+        // BezierFI: the Laplace solves of dx/db (dxdbSolver).
+        label dxdbIters = 1000;
+        scalar dxdbTolerance = 1e-7;
     };
     std::vector<SensitivitySpec> sensSpecs_;
     bool multipleSens_ = false;
     // Volumetric B-splines morphing boxes (dynamicMeshDict).
     std::vector<adjoint::VolBSplinesBox> boxes_;
+    // Bezier parameterisation (optimisationDict/Bezier): dx/db of every
+    // control point at the mesh points (dxidXj_<i> point fields), and the
+    // confined directions per control point.
+    label nBezier_ = 0;
+    std::vector<std::vector<Tensor>> dxidXj_;
+    std::vector<std::vector<char>> bezierConfine_;         // [dir][cp]
     bool includeMeshMovement_ = false;                     // some sensitivity solves the adjoint mesh movement
     std::vector<label> sensPatches_;                       // the patches of the sensitivity being computed
     std::vector<scalar> pointSensNormal_;                  // per mesh point (written when set)
     std::vector<Vec3> pointSensVec_, pointSensNormalVec_;  // with writeAllSurfaceFiles
     std::string pointSensSuffix_;
+    // sensitivitySurface: faceSensNormal<suffix> (and with
+    // writeAllSurfaceFiles faceSensVec, faceSensNormalVec) per boundary face.
+    struct FaceSensFields {
+        std::string suffix;
+        std::vector<label> patches;
+        std::vector<scalar> normal;
+        std::vector<Vec3> vec, normalVec;
+    };
+    std::vector<FaceSensFields> faceSensFields_;
     bool writeAllSurfaceFiles_ = false;
     std::vector<std::pair<std::string, std::string>> derivativeFiles_;  // path, content
     scalar operatingPointWeight_ = 1;
@@ -203,7 +250,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false;
+        bool isConstraint = false, isNull = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         std::vector<Objective> objectives;
@@ -217,6 +264,15 @@ private:
         scalar contErr = 0;
         bool maCreated = false, maWritten = false, fileStarted = false;
         std::vector<scalar> sens;  // aggregated control-point sensitivities
+        // The solver's adjoint manager: its primal solver and weight.
+        label primal = 0;
+        scalar opWeight = 1;
+        // Adjoint Spalart-Allmaras and eikonal state.
+        std::unique_ptr<AdjointSA> sa;
+        io::FieldData nuaData, daData;
+        std::unique_ptr<fv::volScalarField> nuaTilda, da;
+        std::vector<Vec3> adjMomentumBCSource;
+        bool daCreated = false, daWritten = false;
     };
     std::vector<AdjointState> adjointStates_;
     label activeAdjoint_ = 0;
@@ -226,10 +282,40 @@ private:
     void aggregateSensitivities();
     std::string fieldSuffix_;    // the active solver's field suffix (useSolverNameForFields)
     bool isConstraint_ = false;  // the active solver is a constraint
+    bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
+    label adjointPrimal_ = 0;  // the active adjoint solver's primal solver
 
+    // Several primal solvers (operating points): the base solver's U, p,
+    // phi and momentum transport model hold the active one, the others wait
+    // in primalStates_ (swapped in and out). Empty with one primal solver
+    // without useSolverNameForFields (the base fields as they are).
+    struct PrimalState {
+        std::string name, suffix;
+        label iters = 0, initialIters = 0;
+        const io::Dictionary* residualControl = nullptr;
+        io::FieldData Udata, pdata;
+        std::unique_ptr<fv::volVectorField> U;
+        std::unique_ptr<fv::volScalarField> p;
+        std::unique_ptr<fv::surfaceScalarField> phi;
+        std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
+        Array<scalar> pPrevIter, pPrevIterBoundary;
+        scalar contErr = 0;
+        std::string momentumPhiName;
+    };
+    std::vector<PrimalState> primalStates_;
+    label activePrimal_ = 0;
+    std::string primalSuffix_;  // the active primal solver's field suffix
+    void swapPrimalState(PrimalState& s);
+    void activatePrimal(label i);
+    label nPrimalSolvers() const { return primalStates_.empty() ? 1 : static_cast<label>(primalStates_.size()); }
+    // Builds the primal solvers' renamed fields and models (useSolverNameForFields).
+    void setupPrimalSolvers(const std::vector<std::string>& names, const std::vector<std::string>& suffixes);
+
+    static bool translateV2412OptimisationDict(io::Dictionary& d);
+    bool v2412Layout_ = false;
     void readOptimisationDict();
     void readOptimisationLoop();
     // The primal (adjoint false) or adjoint solve of one optimisation cycle:
@@ -255,20 +341,70 @@ private:
     // point of all boxes).
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
     void moveMesh(const std::vector<Vec3>& cpMovement);
-    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName) const;
+    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName,
+                            bool initial = false) const;
+    // Primal field averaging (solutionControls/averaging, v1912
+    // incompressibleVars/RASModelVariables mean fields): running means of
+    // U, p, phi and the turbulence fields, used by the objective
+    // derivatives, the adjoint and the sensitivities (swapped into the
+    // primal fields while those run) and written as <name>Mean.
+    struct MeanFields {
+        bool average = false;
+        label startIter = -1, averageIter = 0, iter = 0;
+        std::vector<Vec3> U, Ust;
+        std::vector<scalar> p, pst, phi, phist, nuTilda, nuTildast, nut, nutst;
+        bool swapped = false;
+    } mean_;
+    std::vector<io::FieldData> meanWriteData_;
+    void resetMean();
+    void accumulateMean();
+    void swapMean(bool toMean);
+    void writeAll();
+    void meanObjectives();
+    void warnEarlyConvergence(label iter);
+    std::vector<scalar> computeAtcLimiter(const io::Dictionary& atc, std::vector<scalar>* boundary);
+    bool useMean() const { return mean_.average && mean_.averageIter > 0; }
+    // The name of a primal field as v1912 sees it: the mean fields are
+    // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
+    // follow the field names.
+    std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
+    scalar JCycle(const Objective& o) const {
+        const scalar j = mean_.average ? o.JMean : o.J;
+        return o.hasNormFactor ? j / o.normFactor : j;
+    }
     void readAdjointFields();
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
+    void normaliseObjectives();
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
+    void writeObjectiveFileV2412(double t) const;
+    void writeUniformV2412() const;
+    void writeShapeUniformV2412() const;
+    bool meshMoved_ = false;
+    void writeCpuCostRow(label lineSearchIters, bool header);
+    void tagAdjointSolverName(io::FieldData& fd) const;
+    label cpuCostPrimalTotal_ = 0, cpuCostAdjointTotal_ = 0;
+    scalar cpuCostLast_ = 0;
+    void writeInstantSeparatorV2412(label primal) const;
+    std::vector<label> primalAverageIter_;
+    std::vector<std::vector<scalar>> v2412Derivatives_;  // per adjoint solver (sensitivitySurfacePoints)
+    std::vector<char> v2412DerivativesSet_;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
+    int runSensitivitiesOnly();
+    void writeObjectiveMeanValues() const;
+    static inline bool sensitivitiesOnly_ = false;
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();
+    void applyRestartPoints();
+    void readRestartState();
+    bool restartOpt_ = false, restartPointsApplied_ = false;
+    void readBezier();
     // Control-point sensitivities of a parameterised type into
     // derivativeFiles_ (written as the given base names).
     std::string volBSplinesDerivativeFile(const std::vector<std::vector<Vec3>>& columns,

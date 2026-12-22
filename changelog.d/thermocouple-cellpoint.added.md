@@ -1,0 +1,1 @@
+- `thermoCoupleProbes` accepts `interpolationScheme cellPoint` (the `thermocoupleTestCase` tutorial's setting): the fluid temperature, speed, density, conductivity, viscosity, Cp and radiation field at each bead are interpolated as OpenFOAM v1912 does.

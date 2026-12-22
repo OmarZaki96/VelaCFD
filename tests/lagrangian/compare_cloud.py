@@ -3,11 +3,12 @@
 
 usage: compare_cloud.py <reference cloud dir> <vela cloud dir> [tolerance] [fields]
 
-Parcels are matched by origId. Checks positions, U, d and age (or the
+Parcels are matched by origId (with origProcId, when the cloud has it). Checks positions, U, d and age (or the
 comma-separated fields given, e.g. T,Cp,mass0,YH2O(l)); prints the largest
 differences (relative to the field's scale) and exits non-zero when one is
 above the tolerance (default 1e-8) or the parcel sets differ.
 """
+import os
 import re
 import sys
 
@@ -57,16 +58,22 @@ def parse_item(s):
 FIELDS = ("positions", "U", "d", "age")
 
 
-def load(d, fields):
+def load(d, fields, byProc=False):
     out = {}
     for f in ("origId",) + tuple(fields):
         out[f] = read_list(d + "/" + f)
+    if byProc:
+        procs = read_list(d + "/origProcId")
+        return {(int(procs[i]), int(o)): {f: out[f][i] for f in out} for i, o in enumerate(out["origId"])}
     return {int(o): {f: out[f][i] for f in out} for i, o in enumerate(out["origId"])}
 
 
 def main():
     fields = tuple(sys.argv[4].split(",")) if len(sys.argv) > 4 else FIELDS
-    ref, got = load(sys.argv[1], fields), load(sys.argv[2], fields)
+    # Decomposed clouds (both with origProcId): origId is unique per
+    # processor of origin.
+    byProc = all(os.path.exists(d + "/origProcId") for d in sys.argv[1:3])
+    ref, got = load(sys.argv[1], fields, byProc), load(sys.argv[2], fields, byProc)
     tol = float(sys.argv[3]) if len(sys.argv) > 3 else 1e-8
     ok = True
     if set(ref) != set(got):
@@ -84,7 +91,7 @@ def main():
             if diff > worst:
                 worst, wid = diff, o
         rel = worst / scale
-        print("%-10s max |diff| %.3e (relative %.3e, origId %d)" % (f, worst, rel, wid))
+        print("%-10s max |diff| %.3e (relative %.3e, origId %s)" % (f, worst, rel, wid))
         ok = ok and rel <= tol
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1

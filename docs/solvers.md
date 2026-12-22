@@ -56,9 +56,16 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud (with soft-sphere collisions) carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
+| `vela` | `uncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen compressible flow (`hePsiThermo`); see [lagrangian.md](lagrangian.md) | none |
 | `velaDPM`, `vela` | `DPMFoam` | a coupled kinematic cloud in a laminar incompressible continuous phase, with the parcels' volume fraction; see [lagrangian.md](lagrangian.md) | laminar |
 | `velaMPPIC`, `vela` | `MPPICFoam` | DPMFoam with an MPPIC cloud (packing, damping and isotropy models); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `reactingParcelFoam` | compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer, liquid evaporation; one- or two-way coupled); see [lagrangian.md](lagrangian.md) | laminar |
+| `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`); see [lagrangian.md](lagrangian.md) | laminar |
+| `vela` | `simpleReactingParcelFoam` | steady compressible reacting flow with a steady two-way coupled reacting parcel cloud (dispersion, evaporation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
+| `vela` | `coalChemistryFoam` | transonic compressible reacting flow with a coal cloud (devolatilisation, char burnout, radiation) and a limestone cloud, P1 radiation with cloud absorption; see [lagrangian.md](lagrangian.md) | `PIMPLE` |
+| `vela` | `simpleCoalParcelFoam` | steady compressible reacting flow with a steady coal cloud (devolatilisation, char burnout, radiation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
+| `vela` | `MPPICInterFoam` | interFoam with a two-way coupled MPPIC cloud and the interface force; see [lagrangian.md](lagrangian.md) | laminar, RAS |
+| `vela` | `simpleSprayFoam` | steady compressible reacting flow with a steady spray cloud (evaporation, ReitzDiwakar breakup); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
 | `vela` | `sprayFoam` | compressible reacting flow (psiThermo) with a two-way coupled spray cloud (cone nozzle injection, evaporation, ReitzDiwakar breakup); see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `dsmcFoam`, `dsmcInitialise` | direct simulation Monte Carlo of a rarefied gas, exact to v1912; see [dsmc.md](dsmc.md) | none |
 | `vela` | `mdFoam`, `mdEquilibrationFoam`, `mdInitialise` | molecular dynamics of rigid multi-site molecules, matching v1912 to round-off; see [md.md](md.md) | none |
@@ -76,6 +83,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
+| `vela` | `surfactantFoam`, `sphereSurfactantFoam`, `liquidFilmFoam` | finite-area solvers on the area mesh of `constant/faMesh`: surfactant transport on a surface, a thin liquid film driven by gravity and surface tension; see [finite-area.md](finite-area.md) | `faSolution` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -190,7 +198,9 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 
 Controls honoured: `nNonOrthogonalCorrectors`, `consistent`,
 `momentumPredictor`, `residualControl` (SIMPLE; first initial residual of
-each field, largest component for vectors), `nOuterCorrectors`,
+each field, largest component for vectors; PIMPLE in PDRFoam and
+rhoPimpleFoam: `tolerance`/`relTol` per field from the second outer
+iteration, as v1912 pimpleControl), `nOuterCorrectors`,
 `nCorrectors`, `turbOnFinalIterOnly`; solver dictionaries `<field>` and
 `<field>Final` (final outer iteration; for PISO cases only `pFinal`);
 controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
@@ -200,6 +210,13 @@ controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
 Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
+
+Steady (SIMPLE) runs whose `ddtSchemes` is not `steadyState` (for example
+`default Euler;` in rhoSimpleFoam's injectorPipe tutorial) keep the time
+derivative of the turbulence equations and of `scalarTransport`, as v1912's
+models do: with `deltaT 1` it acts as a relaxation towards the previous
+iteration's values (`rho` of compressible solvers as the previous iteration
+left it). The flow equations of the SIMPLE solvers have no time derivative.
 
 ## Moving meshes
 
@@ -329,7 +346,10 @@ response table, or `vela lumpedPointMovement -slave`; see
 [utilities.md](utilities.md)) can drive VelaCFD unchanged; `interpolationScheme` must be
 `linear`, and decomposed runs are refused for now. A relative `commsDir`
 is relative to the working directory, as in OpenFOAM, so run VelaCFD from
-the case directory or use `<case>/comms`.
+the case directory or use `<case>/comms`. The tutorial's steady case runs
+unchanged too: static-mesh applications (`simpleFoam`, `potentialFoam`,
+`icoFoam`, ...) ignore `constant/dynamicMeshDict` as OpenFOAM does, and the
+steady settings come from `${_${FOAM_EXECUTABLE}}` in its dictionaries.
 
 `velocityLaplacian` solves the same equation for the point velocity vector
 (`cellMotionU`, `0/pointMotionU`, scheme `laplacian(diffusivity,cellMotionU)`)
@@ -462,7 +482,9 @@ at `outerDistance` (a cosine of the distance), the rotation interpolated
 by quaternion slerp; points on `fixedValue` patches of `pointDisplacement`
 keep their values. With `moveMeshOuterCorrectors yes` each outer corrector
 solves the step again from its start, with the forces of the latest
-fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
+fields. `updateControl timeStep; updateInterval 1;` (v1912's controlled
+mesh update, the default: the body moves every step) is accepted; other
+update controls are refused. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
 (and `pointDisplacement` with the fields), and a restart reads it. interFoam
 takes `rho rho;` (the mixture density; p is the static pressure);
 rhoPimpleFoam takes the pressure in Pa and the compressible viscous stress
@@ -524,7 +546,12 @@ attachment point in the body frame) were matched to round-off against v1912
 on probe cases. The mesh points follow the body with the same
 inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
-`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`pointDisplacement` keep their values. `symmetryPlane` patches (both rigid
+body solvers, serial runs) take the mean of each point's displacement and
+its mirror image, patch by patch in patch order, and points on the edges of
+symmetry planes then get the combined constraint (sliding along the line
+where two planes meet, fixed where three do), as v1912's
+constrainDisplacement (DTCHullMoving). The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart.
 
@@ -594,10 +621,27 @@ wall's normal out of the end points' normals. OpenFOAM
 starts the two end control points about 6e-12 off the face centres for
 reasons not matched, which is the 1e-8.
 
-Only two-dimensional surfaces with uniform spacing, `motionDir` (not
-`normalMotionDir`), empty `fixedFreeSurfacePatches`, laminar Newtonian
-flow and the
-velocityLaplacian motion solver; other set-ups are refused with
+Closed surfaces and `normalMotionDir` (the `contaminatedDroplet2D`
+tutorial) use OpenFOAM's finite-area geometry: point and edge normals,
+curvature, least-squares surface gradients (made once, as in v1912, and not
+updated when the surface moves), control points that move along the face
+normals and start from a volume-conserving offset, and points placed by a
+least-squares plane fit through the neighbouring control points. With
+`surfactantProperties` the surface concentration `Cs` is solved on the
+surface and, for a soluble surfactant, the bulk concentration `C` in the
+liquid (fixed gradient on the surface from adsorption and desorption); the
+surface tension follows `Cs`. Run the tutorial's `makePerturbation` step
+with OpenFOAM, or `tests/solvers/droplet_perturbation.py` and one
+`moveDynamicMesh` step. The tutorial's `skewCorrected linear`
+interpolation and convection are taken as `linear` (with notices). Checked against v1912
+over 25 steps (about 1e-12, gate interfaceSurfactant), with and without
+surfactant; v1912 itself goes unstable on this tutorial at about 1.4 ms,
+and VelaCFD diverges at the same step.
+
+Only two-dimensional surfaces, empty `fixedFreeSurfacePatches`, laminar
+Newtonian flow and the velocityLaplacian motion solver; on the finite-area
+path also no `smoothing`, `rigidFreeSurface`, contact-angle file or
+non-reflecting patches; other set-ups are refused with
 `[interfaceTracking]`. A restart continues as OpenFOAM's does: the
 surface velocity `Us` and the control points start afresh (OpenFOAM does
 not read them back), and with `backward` the previous levels `U_0`, `Uf_0`
@@ -1130,7 +1174,7 @@ centre to the plane of one of its faces) and `Prandtl` (min of a geometric
 delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
 the largest distance between two of the cell's face centres along the
 nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
-`hmax`, maxDeltaxyz by default), `maxDeltaxyzCubeRoot` (the larger of
+`hmax`, maxDeltaxyz by default; maxDeltaxyzCubeRoot too), `maxDeltaxyzCubeRoot` (the larger of
 maxDeltaxyz and cubeRootVol), `smooth` (the geometric delta of
 `smoothCoeffs`, raised by OpenFOAM's face-cell wave so that neighbouring
 cells differ by at most `maxDeltaRatio`; refused on meshes with cyclic or
@@ -1139,7 +1183,7 @@ exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
 y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
 y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
 and is recomputed on the host at the start of the model update every
-`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`calcInterval` time steps, as in OpenFOAM, for the LES and the DES/DDES models (IDDES needs IDDESDelta). As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -1219,8 +1263,13 @@ OpenFOAM calls `laminarTransport.correct()`), and is used as nuEff by the
 laminar model and in nuEff = nut + nu by the RAS and LES models, whose
 equations, wall functions and van Driest delta read it on cells and wall
 faces as OpenFOAM's `nu()` field; yPlus, wallShearStress and scalarTransport
-use the field too. Not implemented with a generalised-Newtonian fluid (and
-refused by name): kOmegaSSTLM and DarcyForchheimer porosity.
+use the field too. As v1912's viscosity models (other than Newtonian and
+ArrheniusNewtonian) do, incompressible solvers write `nu` at write times.
+Not implemented with a generalised-Newtonian fluid (and refused by name):
+kOmegaSSTLM and DarcyForchheimer porosity. The
+TJunctionArrheniusBirdCarreauTransport tutorial itself (fixed time step,
+2 steps; the case amplifies round-off about 1000x per step) matches v1912
+to 2e-9, `nu` to 1e-11.
 
 Wall functions (`src/models/wall_functions.cpp`, kernels in
 `k_epsilon.cpp` and `k_omega_sst.cpp`):
@@ -1231,7 +1280,8 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   and G = (nut_w + nu) |snGrad(U)| Cmu^0.25 sqrt(k)/(kappa y), averaged over
   the cell's wall faces; the cell values are then fixed in the epsilon
   equation (`FvMatrix::setValues`) and copied to the wall faces.
-  `lowReCorrection` is not implemented (OpenFOAM's default is off).
+  With `lowReCorrection on` (default off), a face whose y+ is below
+  yPlusLam contributes epsilon = 2 k nu/y^2 and no production instead.
 - `omegaWallFunction`: in each wall cell omega = sqrt(omegaVis^2 +
   omegaLog^2) with omegaVis = 6 nu/(beta1 y^2) and omegaLog =
   sqrt(k)/(Cmu^0.25 kappa y) (`blended`, OpenFOAM's default; with `blended
@@ -1427,10 +1477,25 @@ and the distance sensitivities (0.41 and 9.8 fixed, as in v1912).
 
 A primal solver can have several laminar adjoint solvers (each with its
 own objectives; `useSolverNameForFields true` names their fields
-`Ua<solver>`, `pa<solver>`, `phia<solver>`, `ma<solver>`, read from that
-file if present and from `Ua`, `pa` otherwise). As in v1912 each adjoint
-solve continues the time count after the previous one, and each solver
-writes its own sensitivities. The `partialVolume` objective
+`Ua<solver>`, `pa<solver>`, `phia<solver>`, read from that
+file if present and from `Ua`, `pa` otherwise; `ma` keeps its name, and
+with several solvers the last one's is written, as in v1912). As in v1912
+each adjoint solve continues the time count after the previous one, and
+each solver writes its own sensitivities.
+
+Multi-point runs have several primal solvers, one per operating point,
+each with its adjoint manager (`primalSolver`, `operatingPointWeight`).
+With `useSolverNameForFields true` a primal solver's fields are
+`U<solver>`, `p<solver>`, `phi<solver>` and its model's `nuTilda<solver>`,
+`nut<solver>`, read from those files if present and from the base files
+otherwise (the tutorials give the second operating point its own
+`0/Up2`); zero `nuTilda` and `nut` files are written for continuation, as
+in v1912. The primal solvers run one after the other, then the adjoint
+solvers; each adjoint Spalart-Allmaras model works on its own primal
+solver's flow. The optimisation update uses the sensitivities summed over
+the managers with their `operatingPointWeight`. Checked against v1912 on
+both multiPoint tutorials (gate `adjointMultiPoint`); several adjoint
+Spalart-Allmaras solvers on one primal solver stay refused. The `partialVolume` objective
 (`(V - V0)/V0` with `V = -1/3 sum Sf.Cf` over its patches, `V0` from
 `initialVolume` or the starting mesh) has no flow dependence: its adjoint
 fields stay zero and only its geometric terms enter the sensitivities.
@@ -1441,12 +1506,34 @@ the `PtLosses`, `force`, `moment` and `partialVolume` objectives (`force` has no
 its coefficient, `moment` does, as in v1912), `adjointLaminar` with a
 laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
 (either wall distance method), the
-`surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI` and
-`multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
-created as zero with fixed-value patches when the case has no `0/ma`). Other
-objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
-cylindrical morphing boxes, adjoint turbulence models, several
-primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
+`surface`, `surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI`,
+`Bezier`, `BezierFI` and `multiple` sensitivity types with `adjointMeshMovementSolver`
+(`ma` is created as zero with fixed-value patches when the case has no
+`0/ma`). The Bezier types read `optimisationDict/Bezier` (`nBezier`,
+`confineX/Y/Zmovement`) and the `dxidXj_<i>` point tensor fields of the
+start time; `BezierFI` solves `laplacian(m) = 0` for each free design
+variable (solver `m`, `dxdbSolver { iters; tolerance; }`, default 1000 and
+1e-7) with `m = dx/db` on the sensitivity patches, and both write
+`optimisation/<type>Derivatives/` one row per free design variable
+(`cp + direction*nBezier`), as v1912 does. `surface` writes the face sensitivities
+`faceSensNormal<solver>(E)SI` (and `faceSensVec`, `faceSensNormalVec` with
+`writeAllSurfaceFiles`), with the objectives' d(Sf)/dx term summed at the
+patch points and averaged back to the faces as v1912 does
+(`writeGeometricInfo` is refused). Primal field averaging
+(`solutionControls { averaging { average true; startIter N; } }`) keeps
+running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
+`startIter` of every primal solve (written as `<name>Mean`); the adjoint,
+the sensitivities and the printed objective (`<objective>Mean<solver>`
+file) use them, as in v1912, also in the optimisation loop, where the
+line-search merit is the mean objective. Averaging with several primal solvers is refused. As in v1912 the scheme names then
+follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
+case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
+`maskType faceCells` or `pointCells` (every cell touching a point of a
+`zeroATCPatchTypes` patch) and `nSmooth` passes of v1912's localMin and
+average smoother. Other
+objectives, shape optimisation with Bezier,
+cylindrical morphing boxes, adjoint turbulence models,
+`adjointWallVelocityLowRe`,
 `adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.
 
 `optimisationManager steadyOptimisation` runs the shape optimisation loop:
@@ -1503,6 +1590,10 @@ damped update active) and `SR1` match to 1e-10, as do three cycles with
 an Armijo line search (bisection, and quadratic steps with rejected trials). With the sbend tutorial's own
 solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
 solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
+
+The library's utilities (`vela writeMorpherCPs`, `vela
+writeActiveDesignVariables`, `vela computeSensitivities`) are described in
+[utilities.md](utilities.md#adjoint-optimisation-utilities).
 
 ## nonNewtonianIcoFoam
 
@@ -1635,15 +1726,21 @@ and the Reynolds stress `R` (with `k`'s patch types), and the raw graphs
 `graphs/<time>/{Uf,k,epsilon,Rff,Rww,Rfw,u,v,w,uv,gammaDot}.xy` and
 `graphs/<start time>/nu.xy` against the wall distance. `R` and the graphs
 need a linear eddy-viscosity model with `k`, `epsilon` and `nut`; others
-are refused. The near-wall summary line (`Rey`, `y+`, ...) is not printed,
-and decomposed runs are refused.
+are refused. Every step prints v1912's near-wall line (`Rey`, `uTau`,
+`nut+`, `y+`, `u+`, `k+`, `epsilon+` at the cell next to the first wall
+face, from the wall-face devReff), which the boundaryWallFunctionsProfile
+tutorial reads with foamLog. Decomposed runs are refused.
 
 Validation (tests/solvers/openfoam_validation.sh): the
 boundaryWallFunctions (kEpsilon) and boundaryLaunderSharma tutorials match
 v1912 to 2e-11 in `U`, `k`, `epsilon`, `nut` and `R`, and to 1e-10 in every
 graph, after 400 steps. Vela normalises the epsilon residual differently on
 wall-function cells, so the gate runs a fixed number of k and epsilon
-sweeps instead of a residual tolerance.
+sweeps instead of a residual tolerance. The boundaryWallFunctionsProfile
+tutorial at nu = 1e-2, 1e-5 and 1e-8 (1000 steps, fixed U sweeps too)
+matches to 1e-12 at nu = 1e-2 and 1e-8, and to 2e-8 at nu = 1e-5, where the
+solution alternates between two states and round-off grows; the near-wall
+lines agree at every step.
 
 ## laplacianFoam and financialFoam
 
@@ -1703,8 +1800,29 @@ updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: `trackingInverseDistance`,
 turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
-`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
-patches (cyclic, AMI, processor) on overset meshes.
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and cyclic
+and AMI patches on overset meshes.
+
+Decomposed runs (`-parallel`, after decomposePar) work with every overset
+solver. Each processor reads the undecomposed mesh next to the processor
+directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
+files, gathers the moved points and builds the stencil on the whole mesh,
+so the cell types and weights are those of the serial run. Donors on other
+processors are exchanged before each interpolation, and they couple the
+matrix rows of their acceptors as one-sided processor interfaces (as
+OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
+round-off, and the "Overset analysis" lines count the interpolated cells by
+where their donors are, as OpenFOAM's do. OpenFOAM v1912's own decomposed
+runs do not always match its serial ones: simpleRotor on 2 processors does
+(1e-11, and VelaCFD's matches it), but on 4 processors it leaves the serial
+run at the rotor angle where 8 interpolated cells first have all their
+donors on other processors (1e-5 in p), and its cellVolumeWeight cases
+(twoSimpleRotors, overLaplacianDyMFoam heatTransfer) differ by 1e-3.
+Overset patches are written with `type overset` for every field (a motion
+field's `cellMotion` names `patchType overset`), as reconstructPar
+requires. The tutorials' `0.orig` has no values on the overset patches,
+which decomposePar needs: copy it to `0` before subsetMesh, which writes
+them.
 
 With `kEpsilon`, k, epsilon and nut (and their old-time values) are
 interpolated with U and p at every mesh update, as OpenFOAM interpolates
@@ -1768,6 +1886,12 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
 | TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
 | TJunctionSwirlFan, pimpleFoam, kEpsilon | TJunctionFan with a `swirlFanVelocity` U on the fan (rpm 200000, rEff 0.005: about 1 m/s of swirl against 12 m/s through-flow) | identical time steps; fields agree to about 1e-10 (nut 3e-9) |
+| cavityFine, cavityGrade, cavityHighRe, cavityClipped, icoFoam | the tutorial Allrun chain: mapFields (-consistent, or the mapFieldsDict) from the previous case's state, then 10 to 20 steps (`tests/solvers/tutorial_variants_validation.sh`) | identical time steps; fields agree to about 1e-12 |
+| cavityMappingTest, elbow, icoFoam; porousBlockage, pisoFoam | mapFields function object onto the coarseMesh region; the fluentMeshToFoam elbow mesh; explicitPorositySource on a topoSet zone | fields (and the mapped coarse U) agree to about 1e-11 |
+| divergenceExample, scalarTransportFoam | all 14 schemes of the tutorial's schemesToTest, 100 steps with the line sample; MUSCL, QUICK, SuperBee, UMIST and limitedLinear 0.2 one step at a time from OpenFOAM's states (their limiters follow round-off-level values ahead of the front, so whole runs drift apart in any two codes) | T and the sample agree to about 4e-10 |
+| cavity, icoFoam, QUICKV, SFCDV, SuperBeeV, UMISTV, QUICK, SFCD for U | 10 steps from the developed flow at 0.5 | fields agree to about 1e-12 |
+| damBreakFine (interFoam laminar and RAS), damBreak4phaseFine (multiphaseInterFoam and multiphaseEulerFoam) | the tutorials' fine meshes, serial, 0.02 s with the adjustable time step | identical time steps; fields agree to about 1e-7 (MULES), Euler phase velocities weighted by their phase fraction |
+| sloshingTank2D3DoF, sloshingTank3D, sloshingTank3D3DoF, interFoam (solidBody SDA) | 0.25 s with the adjustable time step; Vela emulates the Debian v1912 build's reconstruct defect on even cells (`VELA_EMULATE_V1912_ALIASING=even`), and the gate checks that the runs differ without it | identical time steps; fields agree to about 5e-11 |
 | atmBoundaryLayer and atmBoundaryLayerRestart, simpleFoam, kEpsilon | the turbineSiting tutorial's conditions on a block mesh: `atmBoundaryLayerInletVelocity`/`K`/`Epsilon` inlet, `nutkAtmRoughWallFunction` (z0 0.1) on the rough floor; 20 iterations, then a restart from OpenFOAM's time 10 (its written `z0 constant 0.1` form) | fields agree to about 1e-10 |
 | pipeSwirlInlet and pipeScaledInlet, simpleFoam, realizableKE | the pipe sector with cyclic sides and a `swirlInletVelocity` inlet (tangential velocity tabulated against the radius), then the same as the `refValue` of a `scaledFixedValue` scaled 0.5 to 1.5 over the iterations; the tutorial's `cache { grad(U); }` is removed (v1912 reuses the grad(U) the turbulence model cached before the inlet first updated) | fields agree to about 1e-11 |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
@@ -1783,6 +1907,8 @@ in solver iteration paths do not hide discretisation differences:
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| periodicHill (40x32x16), simpleFoam and pimpleFoam | steadyState (SpalartAllmaras, meanVelocityForce, upwind nuTilda) 3 iterations; transient (SpalartAllmarasIDDES, hmax maxDeltaxyzCubeRoot, DEShybrid for U, with the tutorial's CDES and with CDES 0.02 so that sigma varies) 5 steps from it (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-10 |
+| surfaceMountedCube fullCase (19800 cells), pimpleFoam | inlet boundaryData from OpenFOAM's initChannel; turbulentDFSEMInlet, timeVaryingMappedFixedValue nuTilda, SpalartAllmarasIDDES, DEShybrid, leastSquares; 5 steps (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | laplace test filter (widthCoeff 24): dynamicKEqn 20 steps, dynamicLagrangian 1 step | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |
@@ -1790,6 +1916,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDDES and kOmegaSSTDES with vanDriest (calcInterval 1 and 2); 20 steps from a 20-step DES start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
@@ -1946,7 +2073,8 @@ of a linear-elastic solid.
   `div(sigmaD - (2 mu + lambda) grad(D))` with `compactNormalStress yes`,
   otherwise the divergence of the D equation's face flux plus
   `div(sigmaD)`, with `sigmaD = mu twoSymm(grad D) + lambda I tr(grad D)`.
-  `d2dt2Schemes` `steadyState` or `Euler`.
+  `d2dt2Schemes` `steadyState` or `Euler`; `div(sigmaD)` `Gauss linear` or
+  `Gauss cubic`.
 - **tractionDisplacement** patches set their gradient from `traction` and
   `pressure`: `((t - p n)/rho + (2 mu + lambda) snGrad(D) - n.sigmaD)/(2 mu
   + lambda)` (+ `n 3K alpha T/(2 mu + lambda)`).
@@ -1973,10 +2101,16 @@ present, otherwise a copy of `D`): each iteration solves
 and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
 lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
 `((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
-thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
-tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+thermal stress. The divergence (`div((sigmaExp+sigmaD))`) is `Gauss linear`
+or `Gauss cubic`, as for solidDisplacementFoam's `div(sigmaD)`: the cubic
+form adds OpenFOAM's cubic correction of each tensor row to the linear
+face values (zero on boundary faces; meshes with coupled patches are
+refused).
 
-Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
-accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+Validation: the beamEndLoad tutorial as it is (Gauss cubic gradients and
+divergence, 500 iterations) and a Gauss linear variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13; plateHole with Gauss
+cubic (compact and non-compact normal stress) to about 1e-13. Each cubic
+case also fails when switched to Gauss linear. With plane strain that
 variant diverges in v1912 as well, so the gate keeps plane stress.
 

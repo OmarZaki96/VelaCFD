@@ -31,6 +31,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
+#include "hex_refinement_faces.hpp"
 
 namespace vela::utilities {
 
@@ -48,147 +49,6 @@ void writeLabelListFile(const fs::path& path, const std::string& location, const
     io::appendLabelList(s, values.data(), values.size(), o);
     s += "\n" + io::fileFooter();
     io::writeFileContents(path.string(), s, false);
-}
-
-// OpenFOAM's vertex order for the 12 new internal faces of each refined
-// cell (hexRef8::createInternalFaces / storeMidPointInfo): the cell's faces
-// in cells() order (owned, then neighbour faces, each ascending), each
-// anchor's next and previous edges; a face is made when its edge mid has
-// both anchors and both face mids: (faceMid, edgeMid, otherFaceMid,
-// cellMid), or from otherFaceMid when the order does not match the face's
-// owner, flipped (first vertex kept) when the second anchor's child is the
-// lower cell. Only level-0 cells (one refinement).
-std::vector<label> orderInternalFaces(const PolyMesh& oldMesh, const std::vector<label>& refined, PolyMesh& m) {
-    std::vector<label> cellMids;
-    const label nOldPoints = oldMesh.nPoints();
-    // Point neighbours in the new mesh.
-    std::vector<std::vector<label>> nbrs(static_cast<std::size_t>(m.nPoints()));
-    for (label f = 0; f < m.nFaces(); ++f) {
-        const label n = m.faceSize(f);
-        const label* v = m.face(f);
-        for (label i = 0; i < n; ++i) {
-            const label a = v[i], b = v[(i + 1) % n];
-            nbrs[static_cast<std::size_t>(a)].push_back(b);
-            nbrs[static_cast<std::size_t>(b)].push_back(a);
-        }
-    }
-    for (auto& l : nbrs) {
-        std::sort(l.begin(), l.end());
-        l.erase(std::unique(l.begin(), l.end()), l.end());
-    }
-    auto common = [&](label a, label b, auto pred) {
-        std::vector<label> out;
-        const auto& la = nbrs[static_cast<std::size_t>(a)];
-        const auto& lb = nbrs[static_cast<std::size_t>(b)];
-        std::set_intersection(la.begin(), la.end(), lb.begin(), lb.end(), std::back_inserter(out));
-        out.erase(std::remove_if(out.begin(), out.end(), [&](label p) { return !pred(p); }), out.end());
-        if (out.size() != 1) throw std::runtime_error("refineHexMesh: cannot identify a mid point");
-        return out[0];
-    };
-    auto isNew = [&](label p) { return p >= nOldPoints; };
-    auto edgeMid = [&](label a, label b) { return common(a, b, isNew); };
-    auto hasOldNbr = [&](label p) {
-        for (label q : nbrs[static_cast<std::size_t>(p)])
-            if (q < nOldPoints) return true;
-        return false;
-    };
-    // Old cells() order.
-    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(oldMesh.nCells));
-    for (label f = 0; f < oldMesh.nFaces(); ++f) cellFaces[static_cast<std::size_t>(oldMesh.owner[f])].push_back(f);
-    for (label f = 0; f < oldMesh.nInternalFaces(); ++f)
-        cellFaces[static_cast<std::size_t>(oldMesh.neighbour[f])].push_back(f);
-    // New internal faces by sorted vertices.
-    std::map<std::vector<label>, label> byPoints;
-    for (label f = 0; f < m.nInternalFaces(); ++f) {
-        std::vector<label> k(m.face(f), m.face(f) + m.faceSize(f));
-        std::sort(k.begin(), k.end());
-        byPoints[k] = f;
-    }
-    for (label c : refined) {
-        const auto& cf = cellFaces[static_cast<std::size_t>(c)];
-        auto faceVerts = [&](label f) {
-            return std::vector<label>(oldMesh.face(f), oldMesh.face(f) + oldMesh.faceSize(f));
-        };
-        auto faceMidOf = [&](const std::vector<label>& fv) {
-            return common(edgeMid(fv[0], fv[1]), edgeMid(fv[1], fv[2]), [&](label p) { return isNew(p); });
-        };
-        const label fm0 = faceMidOf(faceVerts(cf[0]));
-        label cellMid = -1;
-        for (std::size_t i = 1; i < cf.size() && cellMid < 0; ++i) {
-            const label fm1 = faceMidOf(faceVerts(cf[i]));
-            std::vector<label> out;
-            const auto& la = nbrs[static_cast<std::size_t>(fm0)];
-            const auto& lb = nbrs[static_cast<std::size_t>(fm1)];
-            std::set_intersection(la.begin(), la.end(), lb.begin(), lb.end(), std::back_inserter(out));
-            for (label p : out)
-                if (isNew(p) && !hasOldNbr(p)) cellMid = p;
-        }
-        if (cellMid < 0) throw std::runtime_error("refineHexMesh: cannot find a cell mid point");
-        cellMids.push_back(cellMid);
-        std::map<label, std::pair<label, label>> toAnchors, toFaceMids;
-        for (label f : cf) {
-            const std::vector<label> fv = faceVerts(f);
-            const label n = static_cast<label>(fv.size());
-            const label fmid = faceMidOf(fv);
-            const bool owned = oldMesh.owner[f] == c;
-            for (label fp0 = 0; fp0 < n; ++fp0) {
-                const label p0 = fv[static_cast<std::size_t>(fp0)];
-                for (int pass = 0; pass < 2; ++pass) {
-                    const bool faceOrder = pass == 0;
-                    const label other = faceOrder ? fv[static_cast<std::size_t>((fp0 + 1) % n)]
-                                                  : fv[static_cast<std::size_t>((fp0 + n - 1) % n)];
-                    const label em = edgeMid(p0, other);
-                    bool changed = false, twoAnchors = false, twoFaces = false;
-                    auto ia = toAnchors.find(em);
-                    if (ia == toAnchors.end()) {
-                        toAnchors[em] = {p0, -1};
-                    } else {
-                        auto& e = ia->second;
-                        if (p0 != e.first && e.second == -1) {
-                            e.second = p0;
-                            changed = true;
-                        }
-                        twoAnchors = e.first != -1 && e.second != -1;
-                    }
-                    auto iff = toFaceMids.find(em);
-                    if (iff == toFaceMids.end()) {
-                        toFaceMids[em] = {fmid, -1};
-                    } else {
-                        auto& e = iff->second;
-                        if (fmid != e.first && e.second == -1) {
-                            e.second = fmid;
-                            changed = true;
-                        }
-                        twoFaces = e.first != -1 && e.second != -1;
-                    }
-                    if (!(changed && twoAnchors && twoFaces)) continue;
-                    const auto& an = toAnchors[em];
-                    const auto& fms = toFaceMids[em];
-                    const label otherFm = fms.first == fmid ? fms.second : fms.first;
-                    const bool fwd = faceOrder == owned;
-                    std::vector<label> nf{fwd ? fmid : otherFm, em, fwd ? otherFm : fmid, cellMid};
-                    const label otherAnchor = an.first == p0 ? an.second : an.first;
-                    // Children are numbered by ascending anchor label.
-                    if (!(p0 < otherAnchor)) std::reverse(nf.begin() + 1, nf.end());
-                    std::vector<label> k = nf;
-                    std::sort(k.begin(), k.end());
-                    const auto it = byPoints.find(k);
-                    if (it == byPoints.end()) throw std::runtime_error("refineHexMesh: new internal face not found");
-                    const label g = it->second;
-                    label* v = m.faceVertices.data() + m.faceOffsets[static_cast<std::size_t>(g)];
-                    std::vector<label> cur(v, v + 4);
-                    bool rot = false;
-                    for (int r = 0; r < 4 && !rot; ++r) {
-                        std::rotate(cur.begin(), cur.begin() + 1, cur.end());
-                        rot = cur == nf;
-                    }
-                    if (!rot) throw std::runtime_error("refineHexMesh: new internal face orientation differs");
-                    std::copy(nf.begin(), nf.end(), v);
-                }
-            }
-        }
-    }
-    return cellMids;
 }
 
 }  // namespace
@@ -272,7 +132,9 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
             const MeshGeometry g = computeGeometry(hex.mesh());
             hex.refine(cells, g.cellCentres, g.faceCentres);
             refined = hex.mesh();
-            cellMids = orderInternalFaces(mesh, cells, refined);
+            cellMids = orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
+                                               std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), cells,
+                                               refined);
         }
         std::cout << "Refined from " << mesh.nCells << " to " << hex.mesh().nCells << " cells.\n\n";
 

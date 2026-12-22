@@ -8,6 +8,7 @@
 // models and the instabilityG, basicSubGridG and KTS XiG models, and the
 // SCOPE laminar flame speed.
 #include "vela/solvers/pdr.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -1252,9 +1253,21 @@ void PDRSolver::step() {
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     solveContinuityPDR();
     const bool ign = ignited();
-    for (label outer = 1; outer <= nOuter; ++outer) {
+    // pimpleControl::loop (v1912), with the PIMPLE residualControl.
+    PimpleResidualControl rc(d, nOuter);
+    bool converged = false;
+    for (label outer = 1;; ++outer) {
+        if (outer == nOuter + 1) {
+            if (rc.active() && nOuter != 1) log_ << "PIMPLE: not converged within " << nOuter << " iterations\n";
+            break;
+        }
+        if (converged) {
+            log_ << "PIMPLE: converged in " << outer - 1 << " iterations\n";
+            break;
+        }
+        converged = rc.satisfied(outer, solverPerformance());
         log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+        const bool final = converged || outer == nOuter;
         finalXi_ = final;
         storePrevIterRho();
         auto UEqn = assembleMomentumPDR(final);
@@ -1285,7 +1298,7 @@ void PDRSolver::step() {
             // the model's validate gave it at the start (OpenFOAM v1912;
             // PDRFoam's equations diffuse with Db, not alphat).
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
         }
         profileMark("turbulence");
     }

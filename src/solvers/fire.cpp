@@ -851,7 +851,7 @@ void FireSolver::hydrostaticInitialisation() {
     // assignment and keep the file's value until they are next updated).
     {
         const io::FieldData out = toFieldData(ph, phRghData_);
-        io::writeField(case_.dir() + "/0/ph_rgh", out, "0", case_.control().writeOptions());
+        io::writeField(case_.dataDir() + "/0/ph_rgh", out, "0", case_.control().writeOptions());
     }
     mem::copyBackendToBackend(p_->internal().data(), ph.internal().data(), ph.internal().size() * sizeof(scalar));
     for (label i = 0; i < p_->nPatches(); ++i) {
@@ -1383,7 +1383,10 @@ int FireSolver::run() {
             film_->evolve(time_->deltaT(), time_->writeTime());
             updateFilmSources();
         }
-        if (pyrolysis_ && solvePyrolysis_) pyrolysis_->evolve(time_->deltaT());
+        if (pyrolysis_ && solvePyrolysis_) {
+            pyrolysis_->setTime(time_->value());
+            pyrolysis_->evolve(time_->deltaT());
+        }
         if (solvePrimary_) step();
         ++nIterations_;
         if (time_->writeTime()) {

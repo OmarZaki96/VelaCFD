@@ -13,6 +13,7 @@
 #include "vela/core/tensor.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::lagrangian {
 
@@ -236,6 +237,37 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
     allocate(uTilde_);
 }
 
+MPPIC::~MPPIC() = default;
+
+void MPPIC::setProcessorPatches(const std::vector<parallel::ProcessorPatch>& patches) {
+    if (!dual_) return;
+    shared_ = std::make_unique<parallel::SharedPoints>(mesh_.mesh(), patches);
+    // Dual: the point volumes summed over the processors sharing a point.
+    const auto h = Vdual_.toHost();
+    std::vector<double> v(h.begin(), h.end());
+    shared_->sum(v, 1);
+    Vdual_.assign(std::vector<scalar>(v.begin(), v.end()));
+}
+
+template <class T>
+void MPPIC::syncDual(AvgField<T>& f) const {
+    if (!dual_ || !shared_) return;
+    constexpr int nComp = sizeof(T) / sizeof(scalar);
+    const auto h = f.dual.toHost();
+    std::vector<double> v(h.size() * nComp);
+    for (std::size_t i = 0; i < h.size(); ++i) {
+        const scalar* p = reinterpret_cast<const scalar*>(&h[i]);
+        for (int k = 0; k < nComp; ++k) v[i * nComp + k] = static_cast<double>(p[k]);
+    }
+    shared_->sum(v, nComp);
+    std::vector<T> out(h.size());
+    for (std::size_t i = 0; i < h.size(); ++i) {
+        scalar* p = reinterpret_cast<scalar*>(&out[i]);
+        for (int k = 0; k < nComp; ++k) p[k] = static_cast<scalar>(v[i * nComp + k]);
+    }
+    f.dual.assign(out);
+}
+
 template <class T>
 void MPPIC::allocate(AvgField<T>& f) const {
     f.cell.resize(mesh_.mesh().nCells);
@@ -343,6 +375,7 @@ void MPPIC::add(AvgField<T>& f, const Array<T>& value, const ParcelArrays& P) co
 template <class T>
 void MPPIC::average(AvgField<T>& f, const AvgField<scalar>* weight) const {
     // AveragingMethod::average: divided by max(weight, SMALL) if weighted.
+    syncDual(f);
     if (!weight) return;
     T* c = f.cell.data();
     const scalar* wc = weight->cell.data();
@@ -387,6 +420,9 @@ void MPPIC::updateAverages(const ParcelArrays& P) {
     add(u_, pvv_, P);
     parallel_for(n, VELA_LAMBDA(label i) { pv[i] = massOf(np[i], rho[i], d[i]); });
     add(mass_, pv_, P);
+    // Each average syncs its own shared points (OpenFOAM's order).
+    average(volume_, static_cast<const AvgField<scalar>*>(nullptr));
+    average(mass_, static_cast<const AvgField<scalar>*>(nullptr));
     average(rhoAvg_, &mass_);
     average(u_, &mass_);
 
@@ -408,6 +444,9 @@ void MPPIC::updateAverages(const ParcelArrays& P) {
     fill(weight_, scalar(0));
     parallel_for(n, VELA_LAMBDA(label i) { pv[i] = np[i] * std::pow(volumeOf(d[i]), scalar(2.0 / 3.0)); });
     add(weight_, pv_, P);
+    average(weight_, static_cast<const AvgField<scalar>*>(nullptr));
+    // radius is a copy of the synced volume, synced again (as OpenFOAM's
+    // Dual does); the collision frequency's weight is not synced.
     average(radius_, &weight_);
 
     // Collision frequency.

@@ -127,14 +127,12 @@ OverRhoSimpleSolver::OverRhoSimpleSolver(const std::string& caseDir, std::ostrea
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << ctx_->nCells() << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
     const label n = ctx_->nCells();
-    cellMask_ = Array<scalar>(n);
-    interpolatedCells_ = Array<scalar>(n);
-    detail::oversetCellMask(n, overset_->cellTypes().data(), cellMask_.data(), interpolatedCells_.data());
+    cellMask_ = Array<scalar>(n + ctx_->nGhosts());
+    interpolatedCells_ = Array<scalar>(n + ctx_->nGhosts());
+    detail::oversetCellMask(n + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), cellMask_.data(),
+                            interpolatedCells_.data());
     faceMask_ = Array<scalar>(ctx_->nFaces());
     detail::oversetFaceMask(ctx_->view(), cellMask_.data(), faceMask_.data());
     // turbulence->validate() comes after the update.

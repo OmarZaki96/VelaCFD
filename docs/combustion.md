@@ -24,7 +24,24 @@ p_rgh)` without a pressure reference, pressure limits or `rhoMin`/`rhoMax`
 (as in v1912). The energy equation is reactingFoam's (no `rho U.g` term).
 v1912 marks `p` rather than `p_rgh` as flux-required, so OpenFOAM itself
 needs `fluxRequired { p_rgh; }` in `system/fvSchemes`; VelaCFD accepts the
-case either way. Local time stepping is refused.
+case either way.
+
+## Local time stepping
+
+With `ddtSchemes { default localEuler; }` (the counterFlowFlame2DLTS
+tutorial) the three solvers follow v1912's reactingFoam `setRDeltaT.H`:
+each cell's reciprocal time step is the flow scale
+`sum|phi| / (2 maxCo V rho)` (`maxCo` required), at least `1/maxDeltaT`;
+with `alphaTemp` below 1 also the temperature scale
+`|Qdot| / (alphaTemp rho Cp T)`, and with `alphaY` below 1 the composition
+scale `|R(Yi)| / (Yref_i alphaY rho V)` over the species named in the
+`Yref` subdictionary of PIMPLE. It is then smoothed
+(`rDeltaTSmoothingCoeff`, default 1) and damped from the third iteration
+(`rDeltaTDampingCoeff`, default 1). The `laminar` and `PaSR` models
+integrate each cell's chemistry over its own time step, capped by
+`<model>Coeffs/maxIntegrationTime`. The log prints the time scales as
+OpenFOAM does, and `rDeltaT` is written with the results. Not with
+decomposed runs or coupled patches (as rhoPimpleFoam).
 
 ## Thermophysical models
 
@@ -82,7 +99,12 @@ face mixture minus that of the cell's mixture at the face temperature).
   integrated over the fine-structure residence time `tauStar` of each
   cell, and the rates are scaled by `kappa` from the fine-structure length
   fraction `gammaL`; v2016 makes `Ctau` and `Cgamma` depend on the
-  Damköhler and turbulence Reynolds numbers.
+  Damköhler and turbulence Reynolds numbers. With `chemistry off`, EDC
+  v1981 to v2005 still compute and write `kappa` and give no reaction
+  rates, as v1912 (SandiaD_LTS's test run); v2016 and PaSR need the
+  chemistry's time scale and are refused then. With `active false` in
+  `combustionProperties`, PaSR and EDC write their `kappa` as zero and
+  give no reaction rates (chokedNozzle).
 
 Both need a turbulence model with `k` and `epsilon` fields (the kEpsilon
 family) and write `kappa` as `<model><psiReactionThermo>:kappa`
@@ -169,12 +191,44 @@ the energy: `upwind`, `linear`, or a TVD limited scheme (`limitedLinear`,
 `vanLeer`, ...), whose limiter is the smallest over all species and the
 energy, face by face, and blends linear and upwind weights.
 
+## TDAC (mechanism reduction)
+
+`chemistryType { solver ode; method TDAC; }` with `reduction { method DAC;
+automaticSIS off; }` (or reduction off) runs as in v1912: each cell
+integrates only the species and reactions the DAC search from the
+`initialSet` keeps. With reduction on, a specie without its own field file
+in the start time starts inactive: it is neither solved in the species
+equations nor written until the reduction of some cell first uses it, and
+stays active from then on. `TabulationResults` is written at every write
+time (0 added, 1 grown, 2 retrieved). `automaticSIS on` is refused for
+now, and the `log` files under `TDAC/` are not written (a notice says so).
+
+`tabulation { method ISAT; active on; }` uses VelaCFD's own in situ
+adaptive tabulation, written from the published method (S.B. Pope,
+Combust. Theory Modelling 1, 1997; F. Contino et al., Combust. Theory
+Modelling 15, 2011), not ported from OpenFOAM. The composition is the mass
+fractions, T, p and, with `adjustTimeStep` or local time stepping, the time
+step, each divided by its `scaleFactor` (`otherSpecies`, `Temperature`,
+`Pressure`, `deltaT`, or a specie by name) and the `tolerance`. Each record
+holds the mapping over one step, its gradient A = (I - dt J)^-1 at the end
+state and an ellipsoid of accuracy (from the singular values of the scaled
+A, at most twice the tolerance wide); a query descends a binary tree of
+cutting planes, then tries up to ten neighbouring records; a miss is
+integrated and either grows the record (Pope's minimal centred ellipsoid,
+at most `maxGrowth` times and `maxNumNewDim` newly active species) or adds
+one. `chPMaxLifeTime`, `checkEntireTreeInterval`, `maxDepthFactor`,
+`minBalanceThreshold` and `maxNLeafs` age, rebalance and cap the tree;
+`MRURetrieve on` is refused. The tables differ from v1912's, so results
+agree with v1912 to about the tolerance, not to round-off: the gate
+`tests/combustion/isat_validation.sh` requires VelaCFD's error against
+untabulated chemistry to stay within 3x v1912's own.
+
 ## Not yet supported
 
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
-(rodas23, Rosenbrock23, SIBS, ...), TDAC, the other combustion models
-(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, local time stepping, and
+(rodas23, Rosenbrock23, SIBS, ...), the other combustion models
+(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, and
 `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
@@ -203,7 +257,22 @@ stated):
   the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
 - the upwind case with RAS kEpsilon, to 1 ms, at 1e-8;
 - that case with the chemistry and PaSR, EDC v2005 or EDC v2016, to
-  20 ms, at 1e-7 (in practice about 1e-9), kappa included.
+  20 ms, at 1e-7 (in practice about 1e-9), kappa included;
+- the local time stepping tutorial counterFlowFlame2DLTS (reactingFoam,
+  rhoReactingFoam and rhoReactingBuoyantFoam, and reactingFoam with
+  alphaY, Yref, smoothing, damping and maxIntegrationTime) and
+  reactingParcelFoam's counterFlowFlame2DLTS, 40 iterations with upwind
+  species, at 1e-6 (in practice about 1e-8), rDeltaT and the logged flow
+  and overall time scales included. With the tutorials' limitedLinear
+  species scheme and large time steps the multivariate limiter is decided
+  by species at solver-noise level far from the flame, so the two codes
+  part at about 1e-2 from the second step (without local time stepping
+  too).
+- the RAS tutorial SandiaD_LTS as its test run (GRI-Mech species, EDC with
+  the chemistry off, the radiation fvOption with P1 and
+  greyMeanAbsorptionEmission), five Euler steps of 1e-6 s instead of
+  localEuler, at 1e-7 (in practice about 5e-9; the limitedLinear schemes
+  are kept), G, a and kappa included.
 
 Each comparison has a must-fail control (the molecular weight of CH4
 changed by 0.1%), and a determinism gate requires identical bytes from

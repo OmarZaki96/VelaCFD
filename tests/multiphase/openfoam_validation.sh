@@ -48,6 +48,8 @@
 #                        (RAS floatingObject tutorial, Euler ddt)
 #   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
 #                        default dynamicMeshDict)
+#   floatingObjectRigidBodySymmetry  that case with symmetryPlane floor
+#                        and side wall
 #   floatingObjectCN     floatingObject with the tutorial's CrankNicolson 0.5
 #   damBreakStretchedCN  damBreakStretched with CrankNicolson 0.5
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
@@ -472,13 +474,34 @@ tolerance[sloshingTank3D6DoF]=1e-9
 # numbers. floatingObject and floatingObjectRigidBody use Euler ddt;
 # floatingObjectCN keeps the tutorial's CrankNicolson 0.5 (the mesh flux,
 # the movingWallVelocity body patch and ddtCorr's Uf then off-centre too).
-# The body state file is compared too.
-floatingObjectCase() {  # name dynamicMeshDict [ddt scheme]
+# The body state file is compared too. floatingObjectRigidBodySymmetry:
+# floatingObjectRigidBody with the floor and the y = 0 wall as symmetryPlane
+# patches (symmetryPlane pointDisplacement, as DTCHullMoving's bottom, side
+# and midPlane): the floor points keep their height, and the points on the
+# edges where the two planes meet move only along x.
+floatingObjectCase() {  # name dynamicMeshDict [ddt scheme] [symmetry]
     local c="$WORK/$1"
     rm -rf "$c"
     cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/0"
+    if [ -n "${4:-}" ]; then
+        python3 - "$c" <<'PY'
+import re, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("            (0 3 2 1)\n            (2 6 5 1)\n            (1 5 4 0)\n", "            (2 6 5 1)\n")
+s = s.replace("    atmosphere\n    {", "    floor { type symmetryPlane; faces ( (0 3 2 1) ); }\n"
+              "    front { type symmetryPlane; faces ( (1 5 4 0) ); }\n    atmosphere\n    {", 1)
+open(p, "w").write(s)
+for f in ["U", "alpha.water", "epsilon", "k", "nut", "p_rgh", "pointDisplacement"]:
+    p = c + "/0.orig/" + f
+    s = open(p).read()
+    s = re.sub(r"(boundaryField\s*\{)", r'\1\n    "(floor|front)" { type symmetryPlane; }\n', s, count=1)
+    open(p, "w").write(s)
+PY
+    fi
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
         subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1 && cp -r 0.orig 0 &&
         setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
@@ -525,6 +548,7 @@ PY
 floatingObjectCase floatingObject dynamicMeshDict.sixDoF
 floatingObjectCase floatingObjectRigidBody dynamicMeshDict
 floatingObjectCase floatingObjectCN dynamicMeshDict.sixDoF "CrankNicolson 0.5"
+floatingObjectCase floatingObjectRigidBodySymmetry dynamicMeshDict Euler symmetry
 
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1

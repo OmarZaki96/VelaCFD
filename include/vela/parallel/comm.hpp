@@ -25,6 +25,13 @@ namespace vela::parallel {
 // launcher) and VelaCFD was built with MPI. Safe to call once at start-up;
 // returns false if -parallel was requested but MPI is not available.
 bool init(int& argc, char**& argv, bool requested);
+// The same for a process of a multi-world run (OpenFOAM v2412's -world:
+// several cases started together, e.g. `mpirun -app`, each process naming
+// its world). MPI is started and split by world name; the ranks, sizes and
+// collectives below then refer to the processes of this world only.
+// `requested` (-parallel) decomposes the world's case as usual. An empty
+// world is init(argc, argv, requested).
+bool init(int& argc, char**& argv, bool requested, const std::string& world);
 // Ends MPI (no-op otherwise). Called automatically at exit if init started it.
 void finalize();
 // Aborts all ranks after a fatal error on one of them.
@@ -41,6 +48,27 @@ int localRank();
 int localSize();
 // True if built with MPI support.
 bool mpiAvailable();
+
+// ---- multi-world runs (-world) ------------------------------------------
+// True if this process was started with -world.
+bool multiWorld();
+// This process's world name (empty without -world).
+const std::string& worldName();
+// Rank in MPI_COMM_WORLD (spanning all worlds) of the first process of
+// world `name`; -1 if no process named that world.
+int worldLeader(const std::string& name);
+// Blocking exchange of bytes with the process of global rank `rank` of
+// another world: sends `bytes` bytes and returns the message that process
+// sends with the same tag (any size). The send is posted first, so two
+// processes calling it for each other in any order do not deadlock.
+std::vector<unsigned char> interWorldSwap(int rank, int tag, const void* data, std::size_t bytes);
+template <class T>
+std::vector<T> interWorldSwap(int rank, int tag, const std::vector<T>& send) {
+    const std::vector<unsigned char> raw = interWorldSwap(rank, tag, send.data(), send.size() * sizeof(T));
+    std::vector<T> out(raw.size() / sizeof(T));
+    if (!out.empty()) std::memcpy(static_cast<void*>(out.data()), raw.data(), out.size() * sizeof(T));
+    return out;
+}
 // True if the MPI library can read and write GPU memory directly.
 bool cudaAware();
 

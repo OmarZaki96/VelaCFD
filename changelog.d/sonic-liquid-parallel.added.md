@@ -1,0 +1,1 @@
+- `sonicLiquidFoam` cases run decomposed (`-parallel`) and with coupled patches; the decomposed decompressionTank tutorial matches OpenFOAM v1912's parallel run to 2e-12.

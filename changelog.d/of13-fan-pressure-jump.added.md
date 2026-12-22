@@ -1,0 +1,1 @@
+- OpenFOAM 13 `fanPressureJump` cyclic condition: the jump from a `fanCurve` of the total volumetric flow rate, or from the backwards-compatible `jumpTable` of the face velocity, with `reverse`; negative jumps clip to zero. OpenFOAM 13 `polynomial` coefficients written as `List<scalar> N(...)` are read. The incompressibleFluid/TJunctionFan tutorial now matches OpenFOAM 13.

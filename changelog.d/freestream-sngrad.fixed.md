@@ -1,0 +1,3 @@
+- `freestreamVelocity`: the normal gradient comes from the mixed coefficients as in OpenFOAM, not from the stored face value (gradients next to a free stream whose value changed since its last evaluation).
+- OpenFOAM 13 `freestreamVelocity` blends by the mean of the face and cell velocities.
+- A solver dictionary entry such as `"(U|h|k|epsilon)"` is no longer reported unread when an energy solver copy is made from it.

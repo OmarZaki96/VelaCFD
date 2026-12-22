@@ -7,6 +7,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
 #include "vela/models/les.hpp"
@@ -34,10 +35,21 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
     return nu * t;
 }
 
+// RAS nutMaxCoeff of the model being made (makeMomentumTransport sets it
+// before construction, so the constructors' bounds see it).
+scalar& pendingNutMaxCoeff() {
+    static scalar v = 1e5;
+    return v;
+}
+
 }  // namespace
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
     : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
+    // OpenFOAM 13 forms in Foundation cases (compressible ones unless
+    // VELA_V1912_FORMS asks for v1912's, see io::foundationCompressibleForms).
+    foundation_ = io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms());
+    nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
@@ -52,7 +64,12 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
         U_.context().registry().clearTurbulenceNu();
+        U_.context().registry().setLesDelta(nullptr);
     }
+}
+
+const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
+    return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
 }
 
 void IncompressibleMomentumTransport::correctViscosity() {
@@ -105,13 +122,17 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const Tensor* gb = gradU.boundary().data();
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(nui[c], gi[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(nub[b], gb[b]); });
+        // OpenFOAM 13 (Foundation cases): div(interpolate(nuEff) (Sf &
+        // interpolate(dev2(T(grad(U)))))), nuEff interpolated on its own
+        // (v1912 interpolates the product).
+        const bool split = foundation_;
+        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(split ? scalar(1) : nui[c], gi[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(split ? scalar(1) : nub[b], gb[b]); });
     }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
-    auto divTau = fv::fvc::div(tau);
+    auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
     fv::fvVectorMatrix M =
@@ -150,7 +171,11 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         Cmu = props.coeffs.getOrDefault<double>("Cmu", Cmu);
         mc.U.context().registry().setTurbulenceCmu(Cmu);
     }
-    if (props.simulationType == "laminar" || !props.turbulence) {
+    // OpenFOAM (v1912 and Foundation) keeps a RAS model with `turbulence
+    // off`: validate() still sets nut from the initial fields, correct()
+    // returns at once, and nuEff = nu + that frozen nut.
+    const bool frozen = !props.turbulence && props.simulationType == "RAS";
+    if (props.simulationType == "laminar" || (!props.turbulence && !frozen)) {
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
@@ -340,13 +365,22 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
 
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
                                                                        const ModelContext& mc) {
+    pendingNutMaxCoeff() = 1e5;
+    if (io::foundationDialect() && props.simulationType == "RAS")
+        if (const io::Dictionary* ras = props.dict.findDict("RAS"))
+            pendingNutMaxCoeff() = ras->getOrDefault<double>("nutMaxCoeff", 1e5);
     auto m = createModel(props, mc);
+    if (!props.turbulence && props.simulationType == "RAS") m->setFrozen(true);
+    pendingNutMaxCoeff() = 1e5;
     // The effective viscosity, for boundary conditions that read it
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
+        // The LES deltas (DEShybrid's delta field).
+        const IncompressibleMomentumTransport* model = m.get();
+        mc.U.context().registry().setLesDelta([model](const std::string& n) { return model->lesDeltaField(n); });
         m->nuEffRegistered_ = true;
     }
     return m;

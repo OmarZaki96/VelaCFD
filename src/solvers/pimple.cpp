@@ -5,8 +5,10 @@
 // nOuterCorrectors 1 it is the PISO algorithm of pisoFoam/icoFoam).
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <ostream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
@@ -74,19 +76,24 @@ void PimpleSolver::step() {
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshDynamic());
     const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    const io::Dictionary* outerControl =
+        io::foundationDialect() && algorithm_ == "PIMPLE" ? d.findDict("outerCorrectorResidualControl") : nullptr;
+    std::map<std::string, std::size_t> solveIndex;
+    bool converged = false;
     for (label outer = 1; outer <= nOuter; ++outer) {
+        if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         if (algorithm_ == "PIMPLE" && outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             // The motion solver's equations take their Final settings when
             // the move falls in the final outer corrector.
-            moveMesh(correctPhi, outer == nOuter);
+            moveMesh(correctPhi, outer == nOuter || converged);
             profileMark("mesh motion");
         } else if (outer == 1 && topoChanged_ && correctPhi) {
             // The mesh was refined: phi from the mapped Uf, CorrectPhi.
             correctPhiTopoChange();
             profileMark("mesh motion");
         }
-        const bool final = outer == nOuter;
+        const bool final = outer == nOuter || converged;
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
         const bool finalU = final && algorithm_ == "PIMPLE";
         storePrevIter();
@@ -101,9 +108,13 @@ void PimpleSolver::step() {
         updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(finalU);
+            if (!turbulence_->frozen()) turbulence_->correct(finalU);
         }
         profileMark("turbulence");
+        if (converged) {
+            log_ << "PIMPLE: Converged in " << outer << " iterations\n";
+            break;
+        }
     }
     topoChanged_ = false;
 }

@@ -26,7 +26,9 @@ enum CellType : label { calculated = 0, interpolated = 1, hole = 2 };
 
 // The oversetInterpolation dictionary of system/fvSchemes.
 struct InverseDistanceSettings {
-    std::string method{"inverseDistance"};  // or "cellVolumeWeight"
+    // inverseDistance, cellVolumeWeight or leastSquares (the
+    // inverseDistance stencil with least-squares weights).
+    std::string method{"inverseDistance"};
     scalar layerRelax{1};
     scalar tolerance{1e-10};
     bool hasSearchBox{false};

@@ -1,0 +1,1 @@
+- Multi-world runs (OpenFOAM v2412 `-world`): several cases started together with `mpirun -app`, coupled through `mappedMixedField` patches with `sampleWorld` (face-area-weighted AMI between non-matching faces). Matches v2412's laplacianFoam multiWorld1/multiWorld2 tutorials to 1e-15; gate `multiWorld`.

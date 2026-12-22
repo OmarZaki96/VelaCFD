@@ -74,7 +74,10 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     scAlpha_ = 0;
     alphaSourceForm_ = AlphaSourceForm::phaseChange;
     zeroBoundaryPhic_ = false;
-    alphaCourantControl_ = false;
+    // v1912 limits the time step by the Courant number only; v2412 also by
+    // the interface Courant number (alphaCourantNo.H, maxAlphaCo, which its
+    // tutorial adds and v1912's lacks).
+    alphaCourantControl_ = case_.control().dict.found("maxAlphaCo");
     initFields();
     // Neither the mixture viscosity nor the interface (normal, curvature)
     // is corrected after the start-up: v1912 calls neither
@@ -458,7 +461,7 @@ void InterCondensatingEvaporatingSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

@@ -394,8 +394,10 @@ void ChemFoamSolver::postProcess(const std::vector<std::string>& /*times*/) {
 void ChemFoamSolver::write() {
     std::vector<io::FieldData> data;
     const io::DimensionSet dimless;
+    // (TDAC with reduction writes the species its reduction has used only)
     for (label i = 0; i < thermo_->nSpecies(); ++i)
-        data.push_back(toFieldData(thermo_->Y(i), uniformField(thermo_->Y(i).name(), dimless, 0)));
+        if (chemistry_->reducedActive(i))
+            data.push_back(toFieldData(thermo_->Y(i), uniformField(thermo_->Y(i).name(), dimless, 0)));
     io::DimensionSet dimT;
     dimT.exponents[3] = 1;
     data.push_back(toFieldData(thermo_->T(), uniformField("T", dimT, 0)));
@@ -407,10 +409,12 @@ void ChemFoamSolver::write() {
     // createFields.H: phi = linearInterpolate(U) & Sf, no faces here.
     const fv::surfaceScalarField phi(*ctx_, "phi");
     data.push_back(toFieldData(phi, dimensions(0, 3, -1)));
+    if (chemistry_->tdac())
+        data.push_back(uniformField("TabulationResults", dimless, chemistry_->tabulationResults()[0]));
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.setTimePrecision(time_->control().timePrecision);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
 }
 
 int ChemFoamSolver::run() {

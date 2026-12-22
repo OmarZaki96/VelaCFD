@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -24,6 +25,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -468,6 +470,7 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     cpu0_ = cpuSeconds();
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    perTimeStep_ = dict.getOrDefault<bool>("perTimeStep", false);
 }
 
 void TimeInfo::execute() {}
@@ -475,13 +478,22 @@ void TimeInfo::execute() {}
 void TimeInfo::write() {
     DatFile& f = file("timeInfo");
     if (!headerWritten_) {
-        f.columns({"cpuTime", "clockTime"});
+        if (perTimeStep_)
+            f.columns({"cpuTime", "clockTime", "cpu/step", "clock/step"});
+        else
+            f.columns({"cpuTime", "clockTime"});
         headerWritten_ = true;
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     f.time(host_.timeName());
     // OpenFOAM's clockTime counts whole seconds.
-    f << cpuSeconds() - cpu0_ << std::floor(wall - wall0_);
+    const double cpu = cpuSeconds() - cpu0_, clock = std::floor(wall - wall0_);
+    f << cpu << clock;
+    if (perTimeStep_) {
+        f << cpu - cpuPrev_ << clock - clockPrev_;
+        cpuPrev_ = cpu;
+        clockPrev_ = clock;
+    }
     f.endRow();
 }
 
@@ -490,6 +502,18 @@ void TimeInfo::write() {
 namespace vela::functionObjects {
 
 // ============================================================== runTimeControl
+
+namespace {
+
+// Whether the start time holds function-object state of `name` (a restart).
+bool hasRestartState(const Host& host, const std::string& name) {
+    const std::string state =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (!std::filesystem::exists(state)) return false;
+    return io::readDictionary(state).isDict(name);
+}
+
+}  // namespace
 
 RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
@@ -520,24 +544,141 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
             k.value = c.get<double>("duration");
         } else if (k.type == "minTimeStep") {
             k.value = c.get<double>("minValue");
+        } else if (k.type == "average") {
+            k.functionObject = c.get<std::string>("functionObject");
+            k.fields = c.get<std::vector<std::string>>("fields");
+            k.value = c.get<double>("tolerance");
+            k.window = c.getOrDefault<double>("window", -1);
+            if (k.window > 0) {
+                const std::string w = c.get<std::string>("windowType");
+                if (w == "none") {
+                    k.windowType = 0;
+                } else if (w == "approximate") {
+                    k.windowType = 1;
+                } else if (w == "exact") {
+                    k.windowType = 2;
+                } else {
+                    throw std::runtime_error(c.path() + "/windowType: " + w + " (none, approximate or exact)");
+                }
+            }
+            if (c.getOrDefault<bool>("resetOnRestart", false) == false && hasRestartState(host, name_)) {
+                io::refuse("functionObjects", c.path() +
+                                                  ": runTimeControl average condition continued from the "
+                                                  "state of a restart (start without the function object state)");
+            }
+            k.nIterStartUp = c.getOrDefault<label>("nIterStartUp", 10);
+            k.totalTime.assign(k.fields.size(), 0.0);
+            k.mean.assign(k.fields.size(), {});
+            k.windowTimes.assign(k.fields.size(), {});
+            k.windowValues.assign(k.fields.size(), {});
         } else {
             io::refuse("functionObjects", c.path() + ": runTimeControl condition " + k.type +
-                                              " (equationInitialResidual, equationMaxIter, maxDuration and "
-                                              "minTimeStep are supported)");
+                                              " (equationInitialResidual, equationMaxIter, maxDuration, "
+                                              "minTimeStep and average are supported)");
         }
         conditions_.push_back(std::move(k));
     }
+    const std::string action = dict.getOrDefault<std::string>("satisfiedAction", "end");
+    if (action == "setTrigger") {
+        setTrigger_ = true;
+        trigger_ = dict.get<label>("trigger");
+    } else if (action != "end") {
+        throw std::runtime_error(dict.path() + "/satisfiedAction: " + action + " (end or setTrigger)");
+    }
+    if (dict.getOrDefault<label>("nWriteStep", 0) > 0)
+        io::refuse("functionObjects", dict.path() + "/nWriteStep: runTimeControl write steps before stopping");
+}
+
+// v1912 averageCondition::apply: each field's mean over time (windowType
+// none: running mean; approximate: running mean over the window, totalTime
+// counted twice per step as v1912 does; exact: v1912's window sum), and
+// satisfied when every |mean - value| is within the tolerance after
+// nIterStartUp calls.
+bool RunTimeControl::applyAverage(Condition& c, std::string& detail) {
+    bool satisfied = c.iter > c.nIterStartUp;
+    ++c.iter;
+    const double dt = host_.deltaT();
+    detail += "    average: " + c.name + " averages:\n";
+    const auto fo = host_.functionObjectsByName.find(c.functionObject);
+    std::size_t unprocessed = 0;
+    std::string warn;
+    for (std::size_t i = 0; i < c.fields.size(); ++i) {
+        c.totalTime[i] += dt;
+        const std::vector<double>* found = nullptr;
+        if (fo != host_.functionObjectsByName.end()) {
+            const auto& res = fo->second->namedResults();
+            const auto r = res.find(c.fields[i]);
+            if (r != res.end() && (r->second.size() == 1 || r->second.size() == 3)) found = &r->second;
+        }
+        if (!found) {
+            ++unprocessed;
+            warn += "        " + c.fields[i] + "\n";
+            continue;
+        }
+        const std::vector<double>& cur = *found;
+        std::vector<double>& mean = c.mean[i];
+        if (mean.size() != cur.size()) mean.assign(cur.size(), 0.0);
+        if (c.windowType == 0 || c.window <= 0) {
+            const double Dt = c.totalTime[i];
+            const double alpha = (Dt - dt) / Dt, beta = dt / Dt;
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = alpha * mean[k] + beta * cur[k];
+        } else if (c.windowType == 1) {
+            const double Dt = c.totalTime[i];
+            double alpha = (Dt - dt) / Dt, beta = dt / Dt;
+            if (Dt - dt >= c.window) {
+                alpha = (c.window - dt) / c.window;
+                beta = dt / c.window;
+            } else {
+                satisfied = false;
+            }
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = alpha * mean[k] + beta * cur[k];
+            c.totalTime[i] += dt;
+        } else {
+            std::vector<double>& times = c.windowTimes[i];
+            std::vector<std::vector<double>>& values = c.windowValues[i];
+            for (double& t : times) t += dt;
+            while (!times.empty() && times.front() > c.window) {
+                times.erase(times.begin());
+                values.erase(values.begin());
+            }
+            times.push_back(dt);
+            values.push_back(cur);
+            std::vector<double> m(cur.size(), 0.0), old(cur.size(), 0.0);
+            for (std::size_t j = 0; j < times.size(); ++j) {
+                for (std::size_t k = 0; k < cur.size(); ++k) {
+                    m[k] += times[j] * values[j][k];
+                    if (j) m[k] -= times[j] * old[k];
+                }
+                old = values[j];
+            }
+            for (double& x : m) x /= times.front();
+            mean = m;
+        }
+        double delta = 0;
+        for (std::size_t k = 0; k < cur.size(); ++k) delta += (mean[k] - cur[k]) * (mean[k] - cur[k]);
+        delta = std::sqrt(delta);
+        std::string mv = host_.num(mean[0]);
+        if (mean.size() == 3) mv = "(" + host_.num(mean[0]) + " " + host_.num(mean[1]) + " " + host_.num(mean[2]) + ")";
+        detail += "        " + c.fields[i] + "Mean: " + mv + ", delta: " + host_.num(delta) + "\n";
+        if (delta > c.value) satisfied = false;
+    }
+    if (unprocessed) {
+        detail += "--> FOAM Warning : From function object: " + c.functionObject + "\nUnprocessed fields:\n" + warn;
+        if (unprocessed == c.fields.size()) satisfied = false;
+    }
+    detail += "\n";
+    return satisfied;
 }
 
 void RunTimeControl::execute() {
-    if (host_.postProcessing()) return;
+    if (host_.postProcessing() || !active_) return;
     std::ostream& log = host_.log();
     const long long index = host_.timeIndex();
     const auto& perf = host_.solverPerformance();
     std::string detail;
     std::map<int, bool> groups;
     std::vector<const Condition*> met;
-    for (const Condition& c : conditions_) {
+    for (Condition& c : conditions_) {
         bool ok = false;
         if (c.type == "equationInitialResidual" || c.type == "equationMaxIter") {
             // OpenFOAM v1912 checks residuals from the third time index and
@@ -580,6 +721,8 @@ void RunTimeControl::execute() {
                       host_.num(c.value) + "\n";
         } else if (c.type == "minTimeStep") {
             ok = host_.deltaT() < c.value;
+        } else if (c.type == "average") {
+            ok = applyAverage(c, detail);
         }
         auto g = groups.find(c.group);
         groups[c.group] = (g == groups.end() ? true : g->second) && ok;
@@ -593,10 +736,20 @@ void RunTimeControl::execute() {
             log << "    Conditions not met\n\n";
         } else {
             for (const Condition* c : met) log << "    " << c->type << ": " << c->name << " condition satisfied\n";
-            log << "    Stopping calculation\n    Writing fields\n\n";
+            if (setTrigger_)
+                log << "    Setting trigger " << trigger_ << "\n\n";
+            else
+                log << "    Stopping calculation\n    Writing fields\n\n";
         }
     }
-    if (stop) host_.requestStop();
+    if (!stop) return;
+    if (setTrigger_) {
+        // v1912: the trigger index only grows; the control then stops.
+        if (trigger_ > host_.triggerIndex) host_.triggerIndex = trigger_;
+        active_ = false;
+        return;
+    }
+    host_.requestStop();
 }
 
 }  // namespace vela::functionObjects
@@ -839,19 +992,23 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
     dict.readIfPresent("tolerance", tolerance_);
-    // The face field `result` is for localBlended schemes, which Vela does
-    // not have; it is not made.
-    std::string result;
+    // The face field the localBlended schemes read (`result`, by default
+    // stabilityBlendingFactor(<field>)).
+    std::string result = "stabilityBlendingFactor(" + field_ + ")";
     dict.readIfPresent("result", result);
     if (tolerance_ < 0 || tolerance_ > 1)
         throw std::runtime_error(dict.path() + ": tolerance must be in the range 0 to 1");
     const bool nonOrtho = dict.get<bool>("switchNonOrtho"), gradCc = dict.get<bool>("switchGradCc"),
                faceWeight = dict.get<bool>("switchFaceWeight"), skewness = dict.get<bool>("switchSkewness");
-    if (dict.get<bool>("switchResiduals"))
-        io::refuse("functionObjects", dict.path() + ": switchResiduals (residual fields)");
+    residuals_ = dict.get<bool>("switchResiduals");
     if (dict.get<bool>("switchCo")) io::refuse("functionObjects", dict.path() + ": switchCo");
     const auto get = [&](const char* key, double def) {
         double v = def;
+        dict.readIfPresent(key, v);
+        return v;
+    };
+    const auto word = [&](const char* key, const char* def) {
+        std::string v = def;
         dict.readIfPresent(key, v);
         return v;
     };
@@ -859,27 +1016,39 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     const double maxGradCc = get("maxGradCc", 3), minGradCc = get("minGradCc", 4);
     const double maxFaceWeight = get("maxFaceWeight", 0.2), minFaceWeight = get("minFaceWeight", 0.3);
     const double maxSkewness = get("maxSkewness", 2), minSkewness = get("minSkewness", 3);
+    maxResidual_ = get("maxResidual", 10);
+    P_ = get("P", 3);
+    I_ = get("I", 0);
+    D_ = get("D", 0.25);
+    residualName_ = word("residual", "initialResidual:p");
+    // Read as v1912 does, used only with switchCo (refused above).
+    const double co1 = get("Co1", 1), co2 = get("Co2", 10);
+    (void)co1;
+    (void)co2;
+    writeToFile_ = dict.getOrDefault<bool>("writeToFile", true);
     // v1912 calls the end at which the indicator is 1 "min" (for face
-    // weights, the larger value).
+    // weights, the larger value). Criteria in v1912's order.
     if (nonOrtho) {
         if (minNonOrtho <= maxNonOrtho)
             throw std::runtime_error(dict.path() + ": minNonOrthogonality should be larger than maxNonOrthogonality");
-        criteria_.push_back({"nonOrthoAngle", maxNonOrtho, minNonOrtho});
-    }
-    if (gradCc) {
-        if (minGradCc <= maxGradCc)
-            throw std::runtime_error(dict.path() + ": minGradCc should be larger than maxGradCc");
-        criteria_.push_back({"", maxGradCc, minGradCc});
-    }
-    if (faceWeight) {
-        if (minFaceWeight <= maxFaceWeight)
-            throw std::runtime_error(dict.path() + ": minFaceWeight should be larger than maxFaceWeight");
-        criteria_.push_back({"faceWeight", minFaceWeight, maxFaceWeight});
+        criteria_.push_back({word("nonOrthogonality", "nonOrthoAngle"), maxNonOrtho, minNonOrtho,
+                             "    Max non-orthogonality :  ", true});
     }
     if (skewness) {
         if (minSkewness <= maxSkewness)
             throw std::runtime_error(dict.path() + ": minSkewness should be larger than maxSkewness");
-        criteria_.push_back({"skewness", maxSkewness, minSkewness});
+        criteria_.push_back({word("skewness", "skewness"), maxSkewness, minSkewness, "    Max skewness :  ", true});
+    }
+    if (faceWeight) {
+        if (minFaceWeight <= maxFaceWeight)
+            throw std::runtime_error(dict.path() + ": minFaceWeight should be larger than maxFaceWeight");
+        criteria_.push_back(
+            {word("faceWeight", "faceWeight"), minFaceWeight, maxFaceWeight, "    Min face weight:  ", false});
+    }
+    if (gradCc) {
+        if (minGradCc <= maxGradCc)
+            throw std::runtime_error(dict.path() + ": minGradCc should be larger than maxGradCc");
+        criteria_.push_back({"", maxGradCc, minGradCc, "    Max magGradCc :  ", true});
     }
     const auto g = [](double v) { return fmtGeneral(v, 12); };
     std::ostream& log = host.log();
@@ -887,25 +1056,24 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     if (nonOrtho)
         log << "    Including nonOrthogonality between: " << g(minNonOrtho) << " and " << g(maxNonOrtho) << "\n";
     if (gradCc) log << "    Including gradient between: " << g(minGradCc) << " and " << g(maxGradCc) << "\n";
+    if (residuals_) log << "    Including residuals\n";
     if (faceWeight)
         log << "    Including faceWeight between: " << g(minFaceWeight) << " and " << g(maxFaceWeight) << "\n";
     if (skewness) log << "    Including skewness between: " << g(minSkewness) << " and " << g(maxSkewness) << "\n";
-    // The quality fields must be there when the object is made (readFields
-    // before it); v1912 then leaves the object unused.
+    // Quality fields not loaded (readFields) are read from constant/, as
+    // v1912 (checkMesh -writeFields -constant); missing ones are an error.
+    const io::Case& cs = host.caseRef();
+    fv::FieldRegistry& reg = host.context().registry();
     for (const Criterion& c : criteria_) {
         if (c.field.empty() || scalarField(c.field)) continue;
-        log << "--> FOAM Warning : \n    Field : " << c.field << " not found. The function object will not be used\n\n";
-        active_ = false;
-        return;
+        if (!cs.hasField(c.field, "constant"))
+            throw std::runtime_error(dict.path() + ": field " + c.field +
+                                     " not found (in the registry or constant/); the function object cannot be used");
+        io::FieldData data = cs.readField(c.field, "constant");
+        data.name = c.field;
+        quality_.push_back(std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
+        reg.add(*quality_.back());
     }
-    const auto extreme = [&](const std::string& f, bool max) {
-        double v = max ? -kGreatExt : kGreatExt;
-        for (scalar x : scalarField(f)->internalToHost()) v = max ? std::max(v, double(x)) : std::min(v, double(x));
-        return parallel::nRanks() > 1 ? double(max ? parallel::max(scalar(v)) : parallel::min(scalar(v))) : v;
-    };
-    if (nonOrtho) log << "    Max non-orthogonality :  " << g(extreme("nonOrthoAngle", true)) << "\n";
-    if (skewness) log << "    Max skewness :  " << g(extreme("skewness", true)) << "\n";
-    if (faceWeight) log << "    Min face weight:  " << g(extreme("faceWeight", false)) << "\n";
     if (gradCc) {
         // Sum over x, y, z of |grad| of the cell-centre component, with
         // zeroGradient patches (Gauss gradient of the grad(Cc) scheme).
@@ -924,28 +1092,83 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
                 magGradCc_[c] += static_cast<scalar>(std::sqrt(a * a + b * b + e * e));
             }
         }
-        double m = -kGreatExt;
-        for (scalar v : magGradCc_) m = std::max(m, double(v));
-        if (parallel::nRanks() > 1) m = double(parallel::max(scalar(m)));
-        log << "    Max magGradCc :  " << g(m) << "\n";
     }
-    log << "\n\n";
-    DatFile& f = file("stabilityBlendingFactor");
-    f.header("Stabilization blending factor");
-    f.columns({"Scheme1", "Scheme2", "Blended"});
+    const std::size_t n = static_cast<std::size_t>(host.polyMesh().nCells);
+    indicator_.assign(n, scalar(0));
+    error_.assign(n, 0.0);
+    errorIntegral_.assign(n, 0.0);
+    result_ = std::make_unique<fv::SurfaceField<scalar>>(host.context(), result, scalar(0));
+    reg.add(*result_);
+    if (writeToFile_) {
+        DatFile& f = file("stabilityBlendingFactor");
+        f.header("Stabilization blending factor");
+        f.columns({"Scheme1", "Scheme2", "Blended"});
+    }
+    update(true);
 }
 
-void StabilityBlendingFactor::execute() {
-    if (!active_) return;
-    const std::size_t n = static_cast<std::size_t>(host_.polyMesh().nCells);
-    indicator_.assign(n, scalar(0));
+StabilityBlendingFactor::~StabilityBlendingFactor() {
+    fv::FieldRegistry& reg = host_.context().registry();
+    if (result_) reg.remove(result_->name());
+    for (const auto& q : quality_) reg.remove(q->name());
+}
+
+// v1912 stabilityBlendingFactor::init: the indicator is kept between calls
+// and raised to each criterion (max); the residual mode, when its field is
+// there, first overwrites it with a PID response to the deviation of
+// |residual| from its mean. Then the face field is the linear
+// interpolate of the (zeroGradient) indicator.
+void StabilityBlendingFactor::update(bool first) {
+    std::ostream& log = host_.log();
+    const auto g = [](double v) { return fmtGeneral(v, 12); };
+    const std::size_t n = indicator_.size();
+    if (residuals_ && !first && !host_.context().registry().firstIterationTracked())
+        io::refuse("functionObjects", "functions/" + name_ +
+                                          ": switchResiduals outside the SIMPLE incompressible solvers (the "
+                                          "residual fields of solverInfo writeResidualFields)");
+    if (residuals_) {
+        const std::vector<scalar>* res = host_.context().registry().residualField(residualName_);
+        if (!res) {
+            log << "--> FOAM Warning : \n    Could not find residual field : " << residualName_
+                << ". The residual mode won't be \n    considered for the blended field in the stability blending "
+                   "factor. \n    Please add the corresponding 'solverInfo' function object with "
+                   "'writeResidualFields true'.\n    If the solverInfo function object is already enabled you "
+                   "might need to wait \n    for the first iteration.\n\n";
+        } else {
+            constexpr double vSmall = 1e-300;
+            double sum = 0;
+            for (scalar v : *res) sum += std::abs(double(v));
+            long long cnt = static_cast<long long>(res->size());
+            if (parallel::nRanks() > 1) {
+                sum = double(parallel::sum(scalar(sum)));
+                cnt = parallel::sum(cnt);
+            }
+            const double meanRes = (cnt > 0 ? sum / double(cnt) : 0.0) + vSmall;
+            log << "\n" << name_ << " : \n    Average(mag(residuals)) :  " << g(meanRes) << "\n";
+            for (std::size_t i = 0; i < n; ++i) {
+                const double oldError = error_[i], oldIntegral = errorIntegral_[i];
+                error_[i] = std::abs(meanRes - std::abs(double((*res)[i])));
+                errorIntegral_[i] = oldIntegral + 0.5 * (error_[i] + oldError);
+                const double factor = P_ * error_[i] + I_ * errorIntegral_[i] + D_ * (error_[i] - oldError);
+                indicator_[i] = static_cast<scalar>(
+                    std::max(std::min(std::abs(factor - meanRes) / (maxResidual_ * meanRes), 1.0), 0.0));
+            }
+        }
+    }
+    const auto extreme = [&](const std::vector<scalar>& x, bool max) {
+        double v = max ? -kGreatExt : kGreatExt;
+        for (scalar e : x) v = max ? std::max(v, double(e)) : std::min(v, double(e));
+        return parallel::nRanks() > 1 ? double(max ? parallel::max(scalar(v)) : parallel::min(scalar(v))) : v;
+    };
     for (const Criterion& c : criteria_) {
         const std::vector<scalar> x = c.field.empty() ? magGradCc_ : scalarField(c.field)->internalToHost();
         for (std::size_t i = 0; i < n; ++i) {
             const double v = std::clamp((double(x[i]) - c.lower) / (c.upper - c.lower), 0.0, 1.0);
             indicator_[i] = std::max(indicator_[i], static_cast<scalar>(v));
         }
+        if (first) log << c.logText << g(extreme(x, c.logMax)) << "\n";
     }
+    if (first) log << "\n";
     long long one = 0, zero = 0, blended = 0;
     for (scalar v : indicator_) {
         if (v > 1 - tolerance_)
@@ -955,21 +1178,31 @@ void StabilityBlendingFactor::execute() {
         else
             ++blended;
     }
-    one = parallel::sum(one);
-    zero = parallel::sum(zero);
-    blended = parallel::sum(blended);
+    one_ = parallel::sum(one);
+    zero_ = parallel::sum(zero);
+    blended_ = parallel::sum(blended);
     if (log_) {
-        host_.log() << name_ << " execute :\n    scheme 1 cells :  " << one << "\n    scheme 2 cells :  " << zero
-                    << "\n    blended cells  :  " << blended << "\n\n";
+        log << "\n" << name_ << " execute :\n    scheme 1 cells :  " << one_ << "\n    scheme 2 cells :  " << zero_
+            << "\n    blended cells  :  " << blended_ << "\n\n";
     }
+    fv::volScalarField ind(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");
+    ind.setInternal(indicator_);
+    ind.correctBoundaryConditions();
+    fv::SurfaceField<scalar> sf = fv::fvc::interpolate(ind);
+    result_->values() = std::move(sf.values());
+}
+
+void StabilityBlendingFactor::execute() {
+    update(false);
+    if (!writeToFile_) return;
     DatFile& f = file("stabilityBlendingFactor");
     f.time(host_.timeName());
-    f.word(std::to_string(one)).word(std::to_string(zero)).word(std::to_string(blended));
+    f.word(std::to_string(one_)).word(std::to_string(zero_)).word(std::to_string(blended_));
     f.endRow();
 }
 
 std::vector<io::FieldData> StabilityBlendingFactor::writeData() const {
-    if (!active_ || indicator_.empty()) return {};
+    if (indicator_.empty()) return {};
     fv::volScalarField out(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");
     out.setInternal(indicator_);
     out.correctBoundaryConditions();

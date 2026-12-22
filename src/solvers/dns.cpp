@@ -17,6 +17,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
 
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
@@ -96,6 +97,80 @@ double DnsRandom::gaussNormal() {
     gauss_ = v1 * fac;
     hasGauss_ = true;
     return v2 * fac;
+}
+
+void foundationFft(std::vector<std::complex<double>>& f, const std::array<int, 3>& nn, int isign) {
+    for (int d = 0; d < 3; ++d)
+        if (nn[d] <= 0 || (nn[d] & (nn[d] - 1)))
+            io::refuse("fvModels", "OUForce: the number of cells in each direction must be a power of 2 (" +
+                                       std::to_string(nn[0]) + " " + std::to_string(nn[1]) + " " +
+                                       std::to_string(nn[2]) + ")");
+    if (isign < 0) renumber(f, nn);
+    const long ntot = static_cast<long>(nn[0]) * nn[1] * nn[2];
+    // Interleaved real/imaginary parts, indexed from 1 as in the algorithm.
+    double* base = reinterpret_cast<double*>(f.data());
+    auto D = [base](long i) -> double& { return base[i - 1]; };
+    // OpenFOAM's literal for 2 pi (not the exact double).
+    constexpr double twoPi = 6.28318530717959;
+    long nprev = 1;
+    for (int idim = 3; idim >= 1; --idim) {
+        const long n = nn[idim - 1];
+        const long nrem = ntot / (n * nprev);
+        const long ip1 = nprev << 1, ip2 = ip1 * n, ip3 = ip2 * nrem;
+        // Bit reversal along this direction.
+        long i2rev = 1;
+        for (long i2 = 1; i2 <= ip2; i2 += ip1) {
+            if (i2 < i2rev) {
+                for (long i1 = i2; i1 <= i2 + ip1 - 2; i1 += 2) {
+                    for (long i3 = i1; i3 <= ip3; i3 += ip2) {
+                        const long i3rev = i2rev + i3 - i2;
+                        std::swap(D(i3), D(i3rev));
+                        std::swap(D(i3 + 1), D(i3rev + 1));
+                    }
+                }
+            }
+            long ibit = ip2 >> 1;
+            while (ibit >= ip1 && i2rev > ibit) {
+                i2rev -= ibit;
+                ibit >>= 1;
+            }
+            i2rev += ibit;
+        }
+        // Danielson-Lanczos butterflies with the trigonometric recurrence.
+        for (long ifp1 = ip1; ifp1 < ip2;) {
+            const long ifp2 = ifp1 << 1;
+            const double theta = double(isign) * twoPi / double(ifp2 / ip1);
+            double wtemp = std::sin(0.5 * theta);
+            const double wpr = -2.0 * wtemp * wtemp;
+            const double wpi = std::sin(theta);
+            double wr = 1.0, wi = 0.0;
+            for (long i3 = 1; i3 <= ifp1; i3 += ip1) {
+                for (long i1 = i3; i1 <= i3 + ip1 - 2; i1 += 2) {
+                    for (long i2 = i1; i2 <= ip3; i2 += ifp2) {
+                        const long k1 = i2, k2 = k1 + ifp1;
+                        const double a = wr * D(k2), b = wi * D(k2 + 1);
+                        const double tempr = a - b;
+                        const double c = wr * D(k2 + 1), e = wi * D(k2);
+                        const double tempi = c + e;
+                        D(k2) = D(k1) - tempr;
+                        D(k2 + 1) = D(k1 + 1) - tempi;
+                        D(k1) += tempr;
+                        D(k1 + 1) += tempi;
+                    }
+                }
+                wtemp = wr;
+                const double p = wtemp * wpr, q = wi * wpi;
+                wr = (p - q) + wr;
+                const double r = wi * wpr, t = wtemp * wpi;
+                wi = (r + t) + wi;
+            }
+            ifp1 = ifp2;
+        }
+        nprev *= n;
+    }
+    if (isign > 0) renumber(f, nn);
+    const double recRootN = 1.0 / std::sqrt(double(ntot));
+    for (auto& v : f) v = std::complex<double>(v.real() * recRootN, v.imag() * recRootN);
 }
 
 WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vector<Vec3>& centres) {
@@ -264,16 +339,25 @@ void DnsSolver::extraWriteData(std::vector<io::FieldData>& /*data*/) const {
     writeEnergySpectrum(U_->internalToHost(), K_, dir, case_.control().writePrecision);
 }
 
-void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision) {
+void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision,
+                         bool foundation) {
     const std::size_t N = U.size();
     const scalar recRootN = 1.0 / std::sqrt(scalar(N));
     std::array<std::vector<std::complex<double>>, 3> f;
     for (int c = 0; c < 3; ++c) {
         f[c].resize(N);
         for (std::size_t i = 0; i < N; ++i) f[c][i] = c == 0 ? U[i].x : c == 1 ? U[i].y : U[i].z;
-        dnsTransform(f[c], K.nn, -1);
-        for (auto& v : f[c]) v *= recRootN;
+        if (foundation) {
+            foundationFft(f[c], K.nn, +1);
+        } else {
+            dnsTransform(f[c], K.nn, -1);
+            for (auto& v : f[c]) v *= recRootN;
+        }
     }
+    // |z| as OpenFOAM 13 computes it (sqrt of the squared magnitude).
+    auto cmag = [foundation](const std::complex<double>& z) {
+        return foundation ? std::sqrt(z.real() * z.real() + z.imag() * z.imag()) : std::abs(z);
+    };
     const long nSub = static_cast<long>(std::pow(scalar(N), 1.0 / 3) * std::pow(1.0 / 3, 0.5) - 0.5);
     const scalar kmax = K.kmax * std::pow(1.0 / 3, 0.5);
     const scalar dk = kmax / nSub;
@@ -284,7 +368,7 @@ void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, co
         for (long a = 0; a < nSub; ++a) {
             if (kmag <= ((a + 1) * dk + dk / 2.0) && kmag > ((a + 1) * dk - dk / 2.0)) {
                 const scalar dist = dk / 2.0 - std::abs((a + 1) * dk - kmag);
-                const Vec3 e{scalar(std::abs(f[0][l])), scalar(std::abs(f[1][l])), scalar(std::abs(f[2][l]))};
+                const Vec3 e{scalar(cmag(f[0][l])), scalar(cmag(f[1][l])), scalar(cmag(f[2][l]))};
                 y[a] += dist * magSqr(e);
                 weight[a] += dist;
             }
@@ -301,7 +385,14 @@ void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, co
     std::filesystem::create_directories(dir);
     std::ofstream os(dir + "/Ek.xy");
     os << std::setprecision(precision);
-    for (long a = 0; a < nSub; ++a) os << std::setw(10) << x[a] << ' ' << std::setw(10) << y[a] << '\n';
+    if (foundation) {
+        // OpenFOAM 13's raw set writer: columns precision + 7 wide, a header.
+        const int w = precision + 7;
+        os << '#' << ' ' << std::setw(w - 2) << "k" << ' ' << std::setw(w) << "E(k)" << '\n';
+        for (long a = 0; a < nSub; ++a) os << std::setw(w) << x[a] << ' ' << std::setw(w) << y[a] << '\n';
+    } else {
+        for (long a = 0; a < nSub; ++a) os << std::setw(10) << x[a] << ' ' << std::setw(10) << y[a] << '\n';
+    }
     if (!os) throw std::runtime_error("cannot write " + dir + "/Ek.xy");
 }
 

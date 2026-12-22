@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -152,8 +153,7 @@ scalar IncompressibleSolver::cellValue(const fv::volScalarField& f, label cell) 
     return parallel::sum(v);
 }
 
-void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter) {
-    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|)
+fv::volVectorField IncompressibleSolver::pRghForce() const {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const auto ff = pRghFaceForce();
@@ -167,7 +167,14 @@ void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool fina
         parallel_for(
             v.m.nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? (a[f] - b[f]) * v.m.magSf[f] : scalar(0); });
     }
-    const auto rhs = fv::fvc::reconstruct(fl);
+    return fv::fvc::reconstruct(fl);
+}
+
+void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter) {
+    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|)
+    std::unique_ptr<fv::volVectorField> now;
+    if (!netForce_) now = std::make_unique<fv::volVectorField>(pRghForce());
+    const fv::volVectorField& rhs = netForce_ ? *netForce_ : *now;
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), rhs.internal()));
@@ -298,9 +305,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         {
             scalar* fm = fixMask.data();
             parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+            // OpenFOAM Foundation (13): zero on every non-coupled patch.
+            const bool foundation = io::foundationDialect();
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.fixesValue()) continue;
+                if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
                 const label b0 = pf.boundaryStart();
                 parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
             }
@@ -334,27 +343,68 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 }
             }
         }
+        // backward ddt(U) (v1912 backwardDdtScheme::fvcDdtPhiCorr): Euler
+        // weights on the first time step only; after a restart without
+        // U_0/phi_0 the old-old levels are copies of the old ones.
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
+        scalar c0 = 1, c00 = 0;
+        if (backward) {
+            const scalar dt = static_cast<scalar>(time_->deltaT());
+            const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+            const scalar ct = 1 + dt / (dt + dt0);
+            c00 = dt * dt / (dt0 * (dt + dt0));
+            c0 = ct + c00;
+        }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uob = UoldB_.data();
+        const Vec3* uoo = backward && U.nOldTimes() >= 2 ? U.oldOldTime().data() : uo;
+        const Vec3* uoob = backward && !UoldOldB_.empty() ? UoldOldB_.data() : uob;
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshDynamic()) {
+        if (meshDynamic() || staticUf_) {
+            if (backward && meshDynamic())
+                io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
+            if (backward)
+                io::refuse("ddtSchemes", "ddt(U): backward with the face velocity Uf (compressibleInterIsoFoam) is not supported yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf), Uf's flux being
+        // the absolute flux, on every face (no MRF.zeroFilter); none on the
+        // run's first step (Uf starts as interpolate(U)).
+        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        Array<scalar> phiUf00;
+        scalar firstStep = 1;
+        if (foundationMrf) {
+            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+            if (time_->timeIndex() == mrfUfStart_) firstStep = 0;
+            phiUf0 = phiOld_.clone();
+            mrf_->makeAbsolute(phiUf0);
+            if (backward && nOldPhi_ >= 2) {
+                phiUf00 = phiOldOld_.clone();
+                mrf_->makeAbsolute(phiUf00);
+            }
+        }
+        const scalar* po = meshDynamic() || staticUf_ || foundationMrf ? phiUf0.data() : phiOld_.data();
+        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // cyclicAMI faces get no correction either (ddtCouplingCoeff).
         const scalar* gmask = ddtCorrGhostMask();
         const label nPolyIn = mesh_->nPolyInternalFaces();
+#ifdef VELA_SINGLE_PRECISION
+        const scalar small = kSmall;
+#else
+        const scalar small = scalar(io::openfoamSmall());
+#endif
         // With MRF zones the correction is zeroed on the zone faces
         // (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf)
+            ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
@@ -371,7 +421,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     u0f = uob[f - v.m.nInternalFaces];
                 }
                 const scalar corrOld = po[f] - dot(Sf, u0f);
-                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)
@@ -386,6 +436,16 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     }
                 }
                 scalar corr = cnCoef * rdf * corrOld;
+                if (backward) {
+                    Vec3 u00f;
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        u00f = w * (uoo[v.m.owner[f]] - uoo[v.m.neighbour[f]]) + uoo[v.m.neighbour[f]];
+                    } else {
+                        u00f = uoob[f - v.m.nInternalFaces];
+                    }
+                    corr = rdf * ((c0 * po[f] - c00 * poo[f]) - dot(Sf, c0 * u0f - c00 * u00f));
+                }
                 if (d0) {
                     Vec3 d0f;
                     if (f < v.m.nInternalFaces) {
@@ -396,7 +456,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     }
                     corr += cnOff * (pd0[f] - dot(Sf, d0f));
                 }
-                ph[f] += rf[f] * (coeff * corr);
+                ph[f] += firstStep * (rf[f] * (coeff * corr));
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);

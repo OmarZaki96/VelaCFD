@@ -726,6 +726,43 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 
 }  // namespace
 
+void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                         const std::string& caseDir, const std::string& dictPath) {
+    const MeshGeometry geo = computeGeometry(mesh);
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &extras;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    // OpenFOAM's cells() lists each cell's faces in face order.
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    for (const io::Entry* e : dict.entries()) {
+        const std::string& key = e->keyword();
+        if (key == "FoamFile") continue;
+        ZoneSet zs;
+        std::string zoneName = key;
+        if (e->isDict()) {
+            const io::Dictionary& sd = e->dict();
+            zoneName = sd.getOrDefault<std::string>("name", key);
+            // moveUpdate: zones that follow a moving mesh (static here).
+            sd.findEntry("moveUpdate");
+            zs = generate(key, sd, sd.found("type") ? sd.get<std::string>("type") : key, c);
+        } else if (e->stream().empty()) {
+            io::refuse(kTool, dictPath + ": a top-level generator entry without a dictionary (" + key + ";)");
+        } else {
+            continue;
+        }
+        if (zs.points) store(extras.pointZones, io::Zone{zoneName, "pointZone", *zs.points, {}, true});
+        if (zs.cells) store(extras.cellZones, io::Zone{zoneName, "cellZone", *zs.cells, {}, true});
+        if (zs.faces) store(extras.faceZones, io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented});
+    }
+}
+
 int runCreateZones(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath;
     bool clear = false;
@@ -768,45 +805,13 @@ int runCreateZones(const std::vector<std::string>& argv) {
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
-        const MeshGeometry geo = computeGeometry(mesh);
         if (clear) {
             extras.cellZones.clear();
             extras.faceZones.clear();
             extras.pointZones.clear();
         }
-        Ctx c;
-        c.mesh = &mesh;
-        c.geo = &geo;
-        c.extras = &extras;
-        c.caseDir = caseDir;
-        c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
-        for (label f = 0; f < mesh.nFaces(); ++f) {
-            c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
-            if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
-        }
-        // OpenFOAM's cells() lists each cell's faces in face order.
-        for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
-
         std::cout << "Reading \"" << fs::path(dictPath).filename().string() << "\"\n\n";
-        const io::Dictionary dict = io::readDictionary(dictPath);
-        for (const io::Entry* e : dict.entries()) {
-            const std::string& key = e->keyword();
-            if (key == "FoamFile") continue;
-            ZoneSet zs;
-            std::string zoneName = key;
-            if (e->isDict()) {
-                const io::Dictionary& sd = e->dict();
-                zoneName = sd.getOrDefault<std::string>("name", key);
-                zs = generate(key, sd, sd.found("type") ? sd.get<std::string>("type") : key, c);
-            } else if (e->stream().empty()) {
-                io::refuse(kTool, dictPath + ": a top-level generator entry without a dictionary (" + key + ";)");
-            } else {
-                continue;
-            }
-            if (zs.points) store(extras.pointZones, io::Zone{zoneName, "pointZone", *zs.points, {}, true});
-            if (zs.cells) store(extras.cellZones, io::Zone{zoneName, "cellZone", *zs.cells, {}, true});
-            if (zs.faces) store(extras.faceZones, io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented});
-        }
+        applyZoneGenerators(mesh, extras, io::readDictionary(dictPath), caseDir, dictPath);
         const fs::path pm(pmDir);
         if (!extras.pointZones.empty())
             io::writeZones(extras.pointZones, (pm / "pointZones").string(), "pointZoneList", "pointLabels", wo,

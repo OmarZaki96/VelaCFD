@@ -845,8 +845,13 @@ cases+=("solarBeamWithTrees chtMultiRegionFoam 3 constant/air/radiationPropertie
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
-# minX exchange T with tests/cht/external_slave.py every 4 iterations. The
-# tutorial's SIMPLE energyCoupling loops are not supported yet and removed.
+# minX exchange T with tests/cht/external_slave.py every 4 iterations. Its
+# SIMPLE energyCoupling loops start at iteration 3 here (tutorial: 10):
+# 10 energy-only passes per iteration while the first h residuals of the
+# iteration stay above 1e-3, with onLoop firing externalCoupled every 4th
+# pass. externalCoupledHeaterConverged: convergence h 1 (met from the start),
+# so each iteration's loop stops at once and fires externalCoupled through
+# onConverged (which also delays the regular exchange, as in OpenFOAM).
 c="$WORK/externalCoupledHeater"
 rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
 rm -rf "$c"/log.* "$c/0"
@@ -858,13 +863,42 @@ rm -rf "$c"/log.* "$c/0"
             changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
         done
 ) || { echo "externalCoupledHeater: case setup failed"; exit 1; }
-fd -entry SIMPLE/energyCoupling -remove "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/timeStart -set 3 "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/interval -set 4 "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/onLoop -set '( externalCoupled )' "$c/system/fvSolution"
 fd -entry endTime -set 9 "$c/system/controlDict"
 fd -entry writeInterval -set 9 "$c/system/controlDict"
 fd -entry writePrecision -set 15 "$c/system/controlDict"
 for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
 slave[externalCoupledHeater]="T heater_topAir/coupleGroup 350"
 cases+=("externalCoupledHeater chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
+c="$WORK/externalCoupledHeaterConverged"
+rm -rf "$c" && cp -r "$WORK/externalCoupledHeater" "$c"
+fd -entry SIMPLE/energyCoupling/convergence/h -set 1 "$c/system/fvSolution"
+slave[externalCoupledHeaterConverged]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeaterConverged chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
+# PIMPLE energyCoupling (chtMultiRegionFoam's externalCoupledHeater, 2
+# outer correctors): 3 energy-only passes after the first corrector of
+# each of 8 steps, externalCoupled fired on every 2nd pass.
+c="$WORK/externalCoupledHeaterPimple"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "externalCoupledHeaterPimple: case setup failed"; exit 1; }
+fd -entry PIMPLE -set '{ nOuterCorrectors 2; energyCoupling { iterations 3; interval 2; onLoop ( externalCoupled );
+    convergence { h 1e-12; } } }' "$c/system/fvSolution"
+for e in "endTime 0.008" "writeInterval 0.008" "writeControl adjustableRunTime" "writePrecision 15"; do
+    fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+done
+for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+slave[externalCoupledHeaterPimple]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeaterPimple chtMultiRegionFoam 0.008 constant/topAir/thermophysicalProperties mu 1.001")
 
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh

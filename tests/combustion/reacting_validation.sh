@@ -19,13 +19,27 @@
 #   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
 #     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
 #     reactions) with the ODE chemistry solvers;
+#   - counterFlowFlame2D_GRI_TDAC: TDAC with DAC mechanism reduction
+#     (inactive species neither solved nor written, TabulationResults),
+#     tabulation off, CH4 and O2 in the whole domain from the start;
 #   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
 #     (heRhoThermo), to 0.1 s, and counterFlowFlame2DRhoReactingBuoyant, the
 #     same as rhoReactingBuoyantFoam with gravity (p_rgh);
 #   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
 #     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
-#     rho*nut in the species, alphat in the energy), to 1 ms.
+#     rho*nut in the species, alphat in the energy), to 1 ms;
+#   - counterFlowFlame2DLTS*: local time stepping (localEuler) as reactingFoam,
+#     rhoReactingFoam, rhoReactingBuoyantFoam and reactingParcelFoam, 40
+#     iterations with upwind species (rDeltaT and the logged time scales too).
+#   - counterFlowFlame2DLTS_GRI_TDAC (two iterations) and DLR_A_LTS (RAS,
+#     EDC, five iterations, upwind convection): TDAC with local time
+#     stepping, tabulation off;
+#   - SandiaD: the RAS tutorial SandiaD_LTS (GRI-Mech species, EDC with the
+#     tutorial's test setting chemistry off, the radiation fvOption with P1
+#     and greyMeanAbsorptionEmission) with Euler time steps of 1e-6 s
+#     instead of localEuler, five steps;
+#   - chokedNozzle: the RAS tutorial (EDC inactive, zero kappa), five steps.
 # The chemistry cases also run the mole-fraction function objects
 # (psi/rhoReactionThermoMoleFractions; X_<specie> fields compared) and the
 # specie reaction rates tables (psi/rhoSpecieReactionRates, all cells and a
@@ -101,26 +115,29 @@ solver() {  # case key preconditioner tolerance
     fd -entry "solvers/$2" -set "{ solver PBiCGStab; preconditioner $3; tolerance $4; relTol 0; maxIter 1000; }" \
         "$1/system/fvSolution"
 }
-# CH4 molecular weight *= factor, or the next double above it (ulp).
-perturbW() {  # case factor|ulp
+# CH4 (or the given specie's) molecular weight *= factor, or the next
+# double above it (ulp).
+perturbW() {  # case factor|ulp [specie (CH4)]
     local f="$1/constant/thermo.compressibleGas"
     [ -e "${f}GRI" ] && f="${f}GRI"
-    python3 - "$f" "$2" <<'PY'
+    python3 - "$f" "$2" "${3:-CH4}" <<'PY'
 import math, re, sys
-p, how = sys.argv[1], sys.argv[2]
+p, how, sp = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read()
-i = re.search(r"^CH4\s*\{", s, re.M).end()
+i = re.search(r"^" + sp + r"\s*\{", s, re.M).end()
 m = re.compile(r"(molWeight\s+)([-+0-9.eE]+)").search(s, i)
 old = float(m.group(2))
 new = math.nextafter(old, math.inf) if how == "ulp" else old * float(how)
 open(p, "w").write(s[: m.start(2)] + repr(new) + s[m.end(2):])
-print(f"  control: CH4 molWeight {old!r} -> {new!r}")
+print(f"  control: {sp} molWeight {old!r} -> {new!r}")
 PY
 }
 
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A tolerance=()
+declare -A controlSpecie=()  # the must-fail control's specie (default CH4)
+declare -A sameFiles=()      # the written field files must be the same
 FIELDS="U p T phi CH4 O2 N2 H2O CO2 Qdot"
 
 c="$WORK/counterFlowFlame2D"
@@ -220,6 +237,37 @@ for ode in seulex Rosenbrock34; do
     tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
 done
 
+# The GRI-Mech tutorial counterFlowFlame2D_GRI_TDAC: TDAC with DAC mechanism
+# reduction (initialSet CO CH4 HO2, tolerance 1e-4), tabulation off, 20
+# steps. Each cell integrates only the species its reduction keeps, and a
+# specie stays inactive (neither transported nor written) until some
+# cell's reduction first uses it; the written field files must be the same
+# in both codes. The domain starts with some CH4 and O2 everywhere: from
+# the tutorial's empty domain the reduction would switch species on in
+# every cell from the round-off values (1e-200) the linear solvers leave
+# ahead of the fronts, which differ between any two codes.
+c="$WORK/counterFlowFlame2D_GRI_TDAC"
+newCase "$TUT/../counterFlowFlame2D_GRI_TDAC" "$c"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+solver "$c" Yi DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+fd -entry tabulation/active -set off "$c/constant/chemistryProperties"
+fd -entry tabulation/log -set off "$c/constant/chemistryProperties"
+fd -entry reduction/log -set off "$c/constant/chemistryProperties"
+fd -entry internalField -set "uniform 0.01" "$c/0/CH4"
+fd -entry internalField -set "uniform 0.05" "$c/0/O2"
+fd -entry internalField -set "uniform 0.94" "$c/0/N2"
+endTime "$c" 2e-05
+cases+=("counterFlowFlame2D_GRI_TDAC 2e-05 $GRI_FIELDS OH HO2 CH3 CH2O C2H6 NO N2O TabulationResults")
+tolerance[counterFlowFlame2D_GRI_TDAC]=1e-9
+sameFiles[counterFlowFlame2D_GRI_TDAC]=1
+
 # rhoReactingFoam: the chemistry case with heRhoThermo, so rhoPimpleFoam's
 # pressure corrector and the density of the thermo (correctRho).
 c="$WORK/counterFlowFlame2DRhoReacting"
@@ -297,6 +345,168 @@ for m in PaSR EDCv2005 EDCv2016; do
     tolerance[counterFlowFlame2D$m]=1e-7
 done
 
+# Local time stepping (ddtSchemes default localEuler, setRDeltaT.H): the
+# LTS tutorials counterFlowFlame2DLTS of reactingFoam and reactingParcelFoam
+# (its cloud is inactive), 40 iterations, with the upwind species scheme
+# (see above) and tight solvers. The per-cell time scale rDeltaT is
+# compared too, and the "Time scales" lines of the log (flow and overall,
+# below). Variants: rhoReactingFoam (heRhoThermo) and
+# rhoReactingBuoyantFoam (as above, p_rgh); reactingFoam with the
+# composition time scale (alphaY 0.5, Yref), smoothing and damping of the
+# time scale and laminarCoeffs maxIntegrationTime capping the chemistry's
+# per-cell integration time.
+ltsCase() {  # name source pressure-solver-names...
+    local c="$WORK/$1" src=$2
+    shift 2
+    newCase "$src" "$c"
+    endTime "$c" 40
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+    solver "$c" Yi DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+    for k in "$@"; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+            "$c/system/fvSolution"
+    done
+}
+ltsCase counterFlowFlame2DLTS "$TUT/../counterFlowFlame2DLTS" p pFinal
+cases+=("counterFlowFlame2DLTS 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTS]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSRhoReacting"
+newCase "$WORK/counterFlowFlame2DLTS" "$c"
+fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties"
+fd -entry application -set rhoReactingFoam "$c/system/controlDict"
+cases+=("counterFlowFlame2DLTSRhoReacting 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTSRhoReacting]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSAlphaY"
+newCase "$WORK/counterFlowFlame2DLTS" "$c"
+fd -entry PIMPLE/alphaY -set 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/Yref -set "{ O2 0.1; CH4 0.1; }" "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -set 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+fd -entry laminarCoeffs -set "{ maxIntegrationTime 0.004; }" "$c/constant/combustionProperties"
+cases+=("counterFlowFlame2DLTSAlphaY 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTSAlphaY]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSRhoReactingBuoyant"
+newCase "$WORK/counterFlowFlame2DLTSRhoReacting" "$c"
+fd -entry application -set rhoReactingBuoyantFoam "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }\ndimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n' \
+    > "$c/constant/g"
+cp "$c/0/p" "$c/0/p_rgh"
+fd -entry boundaryField/fuel -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/air -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/outlet -set "{ type prghTotalPressure; p0 uniform 1e5; value uniform 1e5; }" "$c/0/p_rgh"
+for b in fuel air outlet; do fd -entry boundaryField/$b -set "{ type calculated; value uniform 1e5; }" "$c/0/p"; done
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+fd -entry fluxRequired -set "{ default no; p_rgh; }" "$c/system/fvSchemes"
+cases+=("counterFlowFlame2DLTSRhoReactingBuoyant 40 $FIELDS p_rgh rDeltaT")
+tolerance[counterFlowFlame2DLTSRhoReactingBuoyant]=1e-6
+
+ltsCase counterFlowFlame2DLTSParcel "$TUT/../../../../lagrangian/reactingParcelFoam/counterFlowFlame2DLTS" \
+    p_rgh p_rghFinal
+cases+=("counterFlowFlame2DLTSParcel 40 $FIELDS p_rgh rho rDeltaT")
+tolerance[counterFlowFlame2DLTSParcel]=1e-6
+
+# TDAC (DAC reduction, tabulation off) with local time stepping, from the
+# GRI-Mech tutorial counterFlowFlame2DLTS_GRI_TDAC, seeded as the
+# counterFlowFlame2D_GRI_TDAC case. Two iterations only: from the third
+# the tutorial's seulex relTol 0.1 lets mirror-symmetric cells of the
+# igniting front swap their values between any two codes (1e-4), and a
+# tight ODE tolerance makes each further iteration cost minutes.
+ltsCase counterFlowFlame2DLTS_GRI_TDAC "$TUT/../counterFlowFlame2DLTS_GRI_TDAC" p pFinal
+c="$WORK/counterFlowFlame2DLTS_GRI_TDAC"
+endTime "$c" 2
+for k in tabulation/active tabulation/log reduction/log; do
+    fd -entry "$k" -set off "$c/constant/chemistryProperties"
+done
+fd -entry internalField -set "uniform 0.01" "$c/0/CH4"
+fd -entry internalField -set "uniform 0.05" "$c/0/O2"
+fd -entry internalField -set "uniform 0.94" "$c/0/N2"
+cases+=("counterFlowFlame2DLTS_GRI_TDAC 2 $GRI_FIELDS OH HO2 CH3 CH2O rDeltaT TabulationResults")
+tolerance[counterFlowFlame2DLTS_GRI_TDAC]=1e-9
+sameFiles[counterFlowFlame2DLTS_GRI_TDAC]=1
+
+# DLR_A_LTS, the RAS tutorial (kEpsilon, EDC v2005, GRI-Mech with TDAC:
+# DAC reduction on, tabulation off), serial, five iterations. Every
+# convection term is upwind: the tutorial's limitedLinear schemes take
+# their branch from round-off on the uniform regions setFields leaves
+# (adjacent cells 1e-5 apart in opposite directions from the second
+# iteration, with or without chemistry).
+c="$WORK/DLR_A_LTS"
+newCase "${TUT%/laminar/counterFlowFlame2D}/RAS/DLR_A_LTS" "$c"
+(cd "$c" && cp 0/T.orig 0/T && chemkinToFoam chemkin/grimech30.dat chemkin/thermo30.dat \
+    chemkin/transportProperties constant/reactionsGRI constant/thermo.compressibleGasGRI > log.chemkinToFoam 2>&1)
+endTime "$c" 5
+sed -i 's/Gauss limitedLinear\(V\|01\)\? 1;/Gauss upwind;/' "$c/system/fvSchemes"
+for k in tabulation/active tabulation/log reduction/log; do
+    fd -entry "$k" -set off "$c/constant/chemistryProperties"
+done
+solver "$c" Yi DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+cases+=("DLR_A_LTS 5 U p T phi CH4 H2 O2 H2O N2 OH H HO2 k epsilon nut alphat Qdot rDeltaT EDC<psiReactionThermo>:kappa")
+tolerance[DLR_A_LTS]=1e-8
+sameFiles[DLR_A_LTS]=1
+
+# SandiaD_LTS as the tutorial's test run (chemistry off), with Euler time
+# steps: the radiation fvOption, P1 with grey-mean absorption from the
+# species and EDC's reacting fraction with no chemistry.
+SANDIA="${TUT%/laminar/counterFlowFlame2D}/RAS/SandiaD_LTS"
+c="$WORK/SandiaD"
+newCase "$SANDIA" "$c"
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && chemkinToFoam chemkin/grimech30.dat chemkin/thermo30.dat \
+    chemkin/transportProperties constant/reactionsGRI constant/thermo.compressibleGasGRI > log.chemkinToFoam 2>&1)
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+fd -entry deltaT -set 1e-06 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-06
+# The local time-step settings are not read with Euler time steps.
+for k in maxDeltaT maxCo alphaTemp alphaY Yref rDeltaTSmoothingCoeff rDeltaTDampingCoeff; do
+    fd -entry "PIMPLE/$k" -remove "$c/system/fvSolution"
+done
+for k in '"rho.*"' p pFinal G GFinal '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"' Yi; do
+    fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+done
+fd -entry solvers/'"(rho|rhoFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(p|pFinal|G|GFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(U|h|k|epsilon|Yi)(|Final)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+cases+=("SandiaD 5e-06 U p T CH4 O2 H2O CO2 k epsilon G a qr EDC<psiReactionThermo>:kappa")
+tolerance[SandiaD]=1e-7
+
+# chokedNozzle, the RAS tutorial: N2/O2 through a choked nozzle (kEpsilon,
+# a CSV table inlet, EDC with `active false`: no reaction, and the model's
+# kappa written as zero), five fixed time steps.
+c="$WORK/chokedNozzle"
+newCase "${TUT%/laminar/counterFlowFlame2D}/RAS/chokedNozzle" "$c"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-05
+for k in '"rho.*"' p pFinal '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"' Yi; do
+    fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+done
+fd -entry solvers/'"(rho|rhoFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(p|pFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(U|h|k|epsilon|Yi)(|Final)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+cases+=("chokedNozzle 5e-05 U p T phi N2 O2 k epsilon nut alphat Qdot EDC<psiReactionThermo>:kappa")
+controlSpecie[chokedNozzle]=N2
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -310,6 +520,9 @@ for entry in "${cases[@]}"; do
     if [ -e "$c/system/topoSetDict" ]; then
         (cd "$c" && topoSet > log.topoSet 2>&1) || { echo "$name: topoSet failed"; exit 1; }
     fi
+    if [ -e "$c/system/setFieldsDict" ]; then
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "$name: setFields failed"; exit 1; }
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
@@ -321,6 +534,13 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $app, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    if [ -n "${sameFiles[$name]:-}" ]; then
+        if [ "$(ls "$v/$t")" = "$(ls "$c/$t")" ]; then
+            echo "  written fields: identical ($(ls "$c/$t" | wc -l) entries)"
+        else
+            echo "  written fields: DIFFER"; diff <(ls "$v/$t") <(ls "$c/$t") || true; fail=1
+        fi
+    fi
     if [ -d "$c/postProcessing" ]; then
         python3 "$HERE/../functionObjects/compare_postprocessing.py" "$v" "$c" "$tol" || fail=1
     fi
@@ -331,8 +551,24 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    if [ -e "$v/$t/rho" ]; then echo "  vela wrote rho (reactingFoam does not)"; fail=1; fi
-    perturbW "${v}_control" 1.001
+    if [ "$app" != reactingParcelFoam ] && [ -e "$v/$t/rho" ]; then
+        echo "  vela wrote rho ($app does not)"; fail=1
+    fi
+    if grep -q "^Time scales" "$c/log.reactingFoam"; then
+        # LTS: the flow and overall time scales of every iteration (the
+        # temperature scale's extremes come from heat releases near zero).
+        python3 - "$v/log.vela" "$c/log.reactingFoam" <<'PY' || fail=1
+import re, sys
+def scales(p):
+    return [[float(x) for x in m.groups()] for m in re.finditer(r"^    (?:Flow|Overall) += (\S+), (\S+)$", open(p).read(), re.M)]
+a, b = scales(sys.argv[1]), scales(sys.argv[2])
+d = max((abs(x - y) / abs(y) for u, w in zip(a, b) for x, y in zip(u, w)), default=0.0)
+ok = len(a) == len(b) and len(b) > 0 and d < 1e-6
+print(f"  time scales: {len(a)} lines, max rel diff {d:.2e}" + ("" if ok else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    fi
+    perturbW "${v}_control" 1.001 "${controlSpecie[$name]:-CH4}"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then

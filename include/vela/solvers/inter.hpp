@@ -27,6 +27,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -72,8 +73,9 @@ public:
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
     fv::surfaceScalarField pRghFaceForce() const override;
     std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
-    // CorrectPhi at start-up: makes phi divergence free with pcorr.
-    void correctPhiInitial();
+    // CorrectPhi at start-up: makes phi divergence free with pcorr (then
+    // logs the continuity errors of phi unless logContinuity is false).
+    void correctPhiInitial(bool logContinuity = true);
     virtual void alphaCourantNumber(scalar& mean, scalar& max) const;
     // co, alphaCo: the Courant numbers just computed for this time step
     // (alphaCo unused when initial).
@@ -154,10 +156,20 @@ protected:
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
+    void readFoundationAlphaControls(const io::Dictionary& alphaControls);
     virtual void readAlphaControls();
-    void readSigma(const io::Dictionary& d, const std::string& file);
+    // allowLiquid: OpenFOAM Foundation's `sigma { type liquidProperties;
+    // phase <phase>; }` (the liquid thermo's sigma(p, T), sigmaValues()).
+    void readSigma(const io::Dictionary& d, const std::string& file, bool allowLiquid = false);
+    // The surface tension per cell and boundary face when sigma comes from
+    // a liquid thermo (sigmaLiquidPhase_ set).
+    virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
+        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
@@ -169,6 +181,11 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // Plain interFoam only: the derived solvers' pressure, viscosity and
+    // turbulence differ.
+    const fv::volScalarField* mixtureForceDensityField() const override {
+        return typeid(*this) == typeid(InterSolver) ? rho_.get() : nullptr;
+    }
     // With ghost values (coupled faces read the neighbour's value).
     const scalar* localRDeltaT() const override { return lts_ ? rDeltaTField_->internal().data() : nullptr; }
 
@@ -200,6 +217,13 @@ protected:
     // twoLiquidMixingFoam: no relative flux at all (alphaPhiUn = flux(phi,
     // alpha1)), so neither the compression nor "div(phirb,alpha)".
     bool noRelativeFlux_ = false;
+    // MPPICInterFoam: alpha1 is transported with the carrier flux
+    // alphaPhic (in the compression flux and the transport), and MULES and
+    // the implicit predictor see the carrier volume fraction alphac (and its
+    // old-time value) as the density. Null: phi and one.
+    const fv::surfaceScalarField* alphaFlux_ = nullptr;
+    const Array<scalar>* mulesRho_ = nullptr;
+    const Array<scalar>* mulesRho0_ = nullptr;
     // interFoam sets the first time step from maxCo (setInitialDeltaT.H).
     bool initialDeltaT_ = true;
     // interFoam limits the time step by the interface Courant number too
@@ -215,12 +239,31 @@ protected:
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
+    std::string sigmaLiquidPhase_;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    // OpenFOAM Foundation: sub-cycles as a function of the interface Courant
+    // number of the step's start (ceil of the value, at least 1).
+    std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
+    long long nAlphaSubCyclesIndex_ = -1;
+    void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
+    // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss
+    // interfaceCompression <scheme> <cAlpha>" (or noInterfaceCompression
+    // <scheme>, or a plain scheme): the alpha flux is phi times the face
+    // value <scheme> + cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a the linear
+    // face value; no compression on non-coupled boundary faces), bounded to
+    // [0, 1]. foundationAlphaScheme_ is <scheme>.
+    // OpenFOAM 13's alpha controls, MULES limiter and interfaceCompression
+    // scheme (set by the Foundation compressibleVoF mode before
+    // readAlphaControls; Foundation incompressibleVoF cases still go through
+    // the v1912 translation).
+    bool foundationVoF_ = false;
+    bool foundationCompression_ = false;
+    fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
@@ -235,7 +278,10 @@ protected:
     // the stored derivative ddt0(rho,U) with this step's coefficients.
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
-    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
+    // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
+    // step without an advance (creation, or the restart's start).
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

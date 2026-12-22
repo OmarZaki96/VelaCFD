@@ -35,6 +35,11 @@ public:
     void correct(const fv::volVectorField& U, const fv::FvSchemes& schemes, fv::volScalarField& nu,
                  bool arrhenius = true) const;
 
+    // Whether OpenFOAM writes nu at write times: every non-Newtonian
+    // viscosity model's nu is AUTO_WRITE in v1912 (Arrhenius<Newtonian>
+    // keeps Newtonian's NO_WRITE).
+    bool writesNu() const { return c_.kind != Kind::Newtonian; }
+
     // Whether `model` (transportModel) is a generalised-Newtonian model.
     static bool isGeneralisedNewtonian(const std::string& model);
 

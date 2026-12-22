@@ -11,10 +11,13 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
+#include "../functionObjects/point_interpolation.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -66,7 +69,7 @@ void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
 
 // ----------------------------------------------------------- gradient
 template <class T>
-void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
+void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, const T* corr = nullptr) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
@@ -74,7 +77,8 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
                 const label f = v.m.cellFaces[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
-                    const T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    if (corr) vf += corr[f];
                     const scalar s = v.m.owner[f] == c ? scalar(1) : scalar(-1);
                     G += s * outerProduct(v.m.Sf[f], vf);
                 } else {
@@ -178,6 +182,7 @@ void gradBoundaryKernel(const FvView v, const T* vi, const T* vb, const GradType
 }
 
 // ------------------------------------------------- convection weights
+// Limiter functions of OpenFOAM's limited schemes, of the TVD ratio r.
 VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
     switch (kind) {
         case Interp::limitedLinear: {
@@ -193,27 +198,78 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
         case Interp::vanAlbada:
             // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
             return r * (r + 1) / (r * r + 1);
+        case Interp::SuperBee:
+            return maxS(maxS(minS(2 * r, 1), minS(r, 2)), 0);
+        case Interp::UMIST:
+            return maxS(minS(minS(minS(2 * r, scalar(0.75) * r + scalar(0.25)), scalar(0.25) * r + scalar(0.75)), 2),
+                        0);
         default:
             return 1;
     }
 }
 
-// OpenFOAM NVDTVD::r
-VELA_HD inline scalar tvdR(scalar flux, scalar pP, scalar pN, const Vec3& gP, const Vec3& gN, const Vec3& d) {
-    const scalar gradf = pN - pP;
-    const scalar gradcf = flux > 0 ? dot(d, gP) : dot(d, gN);
+// The TVD ratio r and the NVD normalised upwind value phict from the face
+// difference gradf and the upwind-cell gradient along d, gradcf (OpenFOAM's
+// NVDTVD / NVDVTVDV: both switch to a +-1000 cap when gradcf or gradf is
+// tiny next to the other).
+VELA_HD inline scalar tvdR(scalar gradf, scalar gradcf) {
     if (absS(gradcf) >= 1000 * absS(gradf)) return 2 * 1000 * signOf(gradcf) * signOf(gradf) - 1;
     return 2 * (gradcf / gradf) - 1;
 }
+VELA_HD inline scalar nvdPhict(scalar gradf, scalar gradcf) {
+    if (absS(gradf) >= 1000 * absS(gradcf)) return 1 - scalar(0.5) * 1000 * signOf(gradcf) * signOf(gradf);
+    return 1 - scalar(0.5) * gradf / gradcf;
+}
+// OpenFOAM stabilise(s, tol): s moved away from zero by tol.
+VELA_HD inline scalar stabiliseS(scalar s, scalar tol) { return s >= 0 ? s + tol : s - tol; }
 
-// OpenFOAM NVDVTVDV::r
-VELA_HD inline scalar tvdRV(scalar flux, const Vec3& pP, const Vec3& pN, const Tensor& gP, const Tensor& gN,
-                            const Vec3& d) {
+// QUICK: the limiter that makes limiter*linear + (1 - limiter)*upwind equal
+// the quadratic-upwind face value (phiCD central value, phiU upwind value,
+// phif the QUICK value from the upwind gradient), kept in [0, 2]. The
+// scalar and V forms share this once the values are projected.
+VELA_HD inline scalar quickLimiter(scalar phiCD, scalar phiU, scalar phif) {
+    const scalar q = (phif - phiU) / stabiliseS(phiCD - phiU, smallNum);
+    return maxS(minS(q, 2), 0);
+}
+// SFCD: from phict clipped to [0, 0.5].
+VELA_HD inline scalar sfcdLimiter(scalar phict) {
+    const scalar l = minS(maxS(phict, 0), scalar(0.5));
+    return l / (1 - l);
+}
+
+// Limiter of a scalar face: w the linear (owner) weight, dgP/dgN the cell
+// gradients projected on d = C_N - C_P.
+VELA_HD inline scalar faceLimiter(Interp kind, scalar k, scalar w, scalar flux, scalar pP, scalar pN, scalar dgP,
+                                  scalar dgN) {
+    const scalar gradf = pN - pP;
+    const scalar gradcf = flux > 0 ? dgP : dgN;
+    if (kind == Interp::QUICK) {
+        const scalar phiCD = w * pP + (1 - w) * pN;
+        if (flux > 0) return quickLimiter(phiCD, pP, scalar(0.5) * (phiCD + pP + (1 - w) * dgP));
+        return quickLimiter(phiCD, pN, scalar(0.5) * (phiCD + pN - w * dgN));
+    }
+    if (kind == Interp::SFCD) return sfcdLimiter(nvdPhict(gradf, gradcf));
+    return tvdLimiter(kind, tvdR(gradf, gradcf), k);
+}
+
+// Limiter of a vector face with a V scheme (direction of steepest change):
+// values projected on gradfV = N - P (OpenFOAM's NVDVTVDV and QUICKV).
+VELA_HD inline scalar faceLimiterV(Interp kind, scalar k, scalar w, scalar flux, const Vec3& pP, const Vec3& pN,
+                                   const Tensor& gP, const Tensor& gN, const Vec3& d) {
     const Vec3 gradfV = pN - pP;
+    if (kind == Interp::QUICK) {
+        const scalar phiCD = dot(gradfV, w * pP + (1 - w) * pN);
+        if (flux > 0) {
+            const scalar phiU = dot(gradfV, pP);
+            return quickLimiter(phiCD, phiU, scalar(0.5) * (phiCD + phiU + (1 - w) * dot(gradfV, dot(d, gP))));
+        }
+        const scalar phiU = dot(gradfV, pN);
+        return quickLimiter(phiCD, phiU, scalar(0.5) * (phiCD + phiU - w * dot(gradfV, dot(d, gN))));
+    }
     const scalar gradf = dot(gradfV, gradfV);
     const scalar gradcf = flux > 0 ? dot(gradfV, dot(d, gP)) : dot(gradfV, dot(d, gN));
-    if (absS(gradcf) >= 1000 * absS(gradf)) return 2 * 1000 * signOf(gradcf) * signOf(gradf) - 1;
-    return 2 * (gradcf / gradf) - 1;
+    if (kind == Interp::SFCD) return sfcdLimiter(nvdPhict(gradf, gradcf));
+    return tvdLimiter(kind, tvdR(gradf, gradcf), k);
 }
 
 // OpenFOAM's Limited01Limiter: upwind (limiter 0) where the upwind or
@@ -231,8 +287,11 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const scalar r = tvdR(phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-            const scalar lim = b01 && outside01(phi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
+            const Vec3 d = v.m.C[n] - v.m.C[o];
+            const scalar lim =
+                b01 && outside01(phi[f], vi[o], vi[n])
+                    ? scalar(0)
+                    : faceLimiter(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -246,8 +305,8 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const scalar r = tvdRV(phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-            const scalar lim = tvdLimiter(kind, r, k);
+            const scalar lim =
+                faceLimiterV(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -379,11 +438,171 @@ void magSqrField(const VolField<T>& U, volScalarField& out) {
     parallel_for(U.boundary().size(), VELA_LAMBDA(label i) { ob[i] = limitFunc(ub[i]); });
 }
 
+template <class T>
+void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                      Array<scalar>& w, std::unique_ptr<Array<T>>& corr);
+
+// OpenFOAM's skew(t): (t - t^T)/2.
+VELA_HD inline Tensor skewOf(const Tensor& t) {
+    return Tensor{0,
+                  scalar(0.5) * (t.xy - t.yx),
+                  scalar(0.5) * (t.xz - t.zx),
+                  scalar(0.5) * (t.yx - t.xy),
+                  0,
+                  scalar(0.5) * (t.yz - t.zy),
+                  scalar(0.5) * (t.zx - t.xz),
+                  scalar(0.5) * (t.zy - t.yz),
+                  0};
+}
+
+// DEShybrid blending factor sigma on the faces (Travin et al. 2000, the
+// form of OpenFOAM v1912): per cell, from S = sqrt(2)|symm(grad U)| and
+// Omega = sqrt(2)|skew(grad U)|,
+//   B = 2 Omega max(S, Omega) / max((S^2 + Omega^2)/2, (OmegaLim/tau0)^2),
+//   K = max(sqrt((S^2 + Omega^2)/2), 0.1/tau0),  tau0 = L0/U0,
+//   lTurb = sqrt(max(nuEff/(0.09^1.5 K), 0)),  g = tanh(B^4),
+//   A = max(0, CDES delta/max(lTurb g, 1e-15 L0) - 0.5),
+//   sigma = max(sigmaMax tanh(A^3), sigmaMin),
+// recomputed at every use from the current U and nuEff, then linearly
+// interpolated to the faces (coupled faces from both sides).
+SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    const FieldRegistry& reg = ctx.registry();
+    const VolField<Vec3>* U = reg.vectorField("U");
+    // The momentum transport model's nuEff (models' kNuEffRegistryName).
+    const VolField<scalar>* nuEff = reg.scalarField("turbulence:nuEff");
+    if (!U || !nuEff)
+        throw std::runtime_error("DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
+                                 "available in this solver");
+    const Array<scalar>* delta = reg.lesDelta(d.deltaName);
+    if (!delta)
+        throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
+                                 "' (available: delta, and hmax with IDDESDelta)");
+    const GradScheme gsU = reg.schemes() ? reg.schemes()->grad("grad(" + U->name() + ")") : GradScheme{};
+    const auto gU = fvc::gradShared(*U, gsU);
+    auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
+    const Tensor* g = gU->internal().data();
+    const scalar* nu = nuEff->internal().data();
+    const scalar* dl = delta->data();
+    scalar* fc = factor.internal().data();
+    const scalar tau0 = d.L0 / d.U0;
+    const scalar omegaLim = d.OmegaLim / tau0;
+    const scalar omegaLimSqr = omegaLim * omegaLim;
+    const scalar kMin = scalar(0.1) / tau0;
+    const scalar c09 = std::pow(scalar(0.09), scalar(1.5));
+    const scalar lMin = scalar(1.0e-15) * d.L0;
+    const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
+    const scalar CH1 = 3, CH2 = 1, CH3 = 2;
+    const scalar sqrt2 = std::sqrt(scalar(2));
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label c) {
+            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
+            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
+            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
+            const scalar K = maxS(std::sqrt(S2O2), kMin);
+            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
+            const scalar B2 = B * B;
+            const scalar gB = std::tanh(B2 * B2);
+            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
+            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+        });
+    // Boundary values only feed boundary faces, where both schemes take the
+    // boundary value; coupled faces read the neighbour cells.
+    factor.correctBoundaryConditions();
+    return fvc::interpolate(factor);
+}
+
+// DEShybrid: (1 - sigma) scheme1 + sigma scheme2 in weights and explicit
+// corrections.
+template <class T>
+void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                     Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
+    const DesHybridScheme& d = *s.des;
+    const FvContext& ctx = vf.context();
+    const SurfaceField<scalar> bf = desHybridFactor(ctx, d);
+    Array<scalar> w1, w2;
+    std::unique_ptr<Array<T>> c1, c2;
+    convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
+    convectionScheme(phi, vf, d.scheme2, gs, w2, c2);
+    const FvView v = ctx.view();
+    w = Array<scalar>(ctx.nFaces());
+    scalar* pw = w.data();
+    const scalar* pb = bf.values().data();
+    const scalar* pw1 = w1.data();
+    const scalar* pw2 = w2.data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
+    if (!c1 && !c2) return;
+    corr = std::make_unique<Array<T>>(ctx.nFaces());
+    T* pc = corr->data();
+    const T* pc1 = c1 ? c1->data() : nullptr;
+    const T* pc2 = c2 ? c2->data() : nullptr;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (pc1 && pc2)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f] + pb[f] * pc2[f];
+            else if (pc1)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f];
+            else
+                pc[f] = pb[f] * pc2[f];
+        });
+}
+
+// localBlended: f scheme1 + (1 - f) scheme2 in weights and explicit
+// corrections, f the registered face field <field>BlendingFactor (OpenFOAM
+// v1912 looks it up at every use and fails when it is missing).
+template <class T>
+void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s,
+                        const GradScheme& gs, Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
+    const LocalBlendedScheme& d = *s.local;
+    const FvContext& ctx = vf.context();
+    const std::string bfName = vf.name() + "BlendingFactor";
+    const SurfaceField<scalar>* bf = ctx.registry().surfaceScalar(bfName);
+    if (!bf)
+        throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
+                                 " not found (it is made by a stabilityBlendingFactor function object with result " +
+                                 bfName + ")");
+    Array<scalar> w1, w2;
+    std::unique_ptr<Array<T>> c1, c2;
+    convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
+    convectionScheme(phi, vf, d.scheme2, gs, w2, c2);
+    const FvView v = ctx.view();
+    w = Array<scalar>(ctx.nFaces());
+    scalar* pw = w.data();
+    const scalar* pb = bf->values().data();
+    const scalar* pw1 = w1.data();
+    const scalar* pw2 = w2.data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
+    if (!c1 && !c2) return;
+    corr = std::make_unique<Array<T>>(ctx.nFaces());
+    T* pc = corr->data();
+    const T* pc1 = c1 ? c1->data() : nullptr;
+    const T* pc2 = c2 ? c2->data() : nullptr;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (pc1 && pc2)
+                pc[f] = pb[f] * pc1[f] + (scalar(1) - pb[f]) * pc2[f];
+            else if (pc1)
+                pc[f] = pb[f] * pc1[f];
+            else
+                pc[f] = (scalar(1) - pb[f]) * pc2[f];
+        });
+}
+
 // Weights (and optional explicit correction) of a convection scheme.
 template <class T>
 void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
                       Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const FvContext& ctx = vf.context();
+    if (s.kind == Interp::DEShybrid) {
+        desHybridScheme(phi, vf, s, gs, w, corr);
+        return;
+    }
+    if (s.kind == Interp::localBlended) {
+        localBlendedScheme(phi, vf, s, gs, w, corr);
+        return;
+    }
     const FvView v = ctx.view();
     w = Array<scalar>(ctx.nFaces());
     const scalar* pphi = phi.values().data();
@@ -394,6 +613,12 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::midPoint: {
+            scalar* pw = w.data();
+            const label nInt = v.m.nInternalFaces;
+            parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = f < nInt ? scalar(0.5) : scalar(1); });
+            return;
+        }
         case Interp::interfaceCompression:
             if constexpr (std::is_same_v<T, scalar>) {
                 interfaceCompressionWeights(v, pphi, vf.internal().data(), w.data());
@@ -773,6 +998,28 @@ void tangentialFluxKernel(const FvView v, const Vec3* corrV, const GradType<T>* 
         });
 }
 
+// The cubic correction is zero on boundary faces here, as OpenFOAM has it
+// on uncoupled patches; on coupled ones (cyclic*, processor) it is not, so
+// Gauss cubic gradients and divergences refuse those meshes.
+void refuseCubicOnCoupled(const FvContext& ctx, const std::string& what) {
+    for (const auto& p : ctx.patches()) {
+        if (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0) {
+            io::refuse("gradSchemes", what + " on a mesh with the coupled patch " + p.name + " (" + p.type +
+                                          "; Gauss cubic is supported on uncoupled meshes)");
+        }
+    }
+}
+
+// Row r of each tensor as a vector.
+void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
+    if (n <= 0) return;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor& a = t[i];
+            out[i] = r == 0 ? Vec3{a.xx, a.xy, a.xz} : r == 1 ? Vec3{a.yx, a.yy, a.yz} : Vec3{a.zx, a.zy, a.zz};
+        });
+}
+
 }  // namespace
 
 // ==================================================================== fvc
@@ -825,8 +1072,74 @@ surfaceScalarField flux(const volVectorField& U) {
     return phi;
 }
 
+
+// OpenFOAM v1912 pointLinear::correction on internal faces: the face is
+// fanned into triangles (the linear-interpolation point between the two
+// cell centres, and each edge); the face value is the area-weighted mean of
+// the triangle averages (linear face value + the two point values, from
+// volPointInterpolation), and the correction is that mean minus the linear
+// face value. Boundary faces get none (coupled patches are refused). Host
+// work: the cell-to-point interpolation is the sampling one.
+class PointLinearData : public RegistryObject {
+public:
+    explicit PointLinearData(const FvContext& ctx) : interp(*ctx.registry().polyMesh()) {
+        const label nf = ctx.nFaces();
+        Array<scalar> w(nf);
+        linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
+        weights = w.toHost();
+    }
+    functionObjects::CellPointInterpolation interp;
+    std::vector<scalar> weights;
+};
+
 template <class T>
-VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+Array<T> pointLinearCorrection(const VolField<T>& vf) {
+    const FvContext& ctx = vf.context();
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    if (!pm || ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+        io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() +
+                                      " on a mesh with coupled or processor patches (supported on uncoupled meshes)");
+    FieldRegistry& reg = ctx.registry();
+    auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
+    if (!data) {
+        data = std::make_shared<PointLinearData>(ctx);
+        reg.storeObject("fv:pointLinear", data);
+    }
+    const std::vector<T> cv = vf.internalToHost();
+    const std::vector<T> pv = data->interp.pointValues(cv, vf.boundaryToHost());
+    const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
+    const std::vector<label>& polyFace = ctx.mesh().polyFaces();
+    const label nf = ctx.nFaces(), nInt = ctx.nInternalFaces();
+    std::vector<T> corr(static_cast<std::size_t>(nf), T{});
+    const auto triMag = [](const Vec3& a, const Vec3& b, const Vec3& c) {
+        const Vec3 x = cross(b - a, c - a);
+        return scalar(0.5) * std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z);
+    };
+    for (label f = 0; f < nInt; ++f) {
+        const label pf = polyFace[static_cast<std::size_t>(f)];
+        const label o = pm->owner[static_cast<std::size_t>(pf)], n = pm->neighbour[static_cast<std::size_t>(pf)];
+        const scalar w = data->weights[static_cast<std::size_t>(f)];
+        const Vec3 pi = w * C[static_cast<std::size_t>(o)] + (scalar(1) - w) * C[static_cast<std::size_t>(n)];
+        const T sf = w * cv[static_cast<std::size_t>(o)] + (scalar(1) - w) * cv[static_cast<std::size_t>(n)];
+        const label* v = pm->face(pf);
+        const label nv = pm->faceSize(pf);
+        const auto P = [&](label k) { return pm->points[static_cast<std::size_t>(v[k])]; };
+        const auto V = [&](label k) { return pv[static_cast<std::size_t>(v[k])]; };
+        scalar at = triMag(pi, P(0), P(nv - 1));
+        scalar sumAt = at;
+        T sumPsip = at * (scalar(1) / scalar(3)) * (sf + V(0) + V(nv - 1));
+        for (label k = 1; k < nv; ++k) {
+            at = triMag(pi, P(k), P(k - 1));
+            sumAt += at;
+            sumPsip = sumPsip + at * (scalar(1) / scalar(3)) * (sf + V(k) + V(k - 1));
+        }
+        corr[static_cast<std::size_t>(f)] = sumPsip / sumAt - sf;
+    }
+    return Array<T>(corr);
+}
+
+template <class T>
+VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     vf.updateGhosts();
     const FvContext& ctx = vf.context();
     if (s.kind == GradScheme::Kind::leastSquares) ctx.leastSquares();
@@ -836,6 +1149,25 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const T* vb = vf.boundary().data();
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
+    } else if (s.kind == GradScheme::Kind::gaussCubic) {
+        // Face values linear + the cubic correction, which takes the Gauss
+        // linear gradient of the field (OpenFOAM's cubic::correction).
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            refuseCubicOnCoupled(ctx, "Gauss cubic gradient of " + vf.name());
+            const auto g0 = gradUncached(vf, GradScheme{});
+            Array<T> corr(ctx.nFaces());
+            cubicCorr<T>(v, vi, g0.internal().data(), corr.data());
+            gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
+        } else {
+            io::refuse("gradSchemes", "Gauss cubic gradient of " + vf.name() + " (scalars and vectors are supported)");
+        }
+    } else if (s.pointLinear) {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            const Array<T> corr = pointLinearCorrection(vf);
+            gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
+        } else {
+            io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
+        }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
@@ -898,7 +1230,8 @@ namespace {
 thread_local GradReuse* innermostReuse = nullptr;
 
 bool sameScheme(const GradScheme& a, const GradScheme& b) {
-    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff;
+    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff &&
+           a.pointLinear == b.pointLinear;
 }
 }  // namespace
 
@@ -918,6 +1251,42 @@ std::shared_ptr<const void> GradReuse::find(const void* field, const GradScheme&
 }
 void GradReuse::add(const void* field, const GradScheme& s, std::shared_ptr<const void> g) {
     entries_.push_back({field, s, std::move(g)});
+}
+
+template <class T>
+VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+    // fvSolution's cache dictionary (OpenFOAM gradScheme::grad with
+    // solution::cache): a listed gradient is stored and returned again while
+    // the field keeps the event number it was computed at, even if a
+    // coefficient update has since changed boundary values (as OpenFOAM's
+    // fvMatrix constructor does for pressureInletOutletVelocity). A moving
+    // mesh always recomputes.
+    const FvContext& ctx = vf.context();
+    FieldRegistry& reg = ctx.registry();
+    const std::string name = "grad(" + vf.name() + ")";
+    if (!reg.cached(name)) return gradUncached(vf, s);
+    auto& cache = reg.gradCache();
+    if (ctx.mesh().moving()) {
+        cache.erase(name);
+        return gradUncached(vf, s);
+    }
+    using G = VolField<GradType<T>>;
+    const int kind = static_cast<int>(s.kind);
+    const auto it = cache.find(name);
+    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() &&
+        it->second.kind == kind && it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+        const G& c = *std::static_pointer_cast<const G>(it->second.grad);
+        auto g = derivedField<GradType<T>>(ctx, c.name());
+        g.internal() = c.internal().clone();
+        g.boundary() = c.boundary().clone();
+        return g;
+    }
+    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    auto g = derivedField<GradType<T>>(ctx, stored->name());
+    g.internal() = stored->internal().clone();
+    g.boundary() = stored->boundary().clone();
+    cache[name] = {&vf, vf.eventNo(), kind, s.cellLimited, s.limitCoeff, std::shared_ptr<const void>(stored)};
+    return g;
 }
 
 template <class T>
@@ -986,6 +1355,77 @@ volVectorField div(const volTensorField& vf) {
             pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
         });
     auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
+volVectorField div(const volTensorField& vf, bool cubic) {
+    if (!cubic) return div(vf);
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    refuseCubicOnCoupled(ctx, "Gauss cubic divergence of " + vf.name());
+    const FvView v = ctx.view();
+    // The cubic correction of each tensor row (a vector field: its Gauss
+    // linear gradient per component, as OpenFOAM's cubic::correction).
+    Array<Vec3> corr[3] = {Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces())};
+    for (int r = 0; r < 3; ++r) {
+        volVectorField row(ctx, vf.name() + "_row", Vec3{}, "calculated");
+        tensorRowKernel(vf.internal().size(), vf.internal().data(), r, row.internal().data());
+        tensorRowKernel(vf.boundary().size(), vf.boundary().data(), r, row.boundary().data());
+        const auto g = grad(row, GradScheme{});
+        cubicCorr<Vec3>(v, row.internal().data(), g.internal().data(), corr[r].data());
+    }
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    const Vec3 *c0 = corr[0].data(), *c1 = corr[1].data(), *c2 = corr[2].data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                tf = tf + Tensor(c0[f].x, c0[f].y, c0[f].z, c1[f].x, c1[f].y, c1[f].z, c2[f].x, c2[f].y, c2[f].z);
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
+volVectorField div(const volScalarField& gamma, const volTensorField& vf) {
+    gamma.updateGhosts();
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const scalar* gi = gamma.internal().data();
+    const scalar* gb = gamma.boundary().data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            scalar gf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                tf = w * (vi[o] - vi[n]) + vi[n];
+                gf = w * (gi[o] - gi[n]) + gi[n];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+                gf = gb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * (gf * dot(v.m.Sf[f], tf));
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + gamma.name() + "*" + vf.name() + ")");
     surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
     out.correctBoundaryConditions();
     return out;
@@ -1259,15 +1699,18 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const volScalarField& vf = *fields[i];
         const InterpScheme& si = perField.empty() ? s : perField.at(i);
-        if (!si.isTVD() && si.kind != Interp::linear && si.kind != Interp::upwind)
+        if (!si.isTVD() && si.kind != Interp::linear && si.kind != Interp::upwind && si.kind != Interp::linearUpwind)
             throw std::runtime_error("multivariate convection: field " + vf.name() +
-                                     ": only linear, upwind and TVD-limited schemes are supported");
+                                     ": only linear, upwind, linearUpwind and TVD-limited schemes are supported");
         const Interp kind = si.kind;
         const scalar k = si.coeff;
         const bool b01 = si.bounded01;
-        // linear: limiter 1 (no effect on the minimum); upwind: 0.
+        // linear: limiter 1 (no effect on the minimum); upwind: 0. OpenFOAM's
+        // multivariateSelection takes only each scheme's limiter, and
+        // linearUpwind's is upwind's (0): its gradient correction is never
+        // applied there.
         if (kind == Interp::linear) continue;
-        if (kind == Interp::upwind) {
+        if (kind == Interp::upwind || kind == Interp::linearUpwind) {
             parallel_for(v.m.nInternalFaces, VELA_LAMBDA(label f) { pl[f] = 0; });
             continue;
         }
@@ -1277,8 +1720,11 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
         parallel_for(
             v.m.nInternalFaces, VELA_LAMBDA(label f) {
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
-                const scalar r = tvdR(pphi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-                const scalar l = b01 && outside01(pphi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
+                const Vec3 d = v.m.C[n] - v.m.C[o];
+                const scalar l =
+                    b01 && outside01(pphi[f], vi[o], vi[n])
+                        ? scalar(0)
+                        : faceLimiter(kind, k, v.m.weights[f], pphi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
                 pl[f] = l < pl[f] ? l : pl[f];
             });
     }
@@ -1400,7 +1846,27 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     // OpenFOAM's scheme asks for V00 on every call on a moving mesh (it is
     // created from V0 on the first one).
-    if (f.context().mesh().moving()) f.context().mesh().requestV00();
+    const FvMesh& mesh = f.context().mesh();
+    const bool moving = mesh.moving();
+    if (moving) mesh.requestV00();
+    const auto advance = [&](Array<T>& d, const Array<T>& o, const Array<T>& oo, scalar coef, scalar rDt0) {
+        if (moving) {
+            const FvMeshView mv = mesh.view();
+            advanceDdt0Moving(d, o, oo, coef, psi, rDt0, mv.V0, mv.V00cn, mv.nCells);
+        } else {
+            advanceDdt0(d, o, oo, coef, psi, rDt0);
+        }
+    };
+    if (cn_.restarted && f.nOldTimes() < 2 && dt0 > 0) {
+        // A restart without <name>_0: the old-old level is a copy of the
+        // old one, so ddt0 = -offCentre ddt0.
+        const scalar rDt0r = scalar(1) / dt0;
+        advance(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, rDt0r);
+        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldTimeBoundary(), 1 + psi, psi, rDt0r);
+        cn_.coef = 1 + psi;
+        cn_.offCentre = psi;
+        return cn_;
+    }
     if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());
@@ -1410,13 +1876,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
-    const FvMesh& mesh = f.context().mesh();
-    if (mesh.moving()) {
-        const FvMeshView mv = mesh.view();
-        advanceDdt0Moving(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0, mv.V0, mv.V00cn, mv.nCells);
-    } else {
-        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
-    }
+    advance(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, rDt0);
     advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
     cn_.coef = 1 + psi;
     cn_.offCentre = psi;
@@ -1439,13 +1899,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        ((s.kind != DdtScheme::Kind::Euler &&
-          (s.kind != DdtScheme::Kind::CrankNicolson || !psi.context().mesh().crankNicolsonMotionAllowed()) &&
+        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson &&
           !(s.kind == DdtScheme::Kind::backward && psi.context().backwardOnMovingMesh())) ||
          rDeltaT)) {
         io::refuse("dynamicMesh", "ddt(" + psi.name() +
-                                      "): only the Euler and backward schemes (and CrankNicolson in pimpleFoam, interFoam, "
-                                      "multiphaseInterFoam and interIsoFoam) are supported on a moving mesh so far");
+                                      "): only the Euler, CrankNicolson and backward schemes are supported on a "
+                                      "moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1476,12 +1935,18 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
             });
         return M;
     }
-    if (s.kind == DdtScheme::Kind::backward && psi.nOldTimes() >= 2) {
+    // backwardDdtScheme: Euler weights on the first time step only (time
+    // index 1), even when a <field>_0 was read at the start. The first step
+    // after a restart is backward, with the old-old level a copy of the old
+    // one unless the restart's <field>_0 was read. (A registry without a time
+    // index, 0: backward once two levels exist.)
+    const long long ti = psi.context().registry().timeIndex();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
-        const T* oo = psi.oldOldTime().data();
+        const T* oo = psi.nOldTimes() >= 2 ? psi.oldOldTime().data() : o;
         if (v.m.V0 != v.m.V) {
             // Moving mesh: each old level fills its own volume.
             parallel_for(

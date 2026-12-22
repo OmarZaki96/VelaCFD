@@ -101,6 +101,23 @@ public:
 
 class FieldRegistry {
 public:
+    // fvSolution's cache dictionary (OpenFOAM solution::cache): names of
+    // results kept between uses; fvc::grad honours grad(<field>) entries.
+    void setCachedNames(std::set<std::string> names) {
+        cachedNames_ = std::move(names);
+        gradCache_.clear();
+    }
+    bool cached(const std::string& name) const { return cachedNames_.count(name) != 0; }
+    struct CachedGrad {
+        const void* field = nullptr;
+        long long eventNo = 0;
+        int kind = 0;
+        bool cellLimited = false;
+        double limitCoeff = 1;
+        std::shared_ptr<const void> grad;
+    };
+    std::map<std::string, CachedGrad>& gradCache() { return gradCache_; }
+
     void setTime(double t) { time_ = t; }
     double time() const { return time_; }
     // Time step data for conditions that expose it (codedFixedValue).
@@ -160,6 +177,16 @@ public:
     void setOldTimeBoundary(OldBoundaryFn f) { oldBoundary_ = std::move(f); }
     const void* oldTimeBoundary(const std::string& name) const { return oldBoundary_ ? oldBoundary_(name) : nullptr; }
     const VolField<scalar>* turbulenceNuField() const { return turbulenceNuField_; }
+    // Boundary values (all boundary faces, an Array<T> of the field's type)
+    // of a field's old level read from a restart's <name>_0 file. Conditions
+    // that keep their own old values (advective) start from them.
+    void setRestartOldBoundary(const std::string& name, std::shared_ptr<const void> b) {
+        restartOldBoundary_[name] = std::move(b);
+    }
+    const void* restartOldBoundary(const std::string& name) const {
+        auto it = restartOldBoundary_.find(name);
+        return it == restartOldBoundary_.end() ? nullptr : it->second.get();
+    }
     double turbulenceNu() const { return turbulenceNu_; }
 
     // Gravity of the p_rgh solvers (constant/g and the reference level
@@ -176,6 +203,29 @@ public:
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
     const FvSchemes* schemes() const { return schemes_; }
+    // Cell values of the turbulence model's LES deltas by OpenFOAM field
+    // name ("delta", "hmax"), which the DEShybrid scheme looks up. Set by
+    // the model; null for a name the model does not have.
+    using LesDeltaFn = std::function<const Array<scalar>*(const std::string& name)>;
+    void setLesDelta(LesDeltaFn f) { lesDelta_ = std::move(f); }
+    const Array<scalar>* lesDelta(const std::string& name) const { return lesDelta_ ? lesDelta_(name) : nullptr; }
+    // v1912 per-cell initial residual fields ("initialResidual:<field>",
+    // solverInfo writeResidualFields): a registered field takes b - A x of
+    // the field's GAMG or PBiCGStab solves while the solution control's
+    // firstIteration flag is set. Only solvers that keep that flag as v1912
+    // does (firstIterationTracked) offer them.
+    void setFirstIterationTracked(bool b) { firstIterationTracked_ = b; }
+    bool firstIterationTracked() const { return firstIterationTracked_; }
+    void setFirstIteration(bool b) { firstIteration_ = b; }
+    bool firstIteration() const { return firstIteration_; }
+    void addResidualField(const std::string& name, std::size_t nCells) {
+        residualFields_.emplace(name, std::vector<scalar>(nCells, scalar(0)));
+    }
+    std::vector<scalar>* residualField(const std::string& name) {
+        const auto it = residualFields_.find(name);
+        return it == residualFields_.end() ? nullptr : &it->second;
+    }
+    bool hasResidualFields() const { return !residualFields_.empty(); }
     // Flux fields that are mass fluxes (kg/s; OpenFOAM tells them by their
     // dimensions): conditions divide them by the boundary density.
     void setMassFlux(const std::string& phiName) { massFluxes_.insert(phiName); }
@@ -194,6 +244,10 @@ public:
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    // Every registered field, by registered name (aliases included).
+    const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
+    const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
+    const std::map<std::string, const VolField<Tensor>*>& tensorFields() const { return tensors_; }
 
     // The flux of a coupled region on the patch sampled by a mapped patch
     // (mappedFlowRate's nbrPhi): one value per face of `patchi`, host
@@ -256,6 +310,8 @@ public:
     const std::string& startTimeName() const { return startTimeName_; }
 
 private:
+    std::set<std::string> cachedNames_;
+    std::map<std::string, CachedGrad> gradCache_;
     MappedFluxFn mappedFlux_;
     FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
@@ -272,10 +328,15 @@ private:
     const void* thermoCpOwner_ = nullptr;
     PatchCpFn thermoCp_;
     OldBoundaryFn oldBoundary_;
+    std::map<std::string, std::shared_ptr<const void>> restartOldBoundary_;
     Vec3 g_{};
     double ghRef_ = 0;
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
+    LesDeltaFn lesDelta_;
+    bool firstIterationTracked_ = false;
+    bool firstIteration_ = true;
+    std::map<std::string, std::vector<scalar>> residualFields_;
     std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";

@@ -1,0 +1,1 @@
+- A restarted interFoam on a moving mesh now evaluates its `movingWallVelocity` walls at the start as v1912's initial `CorrectPhi` does. Before, the first step's `sixDoFRigidBodyMotion` forces differed from v1912 by about 3e-3 in the floatingObject tutorial.

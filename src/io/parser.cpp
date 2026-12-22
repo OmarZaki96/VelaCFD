@@ -12,6 +12,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/io/calc_expression.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
@@ -69,7 +70,9 @@ std::string readGzip(const std::string& path) {
 
 bool fileExists(const std::string& path) {
     std::error_code ec;
-    return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec);
+    // OpenFOAM 13 (fileStat variants) also reads <file>.orig.
+    return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec) ||
+           (foundationDialect() && fs::is_regular_file(path + ".orig", ec));
 }
 
 std::string readFileContents(const std::string& path, std::string* resolved) {
@@ -78,6 +81,8 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
     if (!fs::is_regular_file(path, ec)) {
         if (fs::is_regular_file(path + ".gz", ec))
             actual = path + ".gz";
+        else if (foundationDialect() && fs::is_regular_file(path + ".orig", ec))
+            actual = path + ".orig";
         else
             throw ParseError("cannot find file " + path);
     }
@@ -182,14 +187,21 @@ private:
                            const std::string& fileDir);
     void readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out);
     void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
+    // A variable name with variables inside ("_${FOAM_EXECUTABLE}" of
+    // "${_${FOAM_EXECUTABLE}}"): those are replaced by their dictionary
+    // value or environment variable (empty is an error), as OpenFOAM's
+    // recursive substitution does.
+    std::string resolveName(Lexer& lx, const std::string& name, const Dictionary& ctx);
     // The entries of d as tokens ("key value;" and "key { ... }").
     void appendDictTokens(const Dictionary& d, int line, TokenList& out);
-    Token evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
+    std::vector<Token> evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
+    // #calc "<C++ expression>": the tokens OpenFOAM writes for its value.
+    TokenList calcDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
     // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
     // $variables resolve outwards), runs the code and returns its output.
     std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
     std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
-    Token evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
+    std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
@@ -226,23 +238,10 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
             case Token::Type::Variable: {
                 // "$name;" at keyword position merges a dictionary's entries.
                 // "${...$other...}": the inner variables are expanded first
-                // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}").
-                std::string name = tok.text;
-                for (std::size_t at = name.find('$'); at != std::string::npos; at = name.find('$', at)) {
-                    std::size_t end = at + 1;
-                    while (end < name.size() && (std::isalnum(static_cast<unsigned char>(name[end])) ||
-                                                 name[end] == '_' || name[end] == '.' || name[end] == ':'))
-                        ++end;
-                    const Entry* inner = dict.findScoped(name.substr(at + 1, end - at - 1));
-                    if (!inner || inner->isDict() || inner->stream().empty())
-                        lx.error("undefined variable $" + name.substr(at + 1, end - at - 1) + " in $" + tok.text);
-                    inner->markUsed();
-                    const std::string v = inner->stream().front().isStringOrWord() ? inner->stream().front().text
-                                                                                   : inner->stream().front().toString();
-                    name.replace(at, end - at, v);
-                    at += v.size();
-                }
-                const Entry* e = dict.findScoped(name);
+                // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
+                // "${_${FOAM_EXECUTABLE}}").
+                const std::string name = resolveName(lx, tok.text, dict);
+                const Entry* e = dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
@@ -251,6 +250,12 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                     break;
                 }
                 if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
+                // The template is referenced, not read: its entries share
+                // their used flags with the merged copies, and what those do
+                // not read is reported at the template's own level (a
+                // "(cellDisplacement)" solver that only cellDisplacementFinal
+                // merges, in a case whose solver never moves the mesh).
+                e->markReferenced();
                 const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
                 dict.merge(copy, Dictionary::MergeMode::Merge);
                 Token semi;
@@ -290,6 +295,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
+            t.text = resolveName(lx, t.text, dict);
             const Entry* e = dict.findScoped(t.text, false);
             if (e && e->isDict()) {
                 Dictionary copy = e->dict();
@@ -314,6 +320,100 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
 }
 
 namespace {
+
+// The entry text of an OpenFOAM Foundation #includeFunc / #includeConstraint
+// template call "name(arg, key=value, ...)", for the templates whose result
+// changes a run: fieldAverage (its <field>Mean fields may be read by other
+// function objects) and the limitPressure / limitLowPressure /
+// limitTemperature constraints. The defaults are those of OpenFOAM 13's
+// etc/caseDicts templates. Returns "" for other templates.
+std::string expandIncludeTemplate(const std::string& directive, const std::string& rest) {
+    std::string call = rest;
+    const auto b = call.find_first_not_of(" \t");
+    const auto e = call.find_last_not_of(" \t;");
+    call = b == std::string::npos ? "" : call.substr(b, e - b + 1);
+    const auto open = call.find('(');
+    std::string name = open == std::string::npos ? call : call.substr(0, open);
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    std::vector<std::string> positional;
+    std::vector<std::pair<std::string, std::string>> named;
+    if (open != std::string::npos) {
+        if (call.back() != ')') return "";
+        const std::string inner = call.substr(open + 1, call.size() - open - 2);
+        int depth = 0;
+        std::string cur;
+        const auto flush = [&] {
+            if (cur.empty()) return;
+            int dd = 0;
+            std::size_t eq = std::string::npos;
+            for (std::size_t i = 0; i < cur.size(); ++i) {
+                if (cur[i] == '(') ++dd;
+                if (cur[i] == ')') --dd;
+                if (cur[i] == '=' && dd == 0) {
+                    eq = i;
+                    break;
+                }
+            }
+            if (eq == std::string::npos)
+                positional.push_back(cur);
+            else
+                named.emplace_back(cur.substr(0, eq), cur.substr(eq + 1));
+            cur.clear();
+        };
+        for (char c : inner) {
+            if (c == '(') ++depth;
+            if (c == ')') --depth;
+            if (c == ',' && depth == 0) {
+                flush();
+                continue;
+            }
+            if (!std::isspace(static_cast<unsigned char>(c))) cur += c;
+        }
+        flush();
+    }
+    // The call (without blanks) names the function, a plain keyword.
+    std::string word;
+    for (char c : call)
+        if (!std::isspace(static_cast<unsigned char>(c))) word += c;
+    const std::string key = word + "\n{\n";
+    if (directive == "includeFunc" && name == "fieldAverage" && named.empty() && !positional.empty()) {
+        std::string text = key + "type fieldAverage;\nwriteControl writeTime;\nfields (";
+        for (const auto& f : positional) text += " \"" + f + "\" { mean yes; prime2Mean no; }";
+        return text + " );\n}\n";
+    }
+    if (directive != "includeConstraint" || !positional.empty()) return "";
+    std::vector<std::pair<std::string, std::string>> entries;
+    std::string type;
+    if (name == "limitPressure") {
+        type = "limitPressure";
+        entries = {{"minFactor", "0.1"}, {"maxFactor", "1.5"}};
+    } else if (name == "limitLowPressure") {
+        type = "limitPressure";
+        entries = {{"min", "1e4"}};
+    } else if (name == "limitTemperature") {
+        type = "limitTemperature";
+        entries = {{"min", "200"}, {"max", "6000"}};
+    } else {
+        return "";
+    }
+    for (const auto& [k, v] : named) {
+        bool found = false;
+        for (auto& [ek, ev] : entries)
+            if (ek == k) {
+                ev = v;
+                found = true;
+            }
+        if (!found) entries.emplace_back(k, v);
+    }
+    // Named after the template (and phase): fvConstraints translations
+    // write the name back as a plain keyword.
+    std::string entryName = name;
+    for (const auto& [k, v] : named)
+        if (k == "phase") entryName += "." + v;
+    std::string text = entryName + "\n{\ntype " + type + ";\ncellZone all;\n";
+    for (const auto& [k, v] : entries) text += k + " " + v + ";\n";
+    return text + "}\n";
+}
 
 // OpenFOAM Foundation unit conversions: "value [unit]" scales the value to
 // SI ("1 [mm]" is 0.001, "1500 [rpm]" is 157.08 rad/s). Returns false when
@@ -501,6 +601,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
+            t.text = resolveName(lx, t.text, ctx);
             const Entry* e = ctx.findScoped(t.text, false);
             if (e && e->isDict() && !open.empty() && open.back() == '{') {
                 e->markUsed();
@@ -511,7 +612,12 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             continue;
         }
         if (t.isDirective() && t.text == "eval") {
-            out.push_back(evalDirective(lx, t, ctx));
+            for (Token& v : evalDirective(lx, t, ctx)) out.push_back(std::move(v));
+            continue;
+        }
+        if (t.isDirective() && t.text.rfind(kInlineEvalPrefix, 0) == 0) {
+            for (Token& v : evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx))
+                out.push_back(std::move(v));
             continue;
         }
         if (t.isDirective() && t.text == "codeStream") {
@@ -546,12 +652,11 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 out.push_back(Token::makeScalar(-v[0].scalarValue, t.line));
             continue;
         }
+        if (t.isDirective() && t.text == "calc") {
+            for (Token& o : calcDirective(lx, t, ctx)) out.push_back(std::move(o));
+            continue;
+        }
         if (t.isDirective()) {
-            if (t.text == "calc") {
-                lx.error("#" + t.text +
-                         " is not supported (it requires run-time code compilation or expression "
-                         "evaluation); replace it with a literal value");
-            }
             lx.error("unexpected directive #" + t.text + " inside an entry");
         }
         out.push_back(std::move(t));
@@ -576,7 +681,85 @@ void Parser::appendDictTokens(const Dictionary& d, int line, TokenList& out) {
     }
 }
 
-Token Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
+TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
+    Token t;
+    if (!lx.next(t) || !(t.isString() || t.type == Token::Type::Verbatim))
+        lx.error("#calc: expected a quoted expression");
+    // $name, ${name}, $<type>name and $<type>{name} become the entry's value
+    // as text (scalars at the stream precision), as OpenFOAM substitutes
+    // them into the code it compiles.
+    const std::string& raw = t.text;
+    std::string expr;
+    for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] != '$') {
+            expr += raw[i++];
+            continue;
+        }
+        ++i;
+        std::string type;  // $<scalar>h is the value converted to that type
+        if (i < raw.size() && raw[i] == '<') {
+            const std::size_t e = raw.find('>', i);
+            if (e == std::string::npos) lx.error("#calc: unterminated $<type>");
+            type = raw.substr(i + 1, e - i - 1);
+            i = e + 1;
+        }
+        std::string name;
+        const bool braced = i < raw.size() && raw[i] == '{';
+        if (braced) {
+            const std::size_t e = raw.find('}', i);
+            if (e == std::string::npos) lx.error("#calc: unterminated ${");
+            name = raw.substr(i + 1, e - i - 1);
+            i = e + 1;
+        } else {
+            while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '_' ||
+                                      raw[i] == '.' || raw[i] == ':' || raw[i] == '/' || raw[i] == '!'))
+                name += raw[i++];
+        }
+        const Entry* e = name.empty() ? nullptr : ctx.findScoped(name, false);
+        // "$h/2": the longest name that is an entry (scope separators may be
+        // operators of the expression).
+        while (!e && !braced) {
+            const std::size_t cut = name.find_last_of("./:!");
+            if (cut == std::string::npos || cut == 0) break;
+            i -= name.size() - cut;
+            name.resize(cut);
+            e = ctx.findScoped(name, false);
+        }
+        if (!e || e->isDict()) lx.error("#calc: $" + name + " is not a value entry");
+        e->markUsed();
+        expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
+        for (const Token& v : e->stream()) {
+            if (v.isScalar()) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                expr += buf;
+            } else if (v.isLabel()) {
+                expr += std::to_string(v.labelValue);
+            } else if (v.isPunct()) {
+                expr += v.punct;
+            } else {
+                expr += v.text;
+            }
+            expr += ' ';
+        }
+        expr += ") ";
+    }
+    std::string value;
+    try {
+        value = evaluateCalc(expr, opts_.evalPrecision);
+    } catch (const std::exception& ex) {
+        lx.error(ex.what());
+    }
+    TokenList out;
+    Lexer vl(value, lx.sourceName() + " (#calc)");
+    for (Token o; vl.next(o);) {
+        o.line = at.line;
+        out.push_back(std::move(o));
+    }
+    return out;
+}
+
+std::vector<Token> Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
     if (lx.peekChar() == '{') return evalText(lx, lx.readRawBraced(), at, ctx);
     Token t;
     if (!lx.next(t) || !(t.isString() || t.type == Token::Type::Verbatim))
@@ -584,7 +767,7 @@ Token Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
     return evalText(lx, t.text, at, ctx);
 }
 
-Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx) {
+std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx) {
     // Substitute $name / ${name} with the entry's tokens, as text.
     std::string expr;
     for (std::size_t i = 0; i < raw.size();) {
@@ -623,13 +806,17 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
         }
         expr += ") ";
     }
-    double v = 0;
+    std::vector<double> v;
     try {
-        v = evaluateExpression(expr);
+        v = evaluateExpressionValue(expr);
     } catch (const std::exception& ex) {
         lx.error(ex.what());
     }
-    return Token::makeScalar(v, at.line);
+    if (v.size() == 1) return {Token::makeScalar(v[0], at.line)};
+    std::vector<Token> r{Token::makePunct('(', at.line)};
+    for (double x : v) r.push_back(Token::makeScalar(x, at.line));
+    r.push_back(Token::makePunct(')', at.line));
+    return r;
 }
 
 std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const {
@@ -743,6 +930,45 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
     return text;
 }
 
+std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictionary& ctx) {
+    if (name.find('$') == std::string::npos) return name;
+    std::string out;
+    for (std::size_t i = 0; i < name.size();) {
+        if (name[i] != '$') {
+            out += name[i++];
+            continue;
+        }
+        std::string var;
+        if (i + 1 < name.size() && name[i + 1] == '{') {
+            std::size_t close = i + 2;
+            for (int depth = 1; close < name.size(); ++close) {
+                if (name[close] == '{') ++depth;
+                if (name[close] == '}' && --depth == 0) break;
+            }
+            if (close >= name.size()) lx.error("unterminated ${...} in $" + name);
+            var = resolveName(lx, name.substr(i + 2, close - i - 2), ctx);
+            i = close + 1;
+        } else {
+            std::size_t j = i + 1;
+            while (j < name.size() && (std::isalnum(static_cast<unsigned char>(name[j])) || name[j] == '_' ||
+                                       name[j] == '.' || name[j] == ':'))
+                ++j;
+            var = name.substr(i + 1, j - i - 1);
+            i = j;
+        }
+        std::string value;
+        if (const Entry* e = ctx.findScoped(var, false); e && !e->isDict()) {
+            e->markUsed();
+            for (const Token& t : e->stream()) value += (value.empty() ? "" : " ") + t.toString();
+        } else if (const char* env = std::getenv(var.c_str())) {
+            value = env;
+        }
+        if (value.empty()) lx.error("undefined variable $" + var + " in $" + name);
+        out += value;
+    }
+    return out;
+}
+
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
     const std::string& name = var.text;
     if (const Entry* e = ctx.findScoped(name, false)) {
@@ -776,8 +1002,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
 std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
     std::string p;
     std::size_t i = 0;
+    bool fromCase = false;  // starts with the case directory (taken as given)
     auto caseDir = [&]() -> std::string {
         if (opts_.caseDir.empty()) lx.error("include path '" + raw + "' needs the case directory");
+        if (p.empty()) fromCase = true;
         return opts_.caseDir;
     };
     // Tags used by OpenFOAM.com.
@@ -824,7 +1052,9 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
     fs::path fp(p);
     // A relative path is taken from the including file's directory, except
     // "./..." which OpenFOAM takes from the working directory.
-    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0) fp = fs::path(fileDir) / fp;
+    // A path that starts with a relative case directory (<case>, $FOAM_CASE)
+    // is taken from the working directory too.
+    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0 && !fromCase) fp = fs::path(fileDir) / fp;
     return fp.lexically_normal().string();
 }
 
@@ -839,9 +1069,18 @@ void Parser::includeFile(Lexer& lx, Dictionary& dict, const std::string& path, b
     Lexer sub(std::move(text), resolved);
     FileHeader h;
     readHeader(sub, h);  // included files may carry their own header
+    const std::vector<std::string> before = dict.keys();
     Parser p(opts_, depth_ + 1);
     p.mode_ = mode_;
     p.parseEntries(sub, dict, fs::path(resolved).parent_path().string(), 0);
+    // Sub-dictionaries added by the include record the file they came from
+    // (messages; unread top-level ones are variable sets, see Notices::scan).
+    for (const Entry* e : dict.entries()) {
+        if (std::find(before.begin(), before.end(), e->keyword()) != before.end()) continue;
+        auto* m = const_cast<Entry*>(e);  // no lookup, so not marked used
+        m->setIncluded(true);
+        if (m->isDict()) m->dict().setSourceName(resolved);
+    }
 }
 
 void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir) {
@@ -882,11 +1121,19 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (d == "includeEtcIfPresent") return;
         lx.error("cannot find etc file '" + name + "' (set FOAM_ETC or WM_PROJECT_DIR)");
     }
-    if (d == "includeFunc" || d == "includeModel" || d == "includeFuncIfPresent") {
+    if (d == "includeFunc" || d == "includeModel" || d == "includeFuncIfPresent" || d == "includeConstraint") {
         std::string rest = lx.readRestOfLine();
         // The arguments may start on the next line, in parentheses
         // (OpenFOAM Foundation: "#includeFunc name\n(\n  a=1,\n  b=2\n)").
         if (rest.find('(') == std::string::npos && lx.peekChar() == '(') rest += " " + lx.readRestOfLine();
+        if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
+            Lexer sub(text, "<#" + d + rest + ">");
+            Parser p(opts_, depth_ + 1);
+            p.mode_ = mode_;
+            p.parseEntries(sub, dict, fileDir, 0);
+            return;
+        }
+        if (d == "includeConstraint") lx.error("unsupported #includeConstraint" + rest);
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
         return;
     }
@@ -935,6 +1182,10 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         const std::string text = codeStream(lx, dict, tok, fileDir);
         Lexer olx(text, lx.sourceName() + " (#codeStream output)");
         parseEntries(olx, dict, fileDir, 0);
+        return;
+    }
+    if (d == "calcInclude") {
+        nextWord("a header name");  // headers of the compiled #calc code: the evaluator has its functions
         return;
     }
     if (d == "calc" || d == "eval") {

@@ -133,8 +133,8 @@ OverRhoPimpleSolver::OverRhoPimpleSolver(const std::string& caseDir, std::ostrea
     overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
     ctx_->setOverset(overset_);
     const label n = ctx_->nCells();
-    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
+    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     // realizableKE is validated here (twoSimpleRotors) but not in
     // overPimpleDyMFoam, which shares the other checks.
     if (const std::string t = turbulence_->type(); t != "realizableKE")
@@ -204,10 +204,7 @@ void OverRhoPimpleSolver::updateOverset(bool correctPhi) {
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << nc << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
 
     // dynamicMotionSolverListFvMesh::update: U.correctBoundaryConditions()
     // (interpolates U), then interpolateFields(): every registered volume
@@ -250,8 +247,9 @@ void OverRhoPimpleSolver::updateOverset(bool correctPhi) {
 
     // setCellMask.H; the old mask is the previous step's (the current one
     // at the first step).
-    Array<scalar> newMask(nc);
-    detail::oversetCellMask(nc, overset_->cellTypes().data(), newMask.data(), interpolatedCells_.data());
+    Array<scalar> newMask(nc + ctx_->nGhosts());
+    detail::oversetCellMask(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
+                            interpolatedCells_.data());
     cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
     cellMask_ = std::move(newMask);
     masksSet_ = true;

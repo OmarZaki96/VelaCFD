@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <tuple>
+#include <type_traits>
 
 #include "vela/parallel/comm.hpp"
 
@@ -15,7 +17,93 @@ bool isCoupledPatchType(const std::string& type) {
            type == "cyclicSlip" || type == "processor" || type == "processorCyclic" || type == "cyclicRepeatAMI";
 }
 
+namespace {
+
+template <class T>
+constexpr int nComp() {
+    if constexpr (std::is_arithmetic_v<T>)
+        return 1;
+    else
+        return static_cast<int>(sizeof(T) / sizeof(scalar));
+}
+template <class T>
+scalar component(const T& x, int c) {
+    if constexpr (std::is_arithmetic_v<T>)
+        return static_cast<scalar>(x);
+    else
+        return reinterpret_cast<const scalar*>(&x)[c];
+}
+template <class T>
+void setComponent(T& x, int c, scalar v) {
+    if constexpr (std::is_arithmetic_v<T>)
+        x = static_cast<T>(v);
+    else
+        reinterpret_cast<scalar*>(&x)[c] = v;
+}
+
+constexpr int kProcCyclicTag = 7471;  // + 4 * ProcessorPatch::tag
+
+}  // namespace
+
 CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mesh), geo_(computeGeometry(mesh)) {
+    build(nullptr);
+}
+
+CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh,
+                                               const std::vector<parallel::ProcessorPatch>& processorPatches)
+    : mesh_(mesh), geo_(computeGeometry(mesh)) {
+    build(&processorPatches);
+}
+
+template <class T>
+void CellPointInterpolation::sumShared(std::vector<T>& v, bool masterOnly) const {
+    constexpr int nc = nComp<T>();
+    std::vector<scalar> shared(static_cast<std::size_t>(nShared_) * nc, 0);
+    for (std::size_t p = 0; p < v.size(); ++p) {
+        const label e = sharedEntry_[p];
+        if (e < 0 || (masterOnly && !sharedMaster_[p])) continue;
+        for (int c = 0; c < nc; ++c) shared[static_cast<std::size_t>(e) * nc + c] += component(v[p], c);
+    }
+    parallel::sum(shared.data(), static_cast<int>(shared.size()));
+    for (std::size_t p = 0; p < v.size(); ++p) {
+        const label e = sharedEntry_[p];
+        if (e < 0) continue;
+        for (int c = 0; c < nc; ++c) setComponent(v[p], c, shared[static_cast<std::size_t>(e) * nc + c]);
+    }
+}
+
+template <class T>
+void CellPointInterpolation::syncPoints(std::vector<T>& v) const {
+    // Collocated copies (processor patches) summed.
+    if (nShared_ > 0) sumShared(v, false);
+    // The other sides of the processorCyclic patches, as they are now.
+    std::vector<std::vector<T>> in(procCyclic_.size()), out(procCyclic_.size());
+    if (!procCyclic_.empty()) {
+        parallel::Exchange ex;
+        for (std::size_t i = 0; i < procCyclic_.size(); ++i) {
+            const ProcCyclic& pc = procCyclic_[i];
+            in[i].resize(pc.slotPoints.size());
+            ex.receive(pc.neighbProcNo, kProcCyclicTag + 4 * pc.tag, in[i].data(), in[i].size() * sizeof(T));
+        }
+        for (std::size_t i = 0; i < procCyclic_.size(); ++i) {
+            const ProcCyclic& pc = procCyclic_[i];
+            for (label p : pc.slotPoints) out[i].push_back(v[static_cast<std::size_t>(p)]);
+            ex.send(pc.neighbProcNo, kProcCyclicTag + 4 * pc.tag, out[i].data(), out[i].size() * sizeof(T));
+        }
+        ex.waitAll();
+    }
+    // Separated contributions: cyclic patches, then processorCyclic ones
+    // (patch order).
+    addCyclic(v);
+    for (std::size_t i = 0; i < procCyclic_.size(); ++i)
+        for (const auto& [p, slot] : procCyclic_[i].add)
+            v[static_cast<std::size_t>(p)] = v[static_cast<std::size_t>(p)] + in[i][static_cast<std::size_t>(slot)];
+    // Every copy takes its master's value.
+    if (nShared_ > 0) sumShared(v, true);
+}
+
+void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* processorPatches) {
+    const PolyMesh& mesh = mesh_;
     const label nPoints = mesh.nPoints(), nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
 
@@ -72,6 +160,19 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
         }
     }
 
+    // The master copy of a shared point is the one on the lowest processor.
+    if (nShared_ > 0) {
+        std::vector<scalar> lowest(sz(nShared_), scalar(-1e30));
+        for (label p = 0; p < nPoints; ++p)
+            if (sharedEntry_[sz(p)] >= 0) lowest[sz(sharedEntry_[sz(p)])] = -static_cast<scalar>(parallel::myRank());
+        parallel::max(lowest.data(), static_cast<int>(lowest.size()));
+        sharedMaster_.assign(sz(nPoints), 0);
+        for (label p = 0; p < nPoints; ++p) {
+            const label e = sharedEntry_[sz(p)];
+            if (e >= 0 && -lowest[sz(e)] == static_cast<scalar>(parallel::myRank())) sharedMaster_[sz(p)] = 1;
+        }
+    }
+
     // Matched points of translational cyclic patches (OpenFOAM
     // cyclicPolyPatch::coupledPoints: face i of one side against face i of
     // the other, vertex j against vertex (n - j) % n), for the owner side
@@ -103,6 +204,61 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
             }
         }
         cyclicPairs_.push_back(std::move(pairs));
+    }
+
+    // processorCyclic patches of translational cyclics: the neighbour lists
+    // face i's vertices reversed (vertex j against (n - j) % n). Points that
+    // are patch points on either side take nothing across, as in-processor
+    // cyclic pairs.
+    if (processorPatches && parallel::nRanks() > 1) {
+        std::vector<ProcCyclic> pcs;
+        std::vector<std::vector<label>> nbrSlot;  // per patch: own slot -> the neighbour's slot
+        for (const parallel::ProcessorPatch& pp : *processorPatches) {
+            if (pp.tag == 0 || pp.referPatch < 0 || mesh.patches[sz(pp.referPatch)].coupling.transform == "rotational")
+                continue;
+            ProcCyclic pc;
+            pc.neighbProcNo = pp.neighbProcNo;
+            pc.tag = pp.tag;
+            std::vector<label> slotOf;
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                const label n = mesh.faceSize(f);
+                const label* v = mesh.face(f);
+                const label first = static_cast<label>(pc.slotPoints.size());
+                for (label j = 0; j < n; ++j) {
+                    pc.slotPoints.push_back(v[j]);
+                    slotOf.push_back(first + (n - j) % n);
+                }
+            }
+            pcs.push_back(std::move(pc));
+            nbrSlot.push_back(std::move(slotOf));
+        }
+        // The neighbours' patch-point flags.
+        std::vector<std::vector<char>> nbrFlag(pcs.size()), myFlag(pcs.size());
+        {
+            parallel::Exchange ex;
+            for (std::size_t i = 0; i < pcs.size(); ++i) {
+                nbrFlag[i].resize(pcs[i].slotPoints.size());
+                ex.receive(pcs[i].neighbProcNo, kProcCyclicTag + 4 * pcs[i].tag, nbrFlag[i].data(), nbrFlag[i].size());
+            }
+            for (std::size_t i = 0; i < pcs.size(); ++i) {
+                for (label p : pcs[i].slotPoints) myFlag[i].push_back(patchPoint[sz(p)]);
+                ex.send(pcs[i].neighbProcNo, kProcCyclicTag + 4 * pcs[i].tag, myFlag[i].data(), myFlag[i].size());
+            }
+            ex.waitAll();
+        }
+        for (std::size_t i = 0; i < pcs.size(); ++i) {
+            std::vector<char> seen(sz(nPoints), 0);
+            for (std::size_t k = 0; k < pcs[i].slotPoints.size(); ++k) {
+                const label p = pcs[i].slotPoints[k];
+                cyclicPoint[sz(p)] = 1;
+                if (seen[sz(p)]) continue;
+                seen[sz(p)] = 1;
+                const label slot = nbrSlot[i][k];
+                if (patchPoint[sz(p)] || nbrFlag[i][sz(slot)]) continue;
+                pcs[i].add.emplace_back(p, slot);
+            }
+        }
+        procCyclic_ = std::move(pcs);
     }
 
     // Sources of every point: the boundary faces of patch points, else the
@@ -146,23 +302,15 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
                                    }),
                     pairs.end());
     }
-    addCyclic(sums);
-    if (nShared_ > 0) {
-        std::vector<scalar> shared(sz(nShared_), 0);
-        for (label p = 0; p < nPoints; ++p) {
-            if (sharedEntry_[sz(p)] >= 0) shared[sz(sharedEntry_[sz(p)])] += static_cast<scalar>(sums[sz(p)]);
-        }
-        parallel::sum(shared.data(), static_cast<int>(shared.size()));
-        for (label p = 0; p < nPoints; ++p) {
-            if (sharedEntry_[sz(p)] >= 0) sums[sz(p)] = static_cast<double>(shared[sz(sharedEntry_[sz(p)])]);
-        }
-    }
+    syncPoints(sums);
     pointWeights_.resize(raw.size());
     for (label p = 0; p < nPoints; ++p) {
         for (label i = pointOffsets_[sz(p)]; i < pointOffsets_[sz(p) + 1]; ++i) {
             pointWeights_[sz(i)] = static_cast<scalar>(raw[sz(i)] / sums[sz(p)]);
         }
     }
+
+    makeConstraints();
 
     // Faces of every cell.
     cellFaceOffsets_.assign(sz(mesh.nCells) + 1, 0);
@@ -194,6 +342,151 @@ void CellPointInterpolation::addCyclic(std::vector<T>& v) const {
     }
 }
 
+// OpenFOAM v1912 volPointInterpolation applies the point constraints
+// after the averaging (pointConstraints::constrain): first the constraint
+// point patch fields evaluate, patch by patch (symmetry: the mean of the
+// value and its reflection in the point normal, the normalised sum of the
+// unit normals of the patch faces around the point; symmetryPlane: the
+// same with the patch normal, the mean of the face unit normals; wedge:
+// the projection onto the plane of the normal of the patch's first point),
+// then the points on the edges of the non-empty, uncoupled patches get the
+// combined constraint of the constraint patches there (plane, line or
+// fixed). Scalars are unchanged.
+void CellPointInterpolation::makeConstraints() {
+    const PolyMesh& mesh = mesh_;
+    const label nInt = mesh.nInternalFaces();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const auto unit = [&](label f) {
+        const Vec3 a = geo_.faceAreas[sz(f)];
+        const scalar m = std::sqrt(magSqr(a));
+        return m > 0 ? a / m : Vec3{0, 0, 0};
+    };
+    const auto normalise = [](Vec3 v) {
+        const scalar m = std::sqrt(magSqr(v));
+        return m < scalar(1e-150) ? Vec3{0, 0, 0} : v / m;
+    };
+    // Per patch: local points (first appearance), point normals, faces of
+    // each point, boundary points (on edges with one face of the patch).
+    struct PatchPoints {
+        std::vector<label> points;
+        std::vector<Vec3> normals;
+        std::vector<char> onEdge;
+    };
+    const auto patchPoints = [&](const Patch& p) {
+        PatchPoints r;
+        std::vector<label> local(sz(mesh.nPoints()), -1);
+        std::vector<Vec3> sum;
+        std::map<std::pair<label, label>, int> edges;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            const Vec3 u = unit(f);
+            for (label i = 0; i < n; ++i) {
+                label& l = local[sz(v[i])];
+                if (l < 0) {
+                    l = static_cast<label>(r.points.size());
+                    r.points.push_back(v[i]);
+                    sum.push_back(Vec3{0, 0, 0});
+                }
+                sum[sz(l)] = sum[sz(l)] + u;
+                const label a = v[i], b = v[(i + 1) % n];
+                ++edges[{std::min(a, b), std::max(a, b)}];
+            }
+        }
+        for (const Vec3& x : sum) r.normals.push_back(normalise(x));
+        r.onEdge.assign(r.points.size(), 0);
+        for (const auto& [e, count] : edges) {
+            if (count != 1) continue;
+            r.onEdge[sz(local[sz(e.first)])] = 1;
+            r.onEdge[sz(local[sz(e.second)])] = 1;
+        }
+        return r;
+    };
+    const auto meanNormal = [&](const Patch& p) {
+        Vec3 n{0, 0, 0};
+        for (label f = p.start; f < p.start + p.size; ++f) n = n + unit(f);
+        return p.size > 0 ? n / static_cast<scalar>(p.size) : n;
+    };
+    (void)nInt;
+
+    // Corner constraints: rank (0..3) and direction per point.
+    std::map<label, std::pair<int, Vec3>> corner;
+    const auto apply = [](std::pair<int, Vec3>& pc, const Vec3& cd) {
+        if (pc.first == 0) {
+            pc = {1, cd};
+        } else if (pc.first == 1) {
+            const Vec3 pn = cross(cd, pc.second);
+            const scalar m = std::sqrt(magSqr(pn));
+            if (m > scalar(1e-3)) pc = {2, pn / m};
+        } else if (pc.first == 2) {
+            if (std::abs(dot(cd, pc.second)) > scalar(1e-3)) pc = {3, Vec3{0, 0, 0}};
+        }
+    };
+    for (const Patch& p : mesh.patches) {
+        const bool sym = p.type == "symmetry", plane = p.type == "symmetryPlane", wedge = p.type == "wedge";
+        if (p.type == "empty" || isCoupledPatchType(p.type)) continue;
+        const PatchPoints pp = patchPoints(p);
+        const Vec3 pn = (plane || wedge) ? meanNormal(p) : Vec3{0, 0, 0};
+        if (sym || plane || wedge) {
+            PointOp op;
+            op.project = wedge;
+            for (std::size_t i = 0; i < pp.points.size(); ++i) {
+                op.points.push_back(pp.points[i]);
+                op.normals.push_back(sym ? pp.normals[i] : plane ? pn : pp.normals[0]);
+            }
+            patchOps_.push_back(std::move(op));
+        }
+        for (std::size_t i = 0; i < pp.points.size(); ++i) {
+            if (!pp.onEdge[i]) continue;
+            auto& pc = corner[pp.points[i]];  // unconstrained when new
+            if (sym) apply(pc, pp.normals[i]);
+            if (plane || wedge) apply(pc, pn);
+        }
+    }
+    for (const auto& [pt, pc] : corner) {
+        if (pc.first == 0) continue;
+        cornerPoints_.push_back(pt);
+        cornerRank_.push_back(pc.first);
+        cornerDir_.push_back(pc.second);
+    }
+}
+
+void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
+    for (const PointOp& op : patchOps_) {
+        for (std::size_t i = 0; i < op.points.size(); ++i) {
+            Vec3& x = v[static_cast<std::size_t>(op.points[i])];
+            const Vec3& n = op.normals[i];
+            if (op.project) {
+                // transform(I - n n, x)
+                x = Vec3{(1 - n.x * n.x) * x.x + (-n.x * n.y) * x.y + (-n.x * n.z) * x.z,
+                         (-n.y * n.x) * x.x + (1 - n.y * n.y) * x.y + (-n.y * n.z) * x.z,
+                         (-n.z * n.x) * x.x + (-n.z * n.y) * x.y + (1 - n.z * n.z) * x.z};
+            } else {
+                // (x + transform(I - 2 n n, x))/2
+                const Vec3 r{(1 - 2 * n.x * n.x) * x.x + (-2 * n.x * n.y) * x.y + (-2 * n.x * n.z) * x.z,
+                             (-2 * n.y * n.x) * x.x + (1 - 2 * n.y * n.y) * x.y + (-2 * n.y * n.z) * x.z,
+                             (-2 * n.z * n.x) * x.x + (-2 * n.z * n.y) * x.y + (1 - 2 * n.z * n.z) * x.z};
+                x = (x + r) / scalar(2);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < cornerPoints_.size(); ++i) {
+        Vec3& x = v[static_cast<std::size_t>(cornerPoints_[i])];
+        const Vec3& d = cornerDir_[i];
+        if (cornerRank_[i] == 1) {
+            x = Vec3{(1 - d.x * d.x) * x.x + (-d.x * d.y) * x.y + (-d.x * d.z) * x.z,
+                     (-d.y * d.x) * x.x + (1 - d.y * d.y) * x.y + (-d.y * d.z) * x.z,
+                     (-d.z * d.x) * x.x + (-d.z * d.y) * x.y + (1 - d.z * d.z) * x.z};
+        } else if (cornerRank_[i] == 2) {
+            x = Vec3{(d.x * d.x) * x.x + (d.x * d.y) * x.y + (d.x * d.z) * x.z,
+                     (d.y * d.x) * x.x + (d.y * d.y) * x.y + (d.y * d.z) * x.z,
+                     (d.z * d.x) * x.x + (d.z * d.y) * x.y + (d.z * d.z) * x.z};
+        } else {
+            x = Vec3{0, 0, 0};
+        }
+    }
+}
+
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {
@@ -210,25 +503,8 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         }
         out[static_cast<std::size_t>(p)] = v;
     }
-    addCyclic(out);
-    if (nShared_ > 0) {
-        // Add the other processors' parts of shared points (collective).
-        constexpr int nc = sizeof(T) / sizeof(scalar);
-        std::vector<scalar> shared(static_cast<std::size_t>(nShared_) * nc, 0);
-        for (label p = 0; p < nPoints; ++p) {
-            const label e = sharedEntry_[static_cast<std::size_t>(p)];
-            if (e < 0) continue;
-            const scalar* v = reinterpret_cast<const scalar*>(&out[static_cast<std::size_t>(p)]);
-            for (int c = 0; c < nc; ++c) shared[static_cast<std::size_t>(e) * nc + c] += v[c];
-        }
-        parallel::sum(shared.data(), static_cast<int>(shared.size()));
-        for (label p = 0; p < nPoints; ++p) {
-            const label e = sharedEntry_[static_cast<std::size_t>(p)];
-            if (e < 0) continue;
-            scalar* v = reinterpret_cast<scalar*>(&out[static_cast<std::size_t>(p)]);
-            for (int c = 0; c < nc; ++c) v[c] = shared[static_cast<std::size_t>(e) * nc + c];
-        }
-    }
+    syncPoints(out);
+    if constexpr (std::is_same_v<T, Vec3>) constrain(out);
     return out;
 }
 
