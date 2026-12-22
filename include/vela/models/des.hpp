@@ -95,17 +95,19 @@ public:
         if (name == "delta") return &delta_;
         return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
     }
-
-private:
-    DesMode mode_;
-    bool useSigma_ = false;  // v2412
-    scalar Ctrans_ = 60;
+    // Public only because they launch device lambdas (nvcc refuses extended
+    // lambdas in private member functions).
     // F1 of the current k and omega (cells and boundary faces).
     void currentF1(fv::volScalarField& F1f) const;
     // dTilda per cell: out = sqrt(k)/dTilda (epsilonByk), or with region
     // the LES region neg(dTilda - lRAS).
     void dTildaCells(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out,
                      bool region) const;
+
+private:
+    DesMode mode_;
+    bool useSigma_ = false;  // v2412
+    scalar Ctrans_ = 60;
     io::Dictionary les_;  // the LES dictionary (delta entries)
     scalar kappa_ = 0.41, CDESkom_ = 0.82, CDESkeps_ = 0.60, Cd1_ = 20, Cd2_ = 3;
     IddesCoeffs iddes_{20, 3, 5, 1.87};
