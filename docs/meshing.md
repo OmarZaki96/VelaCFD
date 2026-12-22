@@ -140,8 +140,9 @@ aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
 annularCombustorTurbine (its cylindrical background would need over 1e9
 cubes, refused) and addLayersToFaceZone (castellatedMesh false).
 
-Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 298 s with 5.3 GB peak memory;
-snappyHexMesh 3.24M cells in 1372 s with 4.6 GB.
+Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 206 s with 5.5 GB peak memory;
+snappyHexMesh 3.24M cells in 1372 s with 4.6 GB. `VELA_PHC_TIMING=1` prints the time of
+each cut-cell stage.
 
 Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell; `cutCells
 false` writes the staircase core only.

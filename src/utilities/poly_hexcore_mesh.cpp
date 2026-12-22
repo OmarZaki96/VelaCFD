@@ -527,16 +527,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
                      CutStats& stats, std::vector<double>& cellSize) {
+    static const bool timing = std::getenv("VELA_PHC_TIMING") != nullptr;
+    auto tPrev = std::chrono::steady_clock::now();
+    auto stage = [&](const char* name) {
+        if (!timing) return;
+        const auto t = std::chrono::steady_clock::now();
+        std::cerr << "  [cut cells] " << name << " " << std::chrono::duration<double>(t - tPrev).count() << " s\n";
+        tPrev = t;
+    };
     using mesher::Lattice;
     const std::size_t nLeaves = tree.size();
     std::vector<int> hits;
     std::vector<double> ts;
 
+    stage("before Pieces of the cut cubes");
     // Pieces of the cut cubes.
     std::vector<std::vector<mesher::Octree::Piece>> pieces(nLeaves);
     for (std::size_t l = 0; l < nLeaves; ++l)
         if (cut[l]) tree.facePieces(l, pieces[l]);
 
+    stage("before Lattice classes");
     // Lattice classes. The uncut cubes form regions (face-connected); the
     // seed's region is fluid. A class spreads along the cut cubes' edges,
     // flipping wherever an edge crosses the surface an odd number of times,
@@ -652,6 +662,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<char> keep(nLeaves, 0);
     for (std::size_t l = 0; l < nLeaves; ++l)
         if (!cut[l]) keep[l] = regionClass[static_cast<std::size_t>(region[l])] == 1;
+    stage("before Snapping: a point whose crossi");
     // Snapping: a point whose crossings to points of the other class lie on
     // average within snapFraction of an edge from it (each within 0.45)
     // moves onto the surface
@@ -729,6 +740,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         stats.sheetSnapped += sheetSnapped.size();
     }
 
+    stage("before Points: lattice points, then c");
     // Points: lattice points, then crossings (keyed by their edge).
     std::vector<D3> points;
     std::vector<char> pointOn;  // per point: on the surface (snapped or a crossing)
@@ -833,6 +845,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         return mn;
     };
 
+    stage("before Cells");
     // Cells. A run is known by its piece (the two leaves, or the leaf and a
     // box face) and its smallest point id.
     struct RunKey {
@@ -1170,6 +1183,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
 
     std::vector<std::vector<mesher::Octree::Piece>>().swap(pieces);
     runBegin.resize(cellFaces.size() + 1, uncutRuns.size());
+    stage("before Cells connected to the seed's ");
     // Cells connected to the seed's cell.
     const label nAll = static_cast<label>(cellFaces.size());
     label seedCell = -1;
@@ -1236,6 +1250,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 ++stats.dropped;
     }
 
+    stage("before Faces");
     // Faces.
     // A wall's patch: that of the nearest triangle near its leaf, solid
     // surfaces first. A sheet wall takes the triangle of the nearest sheet
@@ -1305,6 +1320,36 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     for (label c = 0; c < nAll; ++c) {
         const label nc = newCell[static_cast<std::size_t>(c)];
         if (nc < 0) continue;
+        // An uncut cube with only uncut neighbours: its faces straight from
+        // the octree, each internal one once (from the lower cell).
+        if (const auto l = static_cast<std::size_t>(cellLeaf[static_cast<std::size_t>(c)]); !cut[l]) {
+            tree.facePieces(l, pcs);
+            bool simple = true;  // no cut and no dropped neighbour
+            for (const auto& pc : pcs)
+                if (pc.nbr >= 0) {
+                    const auto n = static_cast<std::size_t>(pc.nbr);
+                    simple = simple && !cut[n] && cellOfLeaf[n] >= 0 &&
+                             newCell[static_cast<std::size_t>(cellOfLeaf[n])] >= 0;
+                }
+            if (simple) {
+                for (const auto& pc : pcs) {
+                    label no = -1;
+                    if (pc.nbr >= 0) {
+                        const label o = cellOfLeaf[static_cast<std::size_t>(pc.nbr)];
+                        no = o >= 0 ? newCell[static_cast<std::size_t>(o)] : -1;
+                        if (no >= 0 && nc > no) continue;
+                    }
+                    std::vector<label> v;
+                    v.reserve(pc.v.size());
+                    for (const Lattice& q : pc.v) v.push_back(latId(q));
+                    if (pc.nbr < 0)
+                        out.push_back({std::move(v), nc, -1, pc.boxFace});
+                    else
+                        out.push_back({std::move(v), nc, no, -1});
+                }
+                continue;
+            }
+        }
         for (CellFace& f : facesOf(c)) {
             if (f.wall) {
                 const label wp = f.sheet ? sheetPatch(f.v, f.leaf) : wallPatch(f.v, f.leaf);
@@ -1334,6 +1379,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     }
     decltype(cellFaces)().swap(cellFaces);
     decltype(runCells)().swap(runCells);
+    stage("before Agglomeration");
     // Agglomeration. Per cell: whether it is a cut piece, and the volume of
     // a whole cube of its level.
     label nCellsOut = 0;
@@ -1554,6 +1600,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         if (nMerge == 0) break;
         applyMerge(rep);
     }
+    stage("before A wall face whose pyramid from");
     // A wall face whose pyramid from the cell centre is inverted (a wall
     // loop folding around a thin part of the surface) is split along a
     // diagonal into two faces whose pyramids are not, recursively.
@@ -1605,6 +1652,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             for (std::size_t k = 0; k < cc.size(); ++k) cc[k] = cv[k] > 0 ? mul(1.0 / cv[k], cc[k]) : cEst[k];
         };
         centres();
+        bool fresh = true;  // centres match out
         auto positive = [&](const std::vector<label>& v, const D3& centre) {
             D3 c, a;
             faceGeom(v, c, a);
@@ -1665,6 +1713,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // after the splits and after each round of drops) are dropped.
         for (int round = 0; round < 4; ++round) {
             centres();
+            fresh = true;
             // Cells with fewer than four faces or not closed (faces joined
             // across a fold) go too.
             {
@@ -1732,6 +1781,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 kept.push_back(std::move(f));
             }
             out.swap(kept);
+            fresh = false;
             std::vector<char> cut2;
             std::vector<double> ref2;
             for (label c = 0; c < nCellsOut; ++c)
@@ -1744,6 +1794,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             nCellsOut = n;
             badWallCells.clear();
         }
+        stage("inverted walls");
         // Skewed wall faces (checkMesh's boundary skewness above 4): a small
         // wall face of a cell, off to the side of the cell centre, joins an
         // adjacent wall face of the same cell (sharing an edge, normals
@@ -1764,7 +1815,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 return msv / fd;
             };
             for (int pass = 0; pass < 3; ++pass) {
-                centres();
+                if (!fresh) centres();
+                fresh = true;
                 std::map<label, std::vector<std::size_t>> wallsOf;
                 for (std::size_t i = 0; i < out.size(); ++i)
                     if (out[i].nei < 0 && out[i].patch >= 6) wallsOf[out[i].own].push_back(i);
@@ -1818,6 +1870,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (!gone[i]) kept.push_back(std::move(out[i]));
                 for (OutFace& f : added) kept.push_back(std::move(f));
                 out.swap(kept);
+                fresh = false;
                 stats.skewJoined += nJoin;
             }
             // Skewed wall faces the join left (mostly a cell's only wall
@@ -1838,12 +1891,31 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 return msv / fd;
             };
             for (int pass = 0; pass < 3; ++pass) {
-                centres();
-                std::vector<std::vector<std::size_t>> facesOf(static_cast<std::size_t>(nCellsOut));
-                for (std::size_t i = 0; i < out.size(); ++i) {
-                    facesOf[static_cast<std::size_t>(out[i].own)].push_back(i);
-                    if (out[i].nei >= 0) facesOf[static_cast<std::size_t>(out[i].nei)].push_back(i);
+                if (!fresh) centres();
+                fresh = true;
+                // Faces of each cell (compressed rows).
+                std::vector<std::size_t> cfStart(static_cast<std::size_t>(nCellsOut) + 1, 0), cfList;
+                for (const OutFace& f : out) {
+                    ++cfStart[static_cast<std::size_t>(f.own) + 1];
+                    if (f.nei >= 0) ++cfStart[static_cast<std::size_t>(f.nei) + 1];
                 }
+                for (std::size_t c = 0; c + 1 < cfStart.size(); ++c) cfStart[c + 1] += cfStart[c];
+                cfList.resize(cfStart.back());
+                {
+                    std::vector<std::size_t> fill(cfStart.begin(), cfStart.end() - 1);
+                    for (std::size_t i = 0; i < out.size(); ++i) {
+                        cfList[fill[static_cast<std::size_t>(out[i].own)]++] = i;
+                        if (out[i].nei >= 0) cfList[fill[static_cast<std::size_t>(out[i].nei)]++] = i;
+                    }
+                }
+                struct Range {
+                    const std::size_t *b, *e;
+                    const std::size_t* begin() const { return b; }
+                    const std::size_t* end() const { return e; }
+                };
+                const auto facesOf = [&](std::size_t c) {
+                    return Range{cfList.data() + cfStart[c], cfList.data() + cfStart[c + 1]};
+                };
                 auto other = [&](std::size_t i, label c) { return out[i].own == c ? out[i].nei : out[i].own; };
                 auto skewOf = [&](std::size_t k, label c, const D3& centre) {
                     if (out[k].nei < 0) return wallSkew(out[k].v, centre);
@@ -1864,7 +1936,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     const std::set<label> vi(out[i].v.begin(), out[i].v.end());
                     double best = si;
                     label bestN = -1;
-                    for (std::size_t h : facesOf[static_cast<std::size_t>(c)]) {
+                    for (std::size_t h : facesOf(static_cast<std::size_t>(c))) {
                         if (out[h].nei < 0) continue;
                         const label n = other(h, c);
                         if (touched[static_cast<std::size_t>(n)]) continue;
@@ -1874,7 +1946,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                         // Faces of the merged cell, and its centre.
                         std::vector<std::pair<std::size_t, label>> fs;  // face, its old cell
                         for (label x : {c, n})
-                            for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                            for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
                                 if (other(k, x) != (x == c ? n : c)) fs.emplace_back(k, x);
                         D3 est{0, 0, 0};
                         for (const auto& [k, x] : fs) est = add(est, fc[k]);
@@ -1914,7 +1986,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (bestN < 0) continue;
                     // Cells next to the pair keep their centres this pass.
                     for (label x : {c, bestN})
-                        for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                        for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
                             if (out[k].nei >= 0) touched[static_cast<std::size_t>(other(k, x))] = 1;
                     into[static_cast<std::size_t>(bestN)] = c;
                     ++nMerge;
@@ -1942,6 +2014,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     kept.push_back(std::move(f));
                 }
                 out.swap(kept);
+                fresh = false;
                 std::vector<char> cut2(static_cast<std::size_t>(nNew), 0);
                 std::vector<double> ref2(static_cast<std::size_t>(nNew), 0.0);
                 for (label c = 0; c < nCellsOut; ++c) {
@@ -1956,6 +2029,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
         }
     }
+    stage("skew join and merge");
     std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
         const bool pi = p.nei >= 0, qi = q.nei >= 0;
         if (pi != qi) return pi;
@@ -2207,15 +2281,19 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             const label* v = m.face(static_cast<label>(f));
             return std::vector<label>(v, v + m.faceSize(static_cast<label>(f)));
         };
-        std::vector<D3> fc(nF), fa(nF);
-        for (std::size_t f = 0; f < nF; ++f) {
+        // Geometry computed when first needed (most of the mesh is not).
+        std::vector<D3> fcv(nF), fav(nF);
+        std::vector<char> fDone(nF, 0);
+        auto geom = [&](std::size_t f) {
+            if (fDone[f]) return;
+            fDone[f] = 1;
             const std::vector<label> v = pts(f);
             if (v.size() == 3) {
-                fc[f] = mul(1.0 / 3.0, add(add(P[static_cast<std::size_t>(v[0])], P[static_cast<std::size_t>(v[1])]),
-                                           P[static_cast<std::size_t>(v[2])]));
-                fa[f] = mul(0.5, cross(sub(P[static_cast<std::size_t>(v[1])], P[static_cast<std::size_t>(v[0])]),
-                                       sub(P[static_cast<std::size_t>(v[2])], P[static_cast<std::size_t>(v[0])])));
-                continue;
+                fcv[f] = mul(1.0 / 3.0, add(add(P[static_cast<std::size_t>(v[0])], P[static_cast<std::size_t>(v[1])]),
+                                            P[static_cast<std::size_t>(v[2])]));
+                fav[f] = mul(0.5, cross(sub(P[static_cast<std::size_t>(v[1])], P[static_cast<std::size_t>(v[0])]),
+                                        sub(P[static_cast<std::size_t>(v[2])], P[static_cast<std::size_t>(v[0])])));
+                return;
             }
             D3 pc{0, 0, 0};
             for (label q : v) pc = add(pc, P[static_cast<std::size_t>(q)]);
@@ -2232,59 +2310,87 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
                 sumA += an;
                 sumNc = add(sumNc, mul(an, c));
             }
-            fc[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
-            fa[f] = mul(0.5, sumN);
-        }
-        std::vector<std::vector<std::size_t>> facesOf(nC);
+            fcv[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+            fav[f] = mul(0.5, sumN);
+        };
+        auto FC = [&](std::size_t f) -> const D3& {
+            geom(f);
+            return fcv[f];
+        };
+        auto FA = [&](std::size_t f) -> const D3& {
+            geom(f);
+            return fav[f];
+        };
+        // Faces of each cell (compressed rows).
+        std::vector<std::size_t> cfStart(nC + 1, 0), cfList(nF + nInt);
         for (std::size_t f = 0; f < nF; ++f) {
-            facesOf[static_cast<std::size_t>(m.owner[f])].push_back(f);
-            if (f < nInt) facesOf[static_cast<std::size_t>(m.neighbour[f])].push_back(f);
+            ++cfStart[static_cast<std::size_t>(m.owner[f]) + 1];
+            if (f < nInt) ++cfStart[static_cast<std::size_t>(m.neighbour[f]) + 1];
         }
+        for (std::size_t c = 0; c < nC; ++c) cfStart[c + 1] += cfStart[c];
+        {
+            std::vector<std::size_t> fill(cfStart.begin(), cfStart.end() - 1);
+            for (std::size_t f = 0; f < nF; ++f) {
+                cfList[fill[static_cast<std::size_t>(m.owner[f])]++] = f;
+                if (f < nInt) cfList[fill[static_cast<std::size_t>(m.neighbour[f])]++] = f;
+            }
+        }
+        struct Range {
+            const std::size_t *b, *e;
+            const std::size_t* begin() const { return b; }
+            const std::size_t* end() const { return e; }
+        };
+        auto facesOf = [&](std::size_t c) { return Range{cfList.data() + cfStart[c], cfList.data() + cfStart[c + 1]}; };
         auto own = [&](std::size_t f) { return m.owner[f]; };
         auto other = [&](std::size_t f, label c) { return m.owner[f] == c ? m.neighbour[f] : m.owner[f]; };
         // Centre and volume of the cell made of faces fs (face, its side).
         auto centreOf = [&](const std::vector<std::pair<std::size_t, label>>& fs, D3& centre, double& vol) {
             D3 est{0, 0, 0};
-            for (const auto& [k, x] : fs) est = add(est, fc[k]);
+            for (const auto& [k, x] : fs) est = add(est, FC(k));
             est = mul(1.0 / static_cast<double>(fs.size()), est);
             vol = 0;
             D3 mm{0, 0, 0};
             for (const auto& [k, x] : fs) {
-                const double pv = (own(k) == x ? 1.0 : -1.0) * dot(fa[k], sub(fc[k], est)) / 3.0;
+                const double pv = (own(k) == x ? 1.0 : -1.0) * dot(FA(k), sub(FC(k), est)) / 3.0;
                 vol += pv;
-                mm = add(mm, mul(pv, add(mul(0.75, fc[k]), mul(0.25, est))));
+                mm = add(mm, mul(pv, add(mul(0.75, FC(k)), mul(0.25, est))));
             }
             centre = std::abs(vol) > 1e-300 ? mul(1.0 / vol, mm) : est;
         };
-        std::vector<D3> cc(nC);
-        for (std::size_t c = 0; c < nC; ++c) {
-            std::vector<std::pair<std::size_t, label>> fs;
-            for (std::size_t k : facesOf[c]) fs.emplace_back(k, static_cast<label>(c));
-            double v;
-            centreOf(fs, cc[c], v);
-        }
+        std::vector<D3> ccv(nC);
+        std::vector<char> cDone(nC, 0);
+        auto CC = [&](std::size_t c) -> const D3& {
+            if (!cDone[c]) {
+                cDone[c] = 1;
+                std::vector<std::pair<std::size_t, label>> fs;
+                for (std::size_t k : facesOf(c)) fs.emplace_back(k, static_cast<label>(c));
+                double v;
+                centreOf(fs, ccv[c], v);
+            }
+            return ccv[c];
+        };
         auto skewNorm = [&](std::size_t f, const D3& sv, double fd) {
             const double msv = std::sqrt(dot(sv, sv));
             const D3 svh = mul(1.0 / (msv + 1e-300), sv);
-            for (label q : pts(f)) fd = std::max(fd, std::abs(dot(svh, sub(P[static_cast<std::size_t>(q)], fc[f]))));
+            for (label q : pts(f)) fd = std::max(fd, std::abs(dot(svh, sub(P[static_cast<std::size_t>(q)], FC(f)))));
             return msv / fd;
         };
         auto wallSkew = [&](std::size_t f, const D3& centre) {
-            const double ma = std::sqrt(dot(fa[f], fa[f]));
+            const double ma = std::sqrt(dot(FA(f), FA(f)));
             if (ma <= 0) return 1e300;
-            const D3 n = mul(1.0 / ma, fa[f]), cpf = sub(fc[f], centre);
+            const D3 n = mul(1.0 / ma, FA(f)), cpf = sub(FC(f), centre);
             const D3 d = mul(dot(n, cpf), n);
             return skewNorm(f, sub(cpf, d), 0.4 * std::sqrt(dot(d, d)) + 1e-300);
         };
         auto intSkew = [&](std::size_t f, const D3& co, const D3& cn) {
-            const D3 d = sub(cn, co), cpf = sub(fc[f], co);
-            const double ad = dot(fa[f], d);
+            const D3 d = sub(cn, co), cpf = sub(FC(f), co);
+            const double ad = dot(FA(f), d);
             if (std::abs(ad) <= 0) return 1e300;
-            return skewNorm(f, sub(cpf, mul(dot(fa[f], cpf) / ad, d)), 0.2 * std::sqrt(dot(d, d)) + 1e-300);
+            return skewNorm(f, sub(cpf, mul(dot(FA(f), cpf) / ad, d)), 0.2 * std::sqrt(dot(d, d)) + 1e-300);
         };
         auto skewOf = [&](std::size_t k, label c, const D3& centre) {
             if (k >= nInt) return wallSkew(k, centre);
-            const D3& co = cc[static_cast<std::size_t>(other(k, c))];
+            const D3& co = CC(static_cast<std::size_t>(other(k, c)));
             return own(k) == c ? intSkew(k, centre, co) : intSkew(k, co, centre);
         };
         std::vector<label> into(nC, -1);
@@ -2310,17 +2416,17 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             for (std::size_t i = static_cast<std::size_t>(wallStart); i < nF; ++i) {
                 const label c = own(i);
                 if (touched[static_cast<std::size_t>(c)] || goneFace[i]) continue;
-                const D3& centre = cc[static_cast<std::size_t>(c)];
+                const D3& centre = CC(static_cast<std::size_t>(c));
                 const double si = wallSkew(i, centre);
                 if (si <= 4) continue;
-                const double mi = std::sqrt(dot(fa[i], fa[i]));
+                const double mi = std::sqrt(dot(FA(i), FA(i)));
                 double best = si;
                 std::size_t bestJ = nF;
                 std::vector<label> bestV;
-                for (std::size_t j : facesOf[static_cast<std::size_t>(c)]) {
+                for (std::size_t j : facesOf(static_cast<std::size_t>(c))) {
                     if (j == i || j < static_cast<std::size_t>(wallStart) || goneFace[j]) continue;
-                    const double mj = std::sqrt(dot(fa[j], fa[j]));
-                    if (dot(fa[i], fa[j]) < std::cos(70.0 * M_PI / 180.0) * mi * mj) continue;
+                    const double mj = std::sqrt(dot(FA(j), FA(j)));
+                    if (dot(FA(i), FA(j)) < std::cos(70.0 * M_PI / 180.0) * mi * mj) continue;
                     two[0].v = pts(i);
                     two[1].v = pts(j);
                     std::vector<label> jv;
@@ -2364,11 +2470,11 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
                     }
                 }
                 if (bestJ == nF) continue;
-                const double mj = std::sqrt(dot(fa[bestJ], fa[bestJ]));
+                const double mj = std::sqrt(dot(FA(bestJ), FA(bestJ)));
                 joinedFaces.push_back({std::move(bestV), c, m.whichPatch(static_cast<label>(mj >= mi ? bestJ : i))});
                 goneFace[i] = goneFace[bestJ] = 1;
                 touched[static_cast<std::size_t>(c)] = 1;
-                for (std::size_t k : facesOf[static_cast<std::size_t>(c)])
+                for (std::size_t k : facesOf(static_cast<std::size_t>(c)))
                     if (k < nInt) touched[static_cast<std::size_t>(other(k, c))] = 1;
                 ++nMerge;
             }
@@ -2376,12 +2482,12 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
         for (std::size_t i = static_cast<std::size_t>(wallStart); i < nF; ++i) {
             const label c = own(i);
             if (touched[static_cast<std::size_t>(c)]) continue;
-            const double si = wallSkew(i, cc[static_cast<std::size_t>(c)]);
+            const double si = wallSkew(i, CC(static_cast<std::size_t>(c)));
             if (si <= 4) continue;
             const std::vector<label> vi = pts(i);
             double best = si;
             label bestN = -1;
-            for (std::size_t h : facesOf[static_cast<std::size_t>(c)]) {
+            for (std::size_t h : facesOf(static_cast<std::size_t>(c))) {
                 if (h >= nInt) continue;
                 const label n = other(h, c);
                 if (touched[static_cast<std::size_t>(n)]) continue;
@@ -2390,7 +2496,7 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
                 if (!sharesPoint) continue;
                 std::vector<std::pair<std::size_t, label>> fs;
                 for (label x : {c, n})
-                    for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                    for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
                         if (k >= nInt || other(k, x) != (x == c ? n : c)) fs.emplace_back(k, x);
                 D3 mc;
                 double vol;
@@ -2401,12 +2507,12 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
                 bool ok = true;
                 for (const auto& [k, x] : fs) {
                     const double sign = own(k) == x ? 1.0 : -1.0;
-                    if (sign * dot(fa[k], sub(fc[k], mc)) <= 1e-3 * std::sqrt(dot(fa[k], fa[k])) * std::cbrt(vol)) {
+                    if (sign * dot(FA(k), sub(FC(k), mc)) <= 1e-3 * std::sqrt(dot(FA(k), FA(k))) * std::cbrt(vol)) {
                         ok = false;
                         break;
                     }
                     if (k == i) continue;
-                    const double s1 = skewOf(k, x, mc), s0 = skewOf(k, x, cc[static_cast<std::size_t>(x)]);
+                    const double s1 = skewOf(k, x, mc), s0 = skewOf(k, x, CC(static_cast<std::size_t>(x)));
                     if (s1 > std::max(4.0, s0)) {
                         ok = false;
                         break;
@@ -2418,7 +2524,7 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             }
             if (bestN < 0) continue;
             for (label x : {c, bestN})
-                for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
                     if (k < nInt) touched[static_cast<std::size_t>(other(k, x))] = 1;
             touched[static_cast<std::size_t>(c)] = touched[static_cast<std::size_t>(bestN)] = 1;
             into[static_cast<std::size_t>(bestN)] = c;
@@ -2435,27 +2541,36 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             if (into[c] < 0) renum[c] = nNew++;
         for (std::size_t c = 0; c < nC; ++c)
             if (into[c] >= 0) renum[c] = renum[static_cast<std::size_t>(into[c])];
+        // Faces by reference: src >= 0 a face of m (rev: reversed), else
+        // joined face -1 - src.
         struct F {
-            std::vector<label> v;
+            long src;
             label own, nei, patch;
+            bool rev;
         };
         std::vector<F> faces;
         faces.reserve(nF);
-        for (const Joined& j : joinedFaces) faces.push_back({j.v, renum[static_cast<std::size_t>(j.own)], -1, j.patch});
+        for (std::size_t j = 0; j < joinedFaces.size(); ++j)
+            faces.push_back({-1 - static_cast<long>(j), renum[static_cast<std::size_t>(joinedFaces[j].own)], -1,
+                             joinedFaces[j].patch, false});
+        std::vector<label> patchOfFace(nF - nInt, -1);
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (label i = 0; i < m.patches[p].size; ++i)
+                patchOfFace[static_cast<std::size_t>(m.patches[p].start + i) - nInt] = static_cast<label>(p);
         for (std::size_t f = 0; f < nF; ++f) {
             if (goneFace[f]) continue;
-            F g{pts(f), renum[static_cast<std::size_t>(m.owner[f])], -1, -1};
+            F g{static_cast<long>(f), renum[static_cast<std::size_t>(m.owner[f])], -1, -1, false};
             if (f < nInt) {
                 g.nei = renum[static_cast<std::size_t>(m.neighbour[f])];
                 if (g.nei == g.own) continue;
                 if (g.nei < g.own) {
                     std::swap(g.own, g.nei);
-                    std::reverse(g.v.begin(), g.v.end());
+                    g.rev = true;
                 }
             } else {
-                g.patch = m.whichPatch(static_cast<label>(f));
+                g.patch = patchOfFace[f - nInt];
             }
-            faces.push_back(std::move(g));
+            faces.push_back(g);
         }
         std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
             const bool ai = a.nei >= 0, bi = b.nei >= 0;
@@ -2466,9 +2581,21 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
         PolyMesh r;
         r.nCells = nNew;
         std::vector<label> pointNew(m.points.size(), -1);
+        r.faceOffsets.reserve(faces.size() + 1);
+        r.faceVertices.reserve(m.faceVertices.size());
+        r.owner.reserve(faces.size());
+        r.neighbour.reserve(nInt);
         r.faceOffsets.push_back(0);
+        std::vector<label> v;
         for (const F& f : faces) {
-            for (label q : f.v) {
+            if (f.src >= 0) {
+                const label* x = m.face(static_cast<label>(f.src));
+                v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
+                if (f.rev) std::reverse(v.begin(), v.end());
+            } else {
+                v = joinedFaces[static_cast<std::size_t>(-1 - f.src)].v;
+            }
+            for (label q : v) {
                 label& np = pointNew[static_cast<std::size_t>(q)];
                 if (np < 0) {
                     np = static_cast<label>(r.points.size());
@@ -2480,13 +2607,14 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch) {
             r.owner.push_back(f.own);
             if (f.nei >= 0) r.neighbour.push_back(f.nei);
         }
+        std::vector<label> patchSize(m.patches.size(), 0);
+        for (const F& f : faces)
+            if (f.nei < 0) ++patchSize[static_cast<std::size_t>(f.patch)];
         label start = static_cast<label>(r.neighbour.size());
         for (std::size_t p = 0; p < m.patches.size(); ++p) {
             Patch pp = m.patches[p];
             pp.start = start;
-            pp.size = 0;
-            for (const F& f : faces)
-                if (f.nei < 0 && f.patch == static_cast<label>(p)) ++pp.size;
+            pp.size = patchSize[p];
             start += pp.size;
             r.patches.push_back(pp);
         }
