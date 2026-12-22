@@ -1,1 +1,0 @@
-- The `externalCoupled` function object now works in decomposed multi-region runs (chtMultiRegionFoam's `externalCoupledHeater` tutorial on 4 processors). As in OpenFOAM v1912, the master writes each patch's rows processor by processor and merges shared points in the patch geometry. Each processor reads its own rows from `<field>.in`.

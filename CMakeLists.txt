@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.6.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.7.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -129,6 +129,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
+  src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
@@ -265,6 +266,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/buoyant_cloud.cpp
   src/solvers/radiation.cpp
   src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
@@ -426,6 +428,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/delaunay_2d.cpp
+  src/utilities/foamy_quad_mesh.cpp
+  src/utilities/foamy_hex_mesh.cpp
+  src/utilities/delaunay_3d.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp

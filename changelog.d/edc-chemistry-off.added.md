@@ -1,1 +1,0 @@
-- reactingFoam family: EDC (v1981 to v2005) with `chemistry off` computes and writes `kappa` with no reaction, as v1912 (SandiaD_LTS's own setting); PaSR and EDC with `active false` write their zero `kappa` (chokedNozzle). Gate case SandiaD in the reacting gate.

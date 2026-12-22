@@ -1,1 +1,0 @@
-- OpenFOAM 13 buoyant `solver fluid` cases (fluid/hotRoom): dpdt now starts at zero as in OpenFOAM 13 (the pressure's old time is created by the first `fvc::ddt(p)`), which removes a 6e-4 K temperature gap after 5 steps; hotRoom matches OpenFOAM 13 to round-off (gate `foundationBuoyantFluid`).
