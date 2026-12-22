@@ -65,13 +65,13 @@ jobs:
           for i in $(seq 1 30); do $SSH true && break; sleep 5; done
           $SSH "mkdir -p /tmp/show"; $SCP -r showcase "$DEST:/tmp/show/"; time $SCP vela-build.tgz cases.tzst "$DEST:/tmp/"
           # Copy each case as soon as it is done, so a pod that disappears costs only the case it was on.
-          ( while sleep 10; do for c in $CASES_IN; do [ -f out-$c.tar ] || { $SSH "test -f /tmp/$c.done" && $SCP "$DEST:/tmp/out-$c.tar" part.tmp && mv part.tmp out-$c.tar && echo "fetched $c"; }; done; done ) 2>/dev/null &
+          ( while sleep 10; do for c in $CASES_IN; do [ -f out-$c.tar ] || { $SSH "test -f /tmp/$c.done" && $SCP "$DEST:/tmp/out-$c.tar" part.tmp && mv part.tmp out-$c.tar && echo "fetched $c"; } || true; done; done ) 2>/dev/null & f=$!; trap 'kill $f 2>/dev/null || true' EXIT
           ci/gpu/stall-guard.sh 240 $SSH "ORDER='$CASES_IN' BUDGET='${{ inputs.budget }}' bash /tmp/show/showcase/pod.sh"
       - name: Fetch frames
         if: always() && steps.launch.outputs.id != ''
         timeout-minutes: 4
         run: |
-          for c in $CASES_IN; do [ -f out-$c.tar ] || { $SCP "$DEST:/tmp/out-$c.tar" part.tmp && mv part.tmp out-$c.tar; } || echo "no frames for $c"; done; rm -f part.tmp; ls -la out-*.tar
+          for c in $CASES_IN; do [ -f out-$c.tar ] || { $SCP "$DEST:/tmp/out-$c.tar" last.tmp && mv last.tmp out-$c.tar; } || echo "no frames for $c"; done; rm -f last.tmp; ls -la out-*.tar || true
       - name: Terminate pod
         if: always()
         run: |
