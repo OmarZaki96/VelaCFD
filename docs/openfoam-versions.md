@@ -349,8 +349,17 @@ static tank with sub-cycled alpha and an MRF annulus):
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
-  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
-  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+  its tables can read one tuple file through `columns (0 1)`.
+  `motionSolver motionSolverList; solvers { ... }` moves the mesh with
+  each listed solver (solidBody, or one sixDoFRigidBodyMotion body) and
+  adds up their displacements, as OpenFOAM 13 does, so a point that two
+  zones share moves by both (gate foundationMotionSolverList, exact
+  points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
+  constraint patches (movingCone's mover alone matches OpenFOAM 13).
+  Rigid-body movers, a mover together with a topology changer (the
+  `refiner` of rotatingCube, sloshingTank3D3DoF and floatingObject, the
+  `meshToMesh` mesh sequence of movingCone) and other topology changers
+  are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
