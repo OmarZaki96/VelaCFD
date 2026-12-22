@@ -1,1 +1,0 @@
-- `interIsoFoam` now runs interFoam's initial flux correction (initCorrectPhi) at the start, as OpenFOAM v1912 does.

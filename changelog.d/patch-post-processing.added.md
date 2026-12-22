@@ -1,1 +1,0 @@
-- The `patchPostProcessing` cloud function writes its `<patch>.post` parcel samples as OpenFOAM v1912 does (kinematic, thermo and reacting clouds, transient and steady).

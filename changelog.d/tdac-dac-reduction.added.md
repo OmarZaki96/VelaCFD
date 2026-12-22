@@ -1,1 +1,0 @@
-- chemFoam runs `chemistryType { method TDAC; }` (v1912 TDACChemistryModel) with DAC mechanism reduction (fixed `initialSet`, `automaticSIS off`), writing only the species the reduction has used and `TabulationResults`, as v1912: the ic8h18_TDAC tutorial runs and matches v1912. ISAT tabulation and TDAC in the flow solvers are refused for now.
