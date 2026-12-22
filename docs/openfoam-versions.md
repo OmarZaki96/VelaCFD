@@ -267,8 +267,9 @@ Foundation files that are read:
   a tetrahedral fallback), and the cell's outflow faces take the submerged
   fraction of their area; the other faces keep upwind (MPLIC) or
   `<scheme>`'s values. OpenFOAM 13's quirks are kept so the results agree to
-  round-off (gate `foundationPlic`, 1e-14). Serial, static or refining
-  meshes only (moving meshes and cyclic patches are refused); the
+  round-off (gate `foundationPlic`, 1e-14). On moving meshes the cells are
+  cut in the moved geometry (rotating tank in the gate). Serial only, and
+  cyclic patches are refused; the
   velocity-weighted `MPLICU`/`PLICU` are refused. The schemes branch on
   round-off-level tests, so OpenFOAM 13 compared with itself drifts:
   damBreak3D (refiner, 10 steps) differs by 1.7e-2 in U between pressure

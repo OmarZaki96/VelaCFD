@@ -322,6 +322,7 @@ protected:
     // cells (vela/fv/mplic.hpp), point values as volPointInterpolation.
     int foundationPlic_ = 0;
     const PolyMesh* plicMesh_ = nullptr;
+    std::vector<Vec3> plicMeshPoints_;  // moving meshes: the points plicCutter_ was built for
     std::unique_ptr<functionObjects::CellPointInterpolation> plicPoints_;
     std::unique_ptr<fv::Mplic> plicCutter_;
     void plicCorrect(const fv::volScalarField& alpha, const fv::surfaceScalarField& phi,
