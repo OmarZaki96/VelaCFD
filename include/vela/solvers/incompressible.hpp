@@ -785,6 +785,8 @@ protected:
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
+    // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.
+    std::map<std::string, Vec3> publishedDisplacements_;
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points

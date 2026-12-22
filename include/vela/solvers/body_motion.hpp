@@ -69,6 +69,13 @@ public:
         return none;
     }
     virtual Vec3 velocity() const { return Vec3{}; }
+    // v2412 sixDoFRigidBodyMotion's cOfGdisplacement: the name of the
+    // displacement (sum of the centre of rotation's moves) the body adds
+    // to for a drivenLinearMotion, empty when it keeps none.
+    virtual const std::string& displacementName() const {
+        static const std::string none;
+        return none;
+    }
 
     // The state OpenFOAM's sixDoFRigidBodyState function object reports
     // (sixDoFRigidBodyMotion only; false for other motions): centre of

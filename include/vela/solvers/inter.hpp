@@ -334,6 +334,9 @@ public:
     // The overset updates after mesh.update() on the first outer corrector;
     void updateOverset();
     void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    // Whether U's patch i is an overset mesh patch (its condition may be
+    // another type with patchType overset).
+    bool oversetMeshPatch(label i) const;
     Array<scalar> faceMask(const Array<scalar>& cellMask) const;
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;

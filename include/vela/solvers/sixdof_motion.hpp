@@ -45,6 +45,7 @@ public:
     void writeState(const std::string& timeDir, const std::string& location) const override;
     std::string description() const override;
     const std::string& velocityName() const override;
+    const std::string& displacementName() const override;
     Vec3 velocity() const override;
     bool sixDoFState(SixDoFState& out) const override;
 

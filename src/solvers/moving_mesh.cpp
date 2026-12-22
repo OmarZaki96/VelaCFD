@@ -348,9 +348,14 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             if (part->bodyMotion()) {
                 q = bodyPoints(*part, newStep);
             } else {
-                if (auto* dl = dynamic_cast<fv::DrivenLinearMotion*>(part->function()); dl && newStep) {
-                    const auto it = publishedVelocities_.find(dl->velocityName());
-                    dl->advance(it == publishedVelocities_.end() ? Vec3{} : it->second, dt);
+                if (auto* dl = dynamic_cast<fv::DrivenLinearMotion*>(part->function()); dl) {
+                    if (!dl->displacementName().empty()) {
+                        const auto it = publishedDisplacements_.find(dl->displacementName());
+                        dl->setDisplacement(it == publishedDisplacements_.end() ? Vec3{} : it->second);
+                    } else if (newStep) {
+                        const auto it = publishedVelocities_.find(dl->velocityName());
+                        dl->advance(it == publishedVelocities_.end() ? Vec3{} : it->second, dt);
+                    }
                 }
                 q = part->points(time_->value());
             }
@@ -564,15 +569,30 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
             if (was) ov->setSolving(true);
         }
     } notSolving(ctx_->overset());
+    // v2412 cOfGdisplacement: each solve adds the centre of rotation's move
+    // to the displacement a drivenLinearMotion reads (a part listed after
+    // the body sees it this step, one listed before it the next step).
+    BodyMotion::SixDoFState s0;
+    const bool track = !bodyMotion_->displacementName().empty() && bodyMotion_->sixDoFState(s0);
+    std::vector<Vec3> points;
     if (bodyForces_.size() == 1) {
         Vec3 F{}, M{};
         bodyForces_[0]->compute(bodyMotion_->momentPoint(), F, M);
-        return bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+        points = bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    } else {
+        std::vector<Vec3> F(bodyForces_.size()), M(bodyForces_.size());
+        for (std::size_t b = 0; b < bodyForces_.size(); ++b)
+            bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
+        points = bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
     }
-    std::vector<Vec3> F(bodyForces_.size()), M(bodyForces_.size());
-    for (std::size_t b = 0; b < bodyForces_.size(); ++b)
-        bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
-    return bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    BodyMotion::SixDoFState s1;
+    if (track && bodyMotion_->sixDoFState(s1)) {
+        Vec3& acc = publishedDisplacements_[bodyMotion_->displacementName()];
+        acc = acc + Vec3{static_cast<scalar>(s1.centreOfRotation[0] - s0.centreOfRotation[0]),
+                         static_cast<scalar>(s1.centreOfRotation[1] - s0.centreOfRotation[1]),
+                         static_cast<scalar>(s1.centreOfRotation[2] - s0.centreOfRotation[2])};
+    }
+    return points;
 }
 
 void IncompressibleSolver::writeBodyState() const {

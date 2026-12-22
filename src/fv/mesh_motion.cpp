@@ -402,7 +402,9 @@ private:
 }  // namespace
 
 DrivenLinearMotion::DrivenLinearMotion(const io::Dictionary& d)
-    : velocityName_(d.get<std::string>("CofGvelocity")), normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
+    : velocityName_(d.found("cOfGdisplacement") ? std::string() : d.get<std::string>("CofGvelocity")),
+      displacementName_(d.found("cOfGdisplacement") ? d.get<std::string>("cOfGdisplacement") : std::string()),
+      normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
 
 void DrivenLinearMotion::advance(const Vec3& velocity, double deltaT) {
     const Vec3 v = velocity - normal_ * dot(velocity, normal_);

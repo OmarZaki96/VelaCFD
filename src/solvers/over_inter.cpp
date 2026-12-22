@@ -202,18 +202,27 @@ OverInterSolver::OverInterSolver(const std::string& caseDir, std::ostream& log) 
     if (!mrf_->empty()) io::refuse("MRF", "overInterDyMFoam: MRF zones are not supported yet");
 }
 
+bool OverInterSolver::oversetMeshPatch(label i) const {
+    const label start = U_->patchField(i).start();
+    for (const auto& p : polyMesh_->patches)
+        if (p.start == start && p.size > 0) return p.type == "overset";
+    return false;
+}
+
 Array<scalar> OverInterSolver::faceMask(const Array<scalar>& cellMask) const {
     Array<scalar> fm(ctx_->nFaces());
     detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
     // v2412: localMin across the overset patches (coupled, neighbour 0)
     // gives 0 there: phi and rhoPhi vanish on them (phi keeps -meshPhi once
-    // made relative).
+    // made relative). The mask's own condition is overset on every overset
+    // mesh patch, whatever condition U has there (`patchType overset;
+    // type zeroGradient;`).
     if (v24_) {
         scalar* f = fm.data();
         const label ni = ctx_->nInternalFaces();
         for (label i = 0; i < U_->nPatches(); ++i) {
             const auto& pf = U_->patchField(i);
-            if (pf.size() == 0 || pf.type() != "overset") continue;
+            if (pf.size() == 0 || !oversetMeshPatch(i)) continue;
             const label f0 = ni + pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { f[f0 + k] = 0; });
         }
@@ -661,14 +670,6 @@ Array<scalar> OverInterSolver::maskedFluxSum(bool v24Courant) const {
         overset_->interpolate(wp);
         if (ctx_->nGhosts() > 0) ctx_->fillGhosts(wp);
         fm = faceMask(w);
-        const fv::FvView v = ctx_->view();
-        scalar* f = fm.data();
-        for (label i = 0; i < U_->nPatches(); ++i) {
-            const auto& pf = U_->patchField(i);
-            if (pf.size() == 0 || pf.type() != "overset") continue;
-            const label f0 = v.m.nInternalFaces + pf.boundaryStart();
-            parallel_for(pf.size(), VELA_LAMBDA(label k) { f[f0 + k] = 0; });
-        }
     } else {
         fm = faceMask(cellMask_);
     }

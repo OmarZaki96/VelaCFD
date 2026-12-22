@@ -55,6 +55,7 @@ struct SixDoFMotion::Impl {
     std::vector<std::string> patches;
     double innerDistance = 0, outerDistance = 0;
     std::string velocityName;
+    std::string displacementName;
     double mass = 0;
     V momentOfInertia{};  // principal, about the centre of mass
     V com0{}, cor0{};     // initial centre of mass and of rotation
@@ -289,6 +290,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     c.findEntry("cellSet");
     c.findEntry("cellZone");
     d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
+    d.displacementName = c.getOrDefault<std::string>("cOfGdisplacement", "none");
+    if (d.displacementName == "none") d.displacementName.clear();
     d.innerDistance = c.get<scalar>("innerDistance");
     d.outerDistance = c.get<scalar>("outerDistance");
     d.mass = c.get<scalar>("mass");
@@ -466,6 +469,7 @@ void SixDoFMotion::writeState(const std::string& timeDir, const std::string& loc
 }
 
 const std::string& SixDoFMotion::velocityName() const { return d_->velocityName; }
+const std::string& SixDoFMotion::displacementName() const { return d_->displacementName; }
 Vec3 SixDoFMotion::velocity() const { return toVec(d_->v); }
 
 std::string SixDoFMotion::description() const {
