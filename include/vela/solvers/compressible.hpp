@@ -210,7 +210,8 @@ public:
     // OpenFOAM adjustPhi on the mass flux; returns p.needReference().
     bool adjustMassFlux(fv::surfaceScalarField& phiHbyA);
     // OpenFOAM pressureControl::limit; returns true if limits are set.
-    bool limitPressure();
+    // clipped (optional): whether a limit changed p.
+    bool limitPressure(bool* clipped = nullptr);
     // Explicit relaxation of a field towards its previous iterate, cells
     // and boundary faces (OpenFOAM GeometricField::relax).
     static void relaxField(fv::volScalarField& f, const Array<scalar>& prevC, const Array<scalar>& prevB, scalar alpha);

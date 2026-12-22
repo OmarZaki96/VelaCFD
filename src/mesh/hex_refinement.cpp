@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 
@@ -702,62 +703,61 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     std::vector<label> poly;
     KeyMap<label> firstPoint;  // first patch of a cyclic pair: first point per face
     for (auto& pt : mesh_.patches) pt.size = 0;
-    for (const Face& f : faces) {
-        poly.clear();
-        const Key fkey = keyOf(f);
-        if (f.lf < 0) {
-            const int lf = (-2 - f.lf) / 4, i = (-2 - f.lf) % 4;
-            std::vector<label> cc;
-            faceCorners(f.cell, lf, cc);
-            const label p = cc[i], q = cc[(i + 1) % 4], r = cc[(i + 3) % 4];
-            corners = {p, edgeMid_.at(edgeKey(p, q)), faceMid_.at(polyKey(cc)), edgeMid_.at(edgeKey(r, p))};
+    // A face's polygon: its corners with the edge midpoints between them,
+    // started where OpenFOAM starts it. Reads only, so faces can be built
+    // on several threads (cyclic patches, which pair faces up, stay serial).
+    // polyKey without inserting (every polygon was keyed above), so it can
+    // run on several threads.
+    const auto knownKey = [&](const std::vector<label>& v) -> Key {
+        if (v.size() <= 4) return polyKey(v);
+        std::vector<label> s(v);
+        std::sort(s.begin(), s.end());
+        return Key{-3 - polyFaces_.at(s), -2, -2, -2};
+    };
+    const auto facePolygon = [&](const Face& f, Key& fkey, std::vector<label>& out, std::vector<label>& cs,
+                                 std::vector<label>& scratch) {
+        out.clear();
+        if (f.lf >= 0) {
+            faceCorners(f.cell, f.lf, cs);
+            fkey = frozen_[f.cell] < 0 ? faceKey(anchors_[f.cell], f.lf) : knownKey(cs);
         } else {
-            faceCorners(f.cell, f.lf, corners);
+            const int lf = (-2 - f.lf) / 4, i = (-2 - f.lf) % 4;
+            faceCorners(f.cell, lf, scratch);
+            const label p = scratch[i], q = scratch[(i + 1) % 4], r = scratch[(i + 3) % 4];
+            const label e1 = edgeMid_.at(edgeKey(p, q)), fm = faceMid_.at(knownKey(scratch)),
+                        e2 = edgeMid_.at(edgeKey(r, p));
+            fkey = sortedKey(p, e1, fm, e2);
+            cs = {p, e1, fm, e2};
         }
-        const std::size_t nc = corners.size();
+        const std::size_t nc = cs.size();
         for (std::size_t k = 0; k < nc; ++k) {
-            const label p = corners[k], q = corners[(k + 1) % nc];
-            poly.push_back(p);
-            appendEdge(p, q, poly);
+            const label p = cs[k], q = cs[(k + 1) % nc];
+            out.push_back(p);
+            appendEdge(p, q, out);
         }
-        if (f.reverse) std::reverse(poly.begin() + 1, poly.end());
-        {
-            // Start where OpenFOAM starts it: the face's old start, or for a
-            // part of a split face its corner of the old face (the corner of
-            // lowest level).
-            label start = -1;
-            const auto fc = firstCorner_.find(fkey);
-            if (fc != firstCorner_.end()) {
-                start = fc->second;
-            } else if (faceParent_.count(fkey)) {
-                label lowest = std::numeric_limits<label>::max();
-                for (label q : fkey) {
-                    if (q >= 0 && pointLevel_[q] < lowest) {
-                        lowest = pointLevel_[q];
-                        start = q;
-                    }
+        if (f.reverse) std::reverse(out.begin() + 1, out.end());
+        // Start where OpenFOAM starts it: the face's old start, or for a
+        // part of a split face its corner of the old face (the corner of
+        // lowest level).
+        label start = -1;
+        const auto fc = firstCorner_.find(fkey);
+        if (fc != firstCorner_.end()) {
+            start = fc->second;
+        } else if (faceParent_.count(fkey)) {
+            label lowest = std::numeric_limits<label>::max();
+            for (label q : fkey) {
+                if (q >= 0 && pointLevel_[q] < lowest) {
+                    lowest = pointLevel_[q];
+                    start = q;
                 }
             }
-            const auto it = start >= 0 ? std::find(poly.begin(), poly.end(), start) : poly.end();
-            if (it != poly.end()) std::rotate(poly.begin(), it, poly.end());
         }
-        // Cyclic faces: the second patch's face starts at the partner of
-        // the first point of its partner face (OpenFOAM's point coupling).
-        if (f.neighbour < 0 && !couples_.empty()) {
-            const label pp = couplePartnerPatch_[static_cast<std::size_t>(f.patch)];
-            if (pp >= 0 && pp > f.patch) {
-                firstPoint[fkey] = poly[0];
-            } else if (pp >= 0) {
-                Key pk;
-                if (!partnerKey(fkey, pk) || !firstPoint.count(pk))
-                    throw std::runtime_error("hex refinement: a cyclic face without its partner");
-                const auto it = std::find(poly.begin(), poly.end(), pointPartner_.at(firstPoint.at(pk)));
-                if (it == poly.end()) throw std::runtime_error("hex refinement: cyclic faces do not match");
-                std::rotate(poly.begin(), it, poly.end());
-            }
-        }
+        const auto it = start >= 0 ? std::find(out.begin(), out.end(), start) : out.end();
+        if (it != out.end()) std::rotate(out.begin(), it, out.end());
+    };
+    const auto emit = [&](const Face& f, const Key& fkey, const label* pv, std::size_t np) {
         const label fi = static_cast<label>(mesh_.owner.size());
-        mesh_.faceVertices.insert(mesh_.faceVertices.end(), poly.begin(), poly.end());
+        mesh_.faceVertices.insert(mesh_.faceVertices.end(), pv, pv + np);
         mesh_.faceOffsets.push_back(static_cast<label>(mesh_.faceVertices.size()));
         mesh_.owner.push_back(f.owner);
         if (f.neighbour >= 0) {
@@ -769,6 +769,64 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         }
         meshFace_[fkey] = fi;
         keys.push_back(fkey);
+    };
+    if (couples_.empty()) {
+        // Contiguous chunks of faces, each into its own buffers, joined in
+        // order.
+        const std::size_t nf = faces.size();
+        const label nChunks = std::max<label>(1, std::min<label>(4 * hostThreads(), static_cast<label>(nf / 2048)));
+        struct Chunk {
+            std::vector<Key> keys;
+            std::vector<label> sizes, verts;
+        };
+        std::vector<Chunk> chunks(static_cast<std::size_t>(nChunks));
+        hostParallelFor(
+            nChunks,
+            [&](label t) {
+                Chunk& ch = chunks[static_cast<std::size_t>(t)];
+                const std::size_t b = nf * static_cast<std::size_t>(t) / static_cast<std::size_t>(nChunks);
+                const std::size_t e = nf * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(nChunks);
+                ch.keys.resize(e - b);
+                ch.sizes.resize(e - b);
+                ch.verts.reserve(4 * (e - b));
+                std::vector<label> out, cs, scratch;
+                for (std::size_t k = b; k < e; ++k) {
+                    facePolygon(faces[k], ch.keys[k - b], out, cs, scratch);
+                    ch.sizes[k - b] = static_cast<label>(out.size());
+                    ch.verts.insert(ch.verts.end(), out.begin(), out.end());
+                }
+            },
+            1);
+        std::size_t k = 0;
+        for (const Chunk& ch : chunks) {
+            const label* pv = ch.verts.data();
+            for (std::size_t j = 0; j < ch.keys.size(); ++j, ++k) {
+                emit(faces[k], ch.keys[j], pv, static_cast<std::size_t>(ch.sizes[j]));
+                pv += ch.sizes[j];
+            }
+        }
+    } else {
+        std::vector<label> scratch;
+        for (const Face& f : faces) {
+            Key fkey;
+            facePolygon(f, fkey, poly, corners, scratch);
+            // Cyclic faces: the second patch's face starts at the partner of
+            // the first point of its partner face (OpenFOAM's point coupling).
+            if (f.neighbour < 0) {
+                const label pp = couplePartnerPatch_[static_cast<std::size_t>(f.patch)];
+                if (pp >= 0 && pp > f.patch) {
+                    firstPoint[fkey] = poly[0];
+                } else if (pp >= 0) {
+                    Key pk;
+                    if (!partnerKey(fkey, pk) || !firstPoint.count(pk))
+                        throw std::runtime_error("hex refinement: a cyclic face without its partner");
+                    const auto it = std::find(poly.begin(), poly.end(), pointPartner_.at(firstPoint.at(pk)));
+                    if (it == poly.end()) throw std::runtime_error("hex refinement: cyclic faces do not match");
+                    std::rotate(poly.begin(), it, poly.end());
+                }
+            }
+            emit(f, fkey, poly.data(), poly.size());
+        }
     }
     // Empty patches start where the previous patch ends.
     label next = mesh_.nInternalFaces();
