@@ -3842,8 +3842,8 @@ skipped, as OpenFOAM skips them.
 - The files are written in OpenFOAM's order and layout, in the case's
   `writeFormat` and `writePrecision`.
 
-Refused: other extraction methods, intersections, `closeness`/`curvature`/
-`featureProximity`/`writeVTK`, `nonManifoldEdges no` on edges of more
+Refused: other extraction methods, intersections, `closeness`/
+`featureProximity`, `curvature` outside v2412 cases, `nonManifoldEdges no` on edges of more
 than two faces in Foundation cases (ESI cases keep OpenFOAM's flat-region
 test, matched on motorBike), polygon faces, binary STL facet attributes,
 `trimFeatures` together with a subset that removes edges, and trimming
@@ -3869,6 +3869,17 @@ the controlDict are printed after `Create time`, the bounding box is
 written at the controlDict's writePrecision, and the `plane` subset and
 `baffles` regions are logged (`Only include feature edges that intersect
 the plane ...`, `Adding N baffle regions: ( ... )`), as v1912 also does.
+
+`curvature yes` (v2412 cases) writes `constant/triSurface/<name>.curvature`,
+the larger principal curvature magnitude at each surface point as
+v2412's triSurfaceTools computes it (weighted vertex normals, a
+least-squares second fundamental form per face, projected onto each
+point's frame), and with `writeVTK yes` also `<name>.vtp` (points, faces
+and the curvature). airfoilWithLayers and block_with_curvature are
+identical with v2412, and gate `surfaceFeatureExtract2412` compares the
+files and logs of synthetic surfaces (noisy spheres as OBJ and binary STL,
+a cube; ascii and binary) with stored v2412 output. Refused: curvature of
+a surface with unused points.
 
 ## zeroDimensionalMesh
 

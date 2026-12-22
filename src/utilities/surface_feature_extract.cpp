@@ -64,6 +64,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../functionObjects/vtk_xml.hpp"
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -933,6 +934,304 @@ void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R
     }
 }
 
+// ---- curvature (OpenFOAM v2412 triSurfaceTools::writeCurvature) ----------
+
+// Arithmetic of the 3x3 tensors and 2-D symmetric tensors involved, in
+// OpenFOAM's operation order (rows are vectors).
+using T3 = std::array<D3, 3>;
+
+D3 scaled(D3 a, double s) { return {a.x / s, a.y / s, a.z / s}; }
+// Vector::normalise / normalised: zero below ROOTVSMALL.
+D3 normalised(D3 a) {
+    const double m = mag(a);
+    return m < 1e-150 ? D3{} : scaled(a, m);
+}
+
+// transform.H rotationTensor(n1, n2).
+T3 rotationTensor(D3 n1, D3 n2) {
+    const double s = dot(n1, n2);
+    const D3 n3 = cross(n1, n2);
+    const double m3 = dot(n3, n3);
+    if (m3 > 1e-15) {
+        // s*I + (1 - s)*sqr(n3)/magSqrN3 + (n2*n1 - n1*n2)
+        const double c = 1 - s;
+        const double xx = c * (n3.x * n3.x) / m3, xy = c * (n3.x * n3.y) / m3, xz = c * (n3.x * n3.z) / m3;
+        const double yy = c * (n3.y * n3.y) / m3, yz = c * (n3.y * n3.z) / m3, zz = c * (n3.z * n3.z) / m3;
+        const double sxx = s + xx, syy = s + yy, szz = s + zz;
+        return T3{
+            D3{sxx + (n2.x * n1.x - n1.x * n2.x), xy + (n2.x * n1.y - n1.x * n2.y), xz + (n2.x * n1.z - n1.x * n2.z)},
+            D3{xy + (n2.y * n1.x - n1.y * n2.x), syy + (n2.y * n1.y - n1.y * n2.y), yz + (n2.y * n1.z - n1.y * n2.z)},
+            D3{xz + (n2.z * n1.x - n1.z * n2.x), yz + (n2.z * n1.y - n1.z * n2.y), szz + (n2.z * n1.z - n1.z * n2.z)}};
+    }
+    if (s < 0) {
+        // I + 2*n1*n2
+        const D3 a = 2.0 * n1;
+        return T3{D3{1 + a.x * n2.x, a.x * n2.y, a.x * n2.z}, D3{a.y * n2.x, 1 + a.y * n2.y, a.y * n2.z},
+                  D3{a.z * n2.x, a.z * n2.y, 1 + a.z * n2.z}};
+    }
+    return T3{D3{1, 0, 0}, D3{0, 1, 0}, D3{0, 0, 1}};
+}
+
+// Tensor inner product A & B.
+T3 innerT(const T3& A, const T3& B) {
+    T3 r;
+    for (int i = 0; i < 3; ++i) {
+        const D3& a = A[static_cast<std::size_t>(i)];
+        r[static_cast<std::size_t>(i)] =
+            D3{a.x * B[0].x + a.y * B[1].x + a.z * B[2].x, a.x * B[0].y + a.y * B[1].y + a.z * B[2].y,
+               a.x * B[0].z + a.y * B[1].z + a.z * B[2].z};
+    }
+    return r;
+}
+
+// triSurfaceTools::vertexNormalWeight.
+double vertexNormalWeight(const Surface& S, const Tri& f, int pt, D3 fN) {
+    int index = 0;
+    while (index < 3 && f[static_cast<std::size_t>(index)] != pt) ++index;
+    const D3& p = S.points[static_cast<std::size_t>(f[static_cast<std::size_t>(index)])];
+    const D3 e1 = p - S.points[static_cast<std::size_t>(f[static_cast<std::size_t>((index + 1) % 3)])];
+    const D3 e2 = p - S.points[static_cast<std::size_t>(f[static_cast<std::size_t>((index + 2) % 3)])];
+    return mag(fN) / (dot(e1, e1) * dot(e2, e2) + 1e-300);
+}
+
+D3 areaNormal(const Surface& S, const Tri& f) {
+    const D3& a = S.points[static_cast<std::size_t>(f[0])];
+    return 0.5 * cross(S.points[static_cast<std::size_t>(f[1])] - a, S.points[static_cast<std::size_t>(f[2])] - a);
+}
+
+// The surface curvature at each point (the larger principal curvature
+// magnitude), as OpenFOAM v2412's triSurfaceTools::curvatures.
+std::vector<double> surfaceCurvature(const Surface& S, const std::string& key) {
+    const std::size_t nP = S.points.size();
+    std::vector<std::vector<int>> pointFaces(nP);
+    for (std::size_t f = 0; f < S.faces.size(); ++f)
+        for (int v : S.faces[f]) pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<int>(f));
+    for (std::size_t p = 0; p < nP; ++p)
+        if (pointFaces[p].empty()) io::refuse(kTool, key + ": curvature of a surface with unused points");
+
+    std::cout << "Calculating vertex normals\n";
+    std::vector<D3> normals(nP);
+    for (std::size_t p = 0; p < nP; ++p) {
+        D3 n{};
+        for (int fi : pointFaces[p]) {
+            const Tri& f = S.faces[static_cast<std::size_t>(fi)];
+            const D3 an = areaNormal(S, f);
+            n = n + vertexNormalWeight(S, f, static_cast<int>(p), an) * an;
+        }
+        normals[p] = normalised(n);
+    }
+
+    // vertexTriads: (in-plane direction, its cross with the normal, normal).
+    std::vector<T3> triads(nP);
+    std::vector<char> triadSet(nP, 0);
+    for (std::size_t p = 0; p < nP; ++p) {
+        const D3& pt = S.points[p];
+        const D3& normal = normals[p];
+        if (mag(normal) < 1e-15) continue;
+        // plane(pt, normal).somePointInPlane(1e-3)
+        const D3 un = scaled(normal, mag(normal));
+        const double ax = std::abs(un.x), ay = std::abs(un.y), az = std::abs(un.z);
+        double c0, c1, c2;
+        if (ax > ay) {
+            if (ax > az) {
+                c0 = 1;
+                c1 = un.y / un.x;
+                c2 = un.z / un.x;
+            } else {
+                c0 = un.x / un.z;
+                c1 = un.y / un.z;
+                c2 = 1;
+            }
+        } else if (ay > az) {
+            c0 = un.x / un.y;
+            c1 = 1;
+            c2 = un.z / un.y;
+        } else {
+            c0 = un.x / un.z;
+            c1 = un.y / un.z;
+            c2 = 1;
+        }
+        const double c3 = -c0 * pt.x - c1 * pt.y - c2 * pt.z;
+        D3 q{pt.x + 1e-3, pt.y + 1e-3, pt.z + 1e-3};
+        if (std::abs(c2) < 1e-15) {
+            if (std::abs(c1) < 1e-15)
+                q.x = -1.0 * (c1 * q.y + c2 * q.z + c3) / c0;
+            else
+                q.y = -1.0 * (c0 * q.x + c2 * q.z + c3) / c1;
+        } else {
+            q.z = -1.0 * (c0 * q.x + c1 * q.y + c3) / c2;
+        }
+        const D3 dir1 = normalised(pt - q);
+        const D3 dir2 = normalised(cross(dir1, normal));
+        triads[p] = T3{dir1, dir2, normal};
+        triadSet[p] = 1;
+    }
+
+    std::cout << "Calculating face curvature\n";
+    struct S2 {
+        double xx = 0, xy = 0, yy = 0;
+    };
+    std::vector<S2> fundamental(nP);
+    std::vector<double> weights(nP, 0.0);
+    for (const Tri& f : S.faces) {
+        D3 ev[3], nd[3];
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::size_t a = static_cast<std::size_t>(f[k]), b = static_cast<std::size_t>(f[(k + 1) % 3]);
+            ev[k] = S.points[b] - S.points[a];
+            nd[k] = normals[a] - normals[b];
+        }
+        const D3 e0 = ev[0];
+        const D3 eN = areaNormal(S, f);
+        const D3 e1 = cross(e0, eN);
+        if (dot(eN, eN) < 1e-150) continue;
+        const T3 fcs{normalised(e0), normalised(e1), normalised(eN)};
+
+        // Least squares for the second fundamental form; Cholesky solve
+        // (scalarMatrices LUDecompose/LUBacksubstitute, symmetric).
+        double T[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+        double Z[3] = {0, 0, 0};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double x = dot(ev[i], fcs[0]), y = dot(ev[i], fcs[1]);
+            T[0][0] += x * x;
+            T[1][0] += x * y;
+            T[1][1] += x * x + y * y;
+            T[2][1] += x * y;
+            T[2][2] += y * y;
+            const double dndx = dot(nd[i], fcs[0]), dndy = dot(nd[i], fcs[1]);
+            Z[0] += dndx * x;
+            Z[1] += dndx * y + dndy * x;
+            Z[2] += dndy * y;
+        }
+        for (int j = 0; j < 3; ++j)
+            for (int k = j + 1; k < 3; ++k) T[j][k] = 0.0;
+        for (int j = 0; j < 3; ++j) {
+            double d = 0.0;
+            for (int k = 0; k < j; ++k) {
+                double sum = 0.0;
+                for (int i = 0; i < k; ++i) sum += T[i][k] * T[i][j];
+                sum = (T[j][k] - sum) / T[k][k];
+                T[k][j] = sum;
+                T[j][k] = sum;
+                d += sum * sum;
+            }
+            d = T[j][j] - d;
+            if (d < 0.0) io::refuse(kTool, key + ": a face whose curvature matrix is not positive-definite");
+            T[j][j] = std::sqrt(d);
+        }
+        {
+            int ii = 0;
+            for (int i = 0; i < 3; ++i) {
+                double sum = Z[i];
+                if (ii != 0) {
+                    for (int j = ii - 1; j < i; ++j) sum -= T[i][j] * Z[j];
+                } else if (sum != 0.0) {
+                    ii = i + 1;
+                }
+                Z[i] = sum / T[i][i];
+            }
+            for (int i = 2; i >= 0; --i) {
+                double sum = Z[i];
+                for (int j = i + 1; j < 3; ++j) sum -= T[i][j] * Z[j];
+                Z[i] = sum / T[i][i];
+            }
+        }
+        const S2 second{Z[0], Z[1], Z[2]};
+
+        for (std::size_t fp = 0; fp < 3; ++fp) {
+            const std::size_t p = static_cast<std::size_t>(f[fp]);
+            if (!triadSet[p]) continue;
+            const T3& pcs = triads[p];
+            const T3 rot = innerT(rotationTensor(pcs[2], fcs[2]), fcs);
+            const double px0 = dot(pcs[0], rot[0]), px1 = dot(pcs[0], rot[1]);
+            const double py0 = dot(pcs[1], rot[0]), py1 = dot(pcs[1], rot[1]);
+            // second & v
+            const double sx0 = second.xx * px0 + second.xy * px1, sx1 = second.xy * px0 + second.yy * px1;
+            const double sy0 = second.xx * py0 + second.xy * py1, sy1 = second.xy * py0 + second.yy * py1;
+            const S2 proj{px0 * sx0 + px1 * sx1, px0 * sy0 + px1 * sy1, py0 * sy0 + py1 * sy1};
+            const double w = vertexNormalWeight(S, f, f[fp], areaNormal(S, f));
+            fundamental[p].xx += w * proj.xx;
+            fundamental[p].xy += w * proj.xy;
+            fundamental[p].yy += w * proj.yy;
+            weights[p] += w;
+        }
+    }
+
+    std::vector<double> curvature(nP, 0.0);
+    for (std::size_t p = 0; p < nP; ++p) {
+        const double den = weights[p] + 1e-15;
+        const S2 t{fundamental[p].xx / den, fundamental[p].xy / den, fundamental[p].yy / den};
+        // eigenValues(symmTensor2D)
+        double l0, l1;
+        if (t.xy * t.xy < 3.0e-8) {
+            l0 = t.xx;
+            l1 = t.yy;
+        } else {
+            const double skew = t.xx - t.yy, trace = t.xx + t.yy;
+            const double gap = (skew >= 0 ? 1.0 : -1.0) * std::hypot(skew, 2 * t.xy);
+            l0 = 0.5 * (trace + gap);
+            l1 = 0.5 * (trace - gap);
+        }
+        curvature[p] = std::max(std::abs(l0), std::abs(l1));
+    }
+    return curvature;
+}
+
+// <name>.curvature (triSurfacePointScalarField) in constant/triSurface.
+void writeCurvatureFile(const fs::path& root, const std::string& name, const std::vector<double>& c,
+                        const io::WriteOptions& wo, const Fmt& fmt) {
+    const std::string obj = name + ".curvature";
+    std::string s = header("triSurfacePointScalarField", "constant/triSurface", obj, wo);
+    s += "\ndimensions      [0 1 0 0 0 0 0];\n\nvalue           ";
+    bool uniform = !c.empty();
+    for (std::size_t i = 1; i < c.size() && uniform; ++i) uniform = c[i] == c[0];
+    if (uniform) {
+        s += "uniform " + num(c[0], fmt.precision) + ";\n";
+    } else {
+        s += "nonuniform List<scalar> ";
+        s += contiguousList(
+            c, fmt, [&](double v) { return num(v, fmt.precision); },
+            [&](std::string& out) { appendBytes(out, c.data(), c.size()); });
+        s += ";\n";
+    }
+    s += io::fileFooter();
+    writeText(root / "constant" / "triSurface" / obj, s);
+}
+
+// The surface with its point curvature as VTK XML PolyData (vtk::surfaceWriter,
+// inline base64; v2412 too reports the connectivity block's size four times
+// too large).
+void writeCurvatureVtp(const fs::path& file, const Surface& S, const std::vector<double>& c) {
+    std::ofstream os(file, std::ios::binary);
+    if (!os) throw std::runtime_error("cannot write " + file.string());
+    std::vector<float> pts, vals;
+    for (const D3& p : S.points) {
+        pts.push_back(static_cast<float>(p.x));
+        pts.push_back(static_cast<float>(p.y));
+        pts.push_back(static_cast<float>(p.z));
+    }
+    for (double v : c) vals.push_back(static_cast<float>(v));
+    std::vector<std::int32_t> conn, offs;
+    for (const Tri& f : S.faces) {
+        for (int v : f) conn.push_back(v);
+        offs.push_back(static_cast<std::int32_t>(conn.size()));
+    }
+    os << "<?xml version='1.0'?>\n<!-- surface -->\n"
+       << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << S.points.size() << "' NumberOfPolys='" << S.faces.size()
+       << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
+          "format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, pts, false, 6);
+    os << "        </DataArray>\n      </Points>\n      <Polys>\n"
+       << "        <DataArray type='Int32' Name='connectivity' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, conn, false, 6, sizeof(std::int32_t));
+    os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, offs, false, 6);
+    os << "        </DataArray>\n      </Polys>\n      <PointData>\n"
+       << "        <DataArray type='Float32' Name='curvature' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, vals, false, 6);
+    os << "        </DataArray>\n      </PointData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
 }  // namespace
 
 int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
@@ -999,8 +1298,11 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             opt.geometricTestOnly = cd.getOrDefault<bool>("geometricTestOnly", false);
             if (d.getOrDefault<std::string>("intersectionMethod", "none") != "none")
                 io::refuse(kTool, key + ": intersectionMethod is not supported yet");
-            for (const char* k : {"closeness", "curvature", "featureProximity", "writeVTK"})
+            for (const char* k : {"closeness", "featureProximity"})
                 if (d.getOrDefault<bool>(k, false)) io::refuse(kTool, key + ": " + k + " yes is not supported yet");
+            const bool optCurvature = d.getOrDefault<bool>("curvature", false);
+            if (optCurvature && io::esiVersion() < 2412)
+                io::refuse(kTool, key + ": curvature yes is supported for OpenFOAM v2412 cases only");
             if (d.found("addFeatures")) io::refuse(kTool, key + ": addFeatures is not supported yet");
             if (d.found("scale") && d.get<double>("scale") != 1.0)
                 io::refuse(kTool, key + ": scale is not supported yet");
@@ -1193,6 +1495,16 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 const fs::path p = root / "constant" / "triSurface" / obj;
                 std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string() << "\"\n";
                 writeText(p, s);
+            }
+            if (optCurvature) {
+                // (writeVTK only matters with a field to write.)
+                const bool vtk = d.getOrDefault<bool>("writeVTK", false);
+                if (vtk) std::cout << "Writing VTK to \"constant/triSurface/" << name << ".vtp\"\n";
+                std::cout << "Extracting curvature of surface at the points.\n";
+                const std::vector<double> c = surfaceCurvature(surf, key);
+                writeCurvatureFile(root, name, c, wo, fmt);
+                if (vtk) writeCurvatureVtp(root / "constant" / "triSurface" / (name + ".vtp"), surf, c);
+                std::cout << "\n";
             }
         }
         // (The run's times before End.)
