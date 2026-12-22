@@ -203,8 +203,8 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
         s.hasSearchBox = true;
     }
     if (d->found("searchBoxDivisions")) {
-        const Vec3 n = tracking ? d->get<std::vector<Vec3>>("searchBoxDivisions").at(0)
-                                : d->get<Vec3>("searchBoxDivisions");
+        const Vec3 n =
+            tracking ? d->get<std::vector<Vec3>>("searchBoxDivisions").at(0) : d->get<Vec3>("searchBoxDivisions");
         s.hasSearchBoxDivisions = true;
         s.searchBoxDivisions = {static_cast<label>(n.x), static_cast<label>(n.y), static_cast<label>(n.z)};
     }
@@ -406,14 +406,31 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
         cellMask_ = m0.clone();
         interpolatedCells_ = i0.clone();
         masksSet_ = true;
-        const scalar* cm = m0.data();
-        scalar* wp = i0.data();
-        parallel_for(n + ctx_->nGhosts(), VELA_LAMBDA(label c) { wp[c] = cm[c] + scalar(1); });
-        courantMask_ = faceMask(i0);
+        // The Courant number before the first step sees cellMask and
+        // interpolatedCells built from a stencil that is not computed yet
+        // (every cell calculated, both masks 1): phiMask is 2 everywhere and
+        // sumPhi is not interpolated.
+        courantMask_ = faceMask(Array<scalar>(std::vector<scalar>(n + ctx_->nGhosts(), scalar(2))));
+        courantStencilLive_ = false;
     }
 }
 
 OversetPimpleSolver::~OversetPimpleSolver() { ctx_->setOverset(nullptr); }
+
+// v2412 CourantNo.H: localMin(cellMask + interpolatedCells), the sum being a
+// field operation whose result is interpolated at the acceptors (2 at
+// calculated cells and their acceptors, 1 at holes, between next to them).
+Array<scalar> OversetPimpleSolver::courantMaskV2412(const Array<scalar>& mask, const Array<scalar>& interp) const {
+    const label n = ctx_->nCells() + ctx_->nGhosts();
+    Array<scalar> w(n);
+    const scalar* cm = mask.data();
+    const scalar* ic = interp.data();
+    scalar* wp = w.data();
+    parallel_for(n, VELA_LAMBDA(label c) { wp[c] = cm[c] + ic[c]; });
+    overset_->interpolate(wp);
+    ctx_->fillGhosts(wp);
+    return faceMask(w);
+}
 
 Array<scalar> OversetPimpleSolver::faceMask(const Array<scalar>& cellMask) const {
     const fv::FvView v = ctx_->view();
@@ -468,15 +485,8 @@ void OversetPimpleSolver::updateOverset() {
     const Array<scalar> fmo = faceMask(cellMaskOld_);
     const Array<scalar> fm = faceMask(cellMask_);
     courantMask_ = fm.clone();
-    if (io::v2412Dialect()) {
-        // v2412 CourantNo.H: localMin(cellMask + interpolatedCells) with the
-        // acceptors counted like calculated cells (2 everywhere, 1 at holes).
-        Array<scalar> w(nc + ctx_->nGhosts());
-        const scalar* cm = cellMask_.data();
-        scalar* wp = w.data();
-        parallel_for(nc + ctx_->nGhosts(), VELA_LAMBDA(label c) { wp[c] = cm[c] + scalar(1); });
-        courantMask_ = faceMask(w);
-    }
+    if (io::v2412Dialect()) courantMask_ = courantMaskV2412(cellMask_, interpolatedCells_);
+    courantStencilLive_ = true;
     const auto Ui = fv::fvc::interpolate(*U_);
     blendUfKernel(v, fmo.data(), fm.data(), Ui.values().data(), Uf_.data(), phi_->values().data());
     makeRelative(*phi_);
@@ -698,7 +708,7 @@ void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const scalar* fm = masksSet_ || (io::v2412Dialect() && courantMask_.size() > 0) ? courantMask_.data() : nullptr;
     Array<scalar> sumPhi(nc);
     courantSumKernel(v, phi, fm, sumPhi.data());
-    overset_->interpolate(sumPhi.data());
+    if (courantStencilLive_) overset_->interpolate(sumPhi.data());
     const std::vector<scalar> s = sumPhi.toHost();
     const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
     scalar sumS = 0, sumV = 0, mx = 0;

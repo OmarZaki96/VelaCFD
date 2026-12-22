@@ -11,18 +11,21 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <numeric>
 #include <ostream>
 #include <stdexcept>
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/mesh_motion.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
-#include "vela/fv/mesh_motion.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/mesh/overset.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
@@ -231,9 +234,15 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         selectGeometric(host);
         g.time = host.time ? host.time() : 0.0;
         if (g.moving && currentMovingSelections()) currentMovingSelections()->push_back(this);
+    } else if (mode == "cellType") {
+        // The overset stencil may not exist yet: the cells are selected
+        // when the option is first used.
+        cellType_ = true;
+        cellTypeTime_ = std::numeric_limits<double>::quiet_NaN();
+        if (currentMovingSelections()) currentMovingSelections()->push_back(this);
     } else {
         io::refuse("fvOptions", dict.path() + ": selectionMode " + mode +
-                                    " is not supported (all, cellZone, cellSet, points, geometric)");
+                                    " is not supported (all, cellZone, cellSet, points, geometric, cellType)");
     }
     for (label c : cells)
         if (c < 0 || c >= nc) throw std::runtime_error(dict.path() + ": selected cell index out of range");
@@ -292,7 +301,29 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
         if (result[c]) cells.push_back(c);
 }
 
+// OpenFOAM v2412 cellSetOption smCellType: the overset POROUS cells.
+void CellSelection::selectCellType(const OptionsHost& host) {
+    if (!host.ctx.overset()) throw std::runtime_error("fvOptions: selectionMode cellType needs an overset mesh");
+    const std::vector<label> types = host.ctx.overset()->cellTypes().toHost();
+    cells.clear();
+    for (label c = 0; c < static_cast<label>(types.size()); ++c)
+        if (types[c] == overset::porous) cells.push_back(c);
+}
+
 void CellSelection::update(const OptionsHost& host) {
+    if (cellType_) {
+        // Selected again once per time step (the stencil is recomputed
+        // with the mesh update).
+        const double t = host.time ? host.time() : 0.0;
+        if (t == cellTypeTime_) return;
+        cellTypeTime_ = t;
+        const scalar V0 = V;
+        selectCellType(host);
+        setVolume(host);
+        if (fmtNum(host, V0) != fmtNum(host, V))
+            host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
+        return;
+    }
     if (!geometric_ || !geometric_->moving || !host.time) return;
     const double t = host.time();
     if (t == geometric_->time) return;
@@ -444,7 +475,7 @@ void limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
         });
 }
 
-label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax) {
+label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax, scalar C) {
     const FvView v = eqn.context().view();
     const label* cells = sel.dev.data();
     scalar* diag = eqn.ldu().diag().data();
@@ -458,7 +489,7 @@ label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax) {
             scalar f = 0;
             if (magU > UMax) {
                 const scalar l = ::cbrt(v.m.V[c]);
-                diag[c] += l * l * (magU - UMax);
+                diag[c] += C * (l * l) * (magU - UMax);
                 f = 1;
             }
             fl[i] = f;
@@ -681,9 +712,19 @@ public:
         if (!coeffs().readIfPresent("UNames", names)) names = {coeffs().getOrDefault<std::string>("U", "U")};
         setFieldNames(std::move(names));
         UMax_ = coeffs().get<scalar>("UMax");
+        coeffs().readIfPresent("C", C_);
     }
     void constrain(fvVectorMatrix& eqn, label) override {
-        const label n = dampKernel(eqn, sel_, UMax_);
+        const label n = dampKernel(eqn, sel_, UMax_, C_);
+        if (io::v2412Dialect()) {
+            // v2412: the share of the selected cells, rounded to 2 decimals.
+            scalar nSel = static_cast<scalar>(sel_.size());
+            globalSumInPlace(&nSel);
+            const double pct = nSel > 0 ? 1e-2 * std::round(1e4 * double(n) / nSel) : 0.0;
+            host_.log << type_ << ' ' << name_ << " damped " << n << " (" << fmtNum(host_, pct)
+                      << "%) of cells, with max limit " << fmtNum(host_, UMax_) << "\n";
+            return;
+        }
         host_.log << type_ << ' ' << name_ << " damped " << n << " ("
                   << fmtNum(host_, 100.0 * double(n) / double(host_.ctx.nCells())) << "%) of cells\n";
     }
@@ -691,6 +732,7 @@ public:
 private:
     CellSelection sel_;
     scalar UMax_ = 0;
+    scalar C_ = 1;
 };
 
 class MeanVelocityForce final : public FvOption {
@@ -938,18 +980,21 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
                                         ", which VelaCFD does not implement (supported: " + list + ")");
         }
         currentMovingSelections() = nullptr;
-        if (!moving.empty()) {
+        const bool movingGeometric =
+            std::any_of(moving.begin(), moving.end(), [](const CellSelection* m) { return !m->cellTypeSelection(); });
+        if (movingGeometric) {
             static const char* const movable[] = {
                 "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
                 "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
             bool ok = false;
             for (const char* m : movable) ok = ok || type == m;
             if (!ok)
-                io::refuse("fvOptions", where + ": " + n + ": a moving geometric selection (solidBodyMotionFunction) "
-                                                     "is supported for semi-implicit sources and fixed-value "
-                                                     "constraints only");
-            o->movingSelections() = std::move(moving);
+                io::refuse("fvOptions", where + ": " + n +
+                                            ": a moving geometric selection (solidBodyMotionFunction) "
+                                            "is supported for semi-implicit sources and fixed-value "
+                                            "constraints only");
         }
+        if (!moving.empty()) o->movingSelections() = std::move(moving);
         options_.push_back(std::move(o));
     }
     bool accel = false, gravity = false;

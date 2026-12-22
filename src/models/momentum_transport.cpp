@@ -121,6 +121,18 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const scalar* nub = nuEff.boundary().data();
         const Tensor* gi = gradU.internal().data();
         const Tensor* gb = gradU.boundary().data();
+        // OpenFOAM v2412 overset: each field result on the way to the stress
+        // is interpolated at the acceptors. Matched on rotatingSquare's first
+        // step: fvc::grad's own pass, two more on grad(U) here, one on tau
+        // below. The count matters where an acceptor's donor is itself an
+        // acceptor.
+        Array<Tensor> gPassed;
+        const fv::Overset* ov0 = U.context().overset();
+        if (io::v2412Dialect() && ov0 && !ov0->solving()) {
+            gPassed = gradU.internal().clone();
+            for (int pass = 0; pass < 2; ++pass) ov0->interpolate(gPassed.data());
+            gi = gPassed.data();
+        }
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
         // OpenFOAM 13 (Foundation cases): div(interpolate(nuEff) (Sf &
@@ -135,12 +147,33 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // nuEff and grad(U) there).
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();
-        if (ov && !ov->solving()) ov->interpolate(tau.internal().data());
+        if (ov && !ov->solving()) {
+            ov->interpolate(tau.internal().data());
+            // The stress's overset patch value is its (interpolated) cell value.
+            const fv::FvView v = U.context().view();
+            const Tensor* ti = tau.internal().data();
+            Tensor* tb = tau.boundary().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const auto& pf = U.patchField(i);
+                if (pf.size() == 0 || pf.type() != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        tb[f - v.m.nInternalFaces] = ti[v.m.owner[f]];
+                    });
+            }
+        }
     }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
     auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
+    // v2412 overset: div(tau) is a field result too (one more pass).
+    if (io::v2412Dialect()) {
+        const fv::Overset* ov = U.context().overset();
+        if (ov && !ov->solving()) ov->interpolate(divTau.internal().data());
+    }
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
     fv::fvVectorMatrix M =

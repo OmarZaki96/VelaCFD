@@ -1177,6 +1177,7 @@ public:
     void solveMomentumOverset(fv::fvVectorMatrix& UEqn, bool finalIter);
     // localMin(cellMask) on the faces.
     Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    Array<scalar> courantMaskV2412(const Array<scalar>& mask, const Array<scalar>& interp) const;
     // overPimpleDyMFoam's CourantNo.H: |phi| masked by localMin(cellMask);
     // the per-cell sum is a field whose boundary evaluation interpolates the
     // interpolated cells.
@@ -1189,6 +1190,7 @@ private:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
+    bool courantStencilLive_ = true;
     bool adjustFringe_ = false;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
     // does at write times.

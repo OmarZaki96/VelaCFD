@@ -8,6 +8,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 
 namespace vela::fv::fvc {
 
@@ -89,6 +90,39 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
             });
         ov->interpolate(sT);
         ov->interpolate(sB);
+    }
+    // OpenFOAM v2412 overset: inv(...) is a field result too, interpolated
+    // at the acceptors (the & product is not; the caller's
+    // correctBoundaryConditions pass on the result is left to it).
+    if (overset && io::v2412Dialect()) {
+        Array<Tensor> inv(v.m.nCells);
+        Tensor* ip = inv.data();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                Tensor T = sT[c];
+                scalar scale = 0;
+                for (int i = 0; i < 9; ++i) scale += T[i] * T[i];
+                const bool rx = T.xx * T.xx / scale < small, ry = T.yy * T.yy / scale < small,
+                           rz = T.zz * T.zz / scale < small;
+                if (rx) T.xx += 1;
+                if (ry) T.yy += 1;
+                if (rz) T.zz += 1;
+                Tensor I = invT(T);
+                if (rx) I.xx -= 1;
+                if (ry) I.yy -= 1;
+                if (rz) I.zz -= 1;
+                ip[c] = I;
+            });
+        ov->interpolate(ip);
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                const Tensor& I = ip[c];
+                const Vec3 b = sB[c];
+                r[c] = Vec3{I.xx * b.x + I.xy * b.y + I.xz * b.z, I.yx * b.x + I.yy * b.y + I.yz * b.z,
+                            I.zx * b.x + I.zy * b.y + I.zz * b.z};
+            });
+        out.correctBoundaryConditions();
+        return out;
     }
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {

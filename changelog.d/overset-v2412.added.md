@@ -1,0 +1,2 @@
+- OpenFOAM v2412 overset cases (`overPimpleDyMFoam`, `overSimpleFoam`): the v2412 inverseDistance rules (POROUS cells, hole acceptors skipped as donors), the v2412 overset patch coefficients, and v2412's interpolation of every field result at the acceptors. simpleRotor, the moving cylinder (laminar and kEpsilon), aeroFoil and twoSimpleRotors match OpenFOAM v2412 to round-off.
+- `selectionMode cellType` (the POROUS cells, re-selected as the mesh moves) and the v2412 `velocityDampingConstraint` (coefficient `C`, v2412 log line), as used by the v2412 rotatingSquare tutorial.
