@@ -3938,7 +3938,6 @@ void AdjointOptimisationSolver::writeUpdate(const std::vector<scalar>& direction
     }
     if (parallel::master() && !v2412Layout_) {
         const std::string tn = time_->timeName();
-        const io::WriteOptions o = case_.control().writeOptions();
         if (cumulativeCorrection_.empty()) cumulativeCorrection_.assign(correction_.size(), 0);
         std::string cf, ccf;
         for (std::size_t i = 0; i < correction_.size(); ++i) {
