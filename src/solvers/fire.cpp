@@ -480,7 +480,10 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                                       static_cast<double>(r.Yprod0[static_cast<std::size_t>(map)]));
         }
     }
-    radiationBeforeEnergy_ = true;
+    // OpenFOAM 13: the radiation fvModel corrects inside the energy
+    // equation, after the energy conditions are updated.
+    radiationInEnergy_ = io::foundationDialect();
+    radiationBeforeEnergy_ = !radiationInEnergy_;
     if (radiation_ && pyrolysis_ && solvePrimary_)
         radiation_->setWallEmissivity([this](label patchi) { return pyrolysis_->sampledEmissivity(patchi); });
     readGravity();

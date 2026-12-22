@@ -86,7 +86,8 @@ void ReactingSolver::setupRadiationOption() {
     if (!radiation_) return;
     radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
     radiation_->setHeatRelease(&Qdot());
-    radiationBeforeEnergy_ = true;
+    radiationInEnergy_ = io::foundationDialect();  // OpenFOAM 13 radiation fvModel order
+    radiationBeforeEnergy_ = !radiationInEnergy_;
 }
 
 void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) {
