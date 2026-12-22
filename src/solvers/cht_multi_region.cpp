@@ -1430,7 +1430,6 @@ private:
                 if (filter_[c] > (std::numeric_limits<scalar>::epsilon() < 1e-10 ? scalar(1e-15) : scalar(1e-6)))
                     zone_.push_back(static_cast<label>(c));
             }
-            double V = 0;
             ready_ = true;
             return;
         }
