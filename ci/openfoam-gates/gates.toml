@@ -234,7 +234,7 @@ name = "cht"
 title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
-estimate = 400
+estimate = 440
 
 [[gate]]
 name = "chtTwoPhaseEuler"
