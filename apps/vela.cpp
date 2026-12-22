@@ -63,6 +63,7 @@
 #include "vela/utilities/adjoint_preprocessing.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
 #include "vela/utilities/apply_boundary_layer.hpp"
+#include "vela/utilities/surface_wrap.hpp"
 #include "vela/utilities/attach_mesh.hpp"
 #include "vela/utilities/auto_patch.hpp"
 #include "vela/utilities/block_mesh.hpp"
@@ -645,6 +646,7 @@ void printHelp() {
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
               << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
+              << "  surfaceWrap         wrap messy CAD surfaces into one closed surface (VelaCFD)\n"
               << "  surfaceToFMS        convert an STL surface to cfMesh's FMS format (v2412)\n"
               << "  FMSToSurface        convert a cfMesh FMS surface to OBJ, STL or VTK (v2412)\n"
               << "  cartesian2DMesh     2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher\n"
@@ -1413,6 +1415,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceToFMS(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "FMSToSurface")
         return utilities::runFMSToSurface(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceWrap")
+        return utilities::runSurfaceWrap(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "cartesian2DMesh")
         return utilities::runCartesian2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")

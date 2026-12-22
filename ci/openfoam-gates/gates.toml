@@ -339,6 +339,13 @@ script = "tests/meshing/cfmesh_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "surfaceWrap"
+title = "surfaceWrap: closed, manifold wrap of a messy surface; leak and refusal controls"
+shard = "utilities"
+script = "tests/meshing/surface_wrap_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"

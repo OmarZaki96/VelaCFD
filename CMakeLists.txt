@@ -385,6 +385,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
   src/utilities/cfmesh_tools.cpp
+  src/utilities/surface_wrap.cpp
   src/utilities/fms_io.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp

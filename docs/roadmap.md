@@ -222,7 +222,9 @@ scratch:
    our own code or a permissively licensed library, never a GPL or AGPL one,
    so the dual licence is kept.
 4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
-   surface first.
+   surface first. First version: `vela surfaceWrap`
+   ([surface-wrapping.md](surface-wrapping.md)); local wrap sizes and
+   kept baffles to follow.
 
 Parts of these suit the GPU and will run there: octree refinement and
 point-in-surface tests, projection to the surface, quality checks, and
