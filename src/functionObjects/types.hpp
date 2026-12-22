@@ -2287,4 +2287,7 @@ private:
     std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
 
+// propellerInfo (v2412; propeller_info.cpp).
+std::unique_ptr<FunctionObject> newPropellerInfo(Host& host, std::string name, const io::Dictionary& dict);
+
 }  // namespace vela::functionObjects

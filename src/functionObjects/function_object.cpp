@@ -541,12 +541,26 @@ void FunctionObjectList::writeState() const {
     std::string body;
     if (host_.triggerIndex != std::numeric_limits<int>::min())
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
+    // v2412 keeps every object's results in one dictionary, under the sha1
+    // of "results", placed where the first object with results is.
+    std::string results;
+    std::size_t resultsAt = std::string::npos;
     for (const auto& it : items_) {
+        const std::string r = it->fo->resultsEntry();
+        if (!r.empty()) {
+            if (resultsAt == std::string::npos) {
+                if (!body.empty()) body += "\n";
+                resultsAt = body.size();
+            }
+            results += r;
+        }
         const std::string e = it->fo->stateEntry();
         if (e.empty()) continue;
         if (!body.empty()) body += "\n";
         body += e;
     }
+    if (resultsAt != std::string::npos)
+        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     if (body.empty() || !parallel::master()) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
@@ -650,6 +664,7 @@ std::vector<std::string> availableTypes() {
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
+                                  "propellerInfo",
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
@@ -784,6 +799,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "propellerInfo") return newPropellerInfo(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);

@@ -394,6 +394,10 @@ public:
     // after the objects have run (as v1912's state dictionary); empty if
     // none.
     virtual std::string stateEntry() const { return {}; }
+    // This object's part of the state dictionary's results (v2412's
+    // setResult): "    <name>\n    {\n        scalar ..." entries, which
+    // the list gathers under the one hashed "results" key; empty if none.
+    virtual std::string resultsEntry() const { return {}; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old

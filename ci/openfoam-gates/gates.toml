@@ -849,6 +849,13 @@ script = "tests/solvers/zdes2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "propellerInfo2412"
+title = "OpenFOAM v2412 propellerInfo function object (performance, wake tables, disk surface, results) against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/propeller_info_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

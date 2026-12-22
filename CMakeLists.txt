@@ -300,6 +300,7 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/propeller_info.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
