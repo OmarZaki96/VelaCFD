@@ -176,6 +176,10 @@ public:
     // procD: decomposed runs, the diffusivity's processor-patch values (one
     // per face of KOmegaSST-style procFaces, FvMesh numbering) taking the
     // neighbour cell's value in the linear face interpolation.
+    // The ghost slots of the processor faces (empty in serial runs and
+    // with VELA_PROCESSOR_V1912=0): freezeGhosts() of a field whose
+    // processor values v1912 leaves stale.
+    Array<label> processorGhostSlots() const;
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D,
                                        const Array<label>* procFaces = nullptr,
                                        const Array<scalar>* procD = nullptr) const;

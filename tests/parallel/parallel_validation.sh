@@ -12,7 +12,7 @@
 #      (so the processor directories VelaCFD writes are read by OpenFOAM).
 #   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
 #      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
-#      (pitzDailyKEpsilon: OpenFOAM's serial run, see the case below.)
+#      (some cases: OpenFOAM's serial run or VelaCFD's, see the lists below.)
 #   4. Must-fail control: nu (compressible: mu) changed by 0.1% in the VelaCFD copy must FAIL
 #      the comparison with OpenFOAM.
 # A determinism gate runs one decomposed case twice with binary output and
@@ -1075,21 +1075,23 @@ cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDispla
 cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
-# invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
-# in the wall-function cells next to processor boundaries (1e-6 after the
-# first iteration, amplified by the SIMPLE iterations). VelaCFD's decomposed
-# run reproduces the serial solution, so for this case the reference is
-# OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
-# printed for information.
+# invariant: pitzDaily k-epsilon differs from its serial run by up to 1e-3
+# (k, nut), starting in the wall-function cells next to processor
+# boundaries: epsilon's processor values stay those of its last solve while
+# the wall function changes the wall cells, so the epsilon equation's
+# convection limiter and gradients see the old ones. VelaCFD reproduces
+# that (VolField::freezeGhosts), so the case is compared with OpenFOAM's
+# decomposed run (decompRef, 2e-9).
 #
-# The same holds for OpenFOAM v1912 runs where a cyclic is split between
+# OpenFOAM's decomposed runs also differ from its serial ones for OpenFOAM v1912 runs where a cyclic is split between
 # processors (processorCyclic) in the periodic channel (pimpleFoam, from the
 # first time step, by up to 3e-3 in U; cut in y instead, without
 # processorCyclic patches, it matches its serial run to 1e-11) and in the
 # k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
 # is compared with OpenFOAM's decomposed run. Its refined AMI pipe split
 # along the pipe (1_1_3) differs from its serial run by up to 3e-4
-# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11. With
+# (epsilon), from the same stale processor epsilon, so it is compared with
+# OpenFOAM's decomposed run too. With
 # the rotational cyclic pipe split between processors its k-omega SST run
 # differs by 1e-4 (k) and its k-epsilon run on 4 processors by 2e-9.
 #
@@ -1098,7 +1100,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon channelCyclic pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" channelCyclic pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
@@ -1129,7 +1131,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # the wall cells (grad(omega) and CDkOmega use them); VelaCFD reproduces
 # both, so its decomposed SST runs follow OpenFOAM's decomposed runs (the
 # pitzDaily SST case's 7e-3 in k from the serial run, the SST duct's 1e-4).
-decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

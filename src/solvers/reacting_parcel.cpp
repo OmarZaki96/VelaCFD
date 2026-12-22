@@ -82,8 +82,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (lts_ && ((!parcelFoam && !(coal && !simple)) || heterogeneous()))
         io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
-    if (parallel::active() && (movingMesh || engineMesh))
-        io::refuse("parallel", app + ": Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (movingMesh && refinement_)
         io::refuse("dynamicMeshDict",
                    app + ": mesh refinement (topology changes) with a spray cloud is not supported yet");
@@ -762,7 +760,7 @@ void ReactingParcelSolver::moveMeshAndCloudGeometry(bool correctPhi) {
         // volPointInterpolation's weights follow the mesh; its patch-edge
         // constraints stay those of the first interpolation (after the
         // first move).
-        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (!first) pi->keepEdgeConstraintsOf(*pointInterp_);
         pointInterp_ = std::move(pi);
     }

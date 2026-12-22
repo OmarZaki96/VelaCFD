@@ -6,6 +6,7 @@
 // field work runs in device kernels.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <stdexcept>
@@ -319,6 +320,7 @@ void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
 }
 
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
+    eqn.psi().thawGhosts();  // see KEpsilon::epsilonWallFunction
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
     svc_.correctField(eqn.psi());
@@ -333,6 +335,27 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
         const label nIn = v.m.nInternalFaces;
         parallel_for(n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
     }
+}
+
+Array<label> EddyViscosity::processorGhostSlots() const {
+    if (!parallel::active()) return Array<label>();
+    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();
+    const FvMesh& fm = nut_.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0) continue;
+        const label n = polyMesh_.patches[p].size;
+        for (label i = 0; i < n; ++i) faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+    }
+    Array<label> slots(static_cast<label>(faces.size()));
+    if (faces.empty()) return slots;
+    const Array<label> fD(faces);
+    const label* f = fD.data();
+    label* o = slots.data();
+    const fv::FvView v = nut_.context().view();
+    parallel_for(slots.size(), VELA_LAMBDA(label j) { o[j] = v.m.neighbour[f[j]]; });
+    return slots;
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -1666,6 +1689,14 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
 }
 
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
+    // Decomposed runs (v1912): epsilon's processor values stay those of its
+    // last evaluation while the wall function changes the wall cells, so
+    // the epsilon equation (convection limiter, gradients) sees the old
+    // ones; solve() thaws them.
+    if (!foundation_ && !epsWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0) epsilon_.freezeGhosts(slots);
+    }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
         return;

@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
@@ -117,6 +118,25 @@ void VolField<T>::fillGhosts() const {
     } else if constexpr (std::is_same_v<T, Vec3>) {
         for (label i : jumpOwners_) static_cast<const JumpCyclicVectorPatchField&>(*patches_[i]).applyToGhosts(x);
     }
+    if (frozenSlots_.size() > 0) {
+        const label* sl = frozenSlots_.data();
+        const T* fv = frozenValues_.data();
+        parallel_for(frozenSlots_.size(), VELA_LAMBDA(label k) { x[sl[k]] = fv[k]; });
+    }
+}
+
+template <class T>
+void VolField<T>::freezeGhosts(const Array<label>& slots) {
+    thawGhosts();
+    fillGhosts();
+    if (slots.size() == 0) return;
+    Array<T> vals(slots.size());
+    const label* sl = slots.data();
+    const T* x = internal_.data();
+    T* v = vals.data();
+    parallel_for(slots.size(), VELA_LAMBDA(label k) { v[k] = x[sl[k]]; });
+    frozenSlots_ = slots.clone();
+    frozenValues_ = std::move(vals);
 }
 
 template <class T>
