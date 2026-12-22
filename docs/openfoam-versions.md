@@ -177,8 +177,11 @@ supported; `subSolverTime` must be the start time. For these cases:
 
 OpenFOAM 13's legacy applications (`legacy/lagrangian` tutorials) have no
 `application` entry; run them with `vela -solver dsmcFoam` (or
-`dsmcInitialise`), which then reads the case as OpenFOAM 13 (the molecular
-dynamics applications still run as v1912's). dsmcFoam and dsmcInitialise match
+`dsmcInitialise`, `mdFoam`, `mdEquilibrationFoam`), which then reads the case
+as OpenFOAM 13 (mdInitialise still runs as v1912's). mdFoam and
+mdEquilibrationFoam read and write the molecules' barycentric coordinates as
+`positions` (no `coordinates` file) and match OpenFOAM 13 (gate foundationMd;
+both periodicCube tutorials). dsmcFoam and dsmcInitialise match
 OpenFOAM 13 parcel for parcel (all four dsmcFoam tutorials in serial; gate
 foundationDsmc): its random generator and seeds, the standard normal
 distribution on a child generator, `sample() % n` collision candidates,

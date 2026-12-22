@@ -936,7 +936,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         if (app.empty()) {
             app = applicationOf(o.caseDir);
-        } else if (app == "dsmcFoam" || app == "dsmcInitialise") {
+        } else if (app == "dsmcFoam" || app == "dsmcInitialise" || app == "mdFoam" || app == "mdEquilibrationFoam") {
             // OpenFOAM 13 keeps these as legacy applications whose
             // controlDicts name no application (v1912's always do).
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
