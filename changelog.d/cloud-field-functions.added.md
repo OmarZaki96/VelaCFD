@@ -1,0 +1,1 @@
+- Lagrangian clouds write the fields of the `voidFraction` (`<cloud>Theta`), `particleErosion` (`<cloud>Q`) and `patchCollisionDensity` (`<cloud>:collisionDensity`, `<cloud>:collisionDensityRate`) cloud functions as OpenFOAM v1912, restarts included.

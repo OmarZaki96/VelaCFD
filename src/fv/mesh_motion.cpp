@@ -262,6 +262,53 @@ private:
     std::vector<std::unique_ptr<SolidBodyMotionFunction>> parts_;
 };
 
+// septernion(-CofG - T) * quaternion(XYZ, angles) * septernion(CofG), with
+// OpenFOAM's operation order (angles in radians, x then y then z).
+RigidTransform sixDoFTransform(const Vec3& cofg, const Vec3& T, const Vec3& angles) {
+    const auto axisQ = [](const Vec3& a, scalar angle) {
+        const scalar s = std::sin(scalar(0.5) * angle) / mag(a);
+        return Quat{std::cos(scalar(0.5) * angle), Vec3{s * a.x, s * a.y, s * a.z}};
+    };
+    Quat R = axisQ(Vec3{1, 0, 0}, angles.x);
+    R = qmul(R, axisQ(Vec3{0, 1, 0}, angles.y));
+    R = qmul(R, axisQ(Vec3{0, 0, 1}, angles.z));
+    const Quat I;
+    // septernion(-CofG + -T)*R = (R.invTransform(-CofG + -T), I*R); then
+    // *septernion(CofG) = (I.invTransform(t1) + CofG, normalise((I*R)*I)).
+    const Vec3 t1 = invTransform(R, -cofg + -T);
+    const Quat r1 = qmul(I, R);
+    RigidTransform tr;
+    tr.t = invTransform(I, t1) + cofg;
+    tr.R = rotationTensor(normalised(qmul(r1, I)));
+    const Tensor dR = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    scalar m2 = 0;
+    for (int i = 0; i < 9; ++i) m2 += dR[i] * dR[i];
+    tr.rotate = std::sqrt(m2) > 1e-15;
+    return tr;
+}
+
+// OpenFOAM Foundation sixDoFMotion: translation and rotation (Euler angles
+// in degrees, x then y then z) about CofG, each a Function1 of time (a
+// table interpolates linearly, unlike tabulated6DoFMotion's spline).
+class SixDoFMotion : public SolidBodyMotionFunction {
+public:
+    explicit SixDoFMotion(const io::Dictionary& d)
+        : cofg_(d.get<Vec3>("CofG")),
+          translation_(Function1<Vec3>::New("translation", d)),
+          rotation_(Function1<Vec3>::New("rotation", d)) {}
+    RigidTransform transformation(double time) const override {
+        const scalar t = static_cast<scalar>(time);
+        const scalar d2r = scalar(1) * scalar(M_PI) / scalar(180.0);
+        const Vec3 deg = rotation_->value(t);
+        return sixDoFTransform(cofg_, translation_->value(t), Vec3{deg.x * d2r, deg.y * d2r, deg.z * d2r});
+    }
+
+private:
+    Vec3 cofg_;
+    std::unique_ptr<Function1<Vec3>> translation_;
+    std::unique_ptr<Function1<Vec3>> rotation_;
+};
+
 // tabulated6DoFMotion: translation and rotation (Euler angles in degrees,
 // x then y then z) about CofG from a table of times, interpolated with
 // OpenFOAM's Catmull-Rom spline (interpolateSplineXY). Times outside the
@@ -295,27 +342,7 @@ public:
         std::array<scalar, 6> v = spline(t);
         const scalar d2r = scalar(1) * scalar(M_PI) / scalar(180.0);
         for (int k = 3; k < 6; ++k) v[k] *= d2r;
-        const auto axisQ = [](const Vec3& a, scalar angle) {
-            const scalar s = std::sin(scalar(0.5) * angle) / mag(a);
-            return Quat{std::cos(scalar(0.5) * angle), Vec3{s * a.x, s * a.y, s * a.z}};
-        };
-        Quat R = axisQ(Vec3{1, 0, 0}, v[3]);
-        R = qmul(R, axisQ(Vec3{0, 1, 0}, v[4]));
-        R = qmul(R, axisQ(Vec3{0, 0, 1}, v[5]));
-        const Vec3 T{v[0], v[1], v[2]};
-        const Quat I;
-        // septernion(-CofG + -T)*R = (R.invTransform(-CofG + -T), I*R); then
-        // *septernion(CofG) = (I.invTransform(t1) + CofG, normalise((I*R)*I)).
-        const Vec3 t1 = invTransform(R, -cofg_ + -T);
-        const Quat r1 = qmul(I, R);
-        RigidTransform tr;
-        tr.t = invTransform(I, t1) + cofg_;
-        tr.R = rotationTensor(normalised(qmul(r1, I)));
-        const Tensor dR = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
-        scalar m2 = 0;
-        for (int i = 0; i < 9; ++i) m2 += dR[i] * dR[i];
-        tr.rotate = std::sqrt(m2) > 1e-15;
-        return tr;
+        return sixDoFTransform(cofg_, Vec3{v[0], v[1], v[2]}, Vec3{v[3], v[4], v[5]});
     }
 
 private:
@@ -399,10 +426,11 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     if (type == "SDA") return std::make_unique<SdaMotion>(c);
     if (type == "multiMotion") return std::make_unique<MultiMotion>(c);
     if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c);
+    if (type == "sixDoFMotion") return std::make_unique<SixDoFMotion>(c);
     if (type == "drivenLinearMotion") return std::make_unique<DrivenLinearMotion>(dict);
     io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
                                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, multiMotion and, in a list of motion solvers, "
+                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, sixDoFMotion, multiMotion and, in a list of motion solvers, "
                                   "drivenLinearMotion are)");
     return nullptr;
 }

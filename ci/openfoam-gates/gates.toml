@@ -41,14 +41,14 @@ title = "Compatibility checks"
 shard = "heat-a"
 script = "tests/io/openfoam_compat.sh"
 env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "newerFormats"
 title = "Newer OpenFOAM case formats (v2412, Foundation)"
 shard = "heat-a"
 script = "tests/io/newer_openfoam_validation.sh"
-estimate = 40
+estimate = 420
 
 [[gate]]
 name = "foundationMultiRun"
@@ -62,7 +62,7 @@ name = "foundationFluid"
 title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
 shard = "heat-a"
 script = "tests/io/foundation_fluid_validation.sh"
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "foundationFvModels"
@@ -85,7 +85,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1300
+estimate = 1450
 
 [[gate]]
 name = "restart"
@@ -115,7 +115,7 @@ name = "rhoCentral"
 title = "Density-based solver validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/compressible/rho_central_validation.sh"
-estimate = 116
+estimate = 170
 
 [[gate]]
 name = "sonic"
@@ -136,7 +136,7 @@ name = "reacting"
 title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/combustion/reacting_validation.sh"
-estimate = 226
+estimate = 340
 
 [[gate]]
 name = "radiationFvOption"
@@ -157,7 +157,7 @@ name = "xi"
 title = "Premixed combustion (XiFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/xi_validation.sh"
-estimate = 85
+estimate = 100
 
 [[gate]]
 name = "fire"
@@ -168,10 +168,17 @@ estimate = 71
 
 [[gate]]
 name = "pyrolysis"
-title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
+title = "Pyrolysis region (fireFoam reactingOneDim and thermo) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "isat"
+title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/isat_validation.sh"
+estimate = 600
 
 [[gate]]
 name = "chem"
@@ -227,7 +234,7 @@ name = "cht"
 title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
-estimate = 342
+estimate = 400
 
 [[gate]]
 name = "chtTwoPhaseEuler"
@@ -294,7 +301,7 @@ name = "meshConversion"
 title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
 shard = "utilities"
 script = "tests/utilities/mesh_conversion_validation.sh"
-estimate = 40
+estimate = 420
 
 [[gate]]
 name = "thermoUtilities"
@@ -437,6 +444,20 @@ script = "tests/solvers/coupled_solver_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "tutorialVariants"
+title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/tutorial_variants_validation.sh"
+estimate = 420
+
+[[gate]]
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
@@ -476,7 +497,14 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 770
+estimate = 1170
+
+[[gate]]
+name = "multiWorld"
+title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/multi_world_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "reactingParcel"
@@ -490,7 +518,7 @@ name = "foundationClouds"
 title = "OpenFOAM 13 multicomponentFluid with the clouds fvModel against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/lagrangian/foundation_clouds_validation.sh"
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "foundationInletProfile"
@@ -528,10 +556,45 @@ script = "tests/io/foundation_vof_damping_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationIsothermalFilm"
+title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_isothermal_film_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFilmPanel"
+title = "OpenFOAM 13 film module coupled to a solid panel (foamMultiRun, coupledTemperature) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_panel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFilmBox"
+title = "OpenFOAM 13 film between a solid panel and an air region (foamMultiRun, mappedFilmSurface, buoyant fluid) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_box_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationBuoyantFluid"
+title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_buoyant_fluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBlockedChannel"
 title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_blocked_channel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationPorousDuct"
+title = "OpenFOAM 13 fluid PIMPLE controls (simpleRho, Final relaxation fallback, outer corrector convergence) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_porous_duct_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -553,6 +616,20 @@ name = "foundationTutorialForms"
 title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_tutorial_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationMultiphaseEuler"
+title = "OpenFOAM Foundation multiphaseEuler layout (momentumTransfer, heatTransfer, interface names, named blending) gives the same bits as the v1912 reactingMultiphaseEulerFoam layout"
+shard = "heat-b"
+script = "tests/io/foundation_multiphase_euler_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationShockFluid"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_shock_fluid_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -598,11 +675,18 @@ script = "tests/lagrangian/injected_particle_distribution_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "surfaceFilmCloud"
+title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_cloud_validation.sh"
+estimate = 720
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/spray_validation.sh"
-estimate = 300
+estimate = 700
 
 [[gate]]
 name = "compressibleMultiphaseInter"
@@ -637,7 +721,7 @@ name = "pdr"
 title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/pdr_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "potentialFreeSurfaceDyM"
@@ -645,6 +729,90 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "simpleReactingParcel"
+title = "Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/simple_reacting_validation.sh"
+estimate = 90
+
+[[gate]]
+name = "coal"
+title = "Coal combustion (coalChemistryFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/coal_validation.sh"
+estimate = 150
+
+[[gate]]
+name = "simpleCoal"
+title = "Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/simple_coal_validation.sh"
+estimate = 150
+
+[[gate]]
+name = "mppicInter"
+title = "VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/mppic_inter_validation.sh"
+estimate = 200
+
+[[gate]]
+name = "uncoupledKinematic"
+title = "Kinematic cloud in a compressible flow (uncoupledKinematicParcelFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/uncoupled_kinematic_validation.sh"
+estimate = 190
+
+[[gate]]
+name = "kinematicDyM"
+title = "Kinematic cloud on a moving mesh (icoUncoupledKinematicParcelDyMFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/kinematic_dym_validation.sh"
+estimate = 720
+
+[[gate]]
+name = "dpmDyM"
+title = "DPMDyMFoam (DPMFoam on a moving mesh) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/dpm_dym_validation.sh"
+estimate = 240
+
+[[gate]]
+name = "sprayDyM"
+title = "sprayDyMFoam (sprayFoam on a moving mesh) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/spray_dym_validation.sh"
+estimate = 160
+
+[[gate]]
+name = "sprayEngine"
+title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/engine_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "filter"
+title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/filter_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "heterogeneous"
+title = "Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/heterogeneous_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "injectorPipe"
+title = "rhoSimpleFoam injectorPipe (steady Euler ddt, surface function objects) validation against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/injector_pipe_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "lumpedPoint"
@@ -675,11 +843,32 @@ script = "tests/multiphase/compressible_dym_openfoam_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "annularThermalMixer"
+title = "rhoPimpleFoam annularThermalMixer (rotating zone behind cyclicAMI baffles) validation against OpenFOAM"
+shard = "compressible-2"
+script = "tests/compressible/annular_thermal_mixer_validation.sh"
+estimate = 100
+
+[[gate]]
 name = "overRho"
 title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "finiteArea"
+title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "adjointUtilities"
+title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/adjoint/adjoint_utilities_validation.sh"
+estimate = 90
 
 [[gate]]
 name = "pressureInlet"
@@ -717,6 +906,13 @@ script = "tests/solvers/mapped_inlet_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "bump2D"
+title = "simpleFoam bump2D (kEpsilonPhitF, epsilonWallFunction lowReCorrection, pressure coefficient) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/bump2d_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
@@ -738,6 +934,20 @@ script = "tests/multiphase/inter_iso_openfoam_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "compressibleInterIso"
+title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
+shard = "compressible-2"
+script = "tests/multiphase/compressible_inter_iso_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "interIsoV2412"
+title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
@@ -756,7 +966,7 @@ name = "interFreeSurfaceBCs"
 title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
-estimate = 90
+estimate = 180
 
 [[gate]]
 name = "pointMotionBC"
@@ -781,10 +991,24 @@ estimate = 20
 
 [[gate]]
 name = "vofFunctionObjects"
-title = "Function objects on rhoPhi in the VOF solvers validation against OpenFOAM"
+title = "Function objects on rhoPhi and interFoam forces in the VOF solvers validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
-estimate = 25
+estimate = 420
+
+[[gate]]
+name = "porosityForces"
+title = "forces/forceCoeffs porosity, bins and fields, runTimeControl triggers validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/porosity_forces_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "vortexShed"
+title = "pimpleFoam LES vortexShed (DDES, vanDriest, Curle, forces fields, patchProbes, ensight cuttingPlane) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/vortex_shed_validation.sh"
+estimate = 5
 
 [[gate]]
 name = "activeBaffle"
@@ -806,6 +1030,13 @@ title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM
 shard = "compressible-2"
 script = "tests/solvers/energy_jump_validation.sh"
 estimate = 2
+
+[[gate]]
+name = "propellerAMI"
+title = "cyclicAMI on a snapped mesh (pimpleFoam/RAS/propeller: AMIWeights, rotating steps) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/propeller_ami_validation.sh"
+estimate = 420
 
 [[gate]]
 name = "internalValueBC"
@@ -841,3 +1072,38 @@ title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent imp
 shard = "solvers-2"
 script = "tests/solvers/acoustic_foam_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "interfaceSurfactant"
+title = "contaminatedDroplet2D: closed free surface (normalMotionDir) with soluble surfactant"
+shard = "solvers-1"
+script = "tests/solvers/interface_surfactant_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "adjointMultiPoint"
+title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_multipoint_validation.sh"
+estimate = 600
+
+[[gate]]
+name = "adjointV2412"
+title = "adjointOptimisationFoam v2412 sensitivity maps (sbend, multi-point, NACA0012) vs stored v2412 references"
+shard = "compressible-1"
+script = "tests/adjoint/adjoint_v2412_validation.sh"
+estimate = 240
+
+[[gate]]
+name = "adjointShapeV2412"
+title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, CG with normalisation, Bezier) vs stored v2412 references"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
+estimate = 240
+
+[[gate]]
+name = "filmShell"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_shell_validation.sh"
+estimate = 60

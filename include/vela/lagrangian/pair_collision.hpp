@@ -19,6 +19,7 @@
 // parcel with contacts in several neighbour cells sums them in another
 // order (round-off).
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,14 @@ constexpr int kWallRecords = 12;
 
 struct ParcelArrays;
 
+// A collision record's key of the other parcel: its origProc and origId
+// (CollisionRecordList::matchPairRecord compares both).
+VELA_HD inline long long pairKey(label origProc, label origId) {
+    return (static_cast<long long>(origProc) << 32) | static_cast<long long>(static_cast<std::uint32_t>(origId));
+}
+inline label pairKeyProc(long long key) { return static_cast<label>(key >> 32); }
+inline label pairKeyId(long long key) { return static_cast<label>(static_cast<std::uint32_t>(key & 0xffffffffLL)); }
+
 class PairCollision {
 public:
     // `coeffs`: pairCollisionCoeffs; E, nu: the parcels' youngsModulus and
@@ -47,7 +56,16 @@ public:
     // f and torque of every parcel from its contacts (PairCollision::collide)
     // over a (sub-)step of deltaT; `wallU`: the carrier velocity on the
     // boundary faces (index face - nInternalFaces).
+    // Failures are flagged on the device; checkStatus() reports them.
     void collide(ParcelArrays& p, scalar deltaT, const Array<Vec3>& wallU);
+    // Before a step's move-collide sub-cycles: clears the failure flag.
+    void resetStatus();
+    // After them: one host copy of the flag, throws as OpenFOAM fails.
+    void checkStatus();
+    // The mesh moved: the wall faces' centres and normals follow the points
+    // (the interaction lists stay those of the mesh at construction, as
+    // OpenFOAM's InteractionLists).
+    void meshMoved();
     // The carrier velocity field whose wall values move the walls
     // (pairCollisionCoeffs U).
     const std::string& UName() const { return UName_; }
@@ -58,8 +76,16 @@ public:
         int cohesion;
     };
 
+    // Decomposed runs: the parcels and wall faces other processors refer to
+    // this one (InteractionLists' referred cells and wall faces).
+    bool decomposed() const { return par_; }
+
 private:
     void buildInteractionLists();
+    void buildReferredLists();
+    // Referred parcels of this (sub-)step and the referred walls' velocity
+    // (InteractionLists::sendReferredData/receiveReferredData).
+    void referParcels(const ParcelArrays& p, const Array<Vec3>& wallU);
     void cellOccupancy(const ParcelArrays& p);
 
     const TrackMesh& mesh_;
@@ -88,6 +114,33 @@ private:
     // Cell occupancy (parcel indices by cell, in parcel order).
     Array<label> occOffsets_, occ_, occFill_, occTot_;
     Array<label> failed_;
+    // Per-parcel values the pair loop reads for every neighbour: position,
+    // equivalent diameter, mass, angular velocity.
+    Array<Vec3> pos_, omega_;
+    Array<scalar> dEff_, mass_;
+    // The same of the real parcels then the referred ones: velocity, age
+    // and collision-record key (pairKey).
+    Array<Vec3> allU_;
+    Array<scalar> allAge_;
+    Array<long long> allKey_;
+
+    // Decomposed runs. Referred cells (from lower ranks first, each rank's
+    // in its sending order): the parcels of a referred cell, the real
+    // cell the referred parcels are located in (ril[refCell][0]) and the
+    // referred cells of each real cell (rilInverse, ascending).
+    bool par_ = false;
+    std::vector<std::vector<label>> sendCells_, sendWallFaces_;  // per rank
+    std::vector<label> recvCells_, recvWallFaces_;               // counts per rank
+    std::vector<label> refCellFirst_;
+    Array<label> rilInvOff_, rilInv_;
+    label nRef_ = 0;       // referred parcels of this step
+    Array<label> refOff_;  // per referred cell, into the referred parcels
+    // Referred wall faces: points (CSR), centre (face::centre), unit
+    // normal (face::unitNormal), patch, wall velocity of this step; and the
+    // referred wall faces of each real cell (rwfilInverse, ascending).
+    Array<label> rwPtOff_, rwPatch_, rwInvOff_, rwInv_;
+    Array<Vec3> rwPts_, rwCentre_, rwNormal_, rwU_;
+    label nRefWall_ = 0;
 };
 
 }  // namespace vela::lagrangian

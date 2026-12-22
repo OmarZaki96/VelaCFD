@@ -43,6 +43,7 @@ endif()
 # Add new files to the matching list.
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
+  src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
@@ -65,6 +66,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
@@ -96,6 +98,22 @@ file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H VELA_CODED_API_TEX
 file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h VELA_CODED_ABI_TEXT)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h)
+# Each text becomes raw string literals of at most 30000 characters (a
+# single literal past 65536 characters is not portable: clang -Werror
+# refuses it).
+function(vela_raw_chunks text out)
+  string(LENGTH "${text}" n)
+  set(res "")
+  set(i 0)
+  while(i LESS n)
+    string(SUBSTRING "${text}" ${i} 30000 part)
+    string(APPEND res "    R\"VELACODED(${part})VELACODED\",\n")
+    math(EXPR i "${i} + 30000")
+  endwhile()
+  set(${out} "${res}" PARENT_SCOPE)
+endfunction()
+vela_raw_chunks("${VELA_CODED_API_TEXT}" VELA_CODED_API_CHUNKS)
+vela_raw_chunks("${VELA_CODED_ABI_TEXT}" VELA_CODED_ABI_CHUNKS)
 configure_file(src/fv/coded/coded_texts.cpp.in ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp @ONLY)
 list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
@@ -113,10 +131,12 @@ set(VELA_CUDA_SOURCES
   src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
+  src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
+  src/fv/mapped_mixed_field_patch_field.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
@@ -182,6 +202,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/move_dynamic_mesh.cpp
   src/solvers/over_basic.cpp
   src/solvers/acoustic_foam.cpp
+  src/solvers/isothermal_film.cpp
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
@@ -193,6 +214,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/interface_tracking.cpp
+  src/solvers/interface_tracking_fa.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp
@@ -206,6 +228,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
@@ -257,6 +280,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
+  src/solvers/mppic_inter.cpp
   src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
@@ -315,6 +339,12 @@ set(VELA_CUDA_SOURCES
   src/utilities/kiva_to_foam.cpp
   src/utilities/ansys_to_foam.cpp
   src/utilities/dat_to_foam.cpp
+  src/utilities/fa_mesh_tools.cpp
+  src/fa/fa_mesh.cpp
+  src/fa/fa_operators.cpp
+  src/fa/kinematic_thin_film.cpp
+  src/fa/fa_io.cpp
+  src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -330,6 +360,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_fire_mesh.cpp
   src/utilities/foam_to_star_mesh.cpp
   src/utilities/apply_boundary_layer.cpp
+  src/utilities/adjoint_preprocessing.cpp
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
   src/utilities/profiling_summary.cpp
@@ -431,7 +462,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
+  src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/iso_surface_cell.cpp
+  src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp

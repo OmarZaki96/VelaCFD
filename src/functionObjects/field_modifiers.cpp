@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -279,7 +280,20 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     rhoRef_ = dict.getOrDefault<double>("rhoRef", 1.0);
     writeToFile_ = dict.getOrDefault<bool>("writeToFile", true);
     cylindrical_ = dict.getOrDefault<bool>("cylindrical", false);
-    if (cylindrical_) cs_.read(dict);
+    if (cylindrical_) {
+        cs_.read(dict);
+    } else {
+        // v1912 reads the coordinate system only with cylindrical true
+        // (kivaTest sets origin and rotation with cylindrical false).
+        const std::function<void(const io::Entry&)> mark = [&](const io::Entry& e) {
+            e.markUsed();
+            if (e.isDict())
+                for (const io::Entry* c : e.dict().entries()) mark(*c);
+        };
+        for (const char* key : {"origin", "rotation", "coordinateSystem", "e1", "e3", "axis"}) {
+            if (const io::Entry* e = dict.findEntry(key)) mark(*e);
+        }
+    }
     writePosition_ = dict.getOrDefault<bool>("writePosition", false) && cylindrical_;
     // writeMomentum and writeVelocity: OpenFOAM v1912 announces the fields
     // but does not write them (checked against the pipeCyclic tutorial),
@@ -1436,7 +1450,7 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
 }
 
 namespace {
-double axisCmpt(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
+double cmptOfD(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
 }  // namespace
 
 // OpenFOAM v1912's walk: all points of the first boundary face without
@@ -1468,8 +1482,8 @@ void StreamFunction::execute() {
     };
     double lo = 1e300, hi = -1e300;
     for (const Vec3& x : mesh.points) {
-        lo = std::min(lo, axisCmpt(x, slabDir_));
-        hi = std::max(hi, axisCmpt(x, slabDir_));
+        lo = std::min(lo, cmptOfD(x, slabDir_));
+        hi = std::max(hi, cmptOfD(x, slabDir_));
     }
     const double thickness = nPoints ? hi - lo : 0;
     const auto phi = [&](label f) { return static_cast<double>(phiValues[sz(f)]); };
@@ -1478,7 +1492,7 @@ void StreamFunction::execute() {
     // direction).
     const auto edgeHat = [&](label a, label b) {
         double e[3];
-        for (int d = 0; d < 3; ++d) e[d] = axisCmpt(mesh.points[sz(b)], d) - axisCmpt(mesh.points[sz(a)], d);
+        for (int d = 0; d < 3; ++d) e[d] = cmptOfD(mesh.points[sz(b)], d) - cmptOfD(mesh.points[sz(a)], d);
         e[slabDir_] = 0;
         const double m = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
         for (double& x : e) x = m < 1e-150 ? 0 : x / m;
@@ -1487,7 +1501,7 @@ void StreamFunction::execute() {
     const auto unitArea = [&](label f) {
         const Vec3& a = geo.faceAreas[sz(f)];
         const double m = std::sqrt(static_cast<double>(dot(a, a)));
-        return std::array<double, 2>{axisCmpt(a, 0) / m, axisCmpt(a, 1) / m};
+        return std::array<double, 2>{cmptOfD(a, 0) / m, cmptOfD(a, 1) / m};
     };
     constexpr double vSmall = 1e-300;
     psi_.assign(nPoints, 0.0);
@@ -1750,6 +1764,17 @@ void SetFlow::execute() {
         std::vector<scalar> f(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
+        } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
+            // v2412: the field at the face centres, relative to origin on
+            // the internal faces only (as vortex3D); R is not applied.
+            const label nif = ctx.nInternalFaces();
+            for (std::size_t k = 0; k < f.size(); ++k) {
+                const Vec3 cf = geo.faceCentres[k];
+                const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
+                const scalar sx = std::sin(pi * d.x), sz = std::sin(pi * d.z);
+                const Vec3 u{-std::sin(2 * pi * d.z) * (sx * sx), scalar(0), std::sin(2 * pi * d.x) * (sz * sz)};
+                f[k] = dot(u, geo.faceAreas[k]);
+            }
         } else if (mode_ == Mode::vortex2D) {
             // Stream function at the points; R is not applied (as v1912).
             const PolyMesh& pm = host_.polyMesh();
@@ -1945,7 +1970,6 @@ Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : Functio
         F0_ = force();
         have0_ = true;
     }
-    publish(*field_, &dims_);
 }
 
 Vec3 Curle::force() const {
@@ -1968,6 +1992,12 @@ Vec3 Curle::force() const {
 }
 
 void Curle::compute() {
+    // As v1912, which registers the field at its first execute: a probes
+    // object built before then opens its file at that time.
+    if (!published_) {
+        publish(*field_, &dims_);
+        published_ = true;
+    }
     Vec3 dFdt{};
     const fv::DdtScheme s = host_.schemes().ddt("ddt(p)");
     if (!host_.postProcessing() && s.kind != fv::DdtScheme::Kind::steadyState) {
@@ -1980,9 +2010,12 @@ void Curle::compute() {
         if (!have00_) {
             F00_ = F0_;
             have00_ = true;
+            copied00_ = true;
         }
         const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
-        if (s.kind == fv::DdtScheme::Kind::backward) {
+        // v1912 backward takes deltaT0 = GREAT while the old-old time is a
+        // copy of the old time: Euler, which is exactly zero on a copy.
+        if (s.kind == fv::DdtScheme::Kind::backward && !copied00_) {
             const scalar dt = static_cast<scalar>(host_.deltaT());
             const scalar dt0 = static_cast<scalar>(host_.deltaT0());
             const scalar a = 1 + dt / (dt + dt0);
@@ -2020,6 +2053,7 @@ void Curle::afterStep() {
     if (host_.postProcessing() || !have0_) return;
     F00_ = F0_;
     F0_ = force();
+    copied00_ = false;
 }
 
 }  // namespace vela::functionObjects

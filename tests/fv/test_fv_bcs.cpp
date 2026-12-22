@@ -262,6 +262,14 @@ std::vector<scalar> spanToHost(Span<const scalar> s) {
 void testSchemes() {
     auto d = parseDivScheme("Gauss vanAlbada");
     CHECK(d.interp.kind == Interp::vanAlbada && d.interp.isTVD());
+    CHECK(parseDivScheme("Gauss QUICK").interp.kind == Interp::QUICK);
+    d = parseDivScheme("Gauss SFCDV");
+    CHECK(d.interp.kind == Interp::SFCD && d.interp.vectorLimiter && d.interp.isTVD());
+    CHECK(parseDivScheme("Gauss SuperBee").interp.kind == Interp::SuperBee);
+    CHECK(parseDivScheme("Gauss UMISTV").interp.kind == Interp::UMIST);
+    d = parseDivScheme("Gauss midPoint");
+    CHECK(d.interp.kind == Interp::midPoint && !d.interp.isTVD());
+    CHECK(throws([] { parseDivScheme("Gauss QUICK01"); }));  // no 01 form in OpenFOAM
     d = parseDivScheme("bounded Gauss linearUpwindV grad(U)");
     CHECK(d.interp.kind == Interp::linearUpwind && d.interp.vectorLimiter && d.interp.gradName == "grad(U)");
     const DdtScheme cn = parseDdtScheme("CrankNicolson 0.9");

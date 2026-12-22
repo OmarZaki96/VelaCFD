@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/iso_advection.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/surface_film.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -31,7 +32,13 @@ class CompressibleInterSolver : public InterSolver {
 public:
     // movingMesh: compressibleInterDyMFoam (the mesh of a dynamicMeshDict
     // moves; its own alpha sources and pressure equation).
-    CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
+    // isoAdvector: OpenFOAM v2412's compressibleInterIsoFoam (the phase
+    // fraction advected geometrically with the compressibility sources,
+    // isoAlpha or gradAlpha reconstruction, a face velocity Uf for
+    // ddtCorr, no contErr p term in the temperature equation). Static
+    // meshes, serial.
+    CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false,
+                            bool isoAdvector = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -48,6 +55,7 @@ public:
     // The interface only: the mixture viscosity is formed for the momentum
     // equation from the phases' thermo.
     void correctMixture() override;
+    void correctPhiAfterMotion() override;
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
     // rhoPhi = alphaPhi10 (rho1f - rho2f) + phiRho rho2f.
@@ -58,6 +66,10 @@ public:
     void updateViscosity();
     // TEqn.H, then the phases' thermo at the new temperature.
     void solveTemperature(bool finalIter);
+    // compressibleInterIsoFoam: compressibleAlphaEqnSubCycle.H and its
+    // alphaEqn.H (isoAdvection::advect(Sp, Su + divU min(alpha1, 1))).
+    void solveIsoAlpha(bool firstIter, bool multipleOuter);
+    void isoAlphaEqn(scalar dt);
     // pEqn.H.
     void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // K = |U|^2/2.
@@ -166,6 +178,8 @@ private:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // OpenFOAM Foundation compressibleVoF on a moving mesh.
+    bool fdym_ = false;
     // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).
     bool foundation_ = false, totalInternalEnergy_ = true;
     scalar vDotResidualAlpha_ = 1e-4, pRef_ = 0;
@@ -175,6 +189,7 @@ private:
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
     Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;
     Array<scalar> cv1_, cv1B_, cv2_, cv2B_, kappa1_, kappa1B_, kappa2_, kappa2B_;
+    Array<scalar> cp1_, cp1B_, cp2_, cp2B_;
 
 public:
     // Public only because these hold extended __device__ lambdas (nvcc
@@ -199,6 +214,23 @@ public:
     void cavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
     // fvModels().source(alpha_i, rho_i) & rho_i, per cell.
     void cavitationContinuity(Array<scalar>& S1, Array<scalar>& S2) const;
+    // compressibleInterIsoFoam.
+    void readIsoAlphaControls();
+    fv::IsoAdvection::Controls isoControls_;
+    bool writeIsoFields_ = false;  // v2412 writeFields
+    std::unique_ptr<fv::IsoAdvection> isoAdv_;
+    Array<scalar> isoStepAlpha_, isoStepAlphaB_;
+    // compressibleInterIsoFoam: the mixture mu as of the last
+    // mixture.correct() (end of the temperature equation), which the
+    // isoAdvector alpha step does not refresh.
+    Array<scalar> muMixI_, muMixB_;
+};
+
+// compressibleInterIsoFoam (OpenFOAM v2412).
+class CompressibleInterIsoSolver : public CompressibleInterSolver {
+public:
+    CompressibleInterIsoSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, false, true) {}
 };
 
 // compressibleInterDyMFoam.

@@ -42,13 +42,26 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
-  variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
+  `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
+  `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`
+  variants (`limitedLinearV`, `linearUpwindV`, `QUICKV`, ...), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
   limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
   limits the explicit correction so the face value stays inside the range
   set by the upwind cell in the direction of the cell difference.
+  `DEShybrid <scheme1> <scheme2> <delta> CDES U0 L0 sigmaMin sigmaMax
+  OmegaLim` (OpenFOAM v1912, Travin et al. 2000) blends the weights and
+  corrections of two of these schemes face by face, (1 - sigma) scheme1 +
+  sigma scheme2, with sigma from the velocity gradient, nuEff and the
+  turbulence model's LES delta field (`delta`, or `hmax` of IDDESDelta),
+  recomputed at every use and linearly interpolated to the faces. It needs
+  an incompressible solver with a turbulence model.
+  `localBlended <scheme1> <scheme2>` (OpenFOAM v1912) blends them face by
+  face as f scheme1 + (1 - f) scheme2, f the face field
+  `<field>BlendingFactor` that a `stabilityBlendingFactor` function object
+  makes (`result UBlendingFactor` for U); without that field the run stops,
+  as in v1912.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
@@ -472,6 +485,23 @@ x component of the boundary's diagonal coefficients for every component
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
 
+### Cached gradients (`cache`)
+
+fvSolution's `cache { grad(U); }` (OpenFOAM `solution::cache`) is honoured
+for gradients in the single-region solvers: `fvc::grad` of a listed field
+stores its result and returns it again while the field keeps the event
+number it was computed at, as v1912's `gradScheme::grad` does. A field's
+event number changes when it is set or its boundary evaluated
+(`correctBoundaryConditions`, `setInternal`), but not in the coefficient
+update of matrix assembly, which v1912's `fvMatrix` constructor makes with
+the event number kept. This matters where a condition changes its values in
+that update: `pressureInletOutletVelocity` evaluates there, so in the
+DTCHull tutorial the momentum equation's `grad(U)` is the one the turbulence
+model cached in `validate()`, with the atmosphere's file values. Moving
+meshes always recompute (v1912 deletes the cached field while the mesh
+changes); `active false` turns caching off. Multi-region solvers still
+recompute every gradient.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
@@ -594,7 +624,13 @@ These change iteration counts slightly but not the converged solution:
    pressure systems DIC-preconditioned CG can take hundreds of iterations
    to reach a tight final tolerance (damBreak refined to 57k cells: up to
    500 iterations per `p_rghFinal` solve, 230 in OpenFOAM; with GAMG at
-   most 26). Off by default and reported as a notice.
+   most 26). Reported as a notice. `solverSelection auto` (the default)
+   makes the same swap on PCG entries from 500000 cells over all
+   processes (`VELA_AUTO_PCG_GAMG_MIN_CELLS`, 0 turns it off; any
+   `VELA_PCG_GAMG` value decides instead): on an A100 it made
+   buoyantPimpleFoam hotRoom 1.98x, 1.18x and 2.44x faster per step at
+   256k, 484k and 1M cells and interFoam damBreak 1.29x faster at 1M, but
+   slower at 20k (0.80x) and 180k (0.95x).
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer

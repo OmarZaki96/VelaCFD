@@ -5,12 +5,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
+#ifndef VELA_SINGLE_PRECISION
+#include "../utilities/foam_octree.hpp"  // double only
+#endif
 #include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
 
@@ -124,29 +129,156 @@ VELA_HD inline void nearestOnTri(const Vec3& a, const Vec3& b, const Vec3& c, co
     dist = mag(near - p);
 }
 
-// face::nearestPoint: the nearest of the triangles (f[i], f[i+1], centre).
-VELA_HD inline void nearestOnFace(const TrackMeshView& m, label f, const Vec3& ctr, const Vec3& p, Vec3& near,
-                                  scalar& dist) {
-    const label o = m.faceOffsets[f];
-    const label n = m.faceOffsets[f + 1] - o;
-    const label* v = m.faceVertices + o;
+// face::nearestPoint: the nearest of the triangles (f[i], f[i+1], centre);
+// P(i): the face's i-th point.
+template <class Pts>
+VELA_HD inline void nearestOnPoints(Pts P, label n, const Vec3& ctr, const Vec3& p, Vec3& near, scalar& dist) {
     if (n == 3) {
-        nearestOnTri(m.points[v[0]], m.points[v[1]], m.points[v[2]], p, near, dist);
+        nearestOnTri(P(0), P(1), P(2), p, near, dist);
         return;
     }
     dist = scalar(1e15);  // GREAT
     near = p;
     for (label i = 0; i < n; ++i) {
-        const Vec3 next = m.points[v[i + 1 < n ? i + 1 : 0]];
+        const Vec3 next = P(i + 1 < n ? i + 1 : 0);
         Vec3 q;
         scalar d;
-        nearestOnTri(m.points[v[i]], next, ctr, p, q, d);
+        nearestOnTri(P(i), next, ctr, p, q, d);
         if (d < dist) {
             dist = d;
             near = q;
         }
     }
 }
+
+VELA_HD inline void nearestOnFace(const TrackMeshView& m, label f, const Vec3& ctr, const Vec3& p, Vec3& near,
+                                  scalar& dist) {
+    const label o = m.faceOffsets[f];
+    const label* v = m.faceVertices + o;
+    const Vec3* pts = m.points;
+    nearestOnPoints([&](label i) { return pts[v[i]]; }, m.faceOffsets[f + 1] - o, ctr, p, near, dist);
+}
+
+// face::centre and face::unitNormal of a face given by its points.
+[[maybe_unused]] Vec3 faceCentreOf(const std::vector<Vec3>& P) {
+    const std::size_t n = P.size();
+    if (n == 3) return (scalar(1) / scalar(3)) * (P[0] + P[1] + P[2]);
+    Vec3 c{0, 0, 0};
+    for (const Vec3& q : P) c += q;
+    c /= scalar(n);
+    scalar sumA = 0;
+    Vec3 sumAc{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 next = P[(i + 1) % n];
+        const Vec3 ttc = P[i] + next + c;
+        const scalar ta = mag(crossOF(P[i] - c, next - c));
+        sumA += ta;
+        sumAc += ta * ttc;
+    }
+    return sumA > kVSmall ? sumAc / (3 * sumA) : c;
+}
+
+[[maybe_unused]] Vec3 faceUnitNormalOf(const std::vector<Vec3>& P) {
+    const std::size_t n = P.size();
+    Vec3 a{0, 0, 0};
+    if (n == 3) {
+        a = scalar(0.5) * crossOF(P[1] - P[0], P[2] - P[0]);
+    } else {
+        Vec3 c{0, 0, 0};
+        for (const Vec3& q : P) c += q;
+        c /= scalar(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec3 next = i + 1 < n ? P[i + 1] : P[0];
+            a += scalar(0.5) * crossOF(next - P[i], c - P[i]);
+        }
+    }
+    const scalar m = mag(a);
+    return m < kRootVSmall ? Vec3{0, 0, 0} : a / m;
+}
+
+// HashTable<label> iteration (toc) of the keys inserted in this order into
+// a table first sized for `sizeHint` entries: its first key.
+[[maybe_unused]] label hashTocFirst(const std::vector<label>& keys, label sizeHint) {
+    auto canonical = [](label n) -> label {
+        if (n < 1) return 0;
+        label p = 8;
+        while (p < n) p <<= 1;
+        return p;
+    };
+    label cap = canonical(sizeHint);
+    std::vector<std::vector<label>> b(static_cast<std::size_t>(cap));  // chain head at the back
+    std::size_t size = 0;
+    auto resize = [&](label newCap) {
+        newCap = canonical(newCap);
+        std::vector<std::vector<label>> nb(static_cast<std::size_t>(newCap));
+        for (auto& chain : b)
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+                nb[static_cast<std::size_t>(*it & (newCap - 1))].push_back(*it);
+        b.swap(nb);
+        cap = newCap;
+    };
+    for (label k : keys) {
+        if (cap == 0) resize(2);
+        b[static_cast<std::size_t>(k & (cap - 1))].push_back(k);
+        ++size;
+        if (static_cast<double>(size) / static_cast<double>(cap) > 0.8) resize(2 * cap);
+    }
+    for (const auto& chain : b)
+        if (!chain.empty()) return chain.back();
+    return -1;
+}
+
+// Byte buffers to and from the given ranks (sizes first).
+std::vector<std::vector<unsigned char>> exchangeBytes(const std::vector<std::vector<unsigned char>>& out,
+                                                      const std::vector<char>& sendTo,
+                                                      const std::vector<char>& recvFrom, int tag) {
+    const int nr = parallel::nRanks();
+    std::vector<long long> nOut(static_cast<std::size_t>(nr)), nIn(static_cast<std::size_t>(nr), 0);
+    for (int q = 0; q < nr; ++q)
+        nOut[static_cast<std::size_t>(q)] = static_cast<long long>(out[static_cast<std::size_t>(q)].size());
+    {
+        parallel::Exchange ex;
+        for (int q = 0; q < nr; ++q)
+            if (recvFrom[static_cast<std::size_t>(q)])
+                ex.receive(q, tag, &nIn[static_cast<std::size_t>(q)], sizeof(long long));
+        for (int q = 0; q < nr; ++q)
+            if (sendTo[static_cast<std::size_t>(q)])
+                ex.send(q, tag, &nOut[static_cast<std::size_t>(q)], sizeof(long long));
+        ex.waitAll();
+    }
+    std::vector<std::vector<unsigned char>> in(static_cast<std::size_t>(nr));
+    parallel::Exchange ex;
+    for (int q = 0; q < nr; ++q) {
+        in[static_cast<std::size_t>(q)].resize(static_cast<std::size_t>(nIn[static_cast<std::size_t>(q)]));
+        if (nIn[static_cast<std::size_t>(q)] > 0)
+            ex.receive(q, tag + 1, in[static_cast<std::size_t>(q)].data(), in[static_cast<std::size_t>(q)].size());
+    }
+    for (int q = 0; q < nr; ++q)
+        if (sendTo[static_cast<std::size_t>(q)] && !out[static_cast<std::size_t>(q)].empty())
+            ex.send(q, tag + 1, out[static_cast<std::size_t>(q)].data(), out[static_cast<std::size_t>(q)].size());
+    ex.waitAll();
+    return in;
+}
+
+template <class T>
+void putBytes(std::vector<unsigned char>& b, const T& v) {
+    const auto* p = reinterpret_cast<const unsigned char*>(&v);
+    b.insert(b.end(), p, p + sizeof(T));
+}
+template <class T>
+T getBytes(const unsigned char*& p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    p += sizeof(T);
+    return v;
+}
+
+// A parcel as referred to another processor.
+struct RefParcel {
+    Vec3 pos, U, L;
+    scalar d, rho, nParticle, age;
+    label origProc, origId;
+};
 
 VELA_HD inline Vec3 normalisedOF(const Vec3& v) {
     const scalar s = mag(v);
@@ -158,7 +290,7 @@ VELA_HD inline scalar pow025(scalar x) { return std::sqrt(std::sqrt(x)); }
 // Collision records of one parcel while it is evaluated.
 struct Records {
     label nP = 0, nW = 0;
-    label pId[kPairRecords];
+    long long pId[kPairRecords];
     Vec3 pData[kPairRecords];
     bool pAcc[kPairRecords];
     Vec3 wRel[kWallRecords], wData[kWallRecords];
@@ -166,7 +298,7 @@ struct Records {
     bool overflow = false;
 
     // CollisionRecordList::matchPairRecord (index, -1 on overflow).
-    VELA_HD int matchPair(label id) {
+    VELA_HD int matchPair(long long id) {
         for (int i = 0; i < nP; ++i)
             if (pId[i] == id) {
                 pAcc[i] = true;
@@ -212,6 +344,13 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     const PolyMesh& pm = mesh.mesh();
     for (const Patch& p : pm.patches) {
         const std::string& t = p.type;
+        // An untransformed cyclicAMI adds no referred interactions in a
+        // serial run (InteractionLists only refers cells through coupling
+        // transforms); the direct lists are geometric.
+        const std::string& tr = p.coupling.transform;
+        if (t == "cyclicAMI" && (tr.empty() || tr == "unknown" || tr == "coincidentFullMatch" || tr == "noOrdering"))
+            continue;
+        if (t == "processor" && parallel::active()) continue;  // referred parcels (InteractionLists)
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
             refuse("pairCollision", file + ": pair collisions across coupled patches (" + p.name +
@@ -283,7 +422,9 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     wallProps_.assign(wallPropsHost_);
     patchMapDev_.assign(patchMap_);
     failed_ = Array<label>(1);
+    par_ = parallel::active();
     buildInteractionLists();
+    if (par_) buildReferredLists();
 }
 
 void PairCollision::buildInteractionLists() {
@@ -420,6 +561,431 @@ void PairCollision::buildInteractionLists() {
     (void)ni;
 }
 
+#ifdef VELA_SINGLE_PRECISION
+void PairCollision::buildReferredLists() {
+    // The referral search uses the double-precision octree of the mesh
+    // utilities.
+    refuse("parallel", file_ +
+                           ": pair collisions in decomposed (-parallel) runs need a double-precision build "
+                           "(VELA_SINGLE_PRECISION)");
+}
+#else
+void PairCollision::buildReferredLists() {
+    // InteractionLists::buildInteractionLists, the referred part, for
+    // processors without coupling transforms: a cell (wall face) whose box
+    // overlaps another processor's box extended by the interaction
+    // distance is offered to it; that processor keeps the ones whose
+    // extended box overlaps one of its cells, and tells the sender.
+    using sz = std::size_t;
+    namespace oct = utilities::octree;
+    const PolyMesh& pm = mesh_.mesh();
+    const label nc = pm.nCells;
+    const int nr = parallel::nRanks(), me = parallel::myRank();
+    const auto& co = mesh_.cellOffsets();
+    const auto& cf = mesh_.cellFaces();
+    auto pointsBox = [&](const label* v, label n, BBox& b) {
+        for (label j = 0; j < n; ++j) {
+            const Vec3& p = pm.points[static_cast<sz>(v[j])];
+            b.lo = Vec3{std::min(b.lo.x, p.x), std::min(b.lo.y, p.y), std::min(b.lo.z, p.z)};
+            b.hi = Vec3{std::max(b.hi.x, p.x), std::max(b.hi.y, p.y), std::max(b.hi.z, p.z)};
+        }
+    };
+    const BBox empty{{scalar(1e300), scalar(1e300), scalar(1e300)}, {scalar(-1e300), scalar(-1e300), scalar(-1e300)}};
+    std::vector<BBox> bb(static_cast<sz>(nc), empty);
+    for (label c = 0; c < nc; ++c)
+        for (label k = co[static_cast<sz>(c)]; k < co[static_cast<sz>(c) + 1]; ++k) {
+            const label f = cf[static_cast<sz>(k)];
+            pointsBox(pm.face(f), pm.faceSize(f), bb[static_cast<sz>(c)]);
+        }
+    BBox procBb = empty;
+    for (const Vec3& p : pm.points) {
+        procBb.lo = Vec3{std::min(procBb.lo.x, p.x), std::min(procBb.lo.y, p.y), std::min(procBb.lo.z, p.z)};
+        procBb.hi = Vec3{std::max(procBb.hi.x, p.x), std::max(procBb.hi.y, p.y), std::max(procBb.hi.z, p.z)};
+    }
+    const Vec3 ext{maxInteractionDistance_, maxInteractionDistance_, maxInteractionDistance_};
+    const std::vector<BBox> allExt = parallel::allGathervOf(std::vector<BBox>{BBox{procBb.lo - ext, procBb.hi + ext}});
+    std::vector<char> inRange(static_cast<sz>(nr), 0);
+    for (int q = 0; q < nr; ++q) inRange[static_cast<sz>(q)] = q != me && overlaps(procBb, allExt[static_cast<sz>(q)]);
+
+    // Cells in range of another processor (the octree's cells).
+    std::vector<std::vector<label>> offerCells(static_cast<sz>(nr));
+    std::vector<char> inRangeCell(static_cast<sz>(nc), 0);
+    for (int q = 0; q < nr; ++q) {
+        if (!inRange[static_cast<sz>(q)]) continue;
+        for (label c = 0; c < nc; ++c)
+            if (overlaps(bb[static_cast<sz>(c)], allExt[static_cast<sz>(q)])) {
+                offerCells[static_cast<sz>(q)].push_back(c);
+                inRangeCell[static_cast<sz>(c)] = 1;
+            }
+    }
+    std::vector<label> rangeCells;
+    for (label c = 0; c < nc; ++c)
+        if (inRangeCell[static_cast<sz>(c)]) rangeCells.push_back(c);
+    // indexedOctree<treeDataCell> over them, in treeBoundBox(points)
+    // extended by Random(419715) (InteractionLists' procBbRndExt).
+    oct::Box root{procBb.lo, procBb.hi};
+    {
+        CloudRandom rnd(419715);
+        const double s = 1e-4;
+        Vec3 span = root.max - root.min;
+        const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+        span = Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)),
+                    std::max(span.z, scalar(minSpan))};
+        Vec3 r1;
+        r1.x = rnd.sample01();
+        r1.y = rnd.sample01();
+        r1.z = rnd.sample01();
+        r1 = scalar(s) * r1;
+        root.min = root.min - Vec3{r1.x * span.x, r1.y * span.y, r1.z * span.z};
+        Vec3 r2;
+        r2.x = rnd.sample01();
+        r2.y = rnd.sample01();
+        r2.z = rnd.sample01();
+        r2 = scalar(s) * r2;
+        root.max = root.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
+    }
+    auto shapeOverlaps = [&](label shape, const oct::Box& box) {
+        const BBox& b = bb[static_cast<sz>(rangeCells[static_cast<sz>(shape)])];
+        return box.overlaps(oct::Box{b.lo, b.hi});
+    };
+    oct::Tree tree;
+    tree.build(root, static_cast<label>(rangeCells.size()), shapeOverlaps, 8, 10, 100.0);
+    const label hint = static_cast<label>(rangeCells.size()) / 100;
+
+    auto boxBytes = [](const std::vector<BBox>& v) {
+        std::vector<unsigned char> b(v.size() * sizeof(BBox));
+        if (!v.empty()) std::memcpy(b.data(), v.data(), b.size());
+        return b;
+    };
+    auto bytesBoxes = [](const std::vector<unsigned char>& b) {
+        std::vector<BBox> v(b.size() / sizeof(BBox));
+        if (!v.empty()) std::memcpy(v.data(), b.data(), b.size());
+        return v;
+    };
+    // Offers (possibly empty) are exchanged with every other processor.
+    std::vector<char> talk(static_cast<sz>(nr), 1);
+    talk[static_cast<sz>(me)] = 0;
+
+    // Cells: offer, find the interacting real cells, answer.
+    std::vector<std::vector<unsigned char>> out(static_cast<sz>(nr));
+    for (int q = 0; q < nr; ++q) {
+        std::vector<BBox> v;
+        for (label c : offerCells[static_cast<sz>(q)]) v.push_back(bb[static_cast<sz>(c)]);
+        out[static_cast<sz>(q)] = boxBytes(v);
+    }
+    auto in = exchangeBytes(out, talk, talk, 7601);
+    std::vector<std::vector<label>> rilInvTmp(static_cast<sz>(nc));
+    std::vector<label> found;
+    recvCells_.assign(static_cast<sz>(nr), 0);
+    refCellFirst_.clear();
+    for (int q = 0; q < nr; ++q) {
+        const std::vector<BBox> offered = bytesBoxes(in[static_cast<sz>(q)]);
+        std::vector<unsigned char> keep(offered.size(), 0);
+        for (std::size_t i = 0; i < offered.size(); ++i) {
+            const oct::Box e{offered[i].lo - ext, offered[i].hi + ext};
+            tree.findBox(e, shapeOverlaps, found);
+            if (found.empty()) continue;
+            keep[i] = 1;
+            const label ref = static_cast<label>(refCellFirst_.size());
+            refCellFirst_.push_back(rangeCells[static_cast<sz>(hashTocFirst(found, hint))]);
+            for (label sh : found) rilInvTmp[static_cast<sz>(rangeCells[static_cast<sz>(sh)])].push_back(ref);
+            ++recvCells_[static_cast<sz>(q)];
+        }
+        out[static_cast<sz>(q)] = keep;
+    }
+    in = exchangeBytes(out, talk, talk, 7603);
+    sendCells_.assign(static_cast<sz>(nr), {});
+    for (int q = 0; q < nr; ++q) {
+        const auto& keep = in[static_cast<sz>(q)];
+        for (std::size_t i = 0; i < keep.size(); ++i)
+            if (keep[i]) sendCells_[static_cast<sz>(q)].push_back(offerCells[static_cast<sz>(q)][i]);
+    }
+    {
+        std::vector<label> off(static_cast<sz>(nc) + 1, 0), list;
+        for (label c = 0; c < nc; ++c) {
+            auto& r = rilInvTmp[static_cast<sz>(c)];
+            std::sort(r.begin(), r.end());
+            list.insert(list.end(), r.begin(), r.end());
+            off[static_cast<sz>(c) + 1] = static_cast<label>(list.size());
+        }
+        rilInvOff_.assign(off);
+        if (list.empty()) list.push_back(0);
+        rilInv_.assign(list);
+    }
+
+    // Wall faces: the same, then the kept faces' points and patches.
+    std::vector<label> wallFaces;
+    for (std::size_t i = 0; i < pm.patches.size(); ++i)
+        if (pm.patches[i].type == "wall")
+            for (label f = pm.patches[i].start; f < pm.patches[i].start + pm.patches[i].size; ++f)
+                wallFaces.push_back(f);
+    std::vector<std::vector<label>> offerFaces(static_cast<sz>(nr));
+    for (int q = 0; q < nr; ++q) {
+        if (!inRange[static_cast<sz>(q)]) continue;
+        std::vector<BBox> v;
+        for (label f : wallFaces) {
+            BBox fb = empty;
+            pointsBox(pm.face(f), pm.faceSize(f), fb);
+            if (!overlaps(fb, allExt[static_cast<sz>(q)])) continue;
+            offerFaces[static_cast<sz>(q)].push_back(f);
+            v.push_back(fb);
+        }
+        out[static_cast<sz>(q)] = boxBytes(v);
+    }
+    for (int q = 0; q < nr; ++q)
+        if (!inRange[static_cast<sz>(q)]) out[static_cast<sz>(q)].clear();
+    in = exchangeBytes(out, talk, talk, 7605);
+    std::vector<std::vector<label>> rwInvTmp(static_cast<sz>(nc));
+    recvWallFaces_.assign(static_cast<sz>(nr), 0);
+    label nRw = 0;
+    for (int q = 0; q < nr; ++q) {
+        const std::vector<BBox> offered = bytesBoxes(in[static_cast<sz>(q)]);
+        std::vector<unsigned char> keep(offered.size(), 0);
+        for (std::size_t i = 0; i < offered.size(); ++i) {
+            const oct::Box e{offered[i].lo - ext, offered[i].hi + ext};
+            tree.findBox(e, shapeOverlaps, found);
+            if (found.empty()) continue;
+            keep[i] = 1;
+            for (label sh : found) rwInvTmp[static_cast<sz>(rangeCells[static_cast<sz>(sh)])].push_back(nRw);
+            ++nRw;
+            ++recvWallFaces_[static_cast<sz>(q)];
+        }
+        out[static_cast<sz>(q)] = keep;
+    }
+    in = exchangeBytes(out, talk, talk, 7607);
+    sendWallFaces_.assign(static_cast<sz>(nr), {});
+    for (int q = 0; q < nr; ++q) {
+        const auto& keep = in[static_cast<sz>(q)];
+        for (std::size_t i = 0; i < keep.size(); ++i)
+            if (keep[i]) sendWallFaces_[static_cast<sz>(q)].push_back(offerFaces[static_cast<sz>(q)][i]);
+        std::vector<unsigned char> b;
+        for (label f : sendWallFaces_[static_cast<sz>(q)]) {
+            label patch = -1;
+            for (std::size_t i = 0; i < pm.patches.size(); ++i)
+                if (f >= pm.patches[i].start && f < pm.patches[i].start + pm.patches[i].size)
+                    patch = static_cast<label>(i);
+            putBytes(b, patch);
+            putBytes(b, pm.faceSize(f));
+            const label* v = pm.face(f);
+            for (label j = 0; j < pm.faceSize(f); ++j) putBytes(b, pm.points[static_cast<sz>(v[j])]);
+        }
+        out[static_cast<sz>(q)] = b;
+    }
+    in = exchangeBytes(out, talk, talk, 7609);
+    std::vector<label> ptOff{0}, patches;
+    std::vector<Vec3> pts, centres, normals;
+    for (int q = 0; q < nr; ++q) {
+        const unsigned char* p = in[static_cast<sz>(q)].data();
+        for (label i = 0; i < recvWallFaces_[static_cast<sz>(q)]; ++i) {
+            patches.push_back(getBytes<label>(p));
+            const label n = getBytes<label>(p);
+            std::vector<Vec3> P(static_cast<sz>(n));
+            for (label j = 0; j < n; ++j) P[static_cast<sz>(j)] = getBytes<Vec3>(p);
+            pts.insert(pts.end(), P.begin(), P.end());
+            ptOff.push_back(static_cast<label>(pts.size()));
+            centres.push_back(faceCentreOf(P));
+            normals.push_back(faceUnitNormalOf(P));
+        }
+    }
+    nRefWall_ = static_cast<label>(patches.size());
+    if (patches.empty()) {
+        patches.push_back(0);
+        pts.push_back(Vec3{});
+        centres.push_back(Vec3{});
+        normals.push_back(Vec3{});
+    }
+    rwPtOff_.assign(ptOff);
+    rwPatch_.assign(patches);
+    rwPts_.assign(pts);
+    rwCentre_.assign(centres);
+    rwNormal_.assign(normals);
+    rwU_ = Array<Vec3>(static_cast<label>(centres.size()));
+    {
+        std::vector<label> off(static_cast<sz>(nc) + 1, 0), list;
+        for (label c = 0; c < nc; ++c) {
+            auto& r = rwInvTmp[static_cast<sz>(c)];
+            std::sort(r.begin(), r.end());
+            list.insert(list.end(), r.begin(), r.end());
+            off[static_cast<sz>(c) + 1] = static_cast<label>(list.size());
+        }
+        rwInvOff_.assign(off);
+        if (list.empty()) list.push_back(0);
+        rwInv_.assign(list);
+    }
+}
+#endif  // VELA_SINGLE_PRECISION
+
+namespace {
+
+// particle::correctAfterInteractionListReferral: the referred position
+// located in the first tet of a nearby real cell (its first face, tet
+// point 1), from which position() is evaluated again.
+VELA_HD inline Vec3 referredPosition(const TrackMeshView& m, const Vec3& pos, label cell, label face) {
+    TrackState s;
+    s.cell = cell;
+    s.tetFace = face;
+    s.tetPt = 1;
+    Vec3 A_a, A_b, A_c, A_d;
+    tetGeometry(m, s, A_a, A_b, A_c, A_d);
+    const Vec3 ab = A_b - A_a, ac = A_c - A_a, ad = A_d - A_a, bc = A_c - A_b, bd = A_d - A_b;
+    const scalar detA = dotOF(ab, crossOF(ac, ad));
+    const Vec3 T[4] = {crossOF(bd, bc), crossOF(ac, ad), crossOF(ad, ab), crossOF(ab, ac)};
+    const Vec3 r = pos - A_a;
+    scalar y[4];
+    for (int i = 0; i < 4; ++i) y[i] = dotOF(r, T[i] / detA);
+    s.y.a = scalar(1) + y[0];
+    s.y.b = scalar(0) + y[1];
+    s.y.c = scalar(0) + y[2];
+    s.y.d = scalar(0) + y[3];
+    return position(m, s);
+}
+
+template <class T>
+void growKeep(Array<T>& a, label need, label keep) {
+    if (a.size() >= need) return;
+    Array<T> b(need);
+    const T* src = a.data();
+    T* dst = b.data();
+    parallel_for(keep, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+    a = std::move(b);
+}
+
+// The referred parcels' entries (after the n real ones) of the arrays the
+// pair loop reads.
+void fillReferred(const TrackMeshView m, label n, label nRef, const Vec3* pp, const Vec3* pu, const Vec3* pl,
+                  const scalar* pd, const scalar* prho, const scalar* pnp, const scalar* pa, const long long* pk,
+                  const label* pc, const label* pf, bool eq, scalar vf, Vec3* xs, Vec3* om, scalar* de, scalar* ms,
+                  Vec3* AU, scalar* AA, long long* AK) {
+    parallel_for(
+        nRef, VELA_LAMBDA(label j) {
+            const label i = n + j;
+            xs[i] = referredPosition(m, pp[j], pc[j], pf[j]);
+            const scalar di = pd[j];
+            const scalar mi = prho[j] * (kPi / scalar(6) * (di * di * di));
+            ms[i] = mi;
+            om[i] = pl[j] / (scalar(0.1) * mi * (di * di));
+            scalar dEff = di;
+            if (eq) dEff *= std::cbrt(pnp[j] * vf);
+            de[i] = dEff;
+            AU[i] = pu[j];
+            AA[i] = pa[j];
+            AK[i] = pk[j];
+        });
+}
+
+}  // namespace
+
+void PairCollision::referParcels(const ParcelArrays& P, const Array<Vec3>& wallU) {
+    using sz = std::size_t;
+    const int nr = parallel::nRanks();
+    const label n = P.size();
+    std::vector<char> sendTo(static_cast<sz>(nr), 0), recvFrom(static_cast<sz>(nr), 0);
+    for (int q = 0; q < nr; ++q) {
+        sendTo[static_cast<sz>(q)] =
+            !sendCells_[static_cast<sz>(q)].empty() || !sendWallFaces_[static_cast<sz>(q)].empty();
+        recvFrom[static_cast<sz>(q)] = recvCells_[static_cast<sz>(q)] > 0 || recvWallFaces_[static_cast<sz>(q)] > 0;
+    }
+    // InteractionLists::prepareParticlesToRefer, prepareWallDataToRefer.
+    std::vector<std::vector<unsigned char>> out(static_cast<sz>(nr));
+    {
+        std::vector<label> occOff, occ;
+        std::vector<Vec3> xs, U, L;
+        std::vector<scalar> d, rho, np, age;
+        std::vector<label> opr, oid;
+        bool any = false;
+        for (int q = 0; q < nr; ++q) any = any || !sendCells_[static_cast<sz>(q)].empty();
+        if (any && n > 0) {
+            occOff = occOffsets_.toHost();
+            occ = occ_.toHost();
+            xs = pos_.toHost();
+            U = P.U.toHost();
+            L = P.angularMomentum.toHost();
+            d = P.d.toHost();
+            rho = P.rho.toHost();
+            np = P.nParticle.toHost();
+            age = P.age.toHost();
+            opr = P.origProc.toHost();
+            oid = P.origId.toHost();
+        }
+        std::vector<Vec3> Uw;
+        bool anyWall = false;
+        for (int q = 0; q < nr; ++q) anyWall = anyWall || !sendWallFaces_[static_cast<sz>(q)].empty();
+        if (anyWall) Uw = wallU.toHost();
+        const label ni = mesh_.mesh().nInternalFaces();
+        for (int q = 0; q < nr; ++q) {
+            auto& b = out[static_cast<sz>(q)];
+            for (label c : sendCells_[static_cast<sz>(q)]) {
+                const label cnt = n > 0 ? occOff[static_cast<sz>(c) + 1] - occOff[static_cast<sz>(c)] : 0;
+                putBytes(b, cnt);
+                for (label j = 0; j < cnt; ++j) {
+                    const auto k = static_cast<sz>(occ[static_cast<sz>(occOff[static_cast<sz>(c)] + j)]);
+                    RefParcel r{xs[k], U[k], L[k], d[k], rho[k], np[k], age[k], opr[k], oid[k]};
+                    putBytes(b, r);
+                }
+            }
+            for (label f : sendWallFaces_[static_cast<sz>(q)]) putBytes(b, Uw[static_cast<sz>(f - ni)]);
+        }
+    }
+    const auto in = exchangeBytes(out, sendTo, recvFrom, 7611);
+    // receiveReferredData: referred cells in rank order.
+    std::vector<label> refOff{0};
+    std::vector<RefParcel> ref;
+    std::vector<label> refCell;  // ril[refCell][0] of each referred parcel
+    std::vector<Vec3> rwU;
+    label refCellI = 0;
+    for (int q = 0; q < nr; ++q) {
+        const unsigned char* p = in[static_cast<sz>(q)].data();
+        for (label i = 0; i < recvCells_[static_cast<sz>(q)]; ++i, ++refCellI) {
+            const label cnt = getBytes<label>(p);
+            for (label j = 0; j < cnt; ++j) {
+                ref.push_back(getBytes<RefParcel>(p));
+                refCell.push_back(refCellFirst_[static_cast<sz>(refCellI)]);
+            }
+            refOff.push_back(static_cast<label>(ref.size()));
+        }
+        for (label i = 0; i < recvWallFaces_[static_cast<sz>(q)]; ++i) rwU.push_back(getBytes<Vec3>(p));
+    }
+    if (!rwU.empty()) rwU_.assign(rwU);
+    refOff_.assign(refOff);
+    nRef_ = static_cast<label>(ref.size());
+    if (nRef_ == 0) return;
+    // The referred parcels' values after the real ones'.
+    std::vector<Vec3> rp, rU, rL;
+    std::vector<scalar> rd, rrho, rnp, rage;
+    std::vector<long long> rkey;
+    std::vector<label> rcell, rface;
+    const auto& co = mesh_.cellOffsets();
+    const auto& cf = mesh_.cellFaces();
+    for (sz k = 0; k < ref.size(); ++k) {
+        const RefParcel& r = ref[k];
+        rp.push_back(r.pos);
+        rU.push_back(r.U);
+        rL.push_back(r.L);
+        rd.push_back(r.d);
+        rrho.push_back(r.rho);
+        rnp.push_back(r.nParticle);
+        rage.push_back(r.age);
+        rkey.push_back(pairKey(r.origProc, r.origId));
+        rcell.push_back(refCell[k]);
+        rface.push_back(cf[static_cast<sz>(co[static_cast<sz>(refCell[k])])]);
+    }
+    const Array<Vec3> dP(rp), dU(rU), dL(rL);
+    const Array<scalar> dd(rd), drho(rrho), dnp(rnp), dage(rage);
+    const Array<long long> dkey(rkey);
+    const Array<label> dcell(rcell), dface(rface);
+    const label need = n + nRef_;
+    growKeep(pos_, need, n);
+    growKeep(omega_, need, n);
+    growKeep(dEff_, need, n);
+    growKeep(mass_, need, n);
+    growKeep(allU_, need, n);
+    growKeep(allAge_, need, n);
+    growKeep(allKey_, need, n);
+    fillReferred(mesh_.view(), n, nRef_, dP.data(), dU.data(), dL.data(), dd.data(), drho.data(), dnp.data(),
+                 dage.data(), dkey.data(), dcell.data(), dface.data(), useEquivalentSize_, volumeFactor_, pos_.data(),
+                 omega_.data(), dEff_.data(), mass_.data(), allU_.data(), allAge_.data(), allKey_.data());
+}
+
 label PairCollision::nSubCycles(const ParcelArrays& P, double deltaT) const {
     const label n = P.size();
     if (n == 0) return 1;
@@ -491,10 +1057,21 @@ void PairCollision::cellOccupancy(const ParcelArrays& P) {
     occupancyLists(P, mesh_.mesh().nCells, occOffsets_, occ_, occFill_, occTot_);
 }
 
+void PairCollision::meshMoved() {
+    if (par_)
+        refuse("pairCollision", file_ +
+                                    ": pair collisions on a moving mesh in decomposed (-parallel) runs are not "
+                                    "supported yet");
+    // InteractionLists::sendReferredData: on a changing mesh v1912 rebuilds
+    // the interaction lists from scratch (at the current points) before
+    // every collision.
+    buildInteractionLists();
+}
+
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {
     const label n = P.size();
-    if (n == 0) return;
-    cellOccupancy(P);
+    if (n == 0 && !par_) return;
+    if (n > 0) cellOccupancy(P);
     const TrackMeshView m = mesh_.view();
     const TrackState* st = P.state.data();
     const Vec3* U = P.U.data();
@@ -504,10 +1081,11 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const scalar* nPart = P.nParticle.data();
     const scalar* age = P.age.data();
     const label* oid = P.origId.data();
+    const label* opr = P.origProc.data();
     Vec3* f = P.f.data();
     Vec3* torque = P.torque.data();
     label* nPair = P.nPair.data();
-    label* pairId = P.pairId.data();
+    long long* pairId = P.pairId.data();
     Vec3* pairData = P.pairData.data();
     label* nWall = P.nWall.data();
     Vec3* wallRel = P.wallPRel.data();
@@ -531,7 +1109,63 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const bool eq = useEquivalentSize_, weq = wallUseEquivalentSize_;
     const scalar dt = deltaT;
     label* failed = failed_.data();
-    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+    if (pos_.size() < n || allU_.size() < n) {
+        const label cap = n > 0 ? n : 1;
+        pos_ = Array<Vec3>(cap);
+        omega_ = Array<Vec3>(cap);
+        dEff_ = Array<scalar>(cap);
+        mass_ = Array<scalar>(cap);
+        allU_ = Array<Vec3>(cap);
+        allAge_ = Array<scalar>(cap);
+        allKey_ = Array<long long>(cap);
+    }
+    {
+        Vec3* xs = pos_.data();
+        Vec3* om = omega_.data();
+        scalar* de = dEff_.data();
+        scalar* ms = mass_.data();
+        Vec3* AU = allU_.data();
+        scalar* AA = allAge_.data();
+        long long* AK = allKey_.data();
+        // Each parcel's position and size once, not once per neighbour.
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                xs[i] = position(m, st[i]);
+                const scalar di = dP[i];
+                const scalar mi = rhoP[i] * (kPi / scalar(6) * (di * di * di));
+                ms[i] = mi;
+                om[i] = L[i] / (scalar(0.1) * mi * (di * di));
+                scalar dEff = di;
+                if (eq) dEff *= std::cbrt(nPart[i] * vf);
+                de[i] = dEff;
+                AU[i] = U[i];
+                AA[i] = age[i];
+                AK[i] = pairKey(opr[i], oid[i]);
+            });
+    }
+    nRef_ = 0;
+    if (par_) referParcels(P, wallU);
+    if (n == 0) return;
+    const bool par = par_ && nRef_ > 0;
+    const bool parWall = par_ && nRefWall_ > 0;
+    const label* riOff = rilInvOff_.data();
+    const label* ri = rilInv_.data();
+    const label* rOffP = refOff_.data();
+    const label* rwInvOff = rwInvOff_.data();
+    const label* rwInv = rwInv_.data();
+    const label* rwPtOff = rwPtOff_.data();
+    const Vec3* rwPts = rwPts_.data();
+    const Vec3* rwCentre = rwCentre_.data();
+    const Vec3* rwNormal = rwNormal_.data();
+    const label* rwPatch = rwPatch_.data();
+    const Vec3* rwU = rwU_.data();
+    Vec3* xs = pos_.data();
+    Vec3* om = omega_.data();
+    scalar* de = dEff_.data();
+    scalar* ms = mass_.data();
+    const Vec3* AU = allU_.data();
+    const scalar* AA = allAge_.data();
+    const long long* AK = allKey_.data();
     parallel_for(
         n, VELA_LAMBDA(label me) {
             Records R;
@@ -548,45 +1182,41 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 R.wAcc[i] = false;
             }
             const label cell = st[me].cell;
-            const Vec3 xMe = position(m, st[me]);
+            const Vec3 xMe = xs[me];
             const scalar dMe = dP[me];
-            const scalar massMe = rhoP[me] * (kPi / scalar(6) * (dMe * dMe * dMe));
-            const Vec3 omegaMe = L[me] / (scalar(0.1) * massMe * (dMe * dMe));
-            scalar dEffMe = dMe;
-            if (eq) dEffMe *= std::cbrt(nPart[me] * vf);
+            const scalar massMe = ms[me];
+            const Vec3 omegaMe = om[me];
+            const scalar dEffMe = de[me];
             Vec3 F{0, 0, 0}, T{0, 0, 0};
 
             // PairSpringSliderDashpot::evaluatePair seen from this parcel
             // (as pA); for the other side the forces are exactly opposite.
             auto pair = [&](label o) {
-                const Vec3 xO = position(m, st[o]);
-                const Vec3 rAB = xMe - xO;
-                const scalar dO = dP[o];
-                scalar dEffO = dO;
-                if (eq) dEffO *= std::cbrt(nPart[o] * vf);
+                const Vec3 rAB = xMe - xs[o];
+                const scalar dEffO = de[o];
                 const scalar rMag = mag(rAB);
                 const scalar overlap = scalar(0.5) * (dEffMe + dEffO) - rMag;
                 if (!(overlap > 0)) return;
                 scalar forceCoeff = 1;
                 if (ramp >= 0) {
-                    const scalar a = age[me] < age[o] ? age[me] : age[o];
+                    const scalar a = AA[me] < AA[o] ? AA[me] : AA[o];
                     forceCoeff = a / ramp < 1 ? a / ramp : scalar(1);
                 }
                 const Vec3 rHat = rAB / (rMag + kVSmall);
-                const Vec3 UAB = U[me] - U[o];
+                const Vec3 UAB = AU[me] - AU[o];
                 const scalar Rr = scalar(0.5) * dEffMe * dEffO / (dEffMe + dEffO);
-                const scalar massO = rhoP[o] * (kPi / scalar(6) * (dO * dO * dO));
+                const scalar massO = ms[o];
                 const scalar M = massMe * massO / (massMe + massO);
                 const scalar kN = (scalar(4) / scalar(3)) * std::sqrt(Rr) * Estar;
                 const scalar etaN = alpha * std::sqrt(M * kN) * pow025(overlap);
                 Vec3 fN = rHat * (kN * std::pow(overlap, b) - etaN * dotOF(UAB, rHat));
                 fN *= forceCoeff;
                 F += fN;
-                const Vec3 omegaO = L[o] / (scalar(0.1) * massO * (dO * dO));
+                const Vec3 omegaO = om[o];
                 const Vec3 USlip = UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
-                const int ri = R.matchPair(oid[o]);
-                if (ri < 0) return;
-                Vec3& tO = R.pData[ri];
+                const int rec = R.matchPair(AK[o]);
+                if (rec < 0) return;
+                Vec3& tO = R.pData[rec];
                 tO += USlip * dt;
                 const scalar tOMag = mag(tO);
                 if (tOMag > kVSmall) {
@@ -620,6 +1250,13 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             }
             for (label j = occOff[cell]; j < occOff[cell + 1]; ++j)
                 if (occ[j] > me) pair(occ[j]);
+            // 2b. Referred parcels (realReferredInteraction: by referred
+            // cell, then its parcels in order).
+            if (par)
+                for (label k = riOff[cell]; k < riOff[cell + 1]; ++k) {
+                    const label rc = ri[k];
+                    for (label j = rOffP[rc]; j < rOffP[rc + 1]; ++j) pair(n + j);
+                }
 
             // 3. Walls (PairCollision::wallInteraction).
             scalar r = dMe / 2;
@@ -631,14 +1268,11 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             int nFlat = 0, nOther = 0, nSharp = 0;
             bool overflowSites = false;
             const scalar flatExcl = std::sqrt(3 * kSmall);
-            for (label k = wOff[cell]; k < wOff[cell + 1]; ++k) {
-                const label fc = wl[k];
-                Vec3 nearPt;
-                scalar dist;
-                nearestOnFace(m, fc, fCentre[fc], xMe, nearPt, dist);
-                if (!(dist < r)) continue;
+            // A wall site: fc is the face, or -1 - k for referred wall face k.
+            auto addSite = [&](const Vec3& nearPt, scalar dist, const Vec3& normal, label fc) {
+                if (!(dist < r)) return;
                 const Vec3 pW = normalisedOF(nearPt - xMe);
-                const scalar align = dotOF(fNormal[fc], pW);
+                const scalar align = dotOF(normal, pW);
                 if (align > scalar(1) - kSmall) {
                     bool dup = false;
                     const scalar rng = (r * flatExcl) * (r * flatExcl);
@@ -646,7 +1280,7 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                     if (!dup) {
                         if (nFlat == kSites) {
                             overflowSites = true;
-                            continue;
+                            return;
                         }
                         flatPt[nFlat] = nearPt;
                         flatEx[nFlat] = r * r - dist * dist;
@@ -655,13 +1289,31 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 } else {
                     if (nOther == kSites) {
                         overflowSites = true;
-                        continue;
+                        return;
                     }
                     otherPt[nOther] = nearPt;
                     otherDist[nOther] = dist;
                     otherF[nOther++] = fc;
                 }
+            };
+            for (label k = wOff[cell]; k < wOff[cell + 1]; ++k) {
+                const label fc = wl[k];
+                Vec3 nearPt;
+                scalar dist;
+                nearestOnFace(m, fc, fCentre[fc], xMe, nearPt, dist);
+                addSite(nearPt, dist, fNormal[fc], fc);
             }
+            // Referred wall faces (rwfilInverse).
+            if (parWall)
+                for (label k = rwInvOff[cell]; k < rwInvOff[cell + 1]; ++k) {
+                    const label w = rwInv[k];
+                    const Vec3* wp0 = rwPts + rwPtOff[w];
+                    Vec3 nearPt;
+                    scalar dist;
+                    nearestOnPoints([&](label i) { return wp0[i]; }, rwPtOff[w + 1] - rwPtOff[w], rwCentre[w], xMe,
+                                    nearPt, dist);
+                    addSite(nearPt, dist, rwNormal[w], -1 - w);
+                }
             // sortedOrder (stable) of the other sites by distance
             int order[kSites];
             for (int i = 0; i < nOther; ++i) order[i] = i;
@@ -687,11 +1339,11 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             bool badWallRecord = false;
             // WallLocalSpringSliderDashpot::evaluateWall
             auto wall = [&](const Vec3& site, label fc, bool cohesion) {
-                const label patch = m.facePatch[fc - m.nInternalFaces];
+                const label patch = fc >= 0 ? m.facePatch[fc - m.nInternalFaces] : rwPatch[-1 - fc];
                 const WallProps w = wp[patchMap[patch]];
                 const bool useCoh = cohesion && w.cohesion;
                 const Vec3 rPW = xMe - site;
-                const Vec3 UPW = U[me] - Uw[fc - m.nInternalFaces];
+                const Vec3 UPW = U[me] - (fc >= 0 ? Uw[fc - m.nInternalFaces] : rwU[-1 - fc]);
                 const scalar rMag = mag(rPW);
                 const scalar ov0 = r - rMag;
                 const scalar overlap = ov0 > 0 ? ov0 : scalar(0);
@@ -749,6 +1401,14 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             if (R.overflow || overflowSites) failed[0] = 1;
             if (badWallRecord) failed[0] = 2;
         });
+}
+
+void PairCollision::resetStatus() {
+    label* failed = failed_.data();
+    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+}
+
+void PairCollision::checkStatus() {
     const label fl = failed_.toHost()[0];
     if (fl == 1)
         throw std::runtime_error(file_ + ": a parcel has more collision contacts than VelaCFD keeps (" +

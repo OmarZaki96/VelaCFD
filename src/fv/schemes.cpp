@@ -38,9 +38,85 @@ scalar toScalar(const std::string& s, const std::string& entry) {
     throw std::runtime_error("Unsupported " + what + " scheme: '" + entry + "'");
 }
 
-InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry,
+                         std::size_t* used = nullptr);
+
+// DEShybrid <scheme1> <scheme2> <delta> CDES U0 L0 sigmaMin sigmaMax OmegaLim
+// (t[i] is DEShybrid).
+InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<DesHybridScheme>();
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    j += n;
+    if (d->scheme1.kind == Interp::DEShybrid || d->scheme2.kind == Interp::DEShybrid ||
+        d->scheme1.kind == Interp::localBlended || d->scheme2.kind == Interp::localBlended)
+        bad("interpolation (nested DEShybrid)", entry);
+    if (j + 7 > t.size()) bad("interpolation (DEShybrid needs delta CDES U0 L0 sigmaMin sigmaMax OmegaLim)", entry);
+    d->deltaName = t[j];
+    d->CDES = toScalar(t[j + 1], entry);
+    d->U0 = toScalar(t[j + 2], entry);
+    d->L0 = toScalar(t[j + 3], entry);
+    d->sigmaMin = toScalar(t[j + 4], entry);
+    d->sigmaMax = toScalar(t[j + 5], entry);
+    d->OmegaLim = toScalar(t[j + 6], entry);
+    // OpenFOAM's checks.
+    if (d->U0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid U0 coefficient must be > 0");
+    if (d->L0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid L0 coefficient must be > 0");
+    if (d->sigmaMin < 0 || d->sigmaMin > 1)
+        throw std::runtime_error("scheme '" + entry + "': DEShybrid sigmaMin coefficient must be in [0, 1]");
+    if (d->sigmaMax < 0 || d->sigmaMax > 1)
+        throw std::runtime_error("scheme '" + entry + "': DEShybrid sigmaMax coefficient must be in [0, 1]");
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && g1 != g2)
+        bad("interpolation (DEShybrid with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::DEShybrid;
+    // The callers resolve the gradient scheme of the blended schemes by name.
+    s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.des = std::move(d);
+    return s;
+}
+
+// localBlended <scheme1> <scheme2> (t[i] is localBlended).
+InterpScheme parseLocalBlended(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<LocalBlendedScheme>();
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && g1 != g2)
+        bad("interpolation (localBlended with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::localBlended;
+    s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.local = std::move(d);
+    return s;
+}
+
+InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry,
+                         std::size_t* used) {
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
+    if (t[i] == "DEShybrid" || t[i] == "localBlended") {
+        if (used) bad("interpolation (nested " + t[i] + ")", entry);
+        return t[i] == "DEShybrid" ? parseDesHybrid(t, i, entry) : parseLocalBlended(t, i, entry);
+    }
+    const std::size_t first = i;
+    // skewCorrected <scheme>: OpenFOAM adds an explicit skewness correction
+    // to the inner scheme. Only one v1912 tutorial uses it
+    // (contaminatedDroplet2D); it is taken as the inner scheme alone.
+    if (t[i] == "skewCorrected") {
+        io::notices().approximated("system/fvSchemes", entry,
+                                   "skewCorrected is evaluated as its inner scheme (no skewness correction)");
+        if (++i >= t.size()) bad("interpolation", entry);
+    }
     std::string n = t[i];
     // Bounded variants of limited schemes (limitedLinear01 etc.).
     if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) {
@@ -69,6 +145,16 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::Minmod;
     else if (n == "vanAlbada")
         s.kind = Interp::vanAlbada;
+    else if (n == "SuperBee")
+        s.kind = Interp::SuperBee;
+    else if (n == "UMIST")
+        s.kind = Interp::UMIST;
+    else if (n == "QUICK")
+        s.kind = Interp::QUICK;
+    else if (n == "SFCD")
+        s.kind = Interp::SFCD;
+    else if (n == "midPoint" && !s.vectorLimiter)
+        s.kind = Interp::midPoint;
     else if (n == "cubic" && !s.vectorLimiter)
         s.kind = Interp::cubic;
     else if (t[i] == "interfaceCompression")
@@ -76,15 +162,23 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else
         bad("interpolation", entry);
 
-    if (s.bounded01 && (!s.isTVD() || s.vectorLimiter || s.kind == Interp::vanAlbada))
+    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
+                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod)))
         bad("interpolation (01 bounding applies to limitedLinear, vanLeer, MUSCL and Minmod)", entry);
+    std::size_t nUsed = i + 1 - first;
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);
         s.coeff = toScalar(t[i + 1], entry);
+        ++nUsed;
     }
     if (s.kind == Interp::linearUpwind || s.kind == Interp::LUST) {
+        // Inside DEShybrid the gradient name is required (OpenFOAM reads it
+        // from the stream).
+        if (used && i + 1 >= t.size()) bad("interpolation (" + t[i] + " needs a gradient scheme name)", entry);
         s.gradName = i + 1 < t.size() ? t[i + 1] : "grad";
+        ++nUsed;
     }
+    if (used) *used = nUsed;
     return s;
 }
 
@@ -110,8 +204,7 @@ GradScheme parseGradScheme(const std::string& entry) {
             g.kind = GradScheme::Kind::gaussCubic;
             ++i;
         } else if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
-            if (t[i] == "pointLinear")
-                io::notices().approximated("system/fvSchemes", entry, "Gauss pointLinear is evaluated as Gauss linear");
+            g.pointLinear = t[i] == "pointLinear";
             ++i;
         } else if (i < t.size() && !g.cellLimited)
             bad("grad", entry);
@@ -207,7 +300,7 @@ std::vector<std::string> supportedSchemes() {
     return {
         "ddtSchemes: steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, "
         "rhoPimpleFoam)",
-        "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
+        "gradSchemes: Gauss linear, Gauss pointLinear, leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
         "linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, "
         "Minmod (and their V "

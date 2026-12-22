@@ -22,6 +22,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -45,6 +46,7 @@ struct PatchRule {
     scalar e = 1, mu = 0;
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
+    int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
     int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
     int group = -1;  // statistics entry of the interaction model
@@ -81,23 +83,116 @@ enum SprayField : int {
     kSprayFields
 };
 
+// A parcel's state when it hits a boundary face (the patchPostProcessing
+// cloud function samples it there, before the patch interaction).
+struct PostHit {
+    TrackState s;
+    Vec3 U, UTurb;
+    scalar d, rho, nParticle, age, tTurb, T, Cp;
+    label active, canCombust, patch, parcel;
+};
+
+// patchPostProcessing: the first maxStoredParcels parcels hitting each of
+// its patches between writes, written to
+// postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post.
+struct PatchPostProcessingFn {
+    std::string name;
+    std::vector<label> patches;  // boundary order
+    label maxStored = 0;
+    std::vector<std::pair<bool, std::string>> fields;  // (regex, word); empty: all
+    std::string header;                                // set by the first hit of any patch
+    std::vector<std::vector<double>> times;
+    std::vector<std::vector<std::string>> data;
+};
+
+// particleTracks: a copy of the parcel at every trackInterval-th face it
+// crosses (counted per origId over the run, at most maxSamples each),
+// written as the cloud <cloud>Tracks at write times.
+struct ParticleTracksFn {
+    std::string name;
+    label interval = 1, maxSamples = 0;
+    bool resetOnWrite = true;
+    std::unordered_map<long long, label> count;  // by pairKey(origProc, origId)
+    std::vector<PostHit> samples;
+    std::vector<label> origId, origProc, typeId;
+    std::vector<scalar> mass0, Y;  // Y: nY per sample
+};
+
+// facePostProcessing: the mass of the parcels crossing each face of its
+// faceZones, written at write times to
+// postProcessing/lagrangian/<cloud>/<name>/<start time>/facePostProcessing_<zone>.dat
+// (totals) and, with a surfaceFormat, <time>/<zone>.vtp (per face).
+struct FacePostProcessingFn {
+    struct Zone {
+        std::string name;
+        std::vector<label> faces;
+        std::unordered_map<label, label> index;  // mesh face -> first position in faces
+        std::vector<double> mass, massTotal, massFlowRate;
+        std::vector<Vec3> points;  // the zone patch's local points and faces (vtp)
+        std::vector<label> conn, offsets;
+        std::string file;  // the .dat file (log yes)
+    };
+    std::string name, surfaceFormat;
+    bool resetOnWrite = false, log = false, ascii = false;
+    int precision = 6;
+    double totalTime = 0, timeOld = 0;
+    std::vector<Zone> zones;
+};
+
+// ParticleCollector: polygons (mode polygon / polygonWithNormal) or
+// concentric circle sectors (concentricCircle) that sum the mass of the
+// parcels whose tracking sub-steps cross them.
+struct ParticleCollectorFn {
+    std::string name, surfaceFormat;
+    int mode = 0;  // 0 polygon, 1 concentric circles
+    label parcelType = -1;
+    bool resetOnWrite = false, log = false, negate = false, ascii = false;
+    int precision = 6;
+    std::vector<Vec3> points, normal;  // normal: per polygon (circles: one)
+    std::vector<std::vector<label>> faces;
+    std::vector<double> area, radius;
+    label nSector = 0;
+    Vec3 origin{}, e1{}, e2{}, e3{};  // the cylindrical system's axes
+    std::vector<double> mass, massTotal, massFlowRate;
+    // The cloud's outputProperties entries (cloudFunctionObject/<name>):
+    // stored through text at writePrecision, as OpenFOAM's dictionary.
+    std::vector<double> propTotal, propRate;
+    bool hasProps = false;
+    double totalTime = 0, timeOld = 0;
+    std::string file;
+};
+
+// A tracking sub-step that may cross a ParticleCollector plane.
+struct CollectHit {
+    Vec3 p0, p1, U;
+    scalar m;  // nParticle*mass
+    label typeId;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
     std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
     std::vector<scalar> d, rho, nParticle, age;
+    // Turbulent dispersion: the velocity fluctuation and its age.
+    std::vector<Vec3> UTurb;
+    std::vector<scalar> tTurb;
     // Thermo / reacting parcels: temperature, heat capacity, injected mass,
     // and nY mass fractions per parcel (ReactingParcel: its liquids;
     // ReactingMultiphaseParcel: the phase fractions gas, liquid, solid then
     // the liquid species). Kinematic clouds keep zeros and nY = 0.
     std::vector<scalar> T, Cp, mass0, Y;
     int nY = 0;
+    // ReactingMultiphaseParcel canCombust (0 not yet, 1 burning, -1 never).
+    std::vector<label> canCombust;
     // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
     std::vector<scalar> spray;
     int nSpray = 0;
     std::vector<label> origId, origProc, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
-    std::vector<label> nPair, pairId, nWall;
+    // pairId: the other parcel's (origProc << 32 | origId), see pairKey.
+    std::vector<label> nPair, nWall;
+    std::vector<long long> pairId;
     std::vector<Vec3> pairData, wallPRel, wallData;
     std::size_t size() const { return state.size(); }
     // Appends parcel k of `o`.
@@ -109,9 +204,12 @@ struct ParcelArrays {
     Array<TrackState> state;
     Array<Vec3> U;
     Array<scalar> d, rho, nParticle, age;
+    Array<Vec3> UTurb;  // see HostParcels
+    Array<scalar> tTurb;
     Array<scalar> T, Cp, mass0, Y;  // see HostParcels
     int nY = 0;
-    Array<scalar> spray;  // see HostParcels
+    Array<label> canCombust;  // see HostParcels
+    Array<scalar> spray;      // see HostParcels
     int nSpray = 0;
     Array<label> origId, origProc, typeId, active, keep;
     // Parcels of the last move that stopped on a processor face (they
@@ -138,7 +236,8 @@ struct ParcelArrays {
     // relative position and tangential overlap).
     Array<Vec3> f, angularMomentum, torque;
     Array<Vec3> UCorrect;  // MPPICParcel velocity correction
-    Array<label> nPair, pairId, nWall;
+    Array<label> nPair, nWall;
+    Array<long long> pairId;
     Array<Vec3> pairData, wallPRel, wallData;
     label size() const { return state.size(); }
     HostParcels download() const;
@@ -170,6 +269,16 @@ struct TimeFunction {
 // Momentum-source slots per parcel and move (sub-steps of a coupled
 // parcel's track).
 constexpr int kSourceSlots = 32;
+
+// A cloud function recorded more hits for one parcel in one move than its
+// per-parcel slots hold (kind: 0 patchPostProcessing, 1 particleTracks,
+// 2 particleErosion/patchCollisionDensity, 3 particleCollector). Steady
+// clouds grow the slots to `need` and evolve again.
+struct SlotOverflow : std::runtime_error {
+    int kind;
+    long long need;
+    SlotOverflow(const std::string& what, int k, long long n) : std::runtime_error(what), kind(k), need(n) {}
+};
 // Coupled reacting parcels: at most this many gas + liquid components give
 // mass to the carrier.
 constexpr int kMaxSrcM = 16;
@@ -185,7 +294,7 @@ public:
     // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
                    const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
-                   bool spray = false);
+                   bool spray = false, const std::string& muName = "", bool colliding = true);
     CloudKind kind() const { return reacting_.kind; }
     const ReactingSettings& reactingSettings() const { return reacting_; }
     ReactingSettings& reactingSettings() { return reacting_; }
@@ -202,6 +311,46 @@ public:
         mu_ = mu;
         Ub_ = Ub;
     }
+    // KinematicCloud::patchData's wall velocity: per boundary face, the
+    // carrier velocity's boundary value now and whether its condition fixes
+    // the value (fixesValue). A particle rebounding from a wall face that
+    // fixes U moves relative to Uw0 + f (Uw1 - Uw0) tangentially (f the
+    // particle's time fraction), plus the wall's own motion on a moving
+    // mesh. lazyOld: U.oldTime() only exists once the first such wall hit
+    // asked for it (Uw0 = Uw1 in that step), as in a solver that never
+    // otherwise uses U's old time level; else Uw0 is the previous call's
+    // Uw1. deltaT: the time step (the mesh motion's velocity).
+    void setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
+    void setMeshDeltaT(double deltaT) { meshDeltaT_ = deltaT; }
+    // ThermoSurfaceFilm (subModels surfaceFilmModel thermoSurfaceFilm):
+    // parcels hitting the wall patch a surface film covers are absorbed
+    // into the film, bounce, or splash (splashBai). The solver names the
+    // film's primary patch once, and before each evolve
+    // gives the film thickness and the carrier velocity on its faces (patch
+    // order; the thickness as the film's last step left it, as
+    // SurfaceFilmModel::inject caches it). The absorbed parcels' sources
+    // (mass, tangential momentum, impingement pressure, energy, per patch
+    // face, in OpenFOAM's order) are taken after the evolve.
+    bool surfaceFilmModel() const { return film_.interaction >= 0; }
+    void attachFilm(const std::string& patchName);
+    void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
+    struct FilmHit {
+        label patchFace;
+        double mass, pressure, energy;
+        Vec3 momentum;
+    };
+    std::vector<FilmHit> takeFilmHits() { return std::move(filmHits_); }
+    // SurfaceFilmModel::inject: the parcels the film's injection models
+    // (curvatureSeparation, drippingInjection) eject, per patch face (patch
+    // order; d <= 0: none), from the film's last step. Created before the
+    // injectors' parcels in the next evolve.
+    struct FilmEject {
+        double mass = 0, d = 0, rho = 0, T = 0, Cp = 0;
+        Vec3 U{};
+    };
+    void setFilmEjection(std::vector<FilmEject> e) { filmEject_ = std::move(e); }
+    // pairCollision is active (a colliding cloud with a pair collision model).
+    bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
@@ -216,10 +365,35 @@ public:
                           const std::vector<const Array<scalar>*>& Y);
     // Total mass transferred by phase change (ReactingCloud info).
     double phaseChangeMass() const { return phaseChangeMass_.total(); }
+    // Cloud radiation (ThermoCloud, subModels radiation on): the incident
+    // radiation G (cell values) the parcels absorb and the Stefan-Boltzmann
+    // constant; radAreaP (m2 s), radT4 (K4 s) and radAreaPT4 (m2 K4 s)
+    // summed over the parcels' sub-steps of the last evolve.
+    bool radiation() const { return reacting_.radiation; }
+    void setRadiation(const Array<scalar>* G, double sigma) {
+        G_ = G;
+        sigma_ = sigma;
+    }
+    const Array<scalar>& radAreaP() const { return radAreaP_; }
+    const Array<scalar>& radT4() const { return radT4_; }
+    const Array<scalar>& radAreaPT4() const { return radAreaPT4_; }
+    void resetRadiationSources();
+    // Shares this cloud's particle counter (origId source) with other, as
+    // OpenFOAM's static particle::particleCount_ does for all clouds.
+    void shareParticleCounter(const KinematicCloud& other) { origCounter_ = other.origCounter_; }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
     void setAlphac(const Array<scalar>* alphac) { alphac_ = alphac; }
+    // The interface force (MPPICInterFoam's InterfaceForce): the phase
+    // fraction it follows (empty: none), and grad(alpha (1 - alpha)) on the
+    // cells and, with cellPoint interpolation, the points (OpenFOAM's
+    // "gradAlpha", cached at the start of each evolve).
+    const std::string& interfaceAlphaName() const { return interfaceAlpha_; }
+    void setInterfaceGradient(const Array<Vec3>* cells, const Array<Vec3>* points) {
+        gradAlphaC_ = cells;
+        gradAlphaP_ = points;
+    }
     // The carrier velocity the collision model takes the wall velocity from
     // (pairCollisionCoeffs U; empty without collisions).
     std::string collisionUName() const;
@@ -234,13 +408,33 @@ public:
         colliding_ = false;
         writeUCorrect_ = true;
     }
-    // KinematicCloud::evolve for the time step ending at `time`.
-    void evolve(double time, double deltaT);
+    // KinematicCloud::evolve for the time step ending at `time`: the cloud
+    // evolves when it is active and (cloudSolution::solveThisStep) at a
+    // write time or every calcFrequency time steps (timeIndex < 0: always).
+    // A steady cloud (cloudSolution transient false) injects its steady
+    // parcels, tracks them over maxTrackTime, relaxes its sources towards
+    // those of the last evolve and then removes them again.
+    void evolve(double time, double deltaT, long long timeIndex = -1, bool writeTime = false);
+    bool transient() const { return transient_; }
+    bool active() const { return active_; }
+    // stochasticDispersionRAS: the carrier turbulence (cell values of k and
+    // epsilon, as the solver's turbulence model gives them).
+    // gradientDispersionRAS also needs grad(k) (cell values).
+    bool dispersion() const { return dispersion_; }
+    bool gradientDispersion() const { return dispersion_ && gradientDispersion_; }
+    void setTurbulence(const Array<scalar>* k, const Array<scalar>* epsilon, const Array<Vec3>* gradk = nullptr) {
+        kc_ = k;
+        epsc_ = epsilon;
+        gradkc_ = gradk;
+    }
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
     // The uniform/lagrangian state (particle count, sub-model state).
-    void readRestartState(const std::string& timeDir);
+    void readRestartUniform(const std::string& timeDir);
+    bool exactSources() const;
+    bool breakupDraws() const;
+    bool sequentialMove(bool correct) const;
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
@@ -280,11 +474,16 @@ public:
     // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
     // volumes V.
     void theta(const Array<scalar>& V, Array<scalar>& out) const;
+    // Mass of the parcels per cell volume (KinematicCloud::rhoEff).
+    void rhoEff(const Array<scalar>& V, Array<scalar>& out) const;
     // constantProperties alphaMax (DPMFoam's alphacMin = 1 - alphaMax).
     scalar alphaMax() const { return alphaMax_; }
     // An MPPIC cloud with the implicit packing model needs the solver's
     // volume-fraction equation (mppic.hpp).
     bool implicitPacking() const { return mppic_ && mppic_->implicitPacking(); }
+    // An MPPIC cloud with a packing or damping model (v1912 supports neither
+    // on a moving mesh).
+    bool mppicPackingOrDamping() const { return mppic_ && (mppic_->packingActive() || mppic_->dampingActive()); }
     void setImplicitPackingSolver(ImplicitPackingSolver s) {
         if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
     }
@@ -296,8 +495,12 @@ public:
     // of trackTime.
     void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false,
               const Array<scalar>* trackTimes = nullptr);
+    // Adds the breakup child parcels a move recorded (see move).
+    void addChildren(ParcelArrays& p, scalar trackTime, bool injection, bool correct);
     // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
+    // SurfaceFilmModel::inject (public: it launches device lambdas).
+    void injectFromFilm();
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     // Cloud::move in a decomposed run: the parcels that stopped on a
@@ -306,9 +509,22 @@ public:
     // Collective.
     void transferParcels(scalar dt, bool correct);
     void accumulateSources(const ParcelArrays& p);
+    // voidFraction: adds the last move's slots to theta_ (n parcels), and
+    // divides theta_ by deltaT*V at the end of an evolve (public: device
+    // lambdas).
+    void accumulateTheta(label n);
+    void finishTheta();
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
+    void resetSources();
+    // The source fields of the start time (steady restart).
+    void readSources(const std::string& timeDir);
+    // Steady clouds: S = S0 + coeff (S - S0) for each source field.
+    void relaxSources();
+    // Steady clouds: InjectionModel::injectSteadyState for every injector
+    // (public: holds device lambdas).
+    void injectSteady(double time);
 
 private:
     void readProperties();
@@ -324,6 +540,8 @@ private:
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
 
     std::string name_, phase_;
+    // Name of the carrier viscosity field (interpolationSchemes key).
+    std::string muName_;
     ReactingSettings reacting_;
     // Thermo carrier (setThermoCarrier).
     const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
@@ -339,6 +557,12 @@ private:
     Array<scalar> parcelPhaseChange_;  // per parcel, last move
     // PhaseChangeModel mass: the value of the last write (base) + since.
     mutable WriteSum phaseChangeMass_;
+    // ReactingMultiphaseCloud: devolatilised and surface-reacted mass.
+    Array<scalar> parcelDevol_, parcelSurface_;
+    mutable WriteSum devolatilisationMass_, surfaceReactionMass_;
+    const Array<scalar>* G_ = nullptr;
+    double sigma_ = 0;
+    Array<scalar> radAreaP_, radT4_, radAreaPT4_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
@@ -346,6 +570,12 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    // Steady tracking (cloudSolution): evolve every calcFrequency
+    // iterations over maxTrackTime; the sources are relaxed towards the
+    // previous evolve's and the parcels removed again afterwards.
+    label calcFrequency_ = 1;
+    double maxTrackTime_ = 0;
+    bool resetSourcesOnStartup_ = true;
     // An OpenFOAM Foundation (v11+) cloud (a `type` entry): its injection
     // (InjectionModel::inject of OpenFOAM 13: parcels start at their step
     // fraction without an injection move, deferred parcels and mass,
@@ -354,16 +584,16 @@ private:
     // Foundation: the cloud's generator (seed 0) and the standard normal
     // generator taken from it at construction.
     Random13 rnd13_, stdNormal13_;
-
     bool coupled_ = false, semiImplicitU_ = true;
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
     Array<scalar> UCoeff_;
     Array<scalar> hsTrans_, hsCoeff_, rhoTrans_;
     bool semiImplicitH_ = false, semiImplicitRho_ = false, semiImplicitYi_ = false;
-    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
+    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1, sourceCoeffRad_ = 1;
     std::vector<std::string> carrierNames_;
-    Array<int> srcMGid_;  // carrier specie of each srcM component
+    std::string startDir_;  // the start time's directory (readRestart)
+    Array<int> srcMGid_;    // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
@@ -381,6 +611,14 @@ private:
     // forces
     int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
     bool gravity_ = false;
+    // InterfaceForce: C and the phase fraction alpha; the cell (and, for
+    // cellPoint, point) values of grad(alpha (1 - alpha)).
+    bool interface_ = false;
+    scalar interfaceC_ = 0;
+    std::string interfaceAlpha_;
+    int interpGradAlpha_ = 0;
+    const Array<Vec3>* gradAlphaC_ = nullptr;
+    const Array<Vec3>* gradAlphaP_ = nullptr;
     std::string alphacName_;  // the dense drag models' carrier volume fraction
     const Array<scalar>* alphac_ = nullptr;
     // patches
@@ -389,6 +627,13 @@ private:
     std::string interactionModel_;
     std::vector<PatchRule> rulesHost_;
     Array<PatchRule> rules_;
+    // setWallVelocity
+    Array<Vec3> wallU1_, wallU0_;
+    Array<char> wallFix_;
+    Array<label> wallHit_;
+    std::vector<Vec3> wallUPrev_;
+    bool wallVel_ = false, wallLazy_ = true, wallOldCreated_ = false, wallPrevSet_ = false;
+    double meshDeltaT_ = 0;
     std::vector<std::string> groupNames_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
@@ -407,7 +652,7 @@ private:
     struct Injector {
         std::string name;
         int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13),
-                       // 4 injectedParticleInjection
+                       // 4 injectedParticleInjection, 5 injectedParticleDistributionInjection, 6 lookup table
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -425,10 +670,12 @@ private:
         double massFlowRate13 = 0;
         label patchStart13 = 0;
         std::vector<double> sumFaceArea13;
+        std::vector<double> sumProcArea13;
         std::vector<std::vector<double>> sumFaceTriArea13;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
-        int sizeDist = 0;
+        int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
+        std::vector<double> generalX, generalY, generalIntegral;
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
         // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
@@ -451,9 +698,23 @@ private:
         // patchInjection: patchInjectionBase's triangulated patch, a
         // constant flowRateProfile
         double duration = 0, parcelsPerSecond = 0, flowRate = 1, patchArea = 0;
+        // Steady clouds: the injected mass per second.
+        TimeFunction massFlowRate;
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
+        // <kind>LookupTableInjection (type 4): the inputFile's injectors
+        // (lookupFields: 5 kinematic, 7 thermo, 8 reacting, 11
+        // reactingMultiphase), their cells, randomise.
+        struct LookupEntry {
+            Vec3 x, U;
+            double d = 0, rho = 0, mDot = 0, T = 0, Cp = 0;
+            std::vector<double> Y, YGas, YLiquid, YSolid;
+            label cell = -1;
+        };
+        std::vector<LookupEntry> lookup;
+        int lookupFields = 0;
+        bool randomise = false;
         // Decomposed runs: cumulative triangle areas of the processors
         // (sumTriMagSf: 0, then up to and including each rank).
         std::vector<double> sumTriProc;
@@ -480,12 +741,17 @@ private:
         std::size_t taggedCurrent = 0, sampleCurrent = 0;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    // Injection times (SOI, duration) are in user time: crank-angle degrees
+    // with an engine time (OpenFOAM's userTimeToTime).
+    double userToSeconds(double t) const { return case_.userTimeScale() != 1 ? t / case_.userTimeScale() : t; }
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;
     // An injectedParticle cloud (extractEulerianParticles output) of the
     // start time: positions, start of injection, diameters, velocities
     // (x y z per particle) and, when asked for, the tags.
@@ -504,13 +770,41 @@ private:
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
+    // patchInjectionBase::setPositionAndCell (false: the point falls in the
+    // area beyond the last triangle, "another processor's").
+    bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell);
+    void steadyEvolve(double time);
+    // KinematicCloud::storeState / restoreState of a steady evolve: the
+    // parcels, random numbers, injector, patch-interaction and phase-change
+    // counters (and the sources, the relaxation's old values).
+    struct SteadyState {
+        HostParcels parcels;
+        CloudRandom rnd;
+        std::vector<Injector> injectors;
+        std::vector<WriteSum> stickMass, escapeMass;
+        std::vector<label> stickN, escapeN;
+        label escapedParcels = 0;
+        WriteSum escapedMass, phaseChangeMass, devolatilisationMass, surfaceReactionMass;
+        Array<Vec3> UTrans;
+        Array<scalar> UCoeff, hsTrans, hsCoeff, rhoTrans, radAreaP, radT4, radAreaPT4;
+    };
+    std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
+    // Injection models of the restart's OutputProperties that are no longer
+    // configured: OpenFOAM keeps the restored entries and writes them back.
+    struct StaleInjector {
+        std::string name;
+        double volumeTotal = 0, massInjected = 0, timeStep0 = 0;
+        label nInjections = 0, parcelsAddedTotal = 0;
+    };
+    std::vector<StaleInjector> staleInjectors_;
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
     // injection and MPPIC isotropy models draw from it.
     CloudRandom rnd_;
     // Random::globalSample01: drawn by the master, the same on all
     // processors (collective in a decomposed run).
     double globalSample01();
+    double globalScalar01_13();
     // InjectionModel::findCellAtPosition in a decomposed run: the highest
     // rank that finds the cell owns the position (-1 on the others); the
     // nearest-cell retry for positions no processor finds. Collective.
@@ -522,8 +816,15 @@ private:
     bool cellValueSourceCorrection_ = false;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
+    // Patch interaction writeToFile: postProcessing/lagrangian/<cloud>/
+    // patchInteractionModel/<start time>/<model>.dat, a line per info().
+    std::string interactionFile_;
+    mutable bool interactionHeader_ = false;
+    double curInfoTime_ = 0;
     mutable WriteSum escapedMass_;
-    label nextOrigId_ = 0;
+    // OpenFOAM's particle counter is one static shared by every cloud of
+    // a run (shareParticleCounter links the clouds).
+    std::shared_ptr<label> origCounter_ = std::make_shared<label>(0);
 
     ParcelArrays parcels_;
     const Array<scalar>* rho_ = nullptr;
@@ -533,6 +834,122 @@ private:
     const Array<Vec3>* UP_ = nullptr;
     const Array<scalar>* muP_ = nullptr;
     Array<label> failed_;
+    bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
+    // stochasticDispersionRAS (dispersionModel).
+    bool dispersion_ = false;
+    const Array<scalar>* kc_ = nullptr;
+    const Array<scalar>* epsc_ = nullptr;
+    const Array<Vec3>* gradkc_ = nullptr;
+    bool gradientDispersion_ = false;
+    Array<CloudRandom> rndDevice_;
+    // Spray breakup child parcels (ReitzKHRT): the records a move writes
+    // (parent, state and properties at the breakup), and the children
+    // created during injection moves (they join the cloud unmoved, before
+    // their parent, as in OpenFOAM).
+    double averageParcelMass_ = 0;
+    // Atomization: the time at the end of the step, the ambient pressure and
+    // the injectors' flow-rate tables on the device.
+    double curTime_ = 0, pAmbient_ = 0;
+    // patchPostProcessing cloud functions and the hits of the last move
+    // (kPostHits slots per parcel, in hit order; postPatchSel_ per patch).
+    int postSlots_ = 4;
+    std::vector<PatchPostProcessingFn> postFns_;
+    Array<PostHit> postHit_;
+    Array<scalar> postHitY_;
+    Array<label> postHitN_, postAny_;
+    Array<char> postSel_;
+    bool steadyWrite_ = false;
+    // Steady clouds: the first evolve runs the constructed cloud functions;
+    // every later one runs the copies restoreState left (no .dat file, time
+    // origin 0, a fresh erosion field).
+    bool steadyFirst_ = true;
+    struct SteadyFnState {
+        ParticleTracksFn tracks;
+        std::vector<FacePostProcessingFn> faces;
+        std::vector<ParticleCollectorFn> collectors;
+        std::vector<double> cd, cd0;
+        double cdTime0 = 0;
+    };
+    SteadyFnState storeSteadyFns() const;
+    void restoreSteadyFns(const SteadyFnState& c);
+    void writeFnsAtWrite(double time);
+    void collectPostHits(const ParcelArrays& P);
+    std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
+                           label typeId, scalar mass0, label origProc = 0) const;
+    void writePostFns(double time);
+    std::string particleCountEntries() const;
+    std::unique_ptr<ParticleTracksFn> tracksFn_;
+    int trackSlots_ = 8;
+    Array<label> trCount_, trN_;
+    Array<PostHit> trRec_;
+    Array<scalar> trY_;
+    void writeTracks(double time);
+    std::vector<FacePostProcessingFn> faceFns_;
+    static constexpr int kFaceHits = 8;
+    Array<char> faceSel_;  // per mesh face: in a facePostProcessing zone
+    Array<label> fhN_, fhFace_;
+    Array<scalar> fhMass_;
+    void readFacePostProcessing(const std::string& name, const io::Dictionary& fd);
+    void writeFaceFns(double time);
+    // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
+    // in each parcel's cell (postMove), per cell in parcel and sub-step
+    // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
+    bool voidFraction_ = false, thetaValid_ = false;
+    double evolveDeltaT_ = 1;
+    Array<scalar> theta_;
+    Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
+    Array<scalar> vfVal_;
+    // particleErosion (Q, per boundary face, accumulated over the run) and
+    // patchCollisionDensity (hits per area of every patch, and its rate
+    // between writes): the last move's boundary hits (postPatch, before
+    // the interaction), kWallHits slots per parcel.
+    int wallSlots_ = 8;
+    bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;
+    std::vector<char> erosionPatch_;  // per patch
+    double erosionP_ = 0, erosionPsi_ = 2, erosionK_ = 2, cdMinSpeed_ = -1, cdTime0_ = 0;
+    std::vector<double> erosionQ_, cd_, cd0_, cdOut_, cdRate_;  // per boundary face
+    Array<char> whSel_;
+    Array<label> whN_, whFace_;
+    Array<scalar> whQ_;
+    Array<char> whC_;
+    void collectWallHits(label n);
+    std::vector<ParticleCollectorFn> collectors_;
+    int collectSlots_ = 8;
+    Array<Vec3> pcPlaneP_, pcPlaneN_;  // a point and the normal of each collector plane
+    Array<label> pcN_;
+    Array<CollectHit> pcHit_;
+    void readParticleCollector(const std::string& name, const io::Dictionary& fd);
+    void collectCollectorHits(label n);
+    void writeCollectors(double time);
+    void readWallHitFns(const std::string& name, const std::string& type, const io::Dictionary& fd);
+    Array<double> injTabX_, injTabY_;
+    Array<label> childCount_, childParent_;
+    Array<TrackState> childState_;
+    Array<Vec3> childU_;
+    Array<scalar> childT_, childCp_, childRho_, childD_, childNp_, childMass0_, childY_, childSp_, childAge_;
+    HostParcels pendingChildren_;
+    // ThermoSurfaceFilm (see attachFilm).
+    struct FilmSettings {
+        int interaction = -1;  // -1 no model, 0 absorb, 1 bounce, 2 splashBai
+        label patch = -1;      // polyMesh patch
+        double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
+        int parcelsPerSplash = 2;
+        label splashParcelType = -1, ejectedParcelType = -1;
+    } film_;
+    std::vector<FilmEject> filmEject_;
+    Array<scalar> filmDelta_;
+    Array<Vec3> filmUw_, filmNf_, filmCf_;
+    // Per parcel of a move: the patch face of its film hit (-1 none) and
+    // the sources it brings.
+    Array<label> filmFace_;
+    Array<scalar> filmMass_, filmPres_, filmEnergy_;
+    Array<Vec3> filmMom_;
+    std::vector<FilmHit> filmHits_;
+    // SurfaceFilmModel / ThermoSurfaceFilm counters (since the last write,
+    // and the totals at the last write or restart).
+    mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
+    mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
+    static constexpr int kMaxSplash = 8;
 };
 
 }  // namespace vela::lagrangian

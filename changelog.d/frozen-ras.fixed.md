@@ -1,0 +1,1 @@
+- `turbulence off` in a v1912 RAS model now freezes the model like OpenFOAM v1912 does: nut keeps its value from the initial fields. Before, Vela ran the case laminar, which only matched Foundation cases.

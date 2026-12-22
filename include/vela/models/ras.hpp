@@ -45,6 +45,10 @@ struct WallData {
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
     // manipulateMatrix). [nBoundaryFaces]
     Array<scalar> faceWeight;
+    // 1 on the faces of epsilonWallFunction patches with lowReCorrection
+    // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
+    // has it. [nBoundaryFaces]
+    Array<scalar> lowRe;
 };
 
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
@@ -170,6 +174,12 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // psi's boundary coefficients updated as OpenFOAM's fvMatrix
+    // constructor does (once per time level). v1912's equations build their
+    // right-hand-side matrices (fvOptions, fvm::Sp) first, so the explicit
+    // terms of the left-hand side (fvc::grad(psi), the diffusivity's
+    // boundary values) see the updated boundary values.
+    void updateBoundaryCoeffs(fv::volScalarField& psi) const;
     // kLowReWallFunction patches of k: the wall k from the cell k (log law
     // above yPlusLam, the low-Re fit below), evaluated when the k equation
     // is assembled (OpenFOAM's fvMatrix constructor updates the patch
@@ -328,6 +338,9 @@ void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeff
 // epsilon wall functions and wall functions on patches that are not walls.
 std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
                                               const std::string& model, std::vector<bool>& isWall);
+// Fills wall.lowRe from the epsilonWallFunction patches' lowReCorrection.
+void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
+                        const std::vector<label>& patches);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
@@ -584,6 +597,7 @@ public:
 
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField& omega() const { return omega_; }
+    scalar betaStar() const { return betaStar_; }
     const fv::volScalarField* findField(const std::string& name) const override {
         if (name == "k") return &k_;
         if (name == "omega") return &omega_;

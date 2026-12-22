@@ -90,6 +90,10 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
     initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
+    const std::string& sa = control_.stopAt;
+    if (sa != "endTime" && sa != "writeNow" && sa != "noWriteNow" && sa != "nextWrite")
+        throw std::runtime_error("controlDict: stopAt " + sa +
+                                 " is not valid (endTime, writeNow, noWriteNow, nextWrite)");
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -155,6 +159,20 @@ void RunTime::increment() {
         }
     } else {
         throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+    }
+    // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
+    // the run at this step (writeNow also writes it; nextWrite at the next
+    // write time).
+    if (!(t_ > control_.endTime + 0.5 * dt_)) {
+        const std::string& sa = control_.stopAt;
+        if (sa == "noWriteNow") {
+            control_.endTime = t_;
+        } else if (sa == "writeNow") {
+            control_.endTime = t_;
+            writeTime_ = true;
+        } else if (sa == "nextWrite" && writeTime_) {
+            control_.endTime = t_;
+        }
     }
     // OpenFOAM Time::operator++: at a write time, raise timePrecision until
     // the name read back differs from the previous time by deltaT (within
@@ -254,6 +272,9 @@ public:
     std::ostream& log() override { return s().log_; }
     std::string num(double x) const override { return s().num(x); }
     double time() const override { return s().time_->value(); }
+    // crankConRod engines: user time in crank-angle degrees.
+    double timeToUserTime(double t) const override { return t * s().time_->userTimeScale(); }
+    double userTimeToTime(double t) const override { return t / s().time_->userTimeScale(); }
     const std::string& timeName() const override { return s().time_->timeName(); }
     long long timeIndex() const override { return s().time_->timeIndex(); }
     const std::string& startTimeName() const override { return start_ ? startName_ : s().startTimeName_; }
@@ -289,6 +310,9 @@ public:
         return v;
     }
     bool postProcessing() const override { return s().postProcessing_; }
+    functionObjects::Host* regionHost(const std::string& region) override {
+        return s().regionFunctionObjectHost(*this, region);
+    }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
@@ -314,7 +338,13 @@ public:
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
     fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
+    std::vector<const fv::FvOption*> porosityModels() const override {
+        std::vector<const fv::FvOption*> out = functionObjects::Host::porosityModels();
+        for (const fv::FvOption* z : s().porosityZones()) out.push_back(z);
+        return out;
+    }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
+    const fv::volScalarField* mixtureForceDensity() const override { return s().mixtureForceDensityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
         return s().hydrostaticPressure(r);
@@ -379,10 +409,21 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         userScale = engineUserTimeScale(io::readDictionary(eg, po));
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
-        // (timeStart, intervals, table time columns); not converted yet.
+        // (timeStart/timeEnd and runTime intervals are converted by the
+        // function object list; table time columns are written in user
+        // time). Checked so far: coded (setDeltaT, userTimeToTime) and
+        // momentum; the others may write seconds in their tables.
         const io::Dictionary* fos = control.dict.findDict("functions");
-        if (userScale != 1 && fos && !fos->empty())
-            io::refuse("functions", "function objects with a crank-angle engine time (engineType crankConRod)");
+        if (userScale != 1 && fos) {
+            for (const io::Entry* e : fos->entries()) {
+                if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
+                const std::string type = e->dict().getOrDefault<std::string>("type", "");
+                if (type != "coded" && type != "momentum")
+                    io::refuse("functions", "function object " + e->keyword() + " (" + type +
+                                                ") with a crank-angle engine time (engineType crankConRod): "
+                                                "only coded and momentum are supported");
+            }
+        }
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     // With adjustTimeStep, OpenFOAM continues from the written time step
@@ -413,10 +454,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         // moving mesh builds them again after each move (collective).
         decomposedCouplings_ = [procPatches](const PolyMesh& m, std::shared_ptr<const parallel::AmiHalo>* halo,
                                              label* haloOffset) {
-            const std::vector<char> splitAmi = parallel::splitAmiPatches(m);
+            const std::vector<char> splitAmi = parallel::splitAmiPatches(m, &procPatches);
             const MeshGeometry g = computeGeometry(m);
             Couplings cp = buildCouplings(m, g, splitAmi);
-            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi);
+            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi, &procPatches);
             *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
             if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
             return cp;
@@ -439,6 +480,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    // fvSolution cache { grad(U); ... }: gradients reused while their field
+    // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
+    if (case_.fvSolution().isDict("cache")) {
+        const io::Dictionary& cd = case_.fvSolution().subDict("cache");
+        if (!cd.found("active") || cd.get<bool>("active")) {
+            std::set<std::string> names;
+            for (const std::string& k : cd.keys())
+                if (k != "active") names.insert(k);
+            ctx_->registry().setCachedNames(std::move(names));
+        }
+    }
 
     if (!hasPressure()) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
@@ -646,8 +698,8 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool vali
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get(), setup_.phase};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,          schemes_,         *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase, turbulenceSuffix_};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -716,6 +768,37 @@ void IncompressibleSolver::regionIncrementTime(double deltaT) {
 void IncompressibleSolver::clearSolverRecords() {
     residuals_.clear();
     solverPerf_.clear();
+}
+
+bool IncompressibleSolver::outerCorrectorConverged(const io::Dictionary* control,
+                                                   std::map<std::string, std::size_t>& solveIndex) {
+    if (!control) return false;
+    // The largest component's initial residual of one solve.
+    const auto residual = [](const std::vector<linalg::SolverPerformance>& solve) {
+        scalar r = 0;
+        for (const auto& p : solve) r = std::max(r, p.initialResidual);
+        return static_cast<double>(r);
+    };
+    bool checked = false, achieved = true;
+    for (const auto& [name, solves] : solverPerf_) {
+        const io::Entry* e = control->findEntry(name);
+        if (!e || solves.empty()) continue;
+        if (!e->isDict()) {
+            throw std::runtime_error(control->path() + "/" + name +
+                                     ": corrector convergence criteria are dictionaries with tolerance and relTol");
+        }
+        const auto it = solveIndex.find(name);
+        const std::size_t i = it == solveIndex.end() ? 0 : it->second;
+        if (i >= solves.size()) continue;
+        const double r0 = residual(solves.front()), r = residual(solves[i]);
+        const double tol = e->dict().get<double>("tolerance"), relTol = e->dict().get<double>("relTol");
+        checked = true;
+        achieved = achieved && (r < tol || r / (r0 + 1e-150) < relTol);
+    }
+    for (const auto& [name, solves] : solverPerf_) solveIndex[name] = solves.size();
+    const bool converged = checked && achieved;
+    if (converged) log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
+    return converged;
 }
 
 bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
@@ -955,7 +1038,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
-    const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(" + momentumPhiName_ + "," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
     {
@@ -1253,7 +1336,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) {
+    if (meshDynamic() || staticUf_) {
         if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
         nOldUf_ = std::min(nOldUf_ + 1, 2);
@@ -1553,9 +1636,25 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                     nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
             }
         }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf) with the face
+        // velocity Uf, whose flux is the absolute flux (fvc::correctUf), on
+        // every face (no MRF.zeroFilter). Uf starts as interpolate(U), so the
+        // first step of a run has no correction.
+        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        if (foundationMrf) {
+            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+            if (time_->timeIndex() == mrfUfStart_) return;
+            phiUf0 = phiOld_.clone();
+            mrf_->makeAbsolute(phiUf0);
+            if (backward && nOldPhi_ >= 2) {
+                phiUf00 = phiOldOld_.clone();
+                mrf_->makeAbsolute(phiUf00);
+            }
+        }
+        const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo = !backward       ? po
                             : meshDynamic() ? (nOldUf_ >= 2 ? phiUf00.data() : po)
+                            : foundationMrf ? (nOldPhi_ >= 2 ? phiUf00.data() : po)
                             : nOldPhi_ >= 2 ? phiOldOld_.data()
                                             : po;
         const scalar* ri = rAU.internal().data();
@@ -1571,7 +1670,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
@@ -1790,8 +1889,14 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
         if (!fvOptions_->addMassSource(volSrc.data())) volSrc = Array<scalar>();
     }
+    // v1912 simpleControl: the firstIteration flag (solverInfo residual
+    // fields) is set for the first non-orthogonal corrector only, and again
+    // after the loop. Only this SIMPLE pressure loop keeps it.
+    fv::FieldRegistry& reg = ctx_->registry();
+    if (!o.transient) reg.setFirstIterationTracked(true);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        if (!o.transient) reg.setFirstIteration(nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -1814,6 +1919,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             parallel_for(nf, VELA_LAMBDA(label f) { out[f] = a[f] - b[f]; });
         }
     }
+    if (!o.transient) reg.setFirstIteration(true);
 
     // Continuity errors (continuityErrs.H).
     {
@@ -1911,6 +2017,8 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     appendMeshMotionData(data);
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    // v1912 singlePhaseTransportModel: a non-Newtonian nu is AUTO_WRITE.
+    if (const fv::volScalarField* nu = turbulence_->writtenNu()) data.push_back(toFieldData(*nu, dimensions(0, 2, -1)));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);

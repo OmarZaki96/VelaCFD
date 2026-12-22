@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <tuple>
 #include <type_traits>
 
@@ -309,6 +310,8 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
         }
     }
 
+    makeConstraints();
+
     // Faces of every cell.
     cellFaceOffsets_.assign(sz(mesh.nCells) + 1, 0);
     for (label f = 0; f < nFaces; ++f) {
@@ -339,6 +342,151 @@ void CellPointInterpolation::addCyclic(std::vector<T>& v) const {
     }
 }
 
+// OpenFOAM v1912 volPointInterpolation applies the point constraints
+// after the averaging (pointConstraints::constrain): first the constraint
+// point patch fields evaluate, patch by patch (symmetry: the mean of the
+// value and its reflection in the point normal, the normalised sum of the
+// unit normals of the patch faces around the point; symmetryPlane: the
+// same with the patch normal, the mean of the face unit normals; wedge:
+// the projection onto the plane of the normal of the patch's first point),
+// then the points on the edges of the non-empty, uncoupled patches get the
+// combined constraint of the constraint patches there (plane, line or
+// fixed). Scalars are unchanged.
+void CellPointInterpolation::makeConstraints() {
+    const PolyMesh& mesh = mesh_;
+    const label nInt = mesh.nInternalFaces();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const auto unit = [&](label f) {
+        const Vec3 a = geo_.faceAreas[sz(f)];
+        const scalar m = std::sqrt(magSqr(a));
+        return m > 0 ? a / m : Vec3{0, 0, 0};
+    };
+    const auto normalise = [](Vec3 v) {
+        const scalar m = std::sqrt(magSqr(v));
+        return m < scalar(1e-150) ? Vec3{0, 0, 0} : v / m;
+    };
+    // Per patch: local points (first appearance), point normals, faces of
+    // each point, boundary points (on edges with one face of the patch).
+    struct PatchPoints {
+        std::vector<label> points;
+        std::vector<Vec3> normals;
+        std::vector<char> onEdge;
+    };
+    const auto patchPoints = [&](const Patch& p) {
+        PatchPoints r;
+        std::vector<label> local(sz(mesh.nPoints()), -1);
+        std::vector<Vec3> sum;
+        std::map<std::pair<label, label>, int> edges;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            const Vec3 u = unit(f);
+            for (label i = 0; i < n; ++i) {
+                label& l = local[sz(v[i])];
+                if (l < 0) {
+                    l = static_cast<label>(r.points.size());
+                    r.points.push_back(v[i]);
+                    sum.push_back(Vec3{0, 0, 0});
+                }
+                sum[sz(l)] = sum[sz(l)] + u;
+                const label a = v[i], b = v[(i + 1) % n];
+                ++edges[{std::min(a, b), std::max(a, b)}];
+            }
+        }
+        for (const Vec3& x : sum) r.normals.push_back(normalise(x));
+        r.onEdge.assign(r.points.size(), 0);
+        for (const auto& [e, count] : edges) {
+            if (count != 1) continue;
+            r.onEdge[sz(local[sz(e.first)])] = 1;
+            r.onEdge[sz(local[sz(e.second)])] = 1;
+        }
+        return r;
+    };
+    const auto meanNormal = [&](const Patch& p) {
+        Vec3 n{0, 0, 0};
+        for (label f = p.start; f < p.start + p.size; ++f) n = n + unit(f);
+        return p.size > 0 ? n / static_cast<scalar>(p.size) : n;
+    };
+    (void)nInt;
+
+    // Corner constraints: rank (0..3) and direction per point.
+    std::map<label, std::pair<int, Vec3>> corner;
+    const auto apply = [](std::pair<int, Vec3>& pc, const Vec3& cd) {
+        if (pc.first == 0) {
+            pc = {1, cd};
+        } else if (pc.first == 1) {
+            const Vec3 pn = cross(cd, pc.second);
+            const scalar m = std::sqrt(magSqr(pn));
+            if (m > scalar(1e-3)) pc = {2, pn / m};
+        } else if (pc.first == 2) {
+            if (std::abs(dot(cd, pc.second)) > scalar(1e-3)) pc = {3, Vec3{0, 0, 0}};
+        }
+    };
+    for (const Patch& p : mesh.patches) {
+        const bool sym = p.type == "symmetry", plane = p.type == "symmetryPlane", wedge = p.type == "wedge";
+        if (p.type == "empty" || isCoupledPatchType(p.type)) continue;
+        const PatchPoints pp = patchPoints(p);
+        const Vec3 pn = (plane || wedge) ? meanNormal(p) : Vec3{0, 0, 0};
+        if (sym || plane || wedge) {
+            PointOp op;
+            op.project = wedge;
+            for (std::size_t i = 0; i < pp.points.size(); ++i) {
+                op.points.push_back(pp.points[i]);
+                op.normals.push_back(sym ? pp.normals[i] : plane ? pn : pp.normals[0]);
+            }
+            patchOps_.push_back(std::move(op));
+        }
+        for (std::size_t i = 0; i < pp.points.size(); ++i) {
+            if (!pp.onEdge[i]) continue;
+            auto& pc = corner[pp.points[i]];  // unconstrained when new
+            if (sym) apply(pc, pp.normals[i]);
+            if (plane || wedge) apply(pc, pn);
+        }
+    }
+    for (const auto& [pt, pc] : corner) {
+        if (pc.first == 0) continue;
+        cornerPoints_.push_back(pt);
+        cornerRank_.push_back(pc.first);
+        cornerDir_.push_back(pc.second);
+    }
+}
+
+void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
+    for (const PointOp& op : patchOps_) {
+        for (std::size_t i = 0; i < op.points.size(); ++i) {
+            Vec3& x = v[static_cast<std::size_t>(op.points[i])];
+            const Vec3& n = op.normals[i];
+            if (op.project) {
+                // transform(I - n n, x)
+                x = Vec3{(1 - n.x * n.x) * x.x + (-n.x * n.y) * x.y + (-n.x * n.z) * x.z,
+                         (-n.y * n.x) * x.x + (1 - n.y * n.y) * x.y + (-n.y * n.z) * x.z,
+                         (-n.z * n.x) * x.x + (-n.z * n.y) * x.y + (1 - n.z * n.z) * x.z};
+            } else {
+                // (x + transform(I - 2 n n, x))/2
+                const Vec3 r{(1 - 2 * n.x * n.x) * x.x + (-2 * n.x * n.y) * x.y + (-2 * n.x * n.z) * x.z,
+                             (-2 * n.y * n.x) * x.x + (1 - 2 * n.y * n.y) * x.y + (-2 * n.y * n.z) * x.z,
+                             (-2 * n.z * n.x) * x.x + (-2 * n.z * n.y) * x.y + (1 - 2 * n.z * n.z) * x.z};
+                x = (x + r) / scalar(2);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < cornerPoints_.size(); ++i) {
+        Vec3& x = v[static_cast<std::size_t>(cornerPoints_[i])];
+        const Vec3& d = cornerDir_[i];
+        if (cornerRank_[i] == 1) {
+            x = Vec3{(1 - d.x * d.x) * x.x + (-d.x * d.y) * x.y + (-d.x * d.z) * x.z,
+                     (-d.y * d.x) * x.x + (1 - d.y * d.y) * x.y + (-d.y * d.z) * x.z,
+                     (-d.z * d.x) * x.x + (-d.z * d.y) * x.y + (1 - d.z * d.z) * x.z};
+        } else if (cornerRank_[i] == 2) {
+            x = Vec3{(d.x * d.x) * x.x + (d.x * d.y) * x.y + (d.x * d.z) * x.z,
+                     (d.y * d.x) * x.x + (d.y * d.y) * x.y + (d.y * d.z) * x.z,
+                     (d.z * d.x) * x.x + (d.z * d.y) * x.y + (d.z * d.z) * x.z};
+        } else {
+            x = Vec3{0, 0, 0};
+        }
+    }
+}
+
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {
@@ -356,6 +504,7 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         out[static_cast<std::size_t>(p)] = v;
     }
     syncPoints(out);
+    if constexpr (std::is_same_v<T, Vec3>) constrain(out);
     return out;
 }
 

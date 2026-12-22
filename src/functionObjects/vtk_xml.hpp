@@ -36,8 +36,10 @@ inline std::string base64(const std::vector<unsigned char>& in) {
     return out;
 }
 
+// sizeFactor scales the binary block's size header (v1912's surface
+// writer reports the polygon connectivity's size times sizeof(label)).
 template <class T>
-void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision) {
+void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision, std::uint64_t sizeFactor) {
     if (ascii) {
         char buf[64];
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -54,10 +56,16 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
         return;
     }
     const std::uint64_t n = v.size() * sizeof(T);
+    const std::uint64_t head = n * sizeFactor;
     std::vector<unsigned char> bytes(sizeof(n) + n);
-    std::memcpy(bytes.data(), &n, sizeof(n));  // little-endian hosts
+    std::memcpy(bytes.data(), &head, sizeof(head));  // little-endian hosts
     if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
     os << base64(bytes) << "\n";
+}
+
+template <class T>
+void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision) {
+    writeData(os, v, ascii, precision, 1);
 }
 
 // Shared by vtkWrite and `vela foamToVTK`.

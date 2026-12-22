@@ -159,6 +159,27 @@ void ownerValues(const FvMeshView m, label nInt, label nb, const scalar* c, scal
     parallel_for(nb, VELA_LAMBDA(label i) { b[i] = c[m.owner[nInt + i]]; });
 }
 
+// OpenFOAM Foundation's cylindrical function object: R = (r^, (a x r)^, a)
+// rows at each point (r the radial part of the direction from the origin),
+// o = R.v, or R^T.v back to Cartesian.
+VELA_HD inline Vec3 unit(const Vec3& x) {
+    const scalar l = mag(x);
+    return l > 0 ? x / l : Vec3{0, 0, 0};
+}
+
+void cylindricalKernel(label n, const Vec3* pts, const Vec3* v, Vec3 origin, Vec3 axis, bool toCartesian, Vec3* o) {
+    const scalar ma = mag(axis);
+    const Vec3 a = ma > 0 ? axis / ma : axis;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 dir = unit(pts[i] - origin);
+            const Vec3 r = unit(dir - a * dot(dir, a));
+            const Vec3 t = unit(cross(a, r));
+            const Vec3 x = v[i];
+            o[i] = toCartesian ? r * x.x + t * x.y + a * x.z : Vec3{dot(r, x), dot(t, x), dot(a, x)};
+        });
+}
+
 void centres(const FvMeshView m, label nInt, label nb, Vec3* C, Vec3* Cb, scalar* V) {
     if (C) {
         parallel_for(m.nCells, VELA_LAMBDA(label i) { C[i] = m.C[i]; });
@@ -203,8 +224,9 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
     static const char* names[] = {
-        "mag",     "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
-        "Lambda2", "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields"};
+        "mag",        "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
+        "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
+        "cylindrical"};
     type_ = names[static_cast<int>(kind)];
     switch (kind) {
         case Kind::mag:
@@ -259,6 +281,14 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
             break;
         case Kind::cellCentres:
         case Kind::cellVolumes:
+            break;
+        case Kind::cylindrical:
+            fields_ = {dict.get<std::string>("field")};
+            origin_ = dict.get<Vec3>("origin");
+            axis_ = dict.get<Vec3>("axis");
+            toCartesian_ = dict.getOrDefault<bool>("toCartesian", false);
+            resultName_ = dict.getOrDefault<std::string>(
+                "result", std::string(toCartesian_ ? "cartesian" : "cylindrical") + "(" + fields_[0] + ")");
             break;
     }
     if (kind == Kind::div && fields_[0] != host.phi().name()) {
@@ -370,6 +400,13 @@ void FieldOperation::execute() {
             }
             case Kind::cellVolumes:
                 scalarResult("V", solvers::dimensions(0, 3, 0), "calculated");
+                break;
+            case Kind::cylindrical:
+                if (!vectorField(fields_[0])) {
+                    throw std::runtime_error("function object " + name_ + ": " + fields_[0] +
+                                             " is not a vector field of this run");
+                }
+                vectorResult(resultName_, dimensionsOf(fields_[0]), "calculated");
                 break;
         }
         for (const Result& r : results_) {
@@ -491,6 +528,14 @@ void FieldOperation::execute() {
                    th.T().internal().data(), th.psi().internal().data(), r.internal().data());
             machNo(r.boundary().size(), th.properties(), U.boundary().data(), th.p().boundary().data(),
                    th.T().boundary().data(), th.psi().boundary().data(), r.boundary().data());
+            break;
+        }
+        case Kind::cylindrical: {
+            const fv::volVectorField& v = *vectorField(fields_[0]);
+            fv::volVectorField& r = *results_[0].v;
+            cylindricalKernel(m.nCells, m.C, v.internal().data(), origin_, axis_, toCartesian_, r.internal().data());
+            cylindricalKernel(v.boundary().size(), m.Cf + nInt, v.boundary().data(), origin_, axis_, toCartesian_,
+                              r.boundary().data());
             break;
         }
         case Kind::cellVolumes:
@@ -656,6 +701,39 @@ void TurbulenceFields::execute() {
                     for (int c = 0; c < 6; ++c) out.push_back(((c == 0 || c == 3 || c == 5) ? iso : 0.0) - nu * t[c]);
                 }
             }
+            // Coupled patches: the field algebra's patch values there are
+            // OpenFOAM's evaluated coupled values (the interpolation of the
+            // cells on both sides), as for any field after evaluate().
+            bool anyCoupled = false;
+            for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi)
+                anyCoupled = anyCoupled || ctx.coupledPatch(pi);
+            if (anyCoupled) {
+                const auto pack = [](const std::vector<double>& v) {
+                    std::vector<SymmTensor> t(v.size() / 6);
+                    for (std::size_t i = 0; i < t.size(); ++i)
+                        t[i] = SymmTensor(static_cast<scalar>(v[6 * i]), static_cast<scalar>(v[6 * i + 1]),
+                                          static_cast<scalar>(v[6 * i + 2]), static_cast<scalar>(v[6 * i + 3]),
+                                          static_cast<scalar>(v[6 * i + 4]), static_cast<scalar>(v[6 * i + 5]));
+                    return t;
+                };
+                fv::VolField<SymmTensor> tf(ctx, "turbulenceProperties:" + it.field, SymmTensor{}, "calculated");
+                tf.setInternal(pack(it.tensorInternal));
+                tf.boundary().assign(pack(it.tensorBoundary));
+                tf.evaluateCoupled();
+                const std::vector<SymmTensor> b = tf.boundary().toHost();
+                for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi) {
+                    if (!ctx.coupledPatch(pi)) continue;
+                    const auto& p = ctx.patches()[static_cast<std::size_t>(pi)];
+                    for (label f = 0; f < p.size; ++f) {
+                        const std::size_t i = static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f);
+                        const SymmTensor& v = b[i];
+                        const double vals[6] = {v.xx, v.xy, v.xz, v.yy, v.yz, v.zz};
+                        for (int c = 0; c < 6; ++c) it.tensorBoundary[6 * i + static_cast<std::size_t>(c)] = vals[c];
+                    }
+                }
+            }
+            host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
+                                                                                   &it.tensorBoundary};
             continue;
         }
         std::vector<double> out[2];
@@ -787,7 +865,11 @@ void PecletNo::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
-    if (regionType == "all") {
+    if (!dict.found("regionType") && dict.found("cellZone")) {
+        // OpenFOAM 13 fvCellSet: cellZone <name>, "all" for every cell.
+        selection_ = dict.get<std::string>("cellZone");
+        region_ = selection_ == "all" ? "all region0" : "cellZone " + selection_;
+    } else if (regionType == "all") {
         region_ = "all region0";
     } else if (regionType == "cellZone") {
         region_ = "cellZone " + dict.get<std::string>("name");
@@ -928,7 +1010,10 @@ void VolFieldValue::write() {
     // and right-aligns the time.
     if (!headerWritten_ && nested_) headerWritten_ = true;
     if (!headerWritten_) {
-        file.headerValue("Region", region_);
+        if (selection_.empty())
+            file.headerValue("Region", region_);
+        else
+            file.headerValue("Selection", selection_);
         file.headerValue("Cells", std::to_string(nCells_));
         file.headerValue("Volume", file.fmt(volume_));
         if (!weightField_.empty()) file.headerValue("Weight field", weightField_);

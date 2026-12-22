@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -286,7 +287,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                         x = cellInfo[mesh.owner[f]];
                     } else {
                         for (label k = sp->donorOffsets[q]; k < sp->donorOffsets[q + 1]; ++k)
-                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x);
+                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x,
+                                 sp->donorPointShift.empty() ? Vec3{0, 0, 0}
+                                                             : sp->donorPointShift[static_cast<std::size_t>(k)]);
                     }
                     if (x.valid()) received.emplace_back(f, x);
                 }
@@ -464,25 +467,43 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // (correctBoundaryPointCells; the first wall point of a cell, in patch
     // point order, sets it).
     if (!correctWalls) return d;
+    // Wall face groups: one per wall patch (v1912), or all wall faces as
+    // one combined patch in patch order (v2412 cellDistFuncs::
+    // useCombinedWallPatch: neighbours and point faces across patches).
+    std::vector<std::vector<label>> groups;
+    if (io::v2412Dialect()) {
+        groups.emplace_back();
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            for (label f = p.start; f < p.start + p.size; ++f) groups.back().push_back(f);
+        }
+    } else {
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            groups.emplace_back();
+            for (label f = p.start; f < p.start + p.size; ++f) groups.back().push_back(f);
+        }
+    }
     std::vector<char> found(static_cast<std::size_t>(nC), 0);
     std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
-    std::vector<std::vector<Vec3>> ctrs(mesh.patches.size());
-    for (label pi : wallPatches) {
-        const Patch& p = mesh.patches[pi];
-        auto& ctr = ctrs[pi];
-        ctr.resize(static_cast<std::size_t>(p.size));
-        for (label i = 0; i < p.size; ++i) ctr[i] = faceCentre(mesh, p.start + i);
+    std::vector<std::vector<Vec3>> ctrs(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        const auto& faces = groups[g];
+        auto& ctr = ctrs[g];
+        const label n = static_cast<label>(faces.size());
+        ctr.resize(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) ctr[i] = faceCentre(mesh, faces[i]);
         for (auto& pf : pointFaces) pf.clear();
-        for (label i = 0; i < p.size; ++i) {
-            const label f = p.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             for (label k = 0; k < mesh.faceSize(f); ++k) {
                 auto& pf = pointFaces[mesh.face(f)[k]];
                 if (pf.empty() || pf.back() != i) pf.push_back(i);
             }
         }
         std::vector<label> nbrs;
-        for (label i = 0; i < p.size; ++i) {
-            const label f = p.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -490,10 +511,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             scalar dist = kGreat;
             label nearest = -1;
             for (label j : nbrs) {
-                const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
-                    nearest = p.start + j;
+                    nearest = faces[j];
                 }
             }
             d.cells[c] = dist;
@@ -507,11 +528,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     if (!wallPatches.empty()) {
         // Cells of each wall point, in cell order (primitiveMesh::pointCells).
         std::vector<char> wallPoint(static_cast<std::size_t>(mesh.nPoints()), 0);
-        for (label pi : wallPatches) {
-            const Patch& p = mesh.patches[pi];
-            for (label f = p.start; f < p.start + p.size; ++f)
+        for (const auto& faces : groups)
+            for (label f : faces)
                 for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
-        }
         std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
         for (label c = 0; c < nC; ++c) {
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -522,13 +541,13 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 }
             }
         }
-        for (label pi : wallPatches) {
-            const Patch& p = mesh.patches[pi];
-            const auto& ctr = ctrs[pi];
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            const auto& faces = groups[g];
+            const auto& ctr = ctrs[g];
             for (auto& pf : pointFaces) pf.clear();
             std::vector<label> meshPoints;
-            for (label i = 0; i < p.size; ++i) {
-                const label f = p.start + i;
+            for (label i = 0; i < static_cast<label>(faces.size()); ++i) {
+                const label f = faces[i];
                 for (label k = 0; k < mesh.faceSize(f); ++k) {
                     const label pt = mesh.face(f)[k];
                     auto& pf = pointFaces[pt];
@@ -542,10 +561,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                     scalar dist = kGreat;
                     label nearest = -1;
                     for (label j : pointFaces[pt]) {
-                        const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                        const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                         if (dj < dist) {
                             dist = dj;
-                            nearest = p.start + j;
+                            nearest = faces[j];
                         }
                     }
                     d.cells[c] = dist;

@@ -74,6 +74,12 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
+// reconstructionScheme, ...): where v2412 computes something differently
+// from v1912 and nothing else tells them apart (setFlow vortex2D's flux),
+// v2412's rules apply.
+void setV2412Dialect(bool on);
+bool v2412Dialect();
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the
@@ -110,6 +116,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
 // constant/dynamicMeshDict, with an OpenFOAM Foundation `mover { type
 // motionSolver; ... }` in its v1912 dynamicMotionSolverFvMesh form.
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po);
+// constant/phaseProperties of a multiphase Euler case; in an OpenFOAM
+// Foundation case without a phase system `type`, the v1912
+// reactingMultiphaseEulerFoam form (basicMultiphaseSystem) of it and of
+// constant/momentumTransfer and constant/heatTransfer.
+Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po);
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,

@@ -189,6 +189,10 @@ public:
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
     // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
     void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
+    // Replaces the delta coefficients (deltaCoeffs and nonOrthDeltaCoeffs)
+    // of faces start .. start+values.size()-1, on the device only (OpenFOAM
+    // 13's filmFvPatch, whose deltaCoeffs follow the film thickness).
+    void setFaceDeltaCoeffs(label start, const Array<scalar>& values);
     // PolyMesh face of each face of this numbering.
     const std::vector<label>& polyFaces() const { return polyFace_; }
 

@@ -105,8 +105,29 @@ public:
     // momentum, impingement pressure, energy; taken at the film's next
     // step), and the film thickness on the patch faces (patch order).
     label primaryPatch() const;
+
+    // The film region for function objects with `region <name>`: its
+    // name, mesh, context, schemes and the film fields by name (Uf, deltaf,
+    // alpha, rhof, muf, sigmaf and the thermo fields), null if unknown.
+    const std::string& regionName() const;
+    const PolyMesh& regionPolyMesh() const;
+    const fv::FvContext& regionContext() const;
+    const fv::FvSchemes& regionSchemes() const;
+    const fv::volScalarField* findScalarField(const std::string& name) const;
+    const fv::volVectorField* findVectorField(const std::string& name) const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's injection models (curvatureSeparation, drippingInjection):
+    // per primary patch face (patch order), the mass and parcel diameter
+    // the film ejects (cloudMassTrans, cloudDiameterTrans of its last step),
+    // its surface velocity Us, density, surface temperature Ts and Cp on
+    // the coupled patch, as SurfaceFilmModel::cacheFilmFields reads them.
+    bool injection() const;
+    struct Ejection {
+        std::vector<double> mass, diameter, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejection primaryPatchEjection() const;
 
     // The film's sources to the primary region (thermoSingleLayer::Srho,
     // Srho(vapour) and Sh with standardPhaseChange): the mass and energy

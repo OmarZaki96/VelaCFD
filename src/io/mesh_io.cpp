@@ -6,11 +6,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <type_traits>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
@@ -131,6 +133,30 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
 // that is present (offsets, distance, offset).
 void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
+    // OpenFOAM Foundation (v10+): `neighbourRegion`/`neighbourPatch` and a
+    // transformType instead of v1912's sample controls: the neighbour
+    // patch's face nearest each face centre, moved by the transform.
+    if (!d.found("sampleMode") && (d.found("neighbourPatch") || d.found("neighbourRegion") || d.found("coupleGroup"))) {
+        if (!d.found("neighbourPatch"))
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
+                                           ": a Foundation mapped patch without neighbourPatch (coupleGroup) is not "
+                                           "supported yet");
+        m.sampleMode = "nearestPatchFace";
+        d.readIfPresent("neighbourRegion", m.sampleRegion);
+        m.samplePatch = d.get<std::string>("neighbourPatch");
+        m.offsetMode = "uniform";
+        const std::string tt = d.getOrDefault<std::string>("transformType", "");
+        if (tt.empty()) {
+            m.autoTransform = true;
+        } else if (tt == "translational") {
+            m.offset = -d.get<Vec3>("separation");
+        } else if (tt != "none") {
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
+                                           " is not supported yet (none, translational, or none given)");
+        }
+        for (const char* k : {"moveUpdate", "method", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
+        return;
+    }
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("samplePatch", m.samplePatch);
@@ -162,6 +188,12 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
 }
 
 }  // namespace
+
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
+}
 
 std::vector<label> readSetLabels(const std::string& path) {
     FileHeader h;
@@ -238,19 +270,51 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
-std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
-    FileHeader h;
-    Lexer lx = openListFile(path, h);
-    return readNamedDictList(lx);
-}
-
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
     std::vector<PatchInfo> infos;
     if (patches) patches->clear();
-    for (auto& [name, d] : readNamedDictList(lx)) {
+    auto entries = readNamedDictList(lx);
+    // OpenFOAM 13 non-conformal couples (createNonConformalCouples): the
+    // nonConformalCyclic and nonConformalError patches hold no faces in the
+    // stored mesh (OpenFOAM cuts the original patches against each other
+    // when the mesh is stitched). VelaCFD couples the original patches as a
+    // cyclicAMI pair instead: an approximation of OpenFOAM 13's conservative
+    // face intersection.
+    std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
+    for (const auto& [name, d] : entries) {
+        if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
+        const std::string orig = d.get<std::string>("originalPatch");
+        const std::string nbr = d.get<std::string>("neighbourPatch");
+        for (const auto& [n2, d2] : entries)
+            if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
+    }
+    if (!nonConformal.empty())
+        notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
+                               "OpenFOAM 13 non-conformal couples run as cyclicAMI pairs of their original patches "
+                               "(AMI weights, not OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    for (auto& [name, d] : entries) {
+        const std::string type0 = d.get<std::string>("type");
+        if ((type0 == "nonConformalCyclic" || type0 == "nonConformalError") && d.get<label>("nFaces") == 0 &&
+            !nonConformal.empty()) {
+            for (const std::string& k : d.keys()) d.findEntry(k);
+            continue;
+        }
         PatchInfo info;
+        if (const auto it = nonConformal.find(name); it != nonConformal.end()) {
+            const Dictionary& ncc = *it->second.second;
+            d.setText("type", "cyclicAMI");
+            d.setText("neighbourPatch", it->second.first);
+            for (const char* k : {"transformType", "matchTolerance", "separationVector", "rotationAxis",
+                                  "rotationCentre", "rotationAngle"})
+                if (const Entry* e = ncc.findEntry(k); e && e->isStream()) d.set(k, e->stream());
+            // OpenFOAM 13 puts the uncovered parts of the original patches in
+            // the nonConformalError patches; here faces with little overlap
+            // fall back to their own values (AMI lowWeightCorrection).
+            if (!d.found("lowWeightCorrection")) d.setText("lowWeightCorrection", "0.2");
+            info.nonConformalAsAMI = true;
+        }
         info.name = name;
         info.type = d.get<std::string>("type");
         if (d.found("inGroups")) info.groups = d.get<std::vector<std::string>>("inGroups");
@@ -268,7 +332,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

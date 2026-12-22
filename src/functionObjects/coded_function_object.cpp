@@ -122,6 +122,14 @@ void CodedFunctionObject::updateGeometry() {
         patchStart_.push_back(off);
         patchSize_.push_back(n);
     }
+    zoneNames_.clear();
+    zoneStart_.assign(1, 0);
+    zoneCells_.clear();
+    for (const io::Zone& z : host_.caseRef().meshExtras().cellZones) {
+        zoneNames_.push_back(z.name);
+        zoneCells_.insert(zoneCells_.end(), z.labels.begin(), z.labels.end());
+        zoneStart_.push_back(static_cast<long>(zoneCells_.size()));
+    }
     geometryValid_ = true;
 }
 
@@ -160,6 +168,11 @@ const char* CodedFunctionObject::dictEntryCb(void* host, const char* key) {
     e->markUsed();
     s.buffers_->dictTexts.push_back(io::toString(e->stream()));
     return s.buffers_->dictTexts.back().c_str();
+}
+
+int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, const double* cells,
+                                         const double* dims, const char* patchType) {
+    return self(host)->registerField(name, nc, cells, dims, patchType);
 }
 
 int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells, const double** boundary,
@@ -233,6 +246,39 @@ void flatten(const std::vector<T>& v, double* out) {
     }
 }
 }  // namespace
+
+int CodedFunctionObject::registerField(const char* name, int nc, const double* cells, const double* dims,
+                                       const char* patchType) {
+    const std::string type = patchType ? patchType : "calculated";
+    if (type != "calculated" && type != "zeroGradient") return 0;
+    if (scalarField(name) || vectorField(name)) return 0;
+    const fv::FvContext& ctx = host_.context();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    io::DimensionSet d;
+    for (int i = 0; i < 7; ++i) d.exponents[static_cast<std::size_t>(i)] = dims[i];
+    if (nc == 1) {
+        auto f = std::make_unique<fv::volScalarField>(ctx, name, scalar(0), type);
+        f->setInternal(unflatten<scalar>(cells, nCells));
+        f->correctBoundaryConditions();
+        publish(*f, &d);
+        storedScalars_[name] = std::move(f);
+    } else {
+        auto f = std::make_unique<fv::volVectorField>(ctx, name, Vec3{}, type);
+        f->setInternal(unflatten<Vec3>(cells, nCells));
+        f->correctBoundaryConditions();
+        publish(*f, &d);
+        storedVectors_[name] = std::move(f);
+    }
+    return 1;
+}
+
+void CodedFunctionObject::releaseMesh() {
+    // The stored fields lived on the old mesh (the list drops what was
+    // published); the code makes them again on the new one.
+    storedScalars_.clear();
+    storedVectors_.clear();
+    geometryValid_ = false;
+}
 
 int CodedFunctionObject::store(const char* name, int nc, const double* cells, double* boundary) {
     const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
@@ -337,6 +383,13 @@ void CodedFunctionObject::call(int kind) {
     c.userTime = &CodedFunctionObject::userTimeCb;
     c.dictEntry = &CodedFunctionObject::dictEntryCb;
     c.endTime = host_.endTime();
+    std::vector<const char*> zoneNames;
+    for (const std::string& z : zoneNames_) zoneNames.push_back(z.c_str());
+    c.nCellZones = static_cast<int>(zoneNames.size());
+    c.cellZoneNames = zoneNames.data();
+    c.cellZoneStart = zoneStart_.data();
+    c.cellZoneCells = zoneCells_.data();
+    c.registerField = &CodedFunctionObject::registerFieldCb;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
         fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(), host_.deltaT(),

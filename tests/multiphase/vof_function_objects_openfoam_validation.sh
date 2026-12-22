@@ -8,6 +8,9 @@
 # phi; the plain sum is round-off, as the box is closed elsewhere) on the open atmosphere patch, against OpenFOAM v1912, on
 #   damBreak         interFoam, laminar damBreak tutorial
 #   damBreak4phase   multiphaseInterFoam, laminar damBreak4phase tutorial
+#   damBreakRAS      interFoam, RAS (kEpsilon) damBreak tutorial
+# and forces/forceCoeffs on lowerWall in the interFoam cases (p in Pa, the
+# mixture rho*nuEff; rho rho and rho rhoInf).
 # The postProcessing/ files are compared (1e-8 of the largest value in each
 # row). Must-fail control: the VelaCFD copy of damBreak has water 0.1%
 # heavier, and its comparison must FAIL.
@@ -52,6 +55,15 @@ functions='{
         writeFields false; regionType patch; name atmosphere; operation max; fields (rhoPhi); }
 }'
 
+# interFoam: also forces with the field rho and forceCoeffs with rhoInf.
+interFunctions="${functions%\}}"'
+    wallForces { type forces; libs (forces); patches (lowerWall); rho rho; CofR (0.1 0.05 0);
+        writeControl timeStep; log on; }
+    wallCoeffs { type forceCoeffs; libs (forces); patches (lowerWall); rho rhoInf; rhoInf 1000;
+        CofR (0.1 0.05 0); liftDir (0 1 0); dragDir (1 0 0); pitchAxis (0 0 1); magUInf 1;
+        lRef 0.5; Aref 0.01; pRef 1e5; writeControl timeStep; log on; }
+}'
+
 # tutorial dst [alpha field with a .orig copy...]: mesh, setFields, 20 steps of 1 ms, tight solvers.
 makeCase() {
     local tut=$1 c=$2
@@ -69,8 +81,9 @@ makeCase() {
         "writePrecision 12"; do
         fd -entry "${kv%% *}" -set "${kv#* }" "$c/system/controlDict"
     done
-    fd -entry functions -set "$functions" "$c/system/controlDict" 2>/dev/null ||
-        fd -entry functions -add "$functions" "$c/system/controlDict"
+    local f=${FUNCS:-$functions}
+    fd -entry functions -set "$f" "$c/system/controlDict" 2>/dev/null ||
+        fd -entry functions -add "$f" "$c/system/controlDict"
     # The tutorials' solvers, converged.
     for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2>/dev/null); do
         fd -entry "solvers/$k/tolerance" -set 1e-13 "$c/system/fvSolution"
@@ -90,10 +103,14 @@ run() {  # case solver
 }
 
 c="$WORK/damBreak"
-makeCase interFoam/laminar/damBreak/damBreak "$c" alpha.water
+FUNCS=$interFunctions makeCase interFoam/laminar/damBreak/damBreak "$c" alpha.water
 rm -rf "${c}_control" && cp -r "${c}_vela" "${c}_control"
 sed -i 's/rho *\[1 -3 0 0 0 0 0\] *1000;/rho [1 -3 0 0 0 0 0] 1001;/; s/^\( *rho *\)1000;/\11001;/' \
     "${c}_control/constant/transportProperties"
+run "$c" interFoam
+
+c="$WORK/damBreakRAS"
+FUNCS=$interFunctions makeCase interFoam/RAS/damBreak/damBreak "$c" alpha.water
 run "$c" interFoam
 
 c="$WORK/damBreak4phase"

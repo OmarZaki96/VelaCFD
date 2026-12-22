@@ -203,6 +203,7 @@ variants of it, and the capillaryRise tutorial:
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectCN | floatingObject with the tutorial's own `CrankNicolson 0.5` (mesh flux, body patch, ddtCorr, momentum, alpha and kEpsilon off-centred on the moving mesh) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
+| floatingObjectRigidBodySymmetry | floatingObjectRigidBody with the floor and the y = 0 wall as `symmetryPlane` patches (symmetryPlane pointDisplacement, as DTCHullMoving) | 0.1 | ~6e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | sloshingTank3D6DoF | tutorial (3-D): solidBody tabulated6DoFMotion from the tutorial's 6DoF.dat; reconstruct defect emulated (`=3d`); 5 steps | 0.05 | ~1e-11 |
 | damBreakScalarTransport | RAS damBreak with the angledDuct tutorial's two-phase `scalarTransport` function object (`phase alpha.water`, unit source from its own `fvOptions`; angledDuct itself blows up in the Debian v1912 build); `s` compared too | 0.1 | ~2e-8 (s ~1e-10) |
@@ -2272,6 +2273,49 @@ its copy on the lowest processor). The parallel gate case `discCyclicIso`
 (discInConstantFlowCyclicBCs to 1.9 s, hierarchical (2 2 1) split, the
 disc crossing the split cyclic) agrees with `interIsoFoam -parallel` to
 1e-13.
+
+### OpenFOAM v2412 interIsoFoam (`reconstructionScheme`)
+
+An `alpha.<phase>` solver dictionary with `reconstructionScheme` is the
+OpenFOAM v2412 dialect (its geometricVoF library); v1912 has no such key.
+The solver is then v2412's interIsoFoam: the same flow equations, with
+v2412's isoAdvection (surface cells whose cut fails are skipped, a zero
+flux counts as downwind, its cut tolerances and its conservative bounding
+of over- and undershoots in one pass over the surface cells and their face
+neighbours). The reconstruction schemes:
+
+- **`isoAlpha`**: the isosurface of the point-interpolated alpha, as v1912.
+- **`gradAlpha`**: a PLIC plane normal to the least-squares gradient of
+  alpha over the cells (and boundary faces) sharing a point with the cell.
+- **`plicRDF`**: PLIC planes whose normals are iterated (`iterations`, 5;
+  stop when the mean normal change is below `tol`, 1e-6, or its normalised
+  form below `relTol`, 0.1, from the second iteration) as the least-squares
+  gradient of the reconstructed distance function RDF: in each interface
+  cell the signed distance of its centre to its own plane, in the cells
+  sharing a point with an interface cell the distance to the neighbouring
+  planes weighted by the squared cosine of the angle between each plane
+  normal and the direction to its centre (boundary faces likewise; a cell
+  with no neighbouring plane keeps its last value). The first guess is the
+  last step's planes seen from C - U dt, weighted by the inverse in-plane
+  distance (`interpolateNormal`, on by default), or grad(alpha) where those
+  normals spread more than ~11 degrees; cells whose mean angle to their
+  neighbours' normals exceeds 15 degrees keep their plane from the previous
+  iteration. The planes persist between steps; `RDF` is written at every
+  write time, as v2412.
+
+`writeFields true` writes `interfaceNormal.<phase>` (the area vector of each
+cut cell's isoface or plane, pointing into the fluid) and
+`interfaceCentre.<phase>` of the last reconstruction. Not yet in the v2412
+dialect: moving, refining and decomposed meshes, cyclic patches,
+`porosityEnabled`, and plicRDF on contact-angle walls (all refused).
+The v2412 tutorials damBreak, iobasin, notchedDiscInSolidBodyRotation,
+standingWave, weirOverflow, discInConstantFlow and waveExampleStreamFunction
+agree with v2412 after one step (discInConstantFlow to 1e-14 over 150 steps).
+`tests/multiphase/inter_iso_v2412_validation.sh <build-dir>` compares four
+generated 2-D cases (a sloshing layer with a drop under each scheme, and a
+plicRDF disc carried out through the walls) with stored v2412 results to
+1e-8 (they agree to ~1e-12); its must-fail controls change the water
+viscosity by 1% and limit plicRDF to one iteration.
 
 ## icoReactingMultiphaseInterFoam cases
 

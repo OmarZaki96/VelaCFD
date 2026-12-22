@@ -157,19 +157,29 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
     watched_.push_back({file, d, std::move(rules)});
 }
 
-void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w) {
+void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
     for (const Entry* e : d.entries()) {
         const std::string path = prefix.empty() ? e->keyword() : prefix + "/" + e->keyword();
-        if (e->used()) {
-            if (e->isDict()) scan(e->dict(), path, w);
-            continue;
-        }
-        UnreadLevel level = UnreadLevel::loud;
+        UnreadLevel level = floor;
+        // A top-level entry that an #include brought from another file and
+        // nothing read holds $variables for the file (OpenFOAM
+        // Foundation tutorials: #include "caseSettings").
+        const bool fromInclude =
+            prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName()));
+        if (fromInclude) level = std::max(level, UnreadLevel::quiet);
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
-                level = r.level;
+                level = std::max(level, r.level);
                 break;
             }
+        }
+        if (e->used()) {
+            // A dictionary only merged into others by "$name;", or one an
+            // #include brought whose $variables were partly read
+            // (v1912 annularThermalMixer: $:innerInlet.U from
+            // caseSettings): what was not read is reported at its own level.
+            if (e->isDict()) scan(e->dict(), path, w, (e->referencedOnly() || fromInclude) ? level : floor);
+            continue;
         }
         if (level == UnreadLevel::silent) continue;
         Notice n{NoticeKind::unread, w.file, path,
@@ -205,7 +215,7 @@ void Notices::scanUnread() {
     for (const auto& w : watched_) {
         // The dictionary's own path is the prefix of its entries' paths
         // ("boundaryField" for field files), so rules see full paths.
-        scan(w.dict, w.dict.path(), w);
+        scan(w.dict, w.dict.path(), w, UnreadLevel::loud);
     }
     // A misspelt keyword usually shows up twice: unread, and its correct
     // spelling defaulted. Point from one to the other.
@@ -331,6 +341,7 @@ bool knownLibraries(const Entry& e) {
         // conditions), thermal baffles, liquid properties, and the
         // core, turbulence, atmospheric and fvOptions libraries.
         static const std::set<std::string> known = {"fieldFunctionObjects",
+                                                    "fusedFiniteVolume",  // v2412 fusedGauss = Gauss
                                                     "solverFunctionObjects",
                                                     "initialisationFunctionObjects",
                                                     "sampling",
@@ -406,11 +417,18 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
     }
 
-    // PDRFoam runs on a static mesh whatever dynamicMeshDict says (the file
-    // is for PDRFoamAutoRefine).
+    // Solvers that v1912 builds on a static mesh (createMesh.H) never read
+    // dynamicMeshDict: PDRFoam (the file is for PDRFoamAutoRefine), the
+    // SIMPLE solvers, potentialFoam, icoFoam and pisoFoam (a case such as
+    // lumpedPointMotion/building keeps the file for its later transient run).
     std::string application;
     control.readIfPresent("application", application);
-    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
+    static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
+                                                      "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
+                                                      "buoyantSimpleFoam", "potentialFoam", "icoFoam",
+                                                      "pisoFoam"};
+    const bool staticApp = staticMeshApps.count(application) > 0;
+    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);

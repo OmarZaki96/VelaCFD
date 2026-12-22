@@ -70,6 +70,13 @@ public:
 
     // After each time step (OpenFOAM's functionObject execute).
     void execute();
+    // The same with OpenFOAM's trigger rule on the time index: couple when
+    // not yet initialised or timeIndex >= last coupling + calcFrequency.
+    void execute(label timeIndex);
+    // One exchange now (OpenFOAM's execute(subIndex), fired by the
+    // energyCoupling loops), remembered as the last coupling.
+    void performCoupling(label timeIndex);
+    const std::string& name() const { return name_; }
     // Once after the last step.
     void end();
     // A stop the external program asked for through the lock file.
@@ -87,6 +94,8 @@ private:
     std::string lockFile() const;
 
     std::ostream& log_;
+    std::string name_;
+    label lastTrigger_ = -1;
     bool logOn_ = false;
     int precision_ = 8;
     std::string commsDir_;

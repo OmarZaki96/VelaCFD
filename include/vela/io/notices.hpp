@@ -127,7 +127,7 @@ private:
         Dictionary dict;
         std::vector<UnreadRule> rules;
     };
-    void scan(const Dictionary& d, const std::string& prefix, const Watched& w);
+    void scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor);
     std::string relative(const std::string& file) const;
 
     std::vector<Notice> notices_;

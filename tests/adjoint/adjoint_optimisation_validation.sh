@@ -151,7 +151,7 @@ else
     echo "  differs as expected"
 fi
 
-# -- naca0012 laminar: force (drag) and moment objectives ---------------------
+# -- naca0012 laminar: force (drag, lift) and moment objectives ---------------
 # The far-field adjoint conditions (adjointFarFieldVelocity/Pressure, which
 # switch between inflow and outflow with the primal flux), the adjoint wall
 # velocity from dJ/dp, the objectives' d(Sf)/dx multipliers and the
@@ -166,7 +166,7 @@ cp -r "$TUT/resources/meshes/naca0012/polyMesh" "$nbase/constant/"
 chmod -R u+w "$nbase"
 edit "$nbase/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
 edit "$nbase/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
-for obj in drag moment; do
+for obj in drag moment lift; do
     cp "$NACA/$obj/system/optimisationDict" "$nbase/system/"
     chmod u+w "$nbase/system/optimisationDict"
     edit "$nbase/system/optimisationDict" "s.replace('nIters 3000;', 'nIters 40;')"
@@ -198,6 +198,76 @@ sys.exit(0 if ok else 1)
 PY
 done
 
+# -- naca0012 shape-optimisation moment case: Bezier, BezierFI and surface ---
+# The tutorial's sensitivities (multiple: two Bezier, BezierFI and the
+# face-based surface type with the objective's point-based d(Sf)/dx term),
+# with its dxidXj_<i> parameterisation.
+sm="$WORK/naca.shapeMoment"
+rm -rf "$sm.base"
+cp -r "$TUT/shapeOptimisation/naca0012/moment/primalAdjoint" "$sm.base"
+chmod -R u+w "$sm.base"
+rm -f "$sm.base"/Allrun "$sm.base"/Allclean "$sm.base"/log.*
+cp "$TUT"/resources/param/naca0012/* "$sm.base/0/"
+cp -r "$TUT/resources/meshes/naca0012/polyMesh" "$sm.base/constant/"
+chmod -R u+w "$sm.base"
+edit "$sm.base/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
+edit "$sm.base/system/optimisationDict" "re.sub(r'nIters\s+\d+;', 'nIters 40;', s)"
+edit "$sm.base/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
+for d in "$sm.of" "$sm.vela"; do rm -rf "$d"; cp -r "$sm.base" "$d"; done
+runOF "$sm.of"
+runVela "$sm.vela"
+echo "-- naca0012 shape moment: fields, face sensitivities and Bezier derivatives at $T"
+$FIELDS "$sm.of/$T" "$sm.vela/$T" $RTOL U p phi Ua pa phia ma dxidXj_3 || fail=1
+python3 - "$sm.of" "$sm.vela" $RTOL <<'PY' || fail=1
+import os, re, sys
+a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ok = True
+def patches(p):
+    s = open(p).read()
+    s = s[s.index("boundaryField"):]
+    out = {}
+    for m in re.finditer(r"\n    (\w+)\n    \{(.*?)\n    \}", s, re.S):
+        mm = re.search(r"value\s+nonuniform List<scalar>\s*(\d+)\s*\((.*?)\)\s*;", m.group(2), re.S)
+        if mm:
+            out[m.group(1)] = [float(x) for x in mm.group(2).split()]
+    return out
+for name in ("faceSensNormaladjS1ESI",):
+    pa, pb = patches(f"{a}/80/{name}"), patches(f"{b}/80/{name}")
+    if not pa or pa.keys() != pb.keys():
+        print(f"  {name}: patches differ  FAILED")
+        ok = False
+        continue
+    for k in sorted(pa):
+        scale = max(abs(x) for x in pa[k]) or 1.0
+        worst = max(abs(x - y) for x, y in zip(pa[k], pb[k])) / scale
+        good = len(pa[k]) == len(pb[k]) and worst <= rtol
+        ok = ok and good
+        print(f"  {name} {k}: {len(pa[k])} faces, largest difference {worst:.2e} of the patch maximum" + ("" if good else "  FAILED"))
+def rows(p):
+    r = {}
+    for l in open(p):
+        if l.strip() and not l.startswith("#"):
+            t = l.split()
+            r[int(t[0])] = [float(x) for x in t[1:]]
+    return r
+for d in sorted(x for x in os.listdir(f"{a}/optimisation") if x.endswith("Derivatives")):
+    for f in sorted(os.listdir(f"{a}/optimisation/{d}")):
+        ra = rows(f"{a}/optimisation/{d}/{f}")
+        rb = rows(f"{b}/optimisation/{d}/{f}") if os.path.exists(f"{b}/optimisation/{d}/{f}") else {}
+        if not ra or ra.keys() != rb.keys():
+            print(f"  {d}/{f}: design variables differ  FAILED")
+            ok = False
+            continue
+        worst = 0.0
+        for c in range(len(next(iter(ra.values())))):
+            scale = max(abs(r[c]) for r in ra.values()) or 1.0
+            worst = max(worst, max(abs(ra[k][c] - rb[k][c]) for k in ra) / scale)
+        good = worst <= rtol
+        ok = ok and good
+        print(f"  {d}/{f}: {len(ra)} design variables, largest difference {worst:.2e} of the column maximum" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+
 # -- turbulent (adjoint Spalart-Allmaras) ---------------------------------------
 # The primal Spalart-Allmaras with the advectionDiffusion wall distance, the
 # adjoint nuaTilda equation and its conditions, the adjoint eikonal equation
@@ -206,12 +276,14 @@ done
 #  - sbend primalAdjointFullSetup: PtLosses, walls resolved (no wall
 #    functions), the volumetric B-splines sensitivities (volumetricBSplinesFI,
 #    and volumetricBSplines with and without the adjoint mesh movement, all
-#    with the distance terms) of the morphing box of dynamicMeshDict;
+#    with the distance terms) of the morphing box of dynamicMeshDict, and
+#    the Bezier sensitivities (BezierFI with its dx/db Laplace solves, and
+#    Bezier with and without the adjoint mesh movement);
 #  - naca0012 liftFullSetup: the force objective with
 #    nutUSpaldingWallFunction walls (the adjoint wall-function terms) and
 #    writeAllSurfaceFiles (point sensitivity vectors as well).
-turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
-    local name=$1 src=$2 mesh=$3 suf=$4 obj=$5
+turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix> [optimisationDict edit] [ma tolerance]
+    local name=$1 src=$2 mesh=$3 suf=$4 obj=$5 optEdit=${6:-} maTol=${7:-}
     local tb="$WORK/$name.base" tof="$WORK/$name.of" tvela="$WORK/$name.vela"
     rm -rf "$tb"
     cp -r "$src" "$tb"
@@ -221,30 +293,14 @@ turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
     chmod -R u+w "$tb"
     edit "$tb/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
     edit "$tb/system/optimisationDict" "s.replace('nIters 3000;', 'nIters 40;')"
+    [ -n "$optEdit" ] && edit "$tb/system/optimisationDict" "$optEdit"
     edit "$tb/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
-    # The Bezier parameterisation is not supported: drop its sensitivity
-    # types and its dictionary.
-    python3 - "$tb/system/optimisationDict" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-def block_end(s, i):
-    j = s.index("{", i)
-    depth = 0
-    for k in range(j, len(s)):
-        if s[k] == "{":
-            depth += 1
-        elif s[k] == "}":
-            depth -= 1
-            if depth == 0:
-                return k + 1
-while True:
-    m = re.search(r"\n\s*(FIBezier|ESIBezier|SIBezier|Bezier)\s*\n\s*\{", s)
-    if not m:
-        break
-    s = s[:m.start()] + s[block_end(s, m.start() + 1):]
-open(p, "w").write(s)
-PY
+    # The Bezier parameterisation (sensitivity types Bezier and BezierFI):
+    # its dxidXj_<i> point fields.
+    if grep -q Bezier "$tb/system/optimisationDict"; then
+        cp "$TUT/resources/param/$mesh"/* "$tb/0/"
+        chmod -R u+w "$tb/0"
+    fi
     for d in "$tof" "$tvela"; do rm -rf "$d"; cp -r "$tb" "$d"; done
     runOF "$tof"
     runVela "$tvela"
@@ -252,13 +308,29 @@ PY
     extra=$(cd "$tof/$T" && for f in pointSens*; do [ -e "$f" ] && [ "$f" != "pointSensNormal$suf" ] && printf '%s ' "$f"; done; true)
     echo "-- $name: fields and sensitivities at $T"
     [ -n "$suf" ] && extra="pointSensNormal$suf $extra"
-    $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da ma $extra || fail=1
-    if [ -d "$tof/optimisation/volumetricBSplinesDerivatives" ] || [ -d "$tof/optimisation/volumetricBSplinesFIDerivatives" ]; then
+    # Averaged primal fields (<name>Mean), when the case averages.
+    local f
+    for f in UMean pMean phiMean nutMean nuTildaMean; do [ -e "$tof/$T/$f" ] && extra="$extra $f"; done
+    # The fields OpenFOAM wrote (laminar cases have no turbulence fields,
+    # cases without mesh-movement sensitivities no ma).
+    local fields=""
+    for f in U p phi nut nuTilda Ua pa phia nuaTilda da; do [ -e "$tof/$T/$f" ] && fields="$fields $f"; done
+    if [ -n "$maTol" ]; then
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL $fields $extra || fail=1
+        $FIELDS "$tof/$T" "$tvela/$T" "$maTol" ma || fail=1
+    else
+        [ -e "$tof/$T/ma" ] && fields="$fields ma"
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL $fields $extra || fail=1
+    fi
+    if ls -d "$tof"/optimisation/*Derivatives > /dev/null 2>&1; then
         echo "-- $name: morphing box (parametric coordinates, control points) and control-point sensitivities"
-        $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
-        $FIELDS "$tof/$T" "$tvela/$T" 0 parametricCoordinatesduct || fail=1
-        cmp -s "$tof/optimisation/controlPoints/ductcpsBsplines0.csv" "$tvela/optimisation/controlPoints/ductcpsBsplines0.csv" ||
-            { echo "  control point CSV differs  FAILED"; fail=1; }
+        # The volumetric B-splines box (sbend); naca0012 has Bezier only.
+        if [ -e "$tof/0/parametricCoordinatesduct" ]; then
+            $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
+            $FIELDS "$tof/$T" "$tvela/$T" 0 parametricCoordinatesduct || fail=1
+            cmp -s "$tof/optimisation/controlPoints/ductcpsBsplines0.csv" "$tvela/optimisation/controlPoints/ductcpsBsplines0.csv" ||
+                { echo "  control point CSV differs  FAILED"; fail=1; }
+        fi
         python3 - "$tof/optimisation" "$tvela/optimisation" $RTOL <<'PY' || fail=1
 import os, sys
 a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -312,6 +384,24 @@ PY
 }
 turbulent sbend.volBSplines "$TUT/shapeOptimisation/sbend/turbulent/primalAdjointFullSetup" sbend "" losses
 turbulent naca.lift "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca0012 adjS1ESI lift
+# The same with averaged primal fields (solutionControls averaging, as the
+# motorBike tutorials): the means of the last 16 primal iterations feed the
+# adjoint and the sensitivities, the objective prints its mean, and v1912's
+# scheme names follow the mean field names (div(-phiMean,Ua) falls back to
+# the default scheme). The adjoint mesh movement field ma is solved from a
+# 1e-7 initial residual there, so its linear-solver round-off shows at 1e-7.
+turbulent naca.liftAveraged "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca0012 adjS1ESI lift \
+    "s.replace('solutionControls\n        {\n', 'solutionControls\n        {\n            averaging { average true; startIter 25; }\n', 1)" 1e-6
+
+# -- further v1912 tutorials, as they stand --------------------------------------
+turbulent sbend.highRe "$TUT/sensitivityMaps/sbend/turbulent/highRe" sbend "" losses
+turbulent sbend.lowReSinglePoint "$TUT/sensitivityMaps/sbend/turbulent/lowRe/singlePoint" sbend "" losses
+turbulent naca.liftMinimumSetup "$TUT/sensitivityMaps/naca0012/turbulent/liftMinimumSetup" naca0012 "" lift
+turbulent sbend.primalAdjointTurbulent "$TUT/shapeOptimisation/sbend/turbulent/primalAdjoint" sbend "" losses
+# The laminar shape-optimisation primalAdjoint tutorials go through the same
+# function: it compares the fields OpenFOAM wrote.
+turbulent naca.dragPrimalAdjoint "$TUT/shapeOptimisation/naca0012/drag/primalAdjoint" naca0012 "" drag
+turbulent sbend.primalAdjointLaminar "$TUT/shapeOptimisation/sbend/laminar/primalAdjoint" sbend "" losses
 
 # -- several adjoint solvers (losses + partialVolume) ----------------------------
 # The constrained sbend tutorial as a singleRun: two adjoint solvers with
@@ -377,8 +467,9 @@ PY
 #    stopping test (tolerance 1e-6) is met at round-off level on the moved
 #    meshes, where both codes stop at different iterations; the gate uses
 #    15 iterations every time (tolerance 1e-12).
-optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTime] [mesh] [fields]
-    local name=$1 src=$2 turb=$3 method=${4:-} endT=${5:-3} mesh=${6:-sbend} fieldsOverride=${7:-}
+optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTime] [mesh] [fields] [optimisationDict edit]
+    local name=$1 src=$2 turb=$3 method=${4:-} endT=${5:-3} mesh=${6:-sbend} fieldsOverride=${7:-} optEdit=${8:-}
+    local rtol=${9:-$RTOL}
     local ob="$WORK/$name.base" oof="$WORK/$name.of" ovela="$WORK/$name.vela"
     rm -rf "$ob"
     cp -r "$src" "$ob"
@@ -394,6 +485,7 @@ optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTi
         edit "$ob/system/optimisationDict" "re.sub(r'method\s+(\w+);\s*\1\s*\{[^}]*\}', lambda m: '$method', s)"
         grep -q "$(echo "$method" | sed 's/;.*//')" "$ob/system/optimisationDict" || { echo "$name: updateMethod not replaced"; exit 1; }
     fi
+    [ -n "$optEdit" ] && edit "$ob/system/optimisationDict" "$optEdit"
     [ "$turb" = 1 ] && edit "$ob/system/fvSchemes" "re.sub(r'maxIter\s+\d+;', 'maxIter 15;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-12;', s))"
     for d in "$oof" "$ovela"; do rm -rf "$d"; cp -r "$ob" "$d"; done
     runOF "$oof"
@@ -402,9 +494,9 @@ optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTi
     [ "$turb" = 1 ] && fields="$fields nut nuTilda nuaTilda da"
     [ -n "$fieldsOverride" ] && fields=$fieldsOverride
     echo "-- $name: fields at $endT"
-    $FIELDS "$oof/$endT" "$ovela/$endT" $RTOL $fields || fail=1
+    $FIELDS "$oof/$endT" "$ovela/$endT" $rtol $fields || fail=1
     echo "-- $name: moved points, control points, corrections, sensitivities and objective of every cycle"
-    python3 - "$oof" "$ovela" $RTOL "$endT" <<'PY' || fail=1
+    python3 - "$oof" "$ovela" $rtol "$endT" <<'PY' || fail=1
 import os, re, sys
 a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
 moved = [str(t) for t in range(2, int(sys.argv[4]) + 1)]
@@ -522,6 +614,11 @@ optloop sbend.optLaminarArmijo "$TUT/shapeOptimisation/sbend/laminar/opt/unconst
 optloop sbend.optLaminarArmijoQuadratic "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/BFGS" 0 \
     "method BFGS; BFGS { etaHessian 0.8; } lineSearch { type ArmijoConditions; stepUpdateType quadratic; maxIters 2; extrapolateInitialStep true; ArmijoConditionsCoeffs { c1 5; } }" 3
 optloop sbend.optTurbulent "$TUT/shapeOptimisation/sbend/turbulent/opt/BFGS/op1" 1
+# Operating point 2 (4.95 m/s) amplifies round-off: its adjoint SA
+# nuaTilda/da and late FI derivatives land at 1-3e-9 on the CI runners,
+# so it is judged at 1e-8 (as the multi-point gate judges point 2).
+optloop sbend.optTurbulentOp2 "$TUT/shapeOptimisation/sbend/turbulent/opt/BFGS/op2" 1 "" 3 sbend "" "" 1e-8
+optloop sbend.optLaminarSD "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/SD" 0
 # Constrained optimisation: the losses objective with the partialVolume
 # solver as a constraint (isConstraint). SQP (the sbend tutorial, then with
 # an Armijo line search on its merit function J + mu |c|) and
@@ -530,6 +627,14 @@ MF="U p phi Uaas1 paas1 phiaas1 Uavol pavol phiavol"
 optloop sbend.optSQP "$TUT/shapeOptimisation/sbend/laminar/opt/constrained/SQP" 0 "" 4 sbend "$MF"
 optloop sbend.optSQPArmijo "$TUT/shapeOptimisation/sbend/laminar/opt/constrained/SQP" 0 \
     "method SQP; SQP { etaHessian 0.8; } lineSearch { type ArmijoConditions; }" 3 sbend "$MF"
+# Averaged primal fields in the optimisation loop with a line search (as the
+# motorBike shapeOptimisation tutorial): every primal solve resets and
+# re-accumulates the means, the merit is the mean objective; and the ATC
+# limiter zeroed on every cell touching a wall point (maskType pointCells),
+# smoothed once (nSmooth 1).
+optloop sbend.optLaminarAveraged "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/BFGS" 0 \
+    "method conjugateGradient; lineSearch { type ArmijoConditions; }" 3 sbend "U p phi Ua pa phia UMean pMean phiMean" \
+    "s.replace('solutionControls\n        {\n', 'solutionControls\n        {\n            averaging { average true; startIter 25; }\n', 1).replace('ATCModel        standard;', 'ATCModel        standard;\n                    nSmooth 1;\n                    zeroATCPatchTypes (wall);\n                    maskType pointCells;', 1)"
 optloop naca.optConstraintProjection "$TUT/shapeOptimisation/naca0012/lift/opt/constraintProjection" 0 "" 4 \
     naca0012 "$MF"
 

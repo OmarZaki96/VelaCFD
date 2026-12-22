@@ -155,6 +155,10 @@ struct ThermoProperties {
         return static_cast<scalar>(f(static_cast<double>(T)));
     }
     VELA_HD scalar liquidSigma(scalar T) const { return nsrds(lo, T); }
+    // v1912 liquidThermo (thermophysicalPropertiesSelector<liquidProperties>):
+    // hs = ha = h(T) without the h(Tstd) offset (Hf 0) and es = hs - p/rho;
+    // OpenFOAM Foundation (0) has es = hs.
+    int liquidEsPv = 0;
 
     // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
     // multiplication (OpenFOAM's Polynomial::value).
@@ -318,9 +322,9 @@ struct ThermoProperties {
                                          : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
-        // OpenFOAM's liquidProperties: es = hs.
+        // OpenFOAM Foundation's liquidProperties: es = hs; v1912's: hs - p/rho.
         return capacity == eConst           ? c * (T - Tref) + heRef
-               : capacity == liquidCapacity ? Hs(p, T)
+               : capacity == liquidCapacity ? (liquidEsPv ? Hs(p, T) - p / rho(p, T) : Hs(p, T))
                                             : Hs(p, T) - p / rho(p, T);
     }
     // Absolute enthalpy: the sensible enthalpy plus the heat of formation
@@ -658,6 +662,10 @@ public:
         const scalar* const* Yb = nullptr;  // per specie: boundary-face values
         int premixed = notPremixed;
         scalar stoic = 0;
+        // A pure mixture's properties in device memory, read in place by
+        // forThermoCells/forThermoFaces (thermo/thermo_kernels.hpp); null
+        // for mixtures.
+        const ThermoProperties* pureDev = nullptr;
         VELA_HD ThermoProperties at(const scalar* const* Y, label i) const {
             if (premixed == homogeneousMixture) return homogeneousMix(species, Y[0][i]);
             if (premixed == inhomogeneousMixture) return inhomogeneousMix(species, stoic, Y[0][i], Y[1][i]);
@@ -780,6 +788,7 @@ private:
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;
     std::vector<io::FieldData> Ydata_;
     Array<ThermoProperties> speciesDev_;
+    Array<ThermoProperties> pureDev_;  // settings_.props (pure mixtures)
     Array<const scalar*> YcPtr_, YbPtr_;
     // Energy patch kinds, per patch: 0 = other, 1 = fixedEnergy,
     // 2 = gradientEnergy, 3 = mixedEnergy.

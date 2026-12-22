@@ -64,7 +64,12 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
         U_.context().registry().clearTurbulenceNu();
+        U_.context().registry().setLesDelta(nullptr);
     }
+}
+
+const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
+    return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
 }
 
 void IncompressibleMomentumTransport::correctViscosity() {
@@ -166,9 +171,10 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         Cmu = props.coeffs.getOrDefault<double>("Cmu", Cmu);
         mc.U.context().registry().setTurbulenceCmu(Cmu);
     }
-    // OpenFOAM keeps a RAS model with `turbulence off` (nut from its
-    // initial fields); Vela runs v1912 cases laminar then.
-    const bool frozen = !props.turbulence && props.simulationType == "RAS" && io::foundationDialect();
+    // OpenFOAM (v1912 and Foundation) keeps a RAS model with `turbulence
+    // off`: validate() still sets nut from the initial fields, correct()
+    // returns at once, and nuEff = nu + that frozen nut.
+    const bool frozen = !props.turbulence && props.simulationType == "RAS";
     if (props.simulationType == "laminar" || (!props.turbulence && !frozen)) {
         return std::make_unique<LaminarStokes>(mc);
     }
@@ -364,7 +370,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         if (const io::Dictionary* ras = props.dict.findDict("RAS"))
             pendingNutMaxCoeff() = ras->getOrDefault<double>("nutMaxCoeff", 1e5);
     auto m = createModel(props, mc);
-    if (!props.turbulence && props.simulationType == "RAS" && io::foundationDialect()) m->setFrozen(true);
+    if (!props.turbulence && props.simulationType == "RAS") m->setFrozen(true);
     pendingNutMaxCoeff() = 1e5;
     // The effective viscosity, for boundary conditions that read it
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
@@ -372,6 +378,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
+        // The LES deltas (DEShybrid's delta field).
+        const IncompressibleMomentumTransport* model = m.get();
+        mc.U.context().registry().setLesDelta([model](const std::string& n) { return model->lesDeltaField(n); });
         m->nuEffRegistered_ = true;
     }
     return m;

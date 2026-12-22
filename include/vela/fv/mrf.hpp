@@ -56,6 +56,10 @@ public:
     void makeAbsolute(Array<scalar>& phi) const;
     // ddtU += Omega x U in the zone cells (MRF.addAcceleration(U, ddtU)).
     void addAcceleration(const volVectorField& U, Array<Vec3>& ddtU) const;
+    // OpenFOAM 13 MRFPatchField::MRFzone: the angular velocity of the zone
+    // named `name`, or of the only zone when name is empty. False when there
+    // is no such zone.
+    bool zoneOmega(const std::string& name, double t, Vec3& Omega) const;
 
     struct Zone;
 
@@ -64,5 +68,9 @@ private:
     io::Dictionary dict_;
     std::vector<std::unique_ptr<Zone>> zones_;
 };
+
+// The MRF zones of the running solver (the last constructed list that has
+// zones), for boundary conditions that rotate with a zone; null otherwise.
+const MRFZoneList* activeMrfZones();
 
 }  // namespace vela::fv

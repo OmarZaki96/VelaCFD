@@ -1,0 +1,1 @@
+- Validation gates cover two more v1912 tutorials: cavitatingFoam LES throttle3D (3-D mesh, 2 cells deep and refined once) and icoUncoupledKinematicParcelFoam hopperEmptying (the settled hopper cloud mapped onto the opened hopper, every parcel after 100 steps to 1e-9).
