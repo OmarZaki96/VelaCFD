@@ -131,8 +131,17 @@ the other side from the patch mapping when `samplePatch` is not given
 (`baffleActivated false` is refused). For a compressible gas in a closed
 room, OpenFOAM 13 sets no pressure reference, so its pressure level is
 arbitrary and only the flow can be compared (buoyantCavity,
-hotRadiationRoom). Gate foundationSteadyHeatTransfer: a coarse
-hotRoomBoussinesqSteady and circuitBoardCooling, 1e-8.
+hotRadiationRoom). Regions that overlap in space (multiRegion/CHT/
+heatExchanger) couple through OpenFOAM 13's `interRegionHeatTransfer`
+(`interpolationMethod intersection`, `heatTransferCoefficientModel
+constant` with a uniform `htc` or constant/htc, `Av`/`AoV` uniform or a
+constant/ field; the weights are the overlap over each cell's volume, not
+normalised, and the master's htc*Av is scaled by its cell's overlapped
+fraction) and `interRegionPorosityForce` (DarcyForchheimer over the
+overlapped cells, scaled by the overlapped fraction). Other heat transfer
+coefficient models and interpolation methods are refused. Gate
+foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
+circuitBoardCooling and heatExchanger, 1e-8.
 
 Other region modules are refused. In such a case:
 

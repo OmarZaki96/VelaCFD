@@ -865,7 +865,9 @@ void Case::reloadSystem() {
                 steady = !d->stream().empty() && d->stream()[0].isWord("steadyState");
         }
         Dictionary* div = fvSchemes_.findDict("divSchemes");
-        if (div && steady && !div->found("div(phi,Ekp)")) {
+        // OpenFOAM 13's forms (foundationCompressibleForms) keep the two terms
+        // apart in steady runs too.
+        if (div && steady && !div->found("div(phi,Ekp)") && !foundationCompressibleForms()) {
             const Entry* k = div->findEntry("div(phi,K)");
             const Entry* pr = div->findEntry("div(phi,(p|rho))");
             if (k && pr && k->isStream() && pr->isStream()) {

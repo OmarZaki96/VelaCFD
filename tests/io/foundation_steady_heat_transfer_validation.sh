@@ -15,6 +15,13 @@
 #        kEpsilon, a heated 3-D solid baffle coupled through
 #        coupledTemperature and a 1-D thermalBaffle1D<eConstSolidThermoPhysics>
 #        baffle pair (mappedWall, qs 100 W/m^2).
+# exchanger: foamMultiRun { porous fluid; air fluid; } steady (a coarse
+#        multiRegion/CHT/heatExchanger): water (eConst, rPolynomial) in a
+#        porous block that overlaps the air cylinder, coupled through
+#        interRegionHeatTransfer (constant htc, Av; intersection weights,
+#        the master's overlap mask) and interRegionPorosityForce
+#        (DarcyForchheimer in a rotated frame); the air has kEpsilon and an
+#        MRF rotor with MRFnoSlip blades.
 #
 # Checked: OpenFOAM 13's steady stage order (all regions' predictors, then
 # the pressure correctors, nCorrectors of them), rho = thermo.rho() relaxed
@@ -25,11 +32,12 @@
 # 5 iterations each with the tutorials' schemes and tight linear solvers;
 # tolerance 1e-8 (temperatures relative to their change from 300 K).
 # Must-fail controls: Boussinesq beta 3e-3 -> 3.03e-3 (room), baffle qs
-# 100 -> 101 W/m^2 (board).
+# 100 -> 101 W/m^2 (board), htc 10 -> 10.1 (exchanger).
 #
-# The board meshes and initial fields (blockMesh, createZones,
-# extrudeToRegionMesh, createBaffles from the tutorial's dictionaries, mesh
-# coarsened) are stored with the reference; the room's are made by vela.
+# The board and exchanger meshes (blockMesh, createZones,
+# extrudeToRegionMesh, createBaffles from the tutorials' dictionaries, mesh
+# coarsened) and the board's initial fields are stored with the reference;
+# the room's are made by vela.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_steady_heat_transfer_validation.sh <build-dir> [work-dir]
@@ -49,6 +57,8 @@ END=5
 ROOM_NAMES="U p_rgh p T@300 k epsilon alphat"
 FLUID_NAMES="U p_rgh T@300 k epsilon alphat"
 SOLID_NAMES="T@300"
+AIR_NAMES="U p_rgh T@300 k epsilon alphat"
+WATER_NAMES="T@350 p_rgh"
 MESH="points faces owner neighbour boundary"
 FLUID0="U p p_rgh T k epsilon nut alphat"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -300,6 +310,207 @@ EOF2
     } > "$c/constant/baffle3D/fvModels"
 }
 
+# ---------------------------------------------------------------- exchanger
+setUpExchanger() {  # dir [htc]
+    local c=$1 htc=${2:-10}
+    rm -rf "$c"
+    for d in 0/air 0/porous constant/air constant/porous system/air system/porous; do mkdir -p "$c/$d"; done
+    controlDict "$c/system/controlDict" "regionSolvers { porous fluid; air fluid; }"
+    { header dictionary fvSolution; printf 'PIMPLE { nOuterCorrectors 1; }\n'; } > "$c/system/fvSolution"
+    { header dictionary physicalProperties
+      cat <<'EOF2'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport sutherland; thermo janaf;
+    equationOfState perfectGas; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 28.9596; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 3000; Tcommon 1000;
+        highCpCoeffs (3.05809 0.00133634 -4.73394e-07 7.38653e-11 -3.34205e-15 -972.89 6.09034);
+        lowCpCoeffs (3.393 0.000544363 -1.24622e-06 2.65579e-09 -1.35538e-12 -1029.28 4.43259);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+EOF2
+    } > "$c/constant/air/physicalProperties"
+    { header dictionary physicalProperties
+      cat <<'EOF2'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo eConst;
+    equationOfState rPolynomial; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 18; }
+    equationOfState { C (0.001278 -2.1055e-06 3.9689e-09 4.3772e-13 -2.0225e-16); }
+    thermodynamics { Cv 4195; hf 0; }
+    transport { mu 1e-3; Pr 2.289; }
+}
+EOF2
+    } > "$c/constant/porous/physicalProperties"
+    ras "$c/constant/air/momentumTransport"
+    { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/porous/momentumTransport"
+    { header dictionary thermophysicalTransport; printf 'laminar { model Fourier; }\n'; } \
+        > "$c/constant/porous/thermophysicalTransport"
+    for r in air porous; do
+        { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 0 0);\n'; } \
+            > "$c/constant/$r/g"
+    done
+    { header uniformDimensionedScalarField pRef; printf 'dimensions [1 -1 -2 0 0 0 0];\nvalue 1e5;\n'; } \
+        > "$c/constant/air/pRef"
+    { header dictionary MRFProperties
+      printf 'MRF { cellZone rotor; origin (0.25 0.25 0.25); axis (0 0 1); omega 500 [rpm]; }\n'
+    } > "$c/constant/air/MRFProperties"
+    { header dictionary fvModels
+      cat <<'EOF2'
+airToPorous
+{
+    type interRegionHeatTransfer;
+    libs ("libinterRegionFvModels.so");
+    nbrRegion porous;
+    master false;
+    interpolationMethod intersection;
+    semiImplicit no;
+}
+porosity
+{
+    type interRegionPorosityForce;
+    libs ("libinterRegionFvModels.so");
+    interRegionPorosityForceCoeffs
+    {
+        nbrRegion porous;
+        interpolationMethod intersection;
+        type DarcyForchheimer;
+        d (-1000 -1000 1e4);
+        f (0 0 0);
+        coordinateSystem
+        {
+            type cartesian;
+            origin (0 0 0);
+            coordinateRotation { type axesRotation; e1 (0 1 0); e2 (0 0 1); }
+        }
+    }
+}
+EOF2
+    } > "$c/constant/air/fvModels"
+    { header dictionary fvModels
+      cat <<EOF2
+porousToAir
+{
+    type interRegionHeatTransfer;
+    libs ("libinterRegionFvModels.so");
+    nbrRegion air;
+    master true;
+    interpolationMethod intersection;
+    semiImplicit no;
+    Av 200;
+    heatTransferCoefficientModel constant;
+    constantCoeffs { htc $htc; }
+}
+EOF2
+    } > "$c/constant/porous/fvModels"
+    { header dictionary fvSchemes
+      cat <<'EOF2'
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; grad(U) cellLimited Gauss linear 1; }
+divSchemes
+{
+    default none;
+    div(phi,U) bounded Gauss upwind;
+    div(phi,e) bounded Gauss upwind;
+    div(phi,K) bounded Gauss upwind;
+    div(phi,(p|rho)) Gauss upwind;
+    div(phi,k) bounded Gauss upwind;
+    div(phi,epsilon) bounded Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear limited corrected 0.33; }
+interpolationSchemes { default linear; }
+snGradSchemes { default limited corrected 0.33; }
+EOF2
+    } > "$c/system/air/fvSchemes"
+    { header dictionary fvSchemes
+      cat <<'EOF2'
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) bounded Gauss upwind;
+    div(phi,e) bounded Gauss upwind;
+    div(phi,(p|rho)) bounded Gauss upwind;
+    div(phi,K) bounded Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear uncorrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default uncorrected; }
+EOF2
+    } > "$c/system/porous/fvSchemes"
+    for r in air porous; do
+        { header dictionary fvSolution
+          tightSolvers '"p_rgh.*"' "(U|e|k|epsilon).*"
+          cat <<'EOF2'
+PIMPLE { nNonOrthogonalCorrectors 0; }
+relaxationFactors
+{
+    fields { rho 1; p_rgh 0.7; }
+    equations { U 0.3; e 0.3; k 0.3; epsilon 0.3; }
+}
+EOF2
+        } > "$c/system/$r/fvSolution"
+    done
+    local aw="walls inlet outlet blades"
+    field "$c/0/air/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' "walls { type zeroGradient; }" \
+        "inlet { type fixedValue; value uniform 300; }" \
+        "outlet { type inletOutlet; inletValue uniform 300; value uniform 300; }" "blades { type zeroGradient; }"
+    field "$c/0/air/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' "walls { type noSlip; }" \
+        "inlet { type fixedValue; value uniform (0 0 5); }" \
+        "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }" "blades { type MRFnoSlip; }"
+    local w a=() k=() e=() n=() p=() r=()
+    for w in $aw; do
+        case $w in
+        inlet|outlet)
+            a+=("$w { type calculated; value uniform 0; }"); n+=("$w { type calculated; value uniform 0; }") ;;
+        *)
+            a+=("$w { type compressible::alphatWallFunction; value uniform 0; }")
+            n+=("$w { type nutkWallFunction; value uniform 0; }") ;;
+        esac
+        case $w in
+        inlet) k+=("$w { type fixedValue; value uniform 0.375; }"); e+=("$w { type fixedValue; value uniform 0.54; }") ;;
+        outlet) k+=("$w { type zeroGradient; }"); e+=("$w { type zeroGradient; }") ;;
+        *) k+=("$w { type kqRWallFunction; value uniform 0.375; }")
+           e+=("$w { type epsilonWallFunction; value uniform 0.54; }") ;;
+        esac
+        p+=("$w { type calculated; value uniform 100000; }")
+        if [ "$w" = outlet ]; then r+=("$w { type fixedValue; value uniform 0; }")
+        else r+=("$w { type fixedFluxPressure; }"); fi
+    done
+    field "$c/0/air/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0' "${a[@]}"
+    field "$c/0/air/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' "${n[@]}"
+    field "$c/0/air/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.375' "${k[@]}"
+    field "$c/0/air/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 0.54' "${e[@]}"
+    field "$c/0/air/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' "${p[@]}"
+    field "$c/0/air/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' "${r[@]}"
+    field "$c/0/porous/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 350' \
+        "inlet { type fixedValue; value uniform 400; }" \
+        "outlet { type inletOutlet; inletValue uniform 350; value uniform 350; }" "fixedWalls { type zeroGradient; }"
+    field "$c/0/porous/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0.01 0 0)' \
+        "inlet { type fixedValue; value uniform (0.01 0 0); }" \
+        "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }" "fixedWalls { type noSlip; }"
+    field "$c/0/porous/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' \
+        "inlet { type calculated; value uniform 100000; }" "outlet { type calculated; value uniform 100000; }" \
+        "fixedWalls { type calculated; value uniform 100000; }"
+    field "$c/0/porous/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' \
+        "inlet { type fixedFluxPressure; }" "outlet { type fixedValue; value uniform 100000; }" \
+        "fixedWalls { type fixedFluxPressure; }"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     T13="$FOAM_TUTORIALS/multiRegion/CHT/circuitBoardCooling"
     [ -d "$T13" ] || { echo "OpenFOAM 13 tutorials not found"; exit 1; }
@@ -341,6 +552,31 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { tail -20 "$b/log.foamMultiRun"; echo "OpenFOAM failed"; exit 1; }
     for f in U p_rgh T k epsilon alphat; do gzip -9 -n -c "$b/$END/fluid/$f" > "$REF/fluid/$f.gz"; done
     gzip -9 -n -c "$b/$END/baffle3D/T" > "$REF/baffle3D/T.gz"
+    # The exchanger: the tutorial's meshing, cells coarsened.
+    X13="$FOAM_TUTORIALS/multiRegion/CHT/heatExchanger"
+    x="$WORK/refExchanger"
+    setUpExchanger "$x"
+    for r in air porous; do cp "$X13/system/$r/blockMeshDict" "$x/system/$r/"; done
+    cp "$X13"/system/air/createZonesDict.* "$X13/system/air/createBafflesDict" "$x/system/air/"
+    sed -i 's/(30 30 30)/(6 6 10)/' "$x/system/air/blockMeshDict"
+    sed -i 's/(40 30 30)/(14 6 2)/' "$x/system/porous/blockMeshDict"
+    grep -q "(6 6 10)" "$x/system/air/blockMeshDict" && grep -q "(14 6 2)" "$x/system/porous/blockMeshDict" ||
+        { echo "exchanger blockMeshDict edit failed"; exit 1; }
+    (cd "$x" && blockMesh -region air > log.blockMesh.air 2>&1 && blockMesh -region porous > log.blockMesh.porous 2>&1 &&
+        createZones -region air -dict createZonesDict.1 > log.createZones.1 2>&1 &&
+        createBaffles -region air > log.createBaffles 2>&1 &&
+        createZones -region air -dict createZonesDict.2 > log.createZones.2 2>&1) ||
+        { tail -20 "$x"/log.*; echo "OpenFOAM meshing failed"; exit 1; }
+    mkdir -p "$REF/mesh/air" "$REF/mesh/porous" "$REF/air" "$REF/porous"
+    for r in air porous; do
+        for f in $MESH cellZones; do
+            [ -f "$x/constant/$r/polyMesh/$f" ] && gzip -9 -n -c "$x/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"
+        done
+    done
+    (cd "$x" && foamMultiRun > log.foamMultiRun 2>&1) ||
+        { tail -20 "$x/log.foamMultiRun"; echo "OpenFOAM failed"; exit 1; }
+    for f in U p_rgh T k epsilon alphat; do gzip -9 -n -c "$x/$END/air/$f" > "$REF/air/$f.gz"; done
+    for f in T p_rgh; do gzip -9 -n -c "$x/$END/porous/$f" > "$REF/porous/$f.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -364,6 +600,21 @@ runBoard() {  # dir [sed-on-T]
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
+runExchanger() {  # dir
+    local r f
+    for r in air porous; do
+        mkdir -p "$1/constant/$r/polyMesh"
+        for f in "$REF/mesh/$r"/*.gz; do gunzip -c "$f" > "$1/constant/$r/polyMesh/$(basename "$f" .gz)"; done
+    done
+    (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
+}
+
+compareExchanger() {  # dir
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$1/$END/air" "$WORK/reference/air" "$TOL" $AIR_NAMES &&
+        python3 "$FIELDS" "$1/$END/porous" "$WORK/reference/porous" "$TOL" $WATER_NAMES
+}
+
 compareRoom() {  # dir
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$1/$END" "$WORK/reference/room" "$TOL" $ROOM_NAMES
@@ -376,7 +627,7 @@ compareBoard() {  # dir
 }
 
 rm -rf "$WORK/reference"
-for d in room fluid baffle3D; do
+for d in room fluid baffle3D air porous; do
     mkdir -p "$WORK/reference/$d"
     for f in "$REF/$d"/*.gz; do b=$(basename "$f" .gz); gunzip -c "$f" > "$WORK/reference/$d/$b"; done
 done
@@ -389,6 +640,10 @@ if compareRoom "$WORK/room"; then echo "PASS steady Boussinesq room"; else echo 
 setUpBoard "$WORK/board"
 runBoard "$WORK/board"
 if compareBoard "$WORK/board"; then echo "PASS steady circuit board"; else echo "FAIL steady circuit board"; fail=1; fi
+
+setUpExchanger "$WORK/exchanger"
+runExchanger "$WORK/exchanger"
+if compareExchanger "$WORK/exchanger"; then echo "PASS steady heat exchanger"; else echo "FAIL steady heat exchanger"; fail=1; fi
 
 # Determinism: a second board run writes the same files.
 setUpBoard "$WORK/again"
@@ -417,6 +672,14 @@ if compareBoard "$WORK/control2" > "$WORK/control2/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
 else
     echo "PASS must-fail control (baffle qs 100 -> 101 W/m^2)"
+fi
+setUpExchanger "$WORK/control3" 10.1
+runExchanger "$WORK/control3"
+if compareExchanger "$WORK/control3" > "$WORK/control3/compare.log" 2>&1; then
+    cat "$WORK/control3/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
+else
+    echo "PASS must-fail control (htc 10 -> 10.1)"
 fi
 [ "$fail" = 0 ] && echo "== foundation steady heat transfer validation: PASS" ||
     { echo "== foundation steady heat transfer validation: FAIL"; exit 1; }
