@@ -263,6 +263,12 @@ protected:
     // the v1912 translation).
     bool foundationVoF_ = false;
     bool foundationCompression_ = false;
+    // The face value is bounded to [0, 1] only with interfaceCompression
+    // (a plain scheme is OpenFOAM's plain flux).
+    bool foundationClamp_ = false;
+    // OpenFOAM 13 incompressibleDriftFlux: the high-order alpha flux is
+    // flux(phi + phir, alpha) (phir = flux(Udm)), the predictor's phi alone.
+    const fv::surfaceScalarField* foundationPhir_ = nullptr;
     fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;
 

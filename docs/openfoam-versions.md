@@ -270,8 +270,18 @@ Foundation files that are read:
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
   notice), and a Courant-number function of sub-cycles (`nSubCycles
   polynomial (...)`) is refused. `alphaContactAngle` with
-  `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
-  drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+  `contactAngleProperties { <phase> { theta0 ...; } }` is read.
+- `incompressibleDriftFlux` runs OpenFOAM 13's own algorithm, not
+  driftFluxFoam's: the twoPhaseSolver alpha predictor and MULES limiter
+  (`MULESCorr`, `globalBounds`), the drift flux added to the high-order alpha
+  flux only, an implicit `<alpha>Diffusion` solve, the drift velocity
+  `Vc (rhoc/rho) f(alpha) (g - U & grad(U))` formed after the alpha
+  equation, and the initial flux correction (`pcorr`, no `pcorrFinal`
+  needed). Fixed-value, slip and `MRFnoSlip` walls keep a zero drift
+  velocity. `packingDispersionModel` other than `none` is refused. Gate
+  `foundationDriftFlux`; the three tutorials match OpenFOAM 13 to round-off
+  (mixerVessel2DMRF with k-epsilon keeps the small wall-cell epsilon gap of
+  every Foundation solver with MRF).
 - `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
   `regionType`.
 - `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,

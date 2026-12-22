@@ -359,6 +359,13 @@ script = "tests/multiphase/foundation_prgh_cyclic_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "foundationDriftFlux"
+title = "OpenFOAM 13 incompressibleDriftFlux (settling channel, laminar and buoyantKEpsilon) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_drift_flux_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationCompressibleVoF"
 title = "OpenFOAM 13 compressibleVoF cases against stored OpenFOAM 13 results"
 shard = "multiphase-a"

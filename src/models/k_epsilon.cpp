@@ -1600,7 +1600,8 @@ Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
     const scalar* ki = k_.internal().data();
     const scalar* ei = epsilon_.internal().data();
     const Vec3* Ui = U_.internal().data();
-    const scalar cgCmu = Cg_ * Cmu_, epsMin = epsilonMin_, C1 = C1_;
+    // OpenFOAM 13 divides by epsilon alone (v1912 epsilon + epsilonMin).
+    const scalar cgCmu = Cg_ * Cmu_, epsMin = foundation_ ? scalar(0) : epsilonMin_, C1 = C1_;
     const scalar magG = std::sqrt(dot(g, g));
     const Vec3 gHat = (scalar(1) / magG) * g;
     parallel_for(

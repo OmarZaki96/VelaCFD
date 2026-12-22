@@ -440,6 +440,7 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
         for (std::size_t i = 1; i < t.size(); ++i) scheme += " " + t[i];
     }
     foundationCompression_ = true;
+    foundationClamp_ = t[1] == "interfaceCompression";
     foundationAlphaScheme_ = fv::parseDivScheme(scheme);
 }
 
@@ -1022,10 +1023,21 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             // interfaceCompressionNew::interpolate: the scheme's face value
             // plus cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a linear; zero on
             // non-coupled boundary faces), bounded to [0, 1], times phi.
-            const auto sf = fv::fvc::interpolate(phiCN, alphaI, foundationAlphaScheme_.interp, gradA1);
+            // incompressibleDriftFlux: the flux phiCN + phir.
+            std::unique_ptr<fv::surfaceScalarField> phiT;
+            if (foundationPhir_) {
+                phiT = std::make_unique<fv::surfaceScalarField>(ctx, "phiT");
+                scalar* o = phiT->values().data();
+                const scalar* a = phiCN.values().data();
+                const scalar* b = foundationPhir_->values().data();
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] = a[f] + b[f]; });
+            }
+            const fv::surfaceScalarField& phiA = phiT ? *phiT : phiCN;
+            const auto sf = fv::fvc::interpolate(phiA, alphaI, foundationAlphaScheme_.interp, gradA1);
             const auto lf = fv::fvc::interpolate(alphaI);
             scalar* o = alphaPhiUn.values().data();
-            const scalar* ph = phiCN.values().data();
+            const scalar* ph = phiA.values().data();
+            const bool clamp = foundationClamp_;
             const scalar* af = sf.values().data();
             const scalar* al = lf.values().data();
             const scalar* nh = nHatf_->values().data();
@@ -1042,7 +1054,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                         const scalar sgn = ph[f] >= 0 ? scalar(1) : scalar(-1);
                         x += cA * sgn * a * (scalar(1) - a) * nh[f] / v.m.magSf[f];
                     }
-                    x = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
+                    if (clamp) x = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
                     o[f] = ph[f] * x;
                 });
         } else {
@@ -1421,7 +1433,11 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         const auto divPhi = fv::fvc::div(*phi_);
         fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) eqn.setReference(0, 0);
-        logSolve(eqn.solve(linearSolver(final ? "pcorrFinal" : "pcorr")), false);
+        // OpenFOAM 13 (incompressibleDriftFlux) solves the initial
+        // correction with the pcorr settings alone.
+        const bool finalName =
+            final && (!io::foundationDialect() || case_.fvSolution().subDict("solvers").findEntry("pcorrFinal"));
+        logSolve(eqn.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (final) {
             const auto fl = eqn.flux();
             scalar* ph = phi_->values().data();
