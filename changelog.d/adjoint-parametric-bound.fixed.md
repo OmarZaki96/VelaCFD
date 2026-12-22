@@ -1,1 +1,0 @@
-- Volumetric B-spline boxes: the Newton mapping of mesh points to parametric coordinates now clips overshoots to 1e-7 and 0.999999 as OpenFOAM does, so mesh points lying exactly on a face of a morphing box are dropped from the box instead of being kept with a coordinate of 1.

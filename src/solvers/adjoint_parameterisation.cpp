@@ -149,7 +149,8 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
             throw std::runtime_error(path + ": number of control points does not agree with nCPsU*nCPsV*nCPsW");
         cps_ = c;
     } else {
-        throw std::runtime_error("unknown controlPointsDefinition " + def + " (valid: axisAligned, fromFile, transformBox)");
+        throw std::runtime_error("unknown controlPointsDefinition " + def +
+                                 " (valid: axisAligned, fromFile, transformBox)");
     }
 
     // Active design variables: boundary control points, continuity slices,

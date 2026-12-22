@@ -63,7 +63,7 @@ public:
         std::vector<scalar> zoneUVar, zoneVol;
         std::vector<Vec3> dJdvCell;
         std::vector<scalar> divDxDbMult;
-        std::vector<scalar> dJdTMvar1Cell;  // source of the first adjoint turbulence equation
+        std::vector<scalar> dJdTMvar1Cell;     // source of the first adjoint turbulence equation
         std::vector<Tensor> gradDxDbMultCell;  // added to the flow term (powerDissipation)
         // v2412 normalisation: J and every derivative divided by normFactor
         // (the first JCycle/weight unless given).

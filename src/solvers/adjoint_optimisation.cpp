@@ -14,12 +14,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <set>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -696,8 +696,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             // useSolverNameForFields: the fields are <base><solver name> (read
             // from that file if present, else from the base file). A null
             // solver's (zero, never written) fields always carry its name.
-            fieldSuffix_ = isNullAdjoint_ || as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_
-                                                                                                    : std::string();
+            fieldSuffix_ =
+                isNullAdjoint_ || as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_ : std::string();
             if (nNonNullAdj > 1 && fieldSuffix_.empty())
                 throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
                                          " shares its field names with another solver (set useSolverNameForFields)");
@@ -710,7 +710,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             } else {
                 const io::Dictionary& ac = as.subDict("solutionControls");
                 adjointIters_ = ac.get<label>("nIters");
-                adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
+                adjointInitialIters_ =
+                    steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
                 adjointResidualControl_ = ac.findDict("residualControl");
                 markResidualControl(adjointResidualControl_);
                 if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
@@ -813,8 +814,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     obj.zoneUVar.assign(obj.patches.size(), 0);
                     obj.patchValues.assign(obj.patches.size(), 0);
                 } else if (obj.type == "flowRatePartition" && v2412Layout_) {
-                    obj.inletPatches =
-                        selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type);
+                    obj.inletPatches = selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type);
                     std::sort(obj.inletPatches.begin(), obj.inletPatches.end());
                     obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type);
                     std::sort(obj.patches.begin(), obj.patches.end());
@@ -822,12 +822,14 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     if (o.findEntry(key))
                         obj.targetFractions = o.get<std::vector<scalar>>(key);
                     else
-                        obj.targetFractions.assign(obj.patches.size(), scalar(1.) / static_cast<scalar>(obj.patches.size()));
+                        obj.targetFractions.assign(obj.patches.size(),
+                                                   scalar(1.) / static_cast<scalar>(obj.patches.size()));
                     if (obj.targetFractions.size() != obj.patches.size())
                         throw std::runtime_error("Inconsistent sizes for targetFractions and outletPatches");
                     obj.patchValues.assign(obj.patches.size(), 0);
                     obj.flowRateDiff.assign(obj.patches.size(), 0);
-                } else if ((obj.type == "uniformityCellZone" || obj.type == "nutSqr" || obj.type == "powerDissipation") &&
+                } else if ((obj.type == "uniformityCellZone" || obj.type == "nutSqr" ||
+                            obj.type == "powerDissipation") &&
                            v2412Layout_) {
                     // objectiveUniformityCellZone: half the volume-weighted
                     // variance of U in each zone (zones in zone order).
@@ -867,9 +869,11 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 log_ << "Selecting adjointRAS turbulence model "
                      << adjointRASProperties_.get<std::string>("adjointRASModel") << "\n";
                 if (atcModel_ != "standard" && atcModel_ != "cancel")
-                    io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
+                    io::refuse("ATCModel " + atcModel_,
+                               "ATCModel " + atcModel_ + " (standard and cancel are supported)");
                 log_ << "ATCModel type " << atcModel_ << "\n";
-                if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
+                if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 ||
+                    atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
                     io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
                 if (atc.getOrDefault<bool>("reconstructGradients", false))
                     io::refuse("reconstructGradients", "ATC with reconstructed gradients");
@@ -1281,12 +1285,11 @@ void AdjointOptimisationSolver::tagAdjointSolverName(io::FieldData& fd) const {
     // The adjoint conditions write the name of their adjoint solver back
     // (adjointBoundaryCondition: solverName after type).
     static const std::set<std::string> adjointTypes = {
-        "adjointOutletPressure",     "adjointFarFieldPressure",    "adjointWallVelocity",
-        "adjointWallVelocityLowRe",  "adjointInletVelocity",       "adjointOutletVelocity",
-        "adjointOutletVelocityFlux", "adjointFarFieldVelocity",    "adjointInletNuaTilda",
-        "adjointOutletNuaTilda",     "adjointOutletNuaTildaFlux",  "adjointFarFieldNuaTilda",
-        "adjointOutletKa",           "adjointOutletWa",            "adjointFarFieldTMVar1",
-        "adjointFarFieldTMVar2",     "kaqRWallFunction"};
+        "adjointOutletPressure", "adjointFarFieldPressure", "adjointWallVelocity",       "adjointWallVelocityLowRe",
+        "adjointInletVelocity",  "adjointOutletVelocity",   "adjointOutletVelocityFlux", "adjointFarFieldVelocity",
+        "adjointInletNuaTilda",  "adjointOutletNuaTilda",   "adjointOutletNuaTildaFlux", "adjointFarFieldNuaTilda",
+        "adjointOutletKa",       "adjointOutletWa",         "adjointFarFieldTMVar1",     "adjointFarFieldTMVar2",
+        "kaqRWallFunction"};
     for (auto& pd : fd.patches) {
         if (!adjointTypes.count(pd.type)) continue;
         if (pd.type == "adjointWallVelocity") {  // its wall-function constants first
@@ -1786,8 +1789,7 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
             };
             for (label c = 0; c < nc; ++c) stress.internal().data()[c] = full(nuEff[c] * twoSymm(gU[c]));
             for (label b = 0; b < ctx.view().nActiveBoundaryFaces; ++b)
-                stress.boundary().data()[b] =
-                    full(nuEffF.boundary().data()[b] * twoSymm(gradU.boundary().data()[b]));
+                stress.boundary().data()[b] = full(nuEffF.boundary().data()[b] * twoSymm(gradU.boundary().data()[b]));
             stress.updateGhosts();
             const auto divStress = fv::fvc::div(stress);
             mem::synchronize();
@@ -2192,8 +2194,7 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
         const bool partition = o.type == "flowRatePartition";
         int width = width0;
         if (partition)
-            for (label p : o.patches)
-                width = std::max(width, static_cast<int>(ctx_->patches()[p].name.size() + 5));
+            for (label p : o.patches) width = std::max(width, static_cast<int>(ctx_->patches()[p].name.size() + 5));
         if (!objectiveFileStarted_) {
             if (o.normalise)
                 f << std::setw(width) << "#normFactor " << " " << std::setw(width) << fmtG(o.normFactor, prec) << "\n";
@@ -2201,8 +2202,8 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
                 f << std::setw(width) << "#inletFlowRate" << " " << std::setw(width) << fmtG(-o.inletFlowRate, prec)
                   << "\n";
                 for (std::size_t k = 0; k < o.patches.size(); ++k)
-                    f << std::setw(width) << "#" + ctx_->patches()[o.patches[k]].name + "Tar" << " "
-                      << std::setw(width) << fmtG(o.targetFractions[k], prec) << "\n";
+                    f << std::setw(width) << "#" + ctx_->patches()[o.patches[k]].name + "Tar" << " " << std::setw(width)
+                      << fmtG(o.targetFractions[k], prec) << "\n";
             }
             if (o.type == "partialVolume")
                 f << std::setw(4) << "#" << " " << std::setw(width) << "VInit" << " " << std::setw(width)
@@ -2662,11 +2663,10 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
                 body += ")\n;\n";
             }
         }
-        io::writeFileContents(
-            base + "/solvers/" + sname,
-            io::fileHeader(isNull ? "null" : "adjointSimple", tn + "/uniform/solvers", sname, o) + body +
-                io::fileFooter(),
-            o.compress);
+        io::writeFileContents(base + "/solvers/" + sname,
+                              io::fileHeader(isNull ? "null" : "adjointSimple", tn + "/uniform/solvers", sname, o) +
+                                  body + io::fileFooter(),
+                              o.compress);
         const std::vector<Objective>& objs = k == activeAdjoint_ ? objectives_ : st.objectives;
         const std::string odir = base + "/objectives/" + sname;
         std::filesystem::create_directories(odir);
@@ -2706,10 +2706,9 @@ void writeBoxControlPointsV2412(const adjoint::VolBSplinesBox& box, const std::s
     cp += ")\n;\n";
     const std::string name = box.name() + "cpsBsplines";
     std::filesystem::create_directories(base + "/volumetricBSplines");
-    io::writeFileContents(base + "/volumetricBSplines/" + name,
-                          io::fileHeader("cartesian", tn + "/uniform/volumetricBSplines", name, o) + cp +
-                              io::fileFooter(),
-                          o.compress);
+    io::writeFileContents(
+        base + "/volumetricBSplines/" + name,
+        io::fileHeader("cartesian", tn + "/uniform/volumetricBSplines", name, o) + cp + io::fileFooter(), o.compress);
 }
 }  // namespace
 
@@ -2721,11 +2720,11 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
     if (!steadyOpt_) {
         // Sensitivity runs: only the morphing boxes' control points.
         if (parallel::master())
-            for (const auto& box : boxes_) writeBoxControlPointsV2412(box, case_.dataDir() + "/" + tn + "/uniform", tn, o);
+            for (const auto& box : boxes_)
+                writeBoxControlPointsV2412(box, case_.dataDir() + "/" + tn + "/uniform", tn, o);
         return;
     }
-    if (meshMoved_)
-        io::writePoints(polyMesh_->points, case_.dataDir() + "/" + tn + "/polyMesh", tn + "/polyMesh", o);
+    if (meshMoved_) io::writePoints(polyMesh_->points, case_.dataDir() + "/" + tn + "/polyMesh", tn + "/polyMesh", o);
     if (!parallel::master()) return;
     const std::string base = case_.dataDir() + "/" + tn + "/uniform";
     std::filesystem::create_directories(base + "/volumetricBSplines");
@@ -2757,8 +2756,8 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
     std::string um;
     const std::size_t nVars = static_cast<std::size_t>(3 * nCPs);
     const auto orZero = [&](const std::vector<scalar>& v) { return v.empty() ? std::vector<scalar>(nVars, 0) : v; };
-    const bool quasiNewton = updateMethod_ == "BFGS" || updateMethod_ == "DBFGS" || updateMethod_ == "SR1" ||
-                             updateMethod_ == "SQP";
+    const bool quasiNewton =
+        updateMethod_ == "BFGS" || updateMethod_ == "DBFGS" || updateMethod_ == "SR1" || updateMethod_ == "SQP";
     if (quasiNewton) {
         // quasiNewton::writeData: the Hessian (or its inverse) by columns
         // over the active design variables, unit before the first update.
@@ -2795,19 +2794,18 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
         um += entry("lamdas") + scalarList(lamdas_) + ";\n";
     }
     io::writeFileContents(base + "/updateMethodDict",
-                          io::fileHeader(updateMethod_, tn + "/uniform", "updateMethodDict", o) + um +
-                              io::fileFooter(),
+                          io::fileHeader(updateMethod_, tn + "/uniform", "updateMethodDict", o) + um + io::fileFooter(),
                           o.compress);
     std::vector<scalar> dv;
     for (const auto& box : boxes_) {
         for (const Vec3& c : box.controlPoints()) dv.insert(dv.end(), {c.x, c.y, c.z});
         writeBoxControlPointsV2412(box, base, tn, o);
     }
-    io::writeFileContents(base + "/volumetricBSplinesDesignVariables",
-                          io::fileHeader("volumetricBSplines", tn + "/uniform", "volumetricBSplinesDesignVariables",
-                                         o) +
-                              entry("designVariables") + scalarList(dv) + ";\n" + io::fileFooter(),
-                          o.compress);
+    io::writeFileContents(
+        base + "/volumetricBSplinesDesignVariables",
+        io::fileHeader("volumetricBSplines", tn + "/uniform", "volumetricBSplinesDesignVariables", o) +
+            entry("designVariables") + scalarList(dv) + ";\n" + io::fileFooter(),
+        o.compress);
 }
 
 void AdjointOptimisationSolver::writeObjectiveMeanValues() const {
@@ -3054,8 +3052,8 @@ void AdjointOptimisationSolver::readRestartState() {
         etaSet_ = true;
     }
     correction_ = list(um, "correction", nVars);
-    const bool quasiNewton = updateMethod_ == "BFGS" || updateMethod_ == "DBFGS" || updateMethod_ == "SR1" ||
-                             updateMethod_ == "SQP";
+    const bool quasiNewton =
+        updateMethod_ == "BFGS" || updateMethod_ == "DBFGS" || updateMethod_ == "SR1" || updateMethod_ == "SQP";
     if (quasiNewton) {
         hessianInvOld_.assign(na * na, 0);
         for (std::size_t c = 0; c < na; ++c) {
@@ -4474,7 +4472,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                         sf += ddot(M[c], G) * m.V[c];
                         if (!distanceFI.empty()) sd += ddot(transpose(distanceFI[c]), G) * m.V[c];
                         // div(dx/db e_dir) = d(dx/db)/dx_dir
-                        if (!divDxDbMult.empty()) sv += divDxDbMult[c] * (dir == 0 ? gc[c].x : dir == 1 ? gc[c].y : gc[c].z) * m.V[c];
+                        if (!divDxDbMult.empty())
+                            sv += divDxDbMult[c] * (dir == 0 ? gc[c].x : dir == 1 ? gc[c].y : gc[c].z) * m.V[c];
                     }
                     (dir == 0 ? fl.x : dir == 1 ? fl.y : fl.z) = parallel::sum(sf);
                     (dir == 0 ? di.x : dir == 1 ? di.y : di.z) = parallel::sum(sd);
@@ -4503,8 +4502,9 @@ void AdjointOptimisationSolver::computeSensitivities() {
         if (fi) names.insert(names.end(), {"dVdb", "distance", "options"});
         std::vector<Vec3> total(static_cast<std::size_t>(nCPs));
         for (label i = 0; i < nCPs; ++i)
-            total[i] = fi ? at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dVdbSens, i) + at(dist, i) + at(dxdb, i) + Vec3{}
-                          : at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dxdb, i);
+            total[i] =
+                fi ? at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dVdbSens, i) + at(dist, i) + at(dxdb, i) + Vec3{}
+                   : at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dxdb, i);
         const auto full = [&](const std::vector<Vec3>& v) {
             return v.empty() ? std::vector<Vec3>(static_cast<std::size_t>(nCPs), Vec3{}) : v;
         };
@@ -4519,8 +4519,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
             const int widthDV = std::max(static_cast<int>(std::to_string(3 * nCPs).size()), 6);
             std::ostringstream d, c;
             d << std::setw(widthDV) << "#varID";
-            for (const char* n : {"total", "dxdbVol", "dxdbSurf", "dSdb", "dndb", "dxdbDirect", "dVdb", "distance",
-                                  "options", "dvdb"})
+            for (const char* n :
+                 {"total", "dxdbVol", "dxdbSurf", "dSdb", "dndb", "dxdbDirect", "dVdb", "distance", "options", "dvdb"})
                 d << " " << std::setw(width) << n;
             d << "\n";
             c << std::setw(width) << "#varID" << " " << std::setw(width) << "adjointSensitivity" << "\n";
@@ -4536,8 +4536,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     d << std::setw(widthDV) << var;
                     for (scalar v : {g(total[cp], k), fi ? fl : scalar(0), fi ? scalar(0) : fl, g(at(dSdb, cp), k),
                                      g(at(dndb, cp), k), g(at(dxdb, cp), k), g(at(dVdbSens, cp), k), g(at(dist, cp), k),
-                                     scalar(0),
-                                     scalar(0)})
+                                     scalar(0), scalar(0)})
                         d << " " << std::setw(width) << num(v);
                     d << " \n";
                     c << std::setw(width) << var << " " << std::setw(width) << num(g(total[cp], k)) << "\n";
@@ -4546,18 +4545,18 @@ void AdjointOptimisationSolver::computeSensitivities() {
             }
             (void)prec;
             log_ << "Writing control point sensitivities to file\n";
-            derivativeFiles_.emplace_back(case_.dir() + "/optimisation/derivatives/volumetricBSplines" + adjointName_ +
-                                              time_->timeName(),
-                                          d.str());
-            derivativeFiles_.emplace_back(case_.dir() + "/optimisation/morphingBoxConstraintDerivatives/" +
-                                              adjointName_ + time_->timeName(),
-                                          c.str());
+            derivativeFiles_.emplace_back(
+                case_.dir() + "/optimisation/derivatives/volumetricBSplines" + adjointName_ + time_->timeName(),
+                d.str());
+            derivativeFiles_.emplace_back(
+                case_.dir() + "/optimisation/morphingBoxConstraintDerivatives/" + adjointName_ + time_->timeName(),
+                c.str());
         } else {
-        const std::string content = volBSplinesDerivativeFile(cols, names);
-        const std::string dir = case_.dir() + "/optimisation/" + sp.type + "Derivatives/";
-        log_ << "Writing control point sensitivities to file\n";
-        derivativeFiles_.emplace_back(dir + sp.type + adjointName_ + time_->timeName(), content);
-        if (multipleSens_) later.emplace_back(dir + sp.name + adjointName_ + time_->timeName(), content);
+            const std::string content = volBSplinesDerivativeFile(cols, names);
+            const std::string dir = case_.dir() + "/optimisation/" + sp.type + "Derivatives/";
+            log_ << "Writing control point sensitivities to file\n";
+            derivativeFiles_.emplace_back(dir + sp.type + adjointName_ + time_->timeName(), content);
+            if (multipleSens_) later.emplace_back(dir + sp.name + adjointName_ + time_->timeName(), content);
         }
         if (v2412Layout_ && activeAdjoint_ < static_cast<label>(v2412Derivatives_.size())) {
             // adjointSolver::sensitivities_ (uniform/solvers/<name>): the
@@ -4639,7 +4638,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i, b = f - nIF, c = m.owner[f];
                     if (sp.includeMeshMovement)
-                        mult[b] = -(ma_->boundary().data()[b] - ma_->internal().data()[c]) * m.deltaCoeffs[f] * m.magSf[f];
+                        mult[b] =
+                            -(ma_->boundary().data()[b] - ma_->internal().data()[c]) * m.deltaCoeffs[f] * m.magSf[f];
                     mult[b] += dot(m.Sf[f], ft.boundary().data()[b]);
                 }
             for (label iDV = 0; iDV < nDV; ++iDV) {
@@ -4793,8 +4793,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
             const int width = logPrecision() + 7;
             std::ostringstream d;
             d << std::setw(widthDV) << "#varID";
-            for (const char* n : {"total", "dxdbVol", "dxdbSurf", "dSdb", "dndb", "dxdbDirect", "dVdb", "distance",
-                                  "options", "dvdb"})
+            for (const char* n :
+                 {"total", "dxdbVol", "dxdbSurf", "dSdb", "dndb", "dxdbDirect", "dVdb", "distance", "options", "dvdb"})
                 d << " " << std::setw(width) << n;
             d << "\n";
             for (label iDV = 0; iDV < nDV; ++iDV) {

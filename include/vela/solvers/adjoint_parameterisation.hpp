@@ -102,8 +102,7 @@ private:
 // Writes a box's control points as optimisation/controlPoints/<box>cpsBsplines
 // <time>.csv and constant/controlPoints/<box>cpsBsplines<time> (master only).
 void writeControlPoints(const std::string& caseDir, const VolBSplinesBox& box, const std::string& timeName,
-                        const NumberFormat& num, const io::WriteOptions& o,
-                        bool initial = false);
+                        const NumberFormat& num, const io::WriteOptions& o, bool initial = false);
 
 // Writes a point field (pointScalarField with nComponents 1, else
 // pointVectorField) as the adjoint library does: the values in the internal
