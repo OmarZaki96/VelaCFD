@@ -308,6 +308,11 @@ private:
     std::vector<scalar> W_;
     // TDAC
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
+    // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
+    // on the host, in cell order, from the old-time Y, T and the given
+    // density and pressure (host copies).
+    void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
+                     const std::vector<scalar>& p0);
     std::vector<scalar> hostEfficiencies_;
     std::vector<ThermoProperties> hostSpecies_;
     std::vector<int> initialSet_;  // species indices, ascending

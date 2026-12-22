@@ -133,6 +133,60 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
     // reads (it reacts at every temperature, with no rate limiter): left
     // unread there as here, so not a difference to report.
     if (const io::Entry* e = d.findEntry("Treact")) e->markUsed();
+    // TDAC: OpenFOAM 13's chemistryModel reduces the mechanism when there
+    // is a reduction dictionary and tabulates with one for tabulation.
+    if (d.found("reduction")) {
+        const io::Dictionary& red = d.subDict("reduction");
+        const std::string rm = red.get<std::string>("method");
+        if (rm != "none" && rm != "DAC")
+            io::refuse("reduction", ch + ": reduction method " + rm + " is not supported yet (none, DAC)");
+        if (red.getOrDefault<bool>("log", false))
+            io::notices().ignored(red, "log", "the reduction statistics files are not written");
+        if (rm == "DAC") {
+            s.reduction = true;
+            s.reductionTol = static_cast<scalar>(red.getOrDefault<double>("tolerance", 1e-4));
+            if (red.getOrDefault<bool>("automaticSIS", true))
+                io::refuse("reduction", ch + ": DAC automaticSIS on is not supported yet (set automaticSIS off)");
+            s.initialSet = red.get<std::vector<std::string>>("initialSet");
+        }
+        markAllUsed(red);  // fuelSpecies, phiTol, NOxThreshold, forceFuelInclusion: automaticSIS only
+    }
+    if (d.found("tabulation")) {
+        const io::Dictionary& tab = d.subDict("tabulation");
+        const std::string tm = tab.get<std::string>("method");
+        if (tm != "none" && tm != "ISAT")
+            io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported (none, ISAT)");
+        if (tm == "ISAT") {
+            // VelaCFD's own ISAT, as for v1912: results agree with OpenFOAM
+            // 13's to about the tolerance, not to round-off.
+            s.tabulation = true;
+            s.isatTolerance = tab.getOrDefault<double>("tolerance", 1e-4);
+            const io::Dictionary& sf = tab.subDict("scaleFactor");
+            s.scaleOther = sf.get<double>("otherSpecies");
+            s.scaleT = sf.get<double>("Temperature");
+            s.scaleP = sf.get<double>("Pressure");
+            s.scaleDeltaT = sf.get<double>("deltaT");
+            for (const std::string& k : sf.keys())
+                if (k != "otherSpecies" && k != "Temperature" && k != "Pressure" && k != "deltaT")
+                    s.scaleSpecies.emplace_back(k, sf.get<double>(k));
+            const label big = std::numeric_limits<int>::max();
+            s.maxNLeafs = tab.get<label>("maxNLeafs");
+            s.chPMaxLifeTime = tab.getOrDefault<label>("chPMaxLifeTime", big);
+            s.maxGrowth = static_cast<int>(tab.getOrDefault<label>("maxGrowth", big));
+            s.checkEntireTreeInterval = tab.getOrDefault<label>("checkEntireTreeInterval", big);
+            const double leafs = static_cast<double>(s.maxNLeafs);
+            s.maxDepthFactor = tab.getOrDefault<double>("maxDepthFactor", (leafs - 1) / (std::log(leafs) / std::log(2.0)));
+            s.minBalanceThreshold = static_cast<label>(tab.getOrDefault<double>("minBalanceThreshold", 0.1 * leafs));
+            s.growPoints = tab.getOrDefault<bool>("growPoints", true);
+            s.maxNumNewDim = static_cast<int>(tab.getOrDefault<label>("maxNumNewDim", 0));
+            if (tab.getOrDefault<bool>("MRURetrieve", false))
+                io::refuse("tabulation", ch + ": ISAT MRURetrieve on is not supported (set MRURetrieve false)");
+            if (tab.getOrDefault<bool>("log", false))
+                io::notices().ignored(tab, "log", "the ISAT statistics files are not written");
+        }
+        markAllUsed(tab);
+    }
+    s.tdac = s.reduction || s.tabulation;
     if (s.solver == "EulerImplicit") {
         const io::Dictionary& ei = d.subDict("EulerImplicitCoeffs");
         s.cTauChem = static_cast<scalar>(ei.get<double>("cTauChem"));
@@ -873,7 +927,7 @@ VELA_HD inline void omegaAll(const MechView& m, SV c, scalar T, SV dcdt, int nz)
 
 // LU decomposition with implicit (row-scaled) partial pivoting, in place
 // (Crout's method), and the substitutions.
-VELA_HD inline void luDecompose(SV a, int m, IV piv, SV vv) {
+VELA_HD inline void luDecompose(SV a, int m, IV piv, SV vv, scalar smallPivot = kSmall) {
     for (int i = 0; i < m; ++i) {
         scalar big = 0;
         for (int j = 0; j < m; ++j) {
@@ -909,7 +963,7 @@ VELA_HD inline void luDecompose(SV a, int m, IV piv, SV vv) {
             }
             vv[iMax] = vv[j];
         }
-        if (a[j * m + j] == 0) a[j * m + j] = kSmall;
+        if (a[j * m + j] == 0) a[j * m + j] = smallPivot;
         if (j != m - 1) {
             const scalar r = scalar(1) / a[j * m + j];
             for (int i = j + 1; i < m; ++i) a[i * m + j] *= r;
@@ -2160,10 +2214,25 @@ VELA_HD inline void concProducts13(const ReactionData& R, SV c, scalar& Cf, scal
     for (int i = 0; i < R.nr; ++i) Cr *= concFactor13(c[R.rhs[i].index], R.rhs[i].exponent);
 }
 
-// Reaction::dNdtByV: the molar rates with kf and kr at the temperature
-// clipped to the reaction's range.
-VELA_HD inline void dNdtByV13(const MechView& m, SV c, scalar T, SV dNdt) {
+// The reduced mechanism of TDAC (chemistryReductionMethod): the active
+// species (simplified <-> complete indices), the disabled reactions and the
+// complete mass fractions, whose inactive entries stay fixed. nullptr: the
+// complete mechanism.
+struct Red13 {
+    int ns;                  // active species
+    const char* disabled;    // per reaction
+    const int* s2c;          // simplified -> complete
+    const int* c2s;          // complete -> simplified (-1: inactive)
+    const scalar* Ycomplete; // the complete mass fractions
+};
+
+VELA_HD inline int redIndex13(const Red13* rd, int si) { return rd ? rd->c2s[si] : si; }
+VELA_HD inline int redSpecie13(const Red13* rd, int i) { return rd ? rd->s2c[i] : i; }
+
+// Reaction::dNdtByV of every (enabled) reaction at the clipped temperature.
+VELA_HD inline void dNdtByV13(const MechView& m, SV c, scalar T, SV dNdt, const Red13* rd = nullptr) {
     for (int r = 0; r < m.nR; ++r) {
+        if (rd && rd->disabled[r]) continue;
         const ReactionData& R = m.R[r];
         const scalar Tc = minS(maxS(T, R.TlowR), R.ThighR);
         const scalar kf = kf13(m, R, Tc, c, nullptr);
@@ -2171,17 +2240,19 @@ VELA_HD inline void dNdtByV13(const MechView& m, SV c, scalar T, SV dNdt) {
         scalar Cf, Cr;
         concProducts13(R, c, Cf, Cr);
         const scalar omega = kf * Cf - kr * Cr;
-        for (int i = 0; i < R.nl; ++i) dNdt[R.lhs[i].index] -= R.lhs[i].stoich * omega;
-        for (int i = 0; i < R.nr; ++i) dNdt[R.rhs[i].index] += R.rhs[i].stoich * omega;
+        for (int i = 0; i < R.nl; ++i) dNdt[redIndex13(rd, R.lhs[i].index)] -= R.lhs[i].stoich * omega;
+        for (int i = 0; i < R.nr; ++i) dNdt[redIndex13(rd, R.rhs[i].index)] += R.rhs[i].stoich * omega;
     }
 }
 
-// Reaction::ddNdtByVdcTp for all reactions: the molar rates (unclipped T)
-// into dNdt and their derivatives into D (row-major, N = n + 2 columns;
-// the temperature column is n).
-VELA_HD inline void ddNdtByVdcTp13(const MechView& m, SV c, scalar T, SV dNdt, SV D, int N) {
-    const int n = m.n;
+// Reaction::ddNdtByVdcTp of every (enabled) reaction: dNdtByV and its
+// derivatives (N x N, row-major, N = active species + 2; the temperature
+// column is N - 2) at the unclipped temperature.
+VELA_HD inline void ddNdtByVdcTp13(const MechView& m, SV c, scalar T, SV dNdt, SV D, int N,
+                                   const Red13* rd = nullptr) {
+    const int n = m.n, Tsi = N - 2;
     for (int r = 0; r < m.nR; ++r) {
+        if (rd && rd->disabled[r]) continue;
         const ReactionData& R = m.R[r];
         scalar dkfdT = 0;
         const scalar kf = kf13(m, R, T, c, &dkfdT);
@@ -2189,39 +2260,41 @@ VELA_HD inline void ddNdtByVdcTp13(const MechView& m, SV c, scalar T, SV dNdt, S
         scalar Cf, Cr;
         concProducts13(R, c, Cf, Cr);
         const scalar omega = kf * Cf - kr * Cr;
-        for (int i = 0; i < R.nl; ++i) dNdt[R.lhs[i].index] -= R.lhs[i].stoich * omega;
-        for (int i = 0; i < R.nr; ++i) dNdt[R.rhs[i].index] += R.rhs[i].stoich * omega;
+        for (int i = 0; i < R.nl; ++i) dNdt[redIndex13(rd, R.lhs[i].index)] -= R.lhs[i].stoich * omega;
+        for (int i = 0; i < R.nr; ++i) dNdt[redIndex13(rd, R.rhs[i].index)] += R.rhs[i].stoich * omega;
         for (int j = 0; j < R.nl; ++j) {
-            const int sj = R.lhs[j].index;
+            const int sj = redIndex13(rd, R.lhs[j].index);
             scalar d = 1;
             for (int i = 0; i < R.nl; ++i) {
                 const scalar ci = c[R.lhs[i].index], el = R.lhs[i].exponent;
                 d *= i == j ? concDerivative13(ci, el) : concFactor13(ci, el);
             }
-            for (int i = 0; i < R.nl; ++i) D[R.lhs[i].index * N + sj] -= R.lhs[i].stoich * kf * d;
-            for (int i = 0; i < R.nr; ++i) D[R.rhs[i].index * N + sj] += R.rhs[i].stoich * kf * d;
+            for (int i = 0; i < R.nl; ++i) D[redIndex13(rd, R.lhs[i].index) * N + sj] -= R.lhs[i].stoich * kf * d;
+            for (int i = 0; i < R.nr; ++i) D[redIndex13(rd, R.rhs[i].index) * N + sj] += R.rhs[i].stoich * kf * d;
         }
         for (int j = 0; j < R.nr; ++j) {
-            const int sj = R.rhs[j].index;
+            const int sj = redIndex13(rd, R.rhs[j].index);
             scalar d = 1;
             for (int i = 0; i < R.nr; ++i) {
                 const scalar ci = c[R.rhs[i].index], er = R.rhs[i].exponent;
                 d *= i == j ? concDerivative13(ci, er) : concFactor13(ci, er);
             }
-            for (int i = 0; i < R.nl; ++i) D[R.lhs[i].index * N + sj] += R.lhs[i].stoich * kr * d;
-            for (int i = 0; i < R.nr; ++i) D[R.rhs[i].index * N + sj] -= R.rhs[i].stoich * kr * d;
+            for (int i = 0; i < R.nl; ++i) D[redIndex13(rd, R.lhs[i].index) * N + sj] += R.lhs[i].stoich * kr * d;
+            for (int i = 0; i < R.nr; ++i) D[redIndex13(rd, R.rhs[i].index) * N + sj] -= R.rhs[i].stoich * kr * d;
         }
         {
             const scalar dkrdT = dkrdT13(m, R, T, c, dkfdT, kr);
             const scalar dwdT = dkfdT * Cf - dkrdT * Cr;
-            for (int i = 0; i < R.nl; ++i) D[R.lhs[i].index * N + n] -= R.lhs[i].stoich * dwdT;
-            for (int i = 0; i < R.nr; ++i) D[R.rhs[i].index * N + n] += R.rhs[i].stoich * dwdT;
+            for (int i = 0; i < R.nl; ++i) D[redIndex13(rd, R.lhs[i].index) * N + Tsi] -= R.lhs[i].stoich * dwdT;
+            for (int i = 0; i < R.nr; ++i) D[redIndex13(rd, R.rhs[i].index) * N + Tsi] += R.rhs[i].stoich * dwdT;
         }
         if (hasDkdc13(R)) {
             for (int j = 0; j < n; ++j) {
+                const int sj = redIndex13(rd, j);
+                if (sj < 0) continue;
                 const scalar dwdc = dwdc13(m, R, j, T, Cf, Cr);
-                for (int i = 0; i < R.nl; ++i) D[R.lhs[i].index * N + j] -= R.lhs[i].stoich * dwdc;
-                for (int i = 0; i < R.nr; ++i) D[R.rhs[i].index * N + j] += R.rhs[i].stoich * dwdc;
+                for (int i = 0; i < R.nl; ++i) D[redIndex13(rd, R.lhs[i].index) * N + sj] -= R.lhs[i].stoich * dwdc;
+                for (int i = 0; i < R.nr; ++i) D[redIndex13(rd, R.rhs[i].index) * N + sj] += R.rhs[i].stoich * dwdc;
             }
         }
     }
@@ -2240,27 +2313,37 @@ VELA_HD inline scalar omega13(const MechView& m, const ReactionData& R, scalar T
     return wf - wr;
 }
 
+// The complete mass fractions of the state y (active species, T, p): y's
+// (clipped at 0) and, for inactive species, the fixed ones.
+VELA_HD inline void completeY13(const MechView& m, SV y, SV Y, const Red13* rd) {
+    if (rd) {
+        for (int i = 0; i < m.n; ++i) Y[i] = rd->Ycomplete[i];
+        for (int i = 0; i < rd->ns; ++i) Y[rd->s2c[i]] = maxS(y[i], scalar(0));
+    } else {
+        for (int i = 0; i < m.n; ++i) Y[i] = maxS(y[i], scalar(0));
+    }
+}
 
 // chemistryModel::derivatives: dY/dt, dT/dt (and dp/dt = 0) of the
-// mass-fraction system y = (Y, T, p), with the rates at the clipped
-// temperatures. Scratch: c, v (n each).
-VELA_HD inline void derivatives13(const MechView& m, SV y, SV c, SV Yc, SV dYTpdt) {
-    const int n = m.n;
-    for (int i = 0; i < n; ++i) Yc[i] = maxS(y[i], scalar(0));
-    const scalar T = y[n], p = y[n + 1];
+// mass-fraction system y = (Y, T, p) of the active species, with the rates
+// at the clipped temperatures. Scratch: c, Y (complete).
+VELA_HD inline void derivatives13(const MechView& m, SV y, SV c, SV Y, SV dYTpdt, const Red13* rd = nullptr) {
+    const int n = m.n, ns = rd ? rd->ns : n;
+    completeY13(m, y, Y, rd);
+    const scalar T = y[ns], p = y[ns + 1];
     scalar rhoM = 0;
-    for (int i = 0; i < n; ++i) rhoM += Yc[i] / (p / (m.sp[i].R * T));
+    for (int i = 0; i < n; ++i) rhoM += Y[i] / (p / (m.sp[i].R * T));
     rhoM = 1 / rhoM;
-    for (int i = 0; i < n; ++i) c[i] = rhoM / m.sp[i].W * Yc[i];
-    for (int i = 0; i < n + 2; ++i) dYTpdt[i] = 0;
-    dNdtByV13(m, c, T, dYTpdt);
-    for (int i = 0; i < n; ++i) dYTpdt[i] *= m.sp[i].W / rhoM;
+    for (int i = 0; i < n; ++i) c[i] = rhoM / m.sp[i].W * Y[i];
+    for (int i = 0; i < ns + 2; ++i) dYTpdt[i] = 0;
+    dNdtByV13(m, c, T, dYTpdt, rd);
+    for (int i = 0; i < ns; ++i) dYTpdt[i] *= m.sp[redSpecie13(rd, i)].W / rhoM;
     scalar CpM = 0;
-    for (int i = 0; i < n; ++i) CpM += Yc[i] * m.sp[i].janafCp(T);
+    for (int i = 0; i < n; ++i) CpM += Y[i] * m.sp[i].janafCp(T);
     scalar dTdt = 0;
-    for (int i = 0; i < n; ++i) dTdt -= dYTpdt[i] * m.sp[i].janafHa(T);
-    dYTpdt[n] = dTdt / CpM;
-    dYTpdt[n + 1] = 0;
+    for (int i = 0; i < ns; ++i) dTdt -= dYTpdt[i] * m.sp[redSpecie13(rd, i)].janafHa(T);
+    dYTpdt[ns] = dTdt / CpM;
+    dYTpdt[ns + 1] = 0;
 }
 
 VELA_HD inline scalar janafDCpdT13(const ThermoProperties& s, scalar T) {
@@ -2268,13 +2351,13 @@ VELA_HD inline scalar janafDCpdT13(const ThermoProperties& s, scalar T) {
     return ((4 * a[4] * T + 3 * a[3]) * T + 2 * a[2]) * T + a[1];
 }
 
-// chemistryModel::jacobian: dYTpdt and J (N x N, N = n + 2, row-major) at
-// y. Scratch: Y, c, v, ha, Cp (n each), row (N).
+// chemistryModel::jacobian: dYTpdt and J (N x N, N = active species + 2,
+// row-major) at y. Scratch: Y, c, v, ha, Cp (complete), row (N).
 VELA_HD inline void jacobianFull13(const MechView& m, SV y, bool exact, SV Y, SV c, SV v, SV ha, SV Cp, SV row,
-                                   SV dYTpdt, SV J) {
-    const int n = m.n, N = n + 2;
-    for (int i = 0; i < n; ++i) Y[i] = maxS(y[i], scalar(0));
-    const scalar T = y[n], p = y[n + 1];
+                                   SV dYTpdt, SV J, const Red13* rd = nullptr) {
+    const int n = m.n, ns = rd ? rd->ns : n, N = ns + 2;
+    completeY13(m, y, Y, rd);
+    const scalar T = y[ns], p = y[ns + 1];
     for (int i = 0; i < n; ++i) v[i] = 1 / (p / (m.sp[i].R * T));
     scalar rhoM = 0;
     for (int i = 0; i < n; ++i) rhoM += Y[i] * v[i];
@@ -2285,30 +2368,32 @@ VELA_HD inline void jacobianFull13(const MechView& m, SV y, bool exact, SV Y, SV
     for (int i = 0; i < n; ++i) alphavM += Y[i] * rhoM * v[i] * (1 / T);
     for (int i = 0; i < N; ++i) dYTpdt[i] = 0;
     for (int i = 0; i < N * N; ++i) J[i] = 0;
-    ddNdtByVdcTp13(m, c, T, dYTpdt, J, N);
+    ddNdtByVdcTp13(m, c, T, dYTpdt, J, N, rd);
     // dN/dt/V -> dY/dt; row by row in place (the row's molar derivatives are
     // all read before it is overwritten).
-    for (int i = 0; i < n; ++i) {
-        const scalar WiByrhoM = m.sp[i].W / rhoM;
+    for (int i = 0; i < ns; ++i) {
+        const scalar WiByrhoM = m.sp[redSpecie13(rd, i)].W / rhoM;
         dYTpdt[i] *= WiByrhoM;
         const scalar dYidt = dYTpdt[i];
-        for (int j = 0; j < n; ++j) {
+        for (int j = 0; j < ns; ++j) {
+            const int sj = redSpecie13(rd, j);
             scalar d = 0;
             if (exact) {
-                for (int k = 0; k < n; ++k) {
-                    const scalar dckdYj = rhoM / m.sp[k].W * ((k == j) - rhoM * v[j] * Y[k]);
+                for (int k = 0; k < ns; ++k) {
+                    const int sk = redSpecie13(rd, k);
+                    const scalar dckdYj = rhoM / m.sp[sk].W * ((k == j) - rhoM * v[sj] * Y[sk]);
                     d += J[i * N + k] * dckdYj;
                 }
             } else {
-                d = J[i * N + j] * (rhoM / m.sp[j].W);
+                d = J[i * N + j] * (rhoM / m.sp[sj].W);
             }
-            row[j] = WiByrhoM * d + rhoM * v[j] * dYidt;
+            row[j] = WiByrhoM * d + rhoM * v[sj] * dYidt;
         }
-        scalar ddNidtByVdT = J[i * N + n];
-        for (int j = 0; j < n; ++j) ddNidtByVdT -= J[i * N + j] * c[j] * alphavM;
-        for (int j = 0; j < n; ++j) J[i * N + j] = row[j];
-        J[i * N + n] = WiByrhoM * ddNidtByVdT + alphavM * dYidt;
-        J[i * N + n + 1] = 0;
+        scalar ddNidtByVdT = J[i * N + ns];
+        for (int j = 0; j < ns; ++j) ddNidtByVdT -= J[i * N + j] * c[redSpecie13(rd, j)] * alphavM;
+        for (int j = 0; j < ns; ++j) J[i * N + j] = row[j];
+        J[i * N + ns] = WiByrhoM * ddNidtByVdT + alphavM * dYidt;
+        J[i * N + ns + 1] = 0;
     }
     scalar CpM = 0, dCpMdT = 0;
     for (int i = 0; i < n; ++i) {
@@ -2317,27 +2402,31 @@ VELA_HD inline void jacobianFull13(const MechView& m, SV y, bool exact, SV Y, SV
         dCpMdT += Y[i] * janafDCpdT13(m.sp[i], T);
     }
     scalar dTdt = 0;
-    for (int i = 0; i < n; ++i) {
-        ha[i] = m.sp[i].janafHa(T);
-        dTdt -= dYTpdt[i] * ha[i];
+    for (int i = 0; i < ns; ++i) {
+        const int si = redSpecie13(rd, i);
+        ha[si] = m.sp[si].janafHa(T);
+        dTdt -= dYTpdt[i] * ha[si];
     }
     dTdt /= CpM;
-    dYTpdt[n] = dTdt;
-    dYTpdt[n + 1] = 0;
-    for (int i = 0; i < n; ++i) {
+    dYTpdt[ns] = dTdt;
+    dYTpdt[ns + 1] = 0;
+    for (int i = 0; i < ns; ++i) {
         scalar d = 0;
-        for (int j = 0; j < n; ++j) d -= J[j * N + i] * ha[j];
-        d -= Cp[i] * dTdt;
+        for (int j = 0; j < ns; ++j) d -= J[j * N + i] * ha[redSpecie13(rd, j)];
+        d -= Cp[redSpecie13(rd, i)] * dTdt;
         d /= CpM;
-        J[n * N + i] = d;
+        J[ns * N + i] = d;
     }
     scalar ddTdtdT = 0;
-    for (int i = 0; i < n; ++i) ddTdtdT -= dYTpdt[i] * Cp[i] + J[i * N + n] * ha[i];
+    for (int i = 0; i < ns; ++i) {
+        const int si = redSpecie13(rd, i);
+        ddTdtdT -= dYTpdt[i] * Cp[si] + J[i * N + ns] * ha[si];
+    }
     ddTdtdT -= dTdt * dCpMdT;
     ddTdtdT /= CpM;
-    J[n * N + n] = ddTdtdT;
-    J[n * N + n + 1] = 0;
-    for (int i = 0; i < N; ++i) J[(n + 1) * N + i] = 0;
+    J[ns * N + ns] = ddTdtdT;
+    J[ns * N + ns + 1] = 0;
+    for (int i = 0; i < N; ++i) J[(ns + 1) * N + i] = 0;
 }
 
 // Work of jacobianFull13: Y, c, v, ha, Cp (5 n) and row (N).
@@ -2350,24 +2439,22 @@ struct ChemOde13 {
     MechView m;
     bool exact;
     SV Y, c, v, ha, Cp, row;
-    int* evals = nullptr;
+    const Red13* rd = nullptr;  // TDAC's reduced mechanism
     static constexpr scalar kSmallC = k13Small;
     static constexpr scalar kGreatC = k13Great;
 
-    VELA_HD int nEqns() const { return m.n + 2; }
+    VELA_HD int nEqns() const { return (rd ? rd->ns : m.n) + 2; }
     template <class G>
     VELA_HD void each(int n, G&& g) const {
         SerialLanes{}.each(n, g);
     }
-    VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecompose(a, mm, piv, vv); }
+    VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecompose(a, mm, piv, vv, k13Small); }
     VELA_HD void backsub(SV a, int mm, IV piv, SV b) const { luBacksubstitute(a, mm, piv, b); }
     VELA_HD void derivatives(SV y, SV dydx) const {
-        if (evals) *evals += 1;
-        derivatives13(m, y, c, Y, dydx);
+        derivatives13(m, y, c, Y, dydx, rd);
     }
     VELA_HD void jacobian(SV y, SV dfdx, SV dfdy) const {
-        if (evals) *evals += 3;
-        jacobianFull13(m, y, exact, Y, c, v, ha, Cp, row, dfdx, dfdy);
+        jacobianFull13(m, y, exact, Y, c, v, ha, Cp, row, dfdx, dfdy, rd);
     }
 };
 
@@ -2379,27 +2466,34 @@ VELA_HD inline label eulerImplicit13Work(int n) {
 }
 
 VELA_HD inline scalar eulerImplicitStep13(const MechView& m, SV Y, scalar p, scalar& T, scalar deltaT,
-                                          scalar& subDeltaT, scalar cTauChem, bool exact, SV work, IV piv) {
-    const int n = m.n, N = n + 2;
-    const label ln = n, lN = N;
+                                          scalar& subDeltaT, scalar cTauChem, bool exact, SV work, IV piv,
+                                          const Red13* rd = nullptr) {
+    const int n = rd ? rd->ns : m.n, N = n + 2;
+    const label ln = n, lN = N, lc = m.n;
     label off = 0;
     auto vec = [&](label len) {
         SV s{work.p + off * work.s, work.s};
         off += len;
         return s;
     };
-    SV Yj = vec(ln), c = vec(ln), v = vec(ln), ha = vec(ln), Cp = vec(ln), row = vec(lN);
+    SV Yj = vec(lc), c = vec(lc), v = vec(lc), ha = vec(lc), Cp = vec(lc), row = vec(lN);
     SV R = vec(lN), J = vec(lN * lN), cTp = vec(lN), src = vec(ln), E = vec(ln * ln), vv = vec(ln);
     for (int i = 0; i < n; ++i) cTp[i] = maxS(scalar(0), Y[i]);
     cTp[n] = T;
     cTp[n + 1] = p;
-    jacobianFull13(m, cTp, exact, Yj, c, v, ha, Cp, row, R, J);
-    // The jacobian clips the cell's Y (OpenFOAM passes its own Y_), so the
-    // total below is that of the clipped fractions.
-    for (int i = 0; i < n; ++i) Y[i] = Yj[i];
-    scalar tMin = k13Great;
+    // The jacobian clips OpenFOAM's complete Y_, which is the solver's
+    // composition without reduction (so its total below is that of the
+    // clipped fractions) but not with it (the reduced copy keeps its values).
     scalar cTot = 0;
-    for (int i = 0; i < n; ++i) cTot += Y[i];
+    if (rd) {
+        for (int i = 0; i < n; ++i) cTot += Y[i];
+    }
+    jacobianFull13(m, cTp, exact, Yj, c, v, ha, Cp, row, R, J, rd);
+    if (!rd) {
+        for (int i = 0; i < n; ++i) Y[i] = cTp[i];
+        for (int i = 0; i < n; ++i) cTot += Y[i];
+    }
+    scalar tMin = k13Great;
     for (int i = 0; i < n; ++i) {
         if (R[i] < -k13Small)
             tMin = minS(tMin, -(cTp[i] + k13Small) / R[i]);
@@ -2422,7 +2516,7 @@ VELA_HD inline scalar eulerImplicitStep13(const MechView& m, SV Y, scalar p, sca
         }
         src[i] = s;
     }
-    luDecompose(E, n, piv, vv);
+    luDecompose(E, n, piv, vv, k13Small);
     luBacksubstitute(E, n, piv, src);
     for (int i = 0; i < n; ++i) Y[i] = maxS(scalar(0), src[i]);
     T += deltaT * R[n];
@@ -2697,6 +2791,17 @@ void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
 
 void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho0, const scalar* p0) {
     if (!settings_.on) return;
+    if (settings_.tdac) {
+        const label nc = nCells_;
+        const auto host = [nc](const scalar* d) {
+            Array<scalar> a(nc);
+            scalar* o = a.data();
+            parallel_for(nc, VELA_LAMBDA(label i) { o[i] = d[i]; });
+            return a.toHost();
+        };
+        solveTdac13(deltaTUniform, deltaTCells ? host(deltaTCells) : std::vector<scalar>(), host(rho0), host(p0));
+        return;
+    }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
     const int n = nSpecie_;
     const MechView m{reactions_.data(),
@@ -3062,8 +3167,10 @@ struct TdacOde {
 // tolerance are active, reactions with an inactive specie are disabled.
 class Dac {
 public:
-    Dac(int n, std::vector<int> initialSet, scalar tol)
-        : n_(n), sis_(std::move(initialSet)), tol_(tol), pos_(static_cast<std::size_t>(n) * n, -1),
+    // of13: OpenFOAM 13's DAC, whose reaction rates are Reaction::omega (the
+    // rate constants at the clipped temperature).
+    Dac(int n, std::vector<int> initialSet, scalar tol, bool of13 = false)
+        : of13_(of13), n_(n), sis_(std::move(initialSet)), tol_(tol), pos_(static_cast<std::size_t>(n) * n, -1),
           num_(n), other_(n), PA_(n), CA_(n), R_(n), mark_(n, 0) {}
 
     void reduce(const MechView& m, SV c, scalar T, TdacMaps& mp, std::vector<char>& everActive) {
@@ -3082,7 +3189,9 @@ public:
             const ReactionData& R = m.R[r];
             scalar pf, pr;
             int lRef, rRef;
-            const scalar omegai = reactionOmega(m, R, c, T, pf, lRef, pr, rRef);
+            scalar wf13, wr13;
+            const scalar omegai =
+                of13_ ? omega13(m, R, T, c, wf13, wr13) : reactionOmega(m, R, c, T, pf, lRef, pr, rRef);
             wA.clear();
             wAID.clear();
             const auto term = [&](int ss, scalar sl) {
@@ -3176,6 +3285,7 @@ public:
     }
 
 private:
+    bool of13_;
     int n_;
     std::vector<int> sis_;
     scalar tol_;
@@ -3415,6 +3525,193 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         dtMin[cell] = sub;
         dtChem[cell] = minS(sub, s.deltaTChemMax);
         for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
+    }
+    if (table_) table_->update();
+    deltaTChem_.assign(dtChem);
+    dtMin_.assign(dtMin);
+    RR_.assign(RR);
+}
+
+// OpenFOAM 13 chemistryModel::solve with reduction (DAC) and tabulation
+// (ISAT): per cell, retrieve (Y, T, p, deltaT) from the table; else reduce
+// the mechanism at the cell's concentrations, integrate the active species'
+// mass fractions with T and p (the inactive ones fixed), and add the result
+// with A = (I - deltaT J)^-1 at the end state to the table.
+void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells,
+                            const std::vector<scalar>& rho0, const std::vector<scalar>& p0) {
+    ++timeSteps_;
+    const int n = nSpecie_, N = n + 2;
+    const label nc = nCells_;
+    const MechView m{hostReactions_.data(),
+                     static_cast<int>(hostReactions_.size()),
+                     hostEfficiencies_.data(),
+                     hostSpecies_.data(),
+                     n,
+                     static_cast<scalar>(universalGasConstant())};
+    std::vector<std::vector<scalar>> Yv(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) Yv[i] = thermo_.Y(i).internal().toHost();
+    const std::vector<scalar> T0 = thermo_.T().internal().toHost();
+    std::vector<scalar> dtChem = deltaTChem_.toHost();
+    std::vector<scalar> dtMin(static_cast<std::size_t>(nc), scalar(1e300));
+    std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
+    const ChemistrySettings& s = settings_;
+    const bool ode = s.solver == "ode";
+    const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
+    // Work for the complete system.
+    std::vector<scalar> w(static_cast<std::size_t>(4 * n + 4 * N + 6 * n + 2 * N +
+                                                   std::max<label>(seulexWork(N), eulerImplicit13Work(n))),
+                          0);
+    std::vector<int> iw(static_cast<std::size_t>(N), 0);
+    std::size_t off = 0;
+    const auto vec = [&](std::size_t len) {
+        SV v{w.data() + off, 1};
+        off += len;
+        return v;
+    };
+    SV Y = vec(n), Y0 = vec(n), Yc = vec(n), cR = vec(n), y = vec(N);
+    SV jY = vec(n), jc = vec(n), jv = vec(n), jha = vec(n), jCp = vec(n), jrow = vec(N);
+    const std::size_t solverOff = off;
+    IV piv{iw.data(), 1};
+    TdacMaps mp;
+    Dac reducer(n, initialSet_, s.reductionTol, true);
+    std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
+    // ISAT's composition: Y, T, p and deltaT.
+    const int nd = n + 3;
+    if (s.tabulation && !table_) {
+        isat::Settings is;
+        is.tolerance = s.isatTolerance;
+        is.scale.assign(static_cast<std::size_t>(nd), s.scaleOther);
+        const std::vector<std::string>& names = thermo_.settings().species;
+        for (const auto& [name, v] : s.scaleSpecies) {
+            const auto it = std::find(names.begin(), names.end(), name);
+            if (it == names.end())
+                throw std::runtime_error("chemistryProperties: tabulation/scaleFactor " + name +
+                                         " is neither a specie nor otherSpecies, Temperature, Pressure, deltaT");
+            is.scale[static_cast<std::size_t>(it - names.begin())] = v;
+        }
+        is.scale[n] = s.scaleT;
+        is.scale[n + 1] = s.scaleP;
+        is.scale[n + 2] = s.scaleDeltaT;
+        is.maxLeafs = s.maxNLeafs;
+        is.maxLifeTime = s.chPMaxLifeTime;
+        is.maxGrowth = s.maxGrowth;
+        is.checkInterval = s.checkEntireTreeInterval;
+        is.maxDepthFactor = s.maxDepthFactor;
+        is.minBalanceThreshold = s.minBalanceThreshold;
+        is.growPoints = s.growPoints;
+        is.maxNumNewDim = s.maxNumNewDim;
+        table_ = std::make_unique<isat::Table>(nd, is);
+    }
+    std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
+    std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
+    std::vector<scalar> Ared;
+    for (label cell = 0; cell < nc; ++cell) {
+        const scalar rhoi = rho0[cell], dt = deltaTCells.empty() ? deltaTUniform : deltaTCells[cell];
+        scalar p = p0[cell], T = T0[cell];
+        for (int i = 0; i < n; ++i) Y[i] = Y0[i] = Yv[i][cell];
+        if (table_) {
+            for (int i = 0; i < n; ++i) phiq[i] = Y[i];
+            phiq[n] = T;
+            phiq[n + 1] = p;
+            phiq[n + 2] = dt;
+        }
+        if (table_ && table_->retrieve(phiq.data(), Rphiq.data())) {
+            for (int i = 0; i < n; ++i) Y[i] = static_cast<scalar>(Rphiq[i]);
+        } else {
+            if (s.reduction) {
+                for (int i = 0; i < n; ++i) cR[i] = rhoi * Y[i] / m.sp[i].W;
+                reducer.reduce(m, cR, T, mp, active_);
+            } else {
+                mp.reduced = false;
+                mp.ns = n;
+            }
+            const int ns = mp.ns, Ns = ns + 2;
+            const Red13 red{ns, mp.disabled.data(), mp.s2c.data(), mp.c2s.data(), Yc.p};
+            const Red13* rd = mp.reduced ? &red : nullptr;
+            const auto sp = [&](int i) { return mp.reduced ? mp.s2c[i] : i; };
+            scalar sub = dtChem[cell];
+            scalar timeLeft = dt;
+            while (timeLeft > k13Small) {
+                scalar dti = timeLeft;
+                for (int i = 0; i < n; ++i) Yc[i] = Y[i];
+                for (int i = 0; i < ns; ++i) y[i] = Y[sp(i)];
+                off = solverOff;
+                if (ode) {
+                    y[ns] = T;
+                    y[ns + 1] = p;
+                    const ChemOde13 o{m, s.exactJacobian, jY, jc, jv, jha, jCp, jrow, rd};
+                    Seulex<ChemOde13> so{o,
+                                         P,
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(static_cast<std::size_t>(kSeulexKMax) * Ns),
+                                         vec(static_cast<std::size_t>(Ns) * Ns),
+                                         vec(static_cast<std::size_t>(Ns) * Ns),
+                                         piv};
+                    so.init();
+                    if (!odeIntegrate(so, P.maxSteps, 0, dti, y, sub))
+                        throw std::runtime_error("chemistry: the ODE solver seulex did not reach the end of the time "
+                                                 "step within maxSteps " +
+                                                 std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
+                    for (int i = 0; i < ns; ++i) Y[sp(i)] = maxS(scalar(0), y[i]);
+                    T = y[ns];
+                    p = y[ns + 1];
+                } else {
+                    SV work = vec(static_cast<std::size_t>(eulerImplicit13Work(n)));
+                    dti = eulerImplicitStep13(m, y, p, T, dti, sub, s.cTauChem, s.exactJacobian, work, piv, rd);
+                    for (int i = 0; i < ns; ++i) Y[sp(i)] = y[i];
+                }
+                timeLeft -= dti;
+            }
+            if (table_) {
+                // ISAT::computeA: A = (I - deltaT J)^-1 of the (reduced)
+                // system at the end state, with zero T and p rows but for
+                // their diagonals.
+                for (int i = 0; i < n; ++i) Yc[i] = Y[i];
+                for (int i = 0; i < ns; ++i) y[i] = Y[sp(i)];
+                y[ns] = T;
+                y[ns + 1] = p;
+                off = solverOff;
+                SV dY = vec(Ns), J = vec(static_cast<std::size_t>(Ns) * Ns);
+                jacobianFull13(m, y, s.exactJacobian, jY, jc, jv, jha, jCp, jrow, dY, J, rd);
+                std::vector<double> M(static_cast<std::size_t>(Ns + 1) * (Ns + 1), 0);
+                for (int i = 0; i < Ns; ++i)
+                    for (int j = 0; j < Ns; ++j) M[i * (Ns + 1) + j] = -dt * J[i * Ns + j];
+                for (int i = 0; i < Ns; ++i) M[i * (Ns + 1) + i] += 1;
+                M[Ns * (Ns + 1) + Ns] = 1;
+                if (!isat::invert(Ns + 1, M)) {
+                    M.assign(M.size(), 0);
+                    for (int i = 0; i <= Ns; ++i) M[i * (Ns + 1) + i] = 1;
+                }
+                for (int i = 0; i < ns; ++i) {
+                    M[ns * (Ns + 1) + i] = 0;
+                    M[(ns + 1) * (Ns + 1) + i] = 0;
+                }
+                Amap.assign(static_cast<std::size_t>(nd) * nd, 0);
+                const auto full = [&](int i) { return i < ns ? sp(i) : n + (i - ns); };
+                for (int i = 0; i < nd; ++i) Amap[i * nd + i] = 1;  // inactive species
+                for (int i = 0; i <= Ns; ++i)
+                    for (int j = 0; j <= Ns; ++j) Amap[full(i) * nd + full(j)] = M[i * (Ns + 1) + j];
+                for (int i = 0; i < n; ++i) {
+                    Rphiq[i] = Y[i];
+                    activeDims[i] = mp.reduced ? static_cast<char>(mp.c2s[i] >= 0) : 1;
+                }
+                Rphiq[n] = T;
+                Rphiq[n + 1] = p;
+                Rphiq[n + 2] = dt;
+                const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
+                tabulationResults_[cell] = grown ? 1 : 0;
+            }
+            dtMin[cell] = sub;
+            dtChem[cell] = minS(sub, s.deltaTChemMax);
+        }
+        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = rhoi * (Y[i] - Y0[i]) / dt;
     }
     if (table_) table_->update();
     deltaTChem_.assign(dtChem);
