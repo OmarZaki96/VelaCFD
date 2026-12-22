@@ -103,18 +103,20 @@ against 19 min at level (6 7) on motorBike). A copy that is not exactly coincide
 (even 1e-4 apart) is not a sheet and still vanishes.
 
 Cells that still have an inverted face pyramid after the wall faces are
-split (cells wrapped around a part thinner than a cube) are dropped, as
-snappyHexMesh drops cells that fail its checks; their faces with kept cells
-become walls (22 cells on motorBike). A `locationInMesh` in a cube a
+split (cells wrapped around a part thinner than a cube), and cells with
+fewer than four faces or not closed (faces joined across a fold), are
+dropped, as snappyHexMesh drops cells that fail its checks; their faces
+with kept cells become walls (33 cells of 435k on motorBike). A `locationInMesh` in a cube a
 surface crosses seeds the mesh from the nearest uncut cube that a straight
 segment reaches without crossing a surface.
 
 Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
 automatically: geometry, surface and box levels, locationInMesh, layers;
 features, zones and other geometry types left out): of 40 cases (the two
-foamyHexMesh ones need no snappy), 34 mesh and none has an inverted face
-pyramid; 13 pass every checkMesh test and the rest fail only on skewness
-(skewed small cut faces, up to 7-50 on the motorBike variants).
+foamyHexMesh ones need no snappy), 35 mesh and none has an inverted face
+pyramid; 16 pass every checkMesh test and the other 19 fail only on
+skewness (small cut faces; maximum 4-53, highest on the motorBike
+variants).
 Not meshed: annularCombustorTurbine and the iglooWithFridges pair (cylinder
 background, searchable collections), gap_detection (gap refinement),
 addLayersToFaceZone (castellatedMesh false). Layers do not grow on surfaces

@@ -1329,6 +1329,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // after the splits and after each round of drops) are dropped.
         for (int round = 0; round < 4; ++round) {
             centres();
+            // Cells with fewer than four faces or not closed (faces joined
+            // across a fold) go too.
+            {
+                std::vector<int> nFace(static_cast<std::size_t>(nCellsOut), 0);
+                std::vector<D3> sumA(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
+                std::vector<double> magA(static_cast<std::size_t>(nCellsOut), 0.0);
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    for (int side = 0; side < 2; ++side) {
+                        const label c = side ? out[i].nei : out[i].own;
+                        if (c < 0) continue;
+                        const auto k = static_cast<std::size_t>(c);
+                        ++nFace[k];
+                        sumA[k] = add(sumA[k], mul(side ? -1.0 : 1.0, fa[i]));
+                        magA[k] += std::sqrt(dot(fa[i], fa[i]));
+                    }
+                for (label c = 0; c < nCellsOut; ++c) {
+                    const auto k = static_cast<std::size_t>(c);
+                    if (nFace[k] < 4 || std::sqrt(dot(sumA[k], sumA[k])) > 1e-6 * magA[k]) badWallCells.insert(c);
+                }
+            }
             for (std::size_t i = 0; i < out.size(); ++i) {
                 if (dot(fa[i], sub(fc[i], cc[static_cast<std::size_t>(out[i].own)])) <= 0)
                     badWallCells.insert(out[i].own);
@@ -2137,7 +2157,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.splitWalls) std::cout << ", " << st.splitWalls << " folded wall faces split";
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
             if (st.invertedWalls)
-                std::cout << ", " << st.invertedWalls << " cells with an inverted face pyramid dropped";
+                std::cout << ", " << st.invertedWalls << " cells with an inverted face pyramid or not closed dropped";
             if (st.sheetWalls)
                 std::cout << ", " << st.sheetWalls << " thin-sheet wall faces (" << st.sheetSnapped
                           << " points snapped to sheets)";
