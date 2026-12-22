@@ -369,6 +369,19 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         turbulence_->validate();
     }
+    if (io::v2412Dialect()) {
+        // v2412 creates cellMask and interpolatedCells from the initial
+        // stencil, so the Courant number before the first step already has
+        // its mask (see updateOverset). The maximum matches v2412; the
+        // printed mean of this first report is 0.2% off on the cylinder case.
+        if (turbulence_->type() == "Stokes") overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+        Array<scalar> m0(n + ctx_->nGhosts()), i0(n + ctx_->nGhosts());
+        cellMaskKernel(n + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), m0.data(), i0.data());
+        const scalar* cm = m0.data();
+        scalar* wp = i0.data();
+        parallel_for(n + ctx_->nGhosts(), VELA_LAMBDA(label c) { wp[c] = cm[c] + scalar(1); });
+        courantMask_ = faceMask(i0);
+    }
 }
 
 OversetPimpleSolver::~OversetPimpleSolver() { ctx_->setOverset(nullptr); }
@@ -607,7 +620,7 @@ void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     const scalar* phi = phi_->values().data();
-    const scalar* fm = masksSet_ ? courantMask_.data() : nullptr;
+    const scalar* fm = masksSet_ || (io::v2412Dialect() && courantMask_.size() > 0) ? courantMask_.data() : nullptr;
     Array<scalar> sumPhi(nc);
     courantSumKernel(v, phi, fm, sumPhi.data());
     overset_->interpolate(sumPhi.data());
