@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -147,6 +148,9 @@ public:
     // ghosts), kept for I/O, diagnostics and tests.
     // (A moving mesh's geometry is computed on the device; this copy comes
     // down when next asked for.)
+    // Changes whenever the face addressing (owners, neighbours, coupled
+    // faces) is built again; a move that keeps the faces keeps it.
+    std::uint64_t topologyVersion() const { return topologyVersion_; }
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
@@ -190,6 +194,8 @@ public:
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
+    // The same on the backend.
+    const Array<Vec3>& oldFaceCentresDevice() const { return oldCf_; }
     const std::vector<Vec3>& oldFaceCentres() const {
         if (oldFaceCentresStale_) {
             oldFaceCentres_ = oldCf_.toHost();
@@ -223,7 +229,8 @@ private:
     std::vector<Patch> patches_;
     Couplings couplings_;
     mutable MeshGeometry geometry_;
-    mutable bool geometryStale_ = false;              // geometry_ behind the device arrays
+    mutable bool geometryStale_ = false;
+    std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;

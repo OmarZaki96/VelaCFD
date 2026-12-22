@@ -7,6 +7,7 @@
 #include "vela/mesh/device_geometry.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "vela/core/exec.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
@@ -167,6 +168,30 @@ MeshGeometry DeviceGeometry::toHost() const {
     g.cellCentres = C_.toHost();
     g.cellVolumes = V_.toHost();
     return g;
+}
+
+void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magnitudes) {
+    parallel_for(
+        n, VELA_LAMBDA(label f) {
+            const Vec3 s = Sf[f];
+            const scalar m = mag(s);
+            const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
+            weights[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
+            magnitudes[f] = m;
+        });
+}
+
+void movingWallVelocity(const Vec3* Cf, const Vec3* Cf0, const Vec3* Sf, const scalar* meshPhi, label start, label n,
+                        scalar dt, bool atRest, Vec3* up) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const Vec3 Uc = atRest ? Vec3{} : (Cf[f] - Cf0[f]) / dt;
+            const scalar magSf = mag(Sf[f]);
+            const Vec3 nf = Sf[f] / magSf;
+            const scalar Un = meshPhi[f] / (magSf + scalar(1e-300));
+            up[k] = Uc + nf * (Un - dot(nf, Uc));
+        });
 }
 
 }  // namespace vela

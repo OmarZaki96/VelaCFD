@@ -3,6 +3,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -158,6 +159,8 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
 
     if (!sameTopology) {
         polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
+        static std::atomic<std::uint64_t> versions{0};
+        topologyVersion_ = ++versions;
         // Cell -> faces CSR, faces of each cell in increasing face order.
         // Faces of empty patches are left out: they carry no flux and every
         // consumer weighted them by zero (FvView::boundaryActive), so dropping

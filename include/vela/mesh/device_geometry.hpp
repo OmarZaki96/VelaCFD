@@ -54,4 +54,15 @@ private:
     Array<scalar> V_, sv_;
 };
 
+// GAMG faceAreaPair weights of the first n faces (|Sf/sqrt|Sf| * (1, 1.01,
+// 1.02)|) and the face area magnitudes, on the backend, bit for bit the
+// host's (FvContext).
+void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magnitudes);
+
+// movingWallVelocity on faces start .. start+n-1: Up = (Cf - Cf0)/dt (zero
+// when atRest) with its normal component replaced by the mesh flux's,
+// meshPhi/(|Sf| + 1e-300); written to up[0 .. n-1].
+void movingWallVelocity(const Vec3* Cf, const Vec3* Cf0, const Vec3* Sf, const scalar* meshPhi, label start, label n,
+                        scalar dt, bool atRest, Vec3* up);
+
 }  // namespace vela
