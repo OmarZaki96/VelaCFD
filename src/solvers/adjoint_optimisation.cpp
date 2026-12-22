@@ -3366,6 +3366,8 @@ scalar dot(const std::vector<scalar>& a, const std::vector<scalar>& b) {
     return r;
 }
 
+}  // namespace
+
 // Inverse by LU decomposition with implicit partial pivoting (Crout) and
 // one back-substitution per unit column, as OpenFOAM's updateMethod::inv.
 std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m) {
@@ -3431,8 +3433,6 @@ std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m) {
     }
     return inv;
 }
-
-}  // namespace
 
 std::vector<scalar> AdjointOptimisationSolver::computeCorrection() {
     const std::size_t n = objectiveSens_.size();
@@ -3989,7 +3989,7 @@ scalar AdjointOptimisationSolver::meritFunction() {
     return objectiveValue_ + mu_ * sumC;
 }
 
-void AdjointOptimisationSolver::writeMeritFunction() {
+void AdjointOptimisationSolver::writeMeritFunction(double cycle) {
     // SQP::write: optimisation/objective/<start time>/meritFunction, one row
     // per update (labelled with the previous cycle).
     if (!parallel::master()) return;
@@ -4003,8 +4003,9 @@ void AdjointOptimisationSolver::writeMeritFunction() {
         f << "#" << " " << std::setw(width) << "merit" << " " << std::setw(width) << "J" << " " << std::setw(cw)
           << "lamdas" << " " << std::setw(cw) << "constraints" << " " << std::setw(width) << "mu" << " "
           << std::setw(width) << "constraintContr" << "\n";
-    f << fmtG(time_->value() - 1, prec) << " " << std::setw(width) << fmtG(objectiveValue_ + mu_ * constraintPart, prec)
-      << " " << std::setw(width) << fmtG(objectiveValue_, prec) << " " << "(";
+    f << fmtG(cycle >= 0 ? cycle : time_->value() - 1, prec) << " " << std::setw(width)
+      << fmtG(objectiveValue_ + mu_ * constraintPart, prec) << " " << std::setw(width) << fmtG(objectiveValue_, prec)
+      << " " << "(";
     for (scalar l : lamdas_) f << std::setw(width) << fmtG(l, prec) << " ";
     f << std::setw(3) << ")(";
     for (scalar c : constraintValues_) f << std::setw(width) << fmtG(c, prec) << " ";

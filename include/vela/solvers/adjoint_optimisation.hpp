@@ -20,6 +20,8 @@ namespace vela::solvers {
 // A scalar list entry of the v2412 uniform files: "uniform v" when every
 // value is the same (and uniformAllowed), else "nonuniform List<scalar>",
 // binary when the case writes binary (the caller appends ";").
+// updateMethod::inv: the inverse of a row-major m x m matrix.
+std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m);
 std::string v2412ScalarList(const std::vector<scalar>& v, const io::WriteOptions& o, bool uniformAllowed = true);
 
 class AdjointOptimisationSolver : public SimpleSolver {
@@ -356,7 +358,7 @@ private:
     scalar meritFunction();
     scalar objectiveAndConstraintValues();  // prints, sets objectiveValue_ and constraintValues_
     std::vector<scalar> sqpCorrection();
-    void writeMeritFunction();
+    void writeMeritFunction(double cycle = -1);  // cycle: the row label (default time - 1)
     void lineSearchUpdate(std::vector<scalar>& direction);
     // Bounded control-point movement of a correction (one entry per control
     // point of all boxes).

@@ -12,6 +12,7 @@
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/topo_interpolation.hpp"
+#include "vela/solvers/adjoint_isqp.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
 
 namespace vela::solvers {
@@ -37,6 +38,7 @@ struct AdjointOptimisationSolver::TopO {
     std::unique_ptr<fv::volScalarField> alphaTilda, beta;
     // nullSpace.
     bool solveDual = true, adaptiveStep = true, strictMaxDVChange = false;
+    std::shared_ptr<Isqp> isqp;  // updateMethod ISQP (else nullSpace)
     label maxNewtonIters = 6000, maxLineSearchIters = 10, lastAcceleratedCycle = 20, counter = 0;
     scalar dualTolerance = scalar(1e-12), epsConstr = scalar(1e-3), epsPerturb = scalar(1e-2);
     scalar aJ = 1, aC = 1, maxDVChange = 0, targetConstraintReduction = scalar(0.5), bcMult = scalar(0.5), eps = 1;

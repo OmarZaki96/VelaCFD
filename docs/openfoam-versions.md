@@ -629,8 +629,16 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
   R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
   cases on a coarser mesh agree with v2412 to round-off over three
-  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
-  designs, turbulent porosity, and restarts of a topology run.
+  cycles at tight solver tolerances. `updateMethod ISQP` (v2412's
+  interior-point SQP over an L-BFGS Hessian, with `preconditioner`
+  `diag`, `invHessian` or `ShermanMorrison`, `includeExtraVars` with the
+  penalty `c` as a Function1 of time, `targetConstraintReduction`, and
+  the `meritFunction` file) updates topology designs too; R_10x-init
+  agrees exactly over three cycles, and the 3DBox SQP cases to the
+  round-off of their adjoint solutions, which the interior-point
+  iterations amplify about a millionfold in OpenFOAM as in VelaCFD.
+  Refused: ISQP for shape designs, line searches, MMA, level-set designs,
+  turbulent porosity, and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

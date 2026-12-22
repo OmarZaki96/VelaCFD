@@ -536,12 +536,35 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
     const io::Dictionary& um = opt.subDict("updateMethod");
     updateMethod_ = um.get<std::string>("method");
     log_ << "updateMethod type : " << updateMethod_ << "\n";
-    if (updateMethod_ != "nullSpace")
+    if (updateMethod_ != "nullSpace" && updateMethod_ != "ISQP")
         io::refuse("updateMethod " + updateMethod_,
-                   "topology optimisation with updateMethod " + updateMethod_ + " (only nullSpace)");
+                   "topology optimisation with updateMethod " + updateMethod_ + " (nullSpace or ISQP)");
     if (um.findEntry("eta")) {
         eta_ = um.get<scalar>("eta");
         etaSet_ = true;
+    }
+    if (opt.findDict("lineSearch") || um.findDict("lineSearch"))
+        io::refuse("v2412 line search", "a line search in a topology optimisation");
+    const std::string umd = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
+    if (io::fileExists(umd)) io::refuse("updateMethodDict", "restarting a topology optimisation");
+    const label nc = ctx_->nCells();
+    t.correction.assign(static_cast<std::size_t>(nc), 0);
+    if (updateMethod_ == "ISQP") {
+        if (!t.maxInitChangeSet && !etaSet_)
+            throw std::runtime_error("Neither eta (updateMethod) or maxInitChange (designVariables) is set.");
+        const io::Dictionary* cd = um.findDict("ISQP");
+        const label active = activeAdjoint_;
+        std::size_t nConstraints = 0;
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            if (isConstraint_) ++nConstraints;
+        }
+        activateAdjoint(active);
+        t.isqp = std::make_shared<Isqp>();
+        // topODesignVariables: bounds 0 and 1.
+        t.isqp->read(cd ? *cd : um, static_cast<std::size_t>(nc), t.active.size(), nConstraints, true, log_);
+        log_ << "lineSearch type : none\nNo line search method specified. Proceeding with constant step\n";
+        return;
     }
     // updateMethod::coeffsDict: the nullSpace subdictionary, or else the
     // updateMethod dictionary itself (optionalSubDict).
@@ -572,12 +595,6 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
             "nullSpace: either maxInitChange or maxDVChange has to be setup when using an "
             "adaptive step");
     }
-    if (opt.findDict("lineSearch") || um.findDict("lineSearch"))
-        io::refuse("v2412 line search", "a line search in a topology optimisation");
-    const std::string umd = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
-    if (io::fileExists(umd)) io::refuse("updateMethodDict", "restarting a topology optimisation");
-    const label nc = ctx_->nCells();
-    t.correction.assign(static_cast<std::size_t>(nc), 0);
 
     // All design variables on their bounds: perturbed by
     // perturbation*(upper - lower) towards the inside.
@@ -954,7 +971,23 @@ std::vector<scalar> AdjointOptimisationSolver::nullSpaceCorrection() {
 void AdjointOptimisationSolver::topOUpdateDesign() {
     TopO& t = *topO_;
     objectiveAndConstraintValues();
-    std::vector<scalar> correction = nullSpaceCorrection();
+    std::vector<scalar> correction;
+    if (t.isqp) {
+        const std::size_t nv = t.alpha.size();
+        const std::vector<scalar> lower(nv, 0), upper(nv, 1);
+        Isqp::Inputs in;
+        in.x = &t.alpha;
+        in.active = &t.active;
+        in.objectiveDerivatives = &objectiveSens_;
+        in.constraintDerivatives = &constraintSens_;
+        in.constraintValues = &constraintValues_;
+        in.lowerBounds = &lower;
+        in.upperBounds = &upper;
+        in.time = time_->value();
+        correction = t.isqp->computeCorrection(in, eta_, log_);
+    } else {
+        correction = nullSpaceCorrection();
+    }
     if (!etaSet_) {
         // topODesignVariables::computeEta.
         scalar mx = 0;
@@ -966,6 +999,14 @@ void AdjointOptimisationSolver::topOUpdateDesign() {
         for (scalar& c : correction) c *= eta;
         eta_ *= eta;
         etaSet_ = true;
+    }
+    if (t.isqp) {
+        // designVariablesUpdate::postUpdate: updateOldCorrection, then the
+        // merit function file (SQPBase; mu stays 0 without a line search).
+        t.isqp->setCorrection(correction);
+        lamdas_ = t.isqp->lamdas();
+        mu_ = 0;
+        writeMeritFunction(static_cast<double>(t.isqp->counter()));
     }
     t.correction = correction;
     topOUpdate(correction);
@@ -1000,6 +1041,13 @@ void AdjointOptimisationSolver::writeTopOUniform() const {
                               scalarList(t.alpha) + ";\n" + io::fileFooter(),
                           o.compress);
     if (!steadyOpt_) return;
+    if (t.isqp) {
+        const std::string um = t.isqp->writeData(etaSet_, eta_, scalarList, [this](scalar v) { return num(v); });
+        io::writeFileContents(
+            base + "/updateMethodDict",
+            io::fileHeader(updateMethod_, tn + "/uniform", "updateMethodDict", o) + um + io::fileFooter(), o.compress);
+        return;
+    }
     std::string um = entry("aJ") + num(t.aJ) + ";\n";
     if (etaSet_) um += entry("eta") + num(eta_) + ";\n";
     um += entry("counter") + std::to_string(t.counter) + ";\n";

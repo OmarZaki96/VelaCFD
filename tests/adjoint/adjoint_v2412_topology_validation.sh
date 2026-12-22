@@ -4,7 +4,7 @@
 #
 # Validation gate of adjointOptimisationFoam porosity-based topology
 # optimisation written for OpenFOAM v2412 (optimisation/designVariables of
-# type topO, nullSpace updates, the topOSource porosity of system/fvOptions):
+# type topO, nullSpace and ISQP updates, the topOSource porosity of system/fvOptions):
 # VelaCFD against what OpenFOAM v2412 computed for the same cases (results
 # stored in tests/adjoint/data/v2412Topology). OpenFOAM v1912, which CI
 # installs, has no topology optimisation, so the cases are written here: a
@@ -20,16 +20,21 @@
 #                filter radius, zero-weight uniformityPatch/flowRatePartition
 #                objectives, and the fluid-solid interface surfaces
 #                (optimisation/topOIsoSurfaces)
+#   isqp2D       nullSpace2D updated by ISQP: diag preconditioner, the extra
+#                constraint-relaxation variables with c 2
+#   isqpBP2D     darcyBP2D updated by ISQP (two constraints): ShermanMorrison
+#                preconditioner, targetConstraintReduction 0.5
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
 # last cycle's design variables (uniform/topOVars), beta, update method state
 # and every adjoint solver's sensitivities, and the last interface surface
 # (each face's points and zone from the .vtp, each polygon read from its
-# smallest point; each solid's facet count and vertices from the .stl);
+# smallest point without repeats; each solid's count of non-degenerate facets
+# and vertices from the .stl);
 # number layout must match.
-# Must-fail control: nullSpace2D with maxInitChange 1e-3 relative larger must
-# FAIL.
+# Must-fail controls: nullSpace2D with maxInitChange 1e-3 relative larger, and
+# isqp2D with the penalty c 1% larger, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the meshes are still made by the given VelaCFD build).
@@ -54,6 +59,10 @@ write() {
     python3 - "$1" "$2" <<'PY'
 import os, sys
 case, name = sys.argv[1], sys.argv[2]
+# The ISQP cases reuse a nullSpace case with another update method.
+isqp = {'isqp2D': 'nullSpace2D', 'isqpBP2D': 'darcyBP2D'}
+update = name in isqp
+name = isqp.get(name, name)
 threeD = name == 'box3D'
 
 def header(cls, obj, loc=None):
@@ -188,6 +197,12 @@ reg = ('regularise true;\n    growFromWalls true;\n    ' +
 beta = ('betaMax 2500;\n' if name == 'nullSpace2D' else 'betaMaxType Darcy;\nDarcyCoeffs { inletPatches (inlet); }\n')
 fixed = '' if name == 'box3D' else 'fixedZeroPorousZones (inletEntrance outlet1Entrance outlet2Entrance);\n'
 strict = 'strictMaxDVChange true;\n' if name == 'darcyBP2D' else ''
+if not update:
+    isqpKeys = strict
+elif name == 'nullSpace2D':
+    isqpKeys = 'preconditioner diag;\nincludeExtraVars true;\nc 2;\n'
+else:
+    isqpKeys = 'preconditioner ShermanMorrison;\nincludeExtraVars true;\n'
 put('system/optimisationDict', 'dictionary',
     'optimisationManager steadyOptimisation;\n\nprimalSolvers\n{\n    op1\n    {\n        active true;\n'
     '        type incompressible;\n        solver simple;\n' +
@@ -196,7 +211,7 @@ put('system/optimisationDict', 'dictionary',
     indent(solvers, 12) + '        }\n    }\n}\n\n'
     'optimisation\n{\n    designVariables\n    {\n        type topO;\n        sensitivityType topO;\n' +
     indent(fixed + 'regularisation\n{\n    ' + reg + '}\n' + beta + 'maxInitChange 0.2;\n', 8) + '    }\n'
-    '    updateMethod\n    {\n        method nullSpace;\n' + indent(strict, 8) + '    }\n}\n')
+    '    updateMethod\n    {\n        method ' + ('ISQP' if update else 'nullSpace') + ';\n' + indent(isqpKeys, 8) + '    }\n}\n')
 
 # Fields.
 uas = ['Uaas1', 'Uamass'] if name == 'darcyBP2D' else ['Ua']
@@ -306,21 +321,26 @@ if os.path.exists(iso + '.vtp'):
     start = 0
     for f, (end, zone) in enumerate(zip(arr['offsets'], arr['zoneIds'])):
         fp = [pts[i] for i in arr['connectivity'][start:end]]
+        # The +-pi tie can also keep a point twice (once at each end).
+        fp = [q for i, q in enumerate(fp) if q != fp[i - 1]] or fp
         k = fp.index(min(fp))
         fp = fp[k:] + fp[:k]
         res.append(f'face {zone} ' + ' '.join(f'({x!r} {y!r} {z!r})' for x, y, z in fp))
         start = end
     open(os.path.join(out, 'isoSurface_vtp'), 'w').write('\n'.join(res) + '\n')
-    # Per solid: its facet count and its vertices.
-    res, verts, n = [], set(), 0
+    # Per solid: its count of facets with three distinct vertices (a point
+    # kept twice adds a degenerate one) and its vertices.
+    res, verts, n, fv = [], set(), 0, []
     for l in open(iso + '.stl'):
         w = l.split()
         if w[0] == 'solid':
             verts, n = set(), 0
-        elif w[0] == 'facet':
-            n += 1
+        elif w[0] == 'endfacet':
+            n += len(set(fv)) == 3
+            fv = []
         elif w[0] == 'vertex':
-            verts.add(tuple(float(x) for x in w[1:]))
+            fv.append(tuple(float(x) for x in w[1:]))
+            verts.add(fv[-1])
         elif w[0] == 'endsolid':
             res.append(f'{w[1]} {n} ' + ' '.join(f'({x!r} {y!r} {z!r})' for x, y, z in sorted(verts)))
     open(os.path.join(out, 'isoSurface_stl'), 'w').write('\n'.join(res) + '\n')
@@ -355,7 +375,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-CASES="nullSpace2D darcyBP2D box3D"
+CASES="nullSpace2D darcyBP2D box3D isqp2D isqpBP2D"
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v adjointOptimisationFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -387,5 +407,14 @@ grep -q "maxInitChange 0.2002;" "$c/system/optimisationDict"
 (cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
 extract "$c" "$c.out"
 if compare "$DATA/nullSpace2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== must-fail control: isqp2D with c 2.02"
+c="$WORK/control_isqp"
+prepare isqp2D "$c"
+sed -i 's/^\( *\)c 2;/\1c 2.02;/' "$c/system/optimisationDict"
+grep -q "c 2.02;" "$c/system/optimisationDict"
+(cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
+extract "$c" "$c.out"
+if compare "$DATA/isqp2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "adjoint_v2412_topology_validation: PASS" || { echo "adjoint_v2412_topology_validation: FAIL"; exit 1; }
