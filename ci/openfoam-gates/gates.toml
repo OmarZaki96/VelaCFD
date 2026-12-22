@@ -814,6 +814,13 @@ script = "tests/multiphase/compressible_dym_openfoam_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "annularThermalMixer"
+title = "rhoPimpleFoam annularThermalMixer (rotating zone behind cyclicAMI baffles) validation against OpenFOAM"
+shard = "compressible-2"
+script = "tests/compressible/annular_thermal_mixer_validation.sh"
+estimate = 100
+
+[[gate]]
 name = "overRho"
 title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
 shard = "multiphase-b"

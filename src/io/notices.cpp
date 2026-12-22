@@ -164,8 +164,9 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
         // A top-level entry that an #include brought from another file and
         // nothing read holds $variables for the file (OpenFOAM
         // Foundation tutorials: #include "caseSettings").
-        if (prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName())))
-            level = std::max(level, UnreadLevel::quiet);
+        const bool fromInclude =
+            prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName()));
+        if (fromInclude) level = std::max(level, UnreadLevel::quiet);
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
                 level = std::max(level, r.level);
@@ -173,9 +174,11 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
             }
         }
         if (e->used()) {
-            // A dictionary only merged into others by "$name;": what its
-            // copies did not read is reported at its own level.
-            if (e->isDict()) scan(e->dict(), path, w, e->referencedOnly() ? level : floor);
+            // A dictionary only merged into others by "$name;", or one an
+            // #include brought whose $variables were partly read
+            // (v1912 annularThermalMixer: $:innerInlet.U from
+            // caseSettings): what was not read is reported at its own level.
+            if (e->isDict()) scan(e->dict(), path, w, (e->referencedOnly() || fromInclude) ? level : floor);
             continue;
         }
         if (level == UnreadLevel::silent) continue;
