@@ -7,11 +7,16 @@
 # "Create time" header) against the files and logs v2412 wrote for the same
 # synthetic case (stored gzipped in tests/utilities/data/refineHexMesh2412;
 # CI has no v2412). The case is make_decompose_par2412_cases.py's "cyclic"
-# (cyclics made walls, its two cellZones kept, no fields: Vela refuses
-# fields), meshed by `vela blockMesh`, cellSets from `vela topoSet`:
-#   set      a box of cells, -overwrite, DebugSwitches pointBoundaryMesh 1
-#   few      the cells of a small box, written into the next time
-#   binary   the box again, binary writeFormat, -overwrite
+# (cyclics made walls, its two cellZones kept), meshed by `vela blockMesh`,
+# cellSets from `vela topoSet`:
+#   set        a box of cells, -overwrite, DebugSwitches pointBoundaryMesh 1
+#   few        the cells of a small box, written into the next time
+#   binary     the box again, binary writeFormat, -overwrite
+#   fields     "few" with T and U in the start time (made nonuniform by
+#              `vela setFields`, an empty wall patch, inletOutlet/noSlip/
+#              slip/fixedValue walls), mapped into the next time
+#   fieldsbin  the box with those fields, binary, -overwrite (split faces
+#              of the nonuniform front patch copy their parent's values)
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the case with one
 # vertex of "cyclic" moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
@@ -33,7 +38,7 @@ REF="$HERE/data/refineHexMesh2412"
 REFINE=("$BUILD/vela" refineHexMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && REFINE=(refineHexMesh)
 
-STEPS="set few binary"
+STEPS="set few binary fields fieldsbin"
 
 prepare() {  # generated cases dir, copy, step -> meshed copy with sets
     local c=$2
@@ -60,17 +65,54 @@ actions
     { name cFew; type cellSet; action new; source boxToCell; box (3.2 0 0) (3.4 0.3 0.2); }
 );
 EOF
+    case $3 in
+        fields*)
+            # An unused (empty) wall patch, and T and U made nonuniform by
+            # `vela setFields` (cells and part of the bottom wall).
+            sed -i 's|^    back { type patch;|    unused { type wall; faces (); }\n    back { type patch;|' "$c/system/blockMeshDict"
+            rm -f "$c/0/p"
+            sed -i 's|^    back .*|    back { type zeroGradient; }\n    unused { type fixedValue; value uniform 5; }|; s|^    front .*|    front { type fixedValue; value uniform 300; }|' "$c/0/T"
+            cat > "$c/0/U" << 'EOF'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (1 0 0);
+boundaryField
+{
+    left { type zeroGradient; }
+    right { type zeroGradient; }
+    bottom { type noSlip; }
+    top { type inletOutlet; inletValue uniform (0 0 0); value uniform (1 0 0); }
+    front { type fixedValue; value uniform (1 0 0); }
+    back { type zeroGradient; }
+    unused { type slip; }
+}
+EOF
+            cat > "$c/system/setFieldsDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volScalarFieldValue T 300 volVectorFieldValue U (1 0 0) );
+regions
+(
+    boxToCell { box (0 0 -1) (1.5 0.8 0.3); fieldValues ( volScalarFieldValue T 350 volVectorFieldValue U (0 0.5 0) ); }
+    boxToFace { box (0 -1 -1) (1.2 1 1); fieldValues ( volScalarFieldValue T 320 volVectorFieldValue U (2 0 0) ); }
+);
+EOF
+            ;;
+    esac
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" topoSet > log.topoSet 2>&1)
-    rm -f "$c"/log.* "$c"/0/*
+    case $3 in
+        fields*) (cd "$c" && "$BUILD/vela" setFields > log.setFields 2>&1) ;;
+        *) rm -f "$c"/0/* ;;
+    esac
+    rm -f "$c"/log.*
     case $3 in
         set) printf 'DebugSwitches { pointBoundaryMesh 1; }\n' >> "$c/system/controlDict" ;;
-        binary) sed -i 's/^writeFormat .*/writeFormat     binary;/' "$c/system/controlDict" ;;
+        binary | fieldsbin) sed -i 's/^writeFormat .*/writeFormat     binary;/' "$c/system/controlDict" ;;
     esac
 }
 
 argsOf() {  # step -> refineHexMesh arguments
     case $1 in
-        few) echo "cFew" ;;
+        few | fields) echo "cFew" ;;
         *) echo "cBox -overwrite" ;;
     esac
 }

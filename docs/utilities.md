@@ -3403,7 +3403,7 @@ constant (`-overwrite`) or the next time; the written mesh's `sets` are
 removed. Cells that are not hexahedra may be present but not refined.
 Cell zones are kept (a new cell joins its parent's zone). Refused:
 `-minSet`, meshes that are already refined, face and point zones, and
-fields in the start time (OpenFOAM would map them).
+fields in the start time of v1912 cases.
 
 ### OpenFOAM v2412 cases
 
@@ -3414,6 +3414,14 @@ hexRef8 builds its point mesh. `cellLevel` and `pointLevel` are written as
 v2412 labelIOLists (a blank line before the size), `level0Edge` with v2412's
 spacing, and in binary cases the `refinementHistory` and `level0Edge` are
 binary as v2412 writes them.
+
+Volume fields in the start time of a v2412 case are read (logged per class,
+`Reading volScalarField: a b`), mapped as v2412's direct mappers do (the
+children of a refined cell and the split faces of a patch copy their
+parent's values; an empty patch writes empty lists) and written with the
+mesh. pipeLattice is identical with v2412. Refused: surface, point and
+sphericalTensor fields, `coded*` patch types (OpenFOAM compiles them, as in
+pipeCyclic) and processor patches.
 
 ### Validation
 
@@ -3426,8 +3434,10 @@ VelaCFD's cellSet.
 `tests/utilities/refine_hex_mesh2412_validation.sh` (gate `refineHexMesh2412`)
 compares every file and the log with stored v2412 output for a synthetic
 graded case with two cellZones: a box of cells in place with the
-`pointBoundaryMesh` debug switch, one cell into the next time, and the box
-in binary. A must-fail control moves one vertex by 0.01.
+`pointBoundaryMesh` debug switch, one cell into the next time, the box in
+binary, and the one cell and the box (binary) with T and U fields made
+nonuniform by `vela setFields` (inletOutlet, noSlip, slip and fixedValue
+walls, an empty patch). A must-fail control moves one vertex by 0.01.
 
 ## mergeMeshes
 

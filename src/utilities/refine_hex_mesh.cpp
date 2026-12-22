@@ -11,8 +11,11 @@
 //    refinementHistory to constant (-overwrite) or the next time, and
 //    removes polyMesh/sets;
 //  - cells that are not hexahedra may be present but not refined;
-//  - refused: meshes already refined (cellLevel present), face/point zones, and
-//    fields in the start time (OpenFOAM maps and rewrites them).
+//  - volume fields of the start time (v2412 cases) are mapped as
+//    polyTopoChange's direct mappers do (children and split faces copy
+//    their parent) and rewritten with the mesh;
+//  - refused: meshes already refined (cellLevel present), face/point zones,
+//    fields in v1912 cases and surface/point fields.
 #include "vela/utilities/refine_hex_mesh.hpp"
 
 #include <algorithm>
@@ -28,6 +31,7 @@
 #include "field_files.hpp"
 #include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -106,9 +110,37 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
             io::refuse(kTool, "meshes with face or point zones");
         io::TimeDir td{control.startTime, io::timeName(control.startTime, control)};
         if (!io::listTimes(caseDir).empty()) td = io::startTimeDir(caseDir, control);
-        if (fs::is_directory(root / td.name / regionDir))
-            for (const auto& e : fs::directory_iterator(root / td.name / regionDir))
-                if (e.is_regular_file()) io::refuse(kTool, "fields in the start time (" + e.path().string() + ")");
+        // Volume fields of the start time (v2412 cases): read per class,
+        // mapped (a refined cell's children and split faces copy their
+        // parent's values) and written with the mesh.
+        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const fs::path fieldDir = root / td.name / regionDir;
+        std::vector<std::pair<std::string, std::string>> fieldFiles;  // name, class
+        if (fs::is_directory(fieldDir)) {
+            if (!esi2412)
+                for (const auto& e : fs::directory_iterator(fieldDir))
+                    if (e.is_regular_file()) io::refuse(kTool, "fields in the start time (" + e.path().string() + ")");
+            const auto present = fieldsIn(fieldDir, false);
+            for (const auto& [name, cls] : present)
+                if (kindOf(cls) != FieldKind::vol)
+                    io::refuse(kTool, "fields in the start time other than volume fields (" + name + ": " + cls + ")");
+            for (const char* cls : {"volScalarField", "volVectorField", "volSphericalTensorField", "volSymmTensorField",
+                                    "volTensorField"})
+                for (const auto& [name, c] : present)
+                    if (c == cls) {
+                        if (c == "volSphericalTensorField") io::refuse(kTool, name + ": " + c);
+                        fieldFiles.emplace_back(name, c);
+                    }
+            for (const auto& [name, cls] : fieldFiles) {
+                const std::string path = (fieldDir / name).string();
+                std::vector<label> sizes;
+                for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+                for (const io::PatchFieldData& pd : io::readField(path, &extras.patches, &sizes, mesh.nCells).patches)
+                    if (pd.type.rfind("coded", 0) == 0)
+                        io::refuse(kTool, path + ": patch " + pd.name + ": " + pd.type +
+                                              " (OpenFOAM compiles it into dynamicCode)");
+            }
+        }
 
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, kTool);
@@ -116,6 +148,14 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Reading cells to refine from cellSet " << setName << "\n\n";
         const std::vector<label> set = io::readSetLabels((meshDir / "sets" / setName).string());
         std::cout << "Read " << set.size() << " cells to refine from cellSet " << setName << "\n\n";
+        for (std::size_t i = 0; i < fieldFiles.size();) {
+            std::size_t j = i;
+            std::cout << "Reading " << fieldFiles[i].second << ":";
+            for (; j < fieldFiles.size() && fieldFiles[j].second == fieldFiles[i].second; ++j)
+                std::cout << " " << fieldFiles[j].first;
+            std::cout << "\n";
+            i = j;
+        }
 
         HexRefinement hex(mesh);
         // (pointBoundaryMesh debug: hexRef8 constructs the pointMesh.)
@@ -151,9 +191,10 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
             if (flags[static_cast<std::size_t>(c)]) cells.push_back(c);
         PolyMesh refined = hex.mesh();
         std::vector<label> cellMids;
+        HexRefinementMap map;
         if (!cells.empty()) {
             const MeshGeometry g = computeGeometry(hex.mesh());
-            const HexRefinementMap map = hex.refine(cells, g.cellCentres, g.faceCentres);
+            map = hex.refine(cells, g.cellCentres, g.faceCentres);
             refined = hex.mesh();
             // Cell zones: a cell follows its parent, in new cell order.
             std::vector<label> oldZone(static_cast<std::size_t>(mesh.nCells), -1);
@@ -303,6 +344,116 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
                                                                         : "pointLabels";
                 io::writeZones({}, (outDir / z).string(), "regIOobject", key.c_str(), wo, location);
             }
+        if (!fieldFiles.empty()) {
+            std::vector<label> sizes;
+            for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+            const fs::path fdir = root / tname / regionDir;
+            fs::create_directories(fdir);
+            for (const auto& [name, cls] : fieldFiles) {
+                const std::string path = (fieldDir / name).string();
+                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
+                const int nc = f.nComponents;
+                const std::vector<double> cellValues = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                auto oldCell = [&](label c) {
+                    return map.cellMap.empty() ? c : map.cellMap[static_cast<std::size_t>(c)];
+                };
+                io::FieldData o = f;
+                {
+                    std::vector<double> v;
+                    v.reserve(static_cast<std::size_t>(refined.nCells) * static_cast<std::size_t>(nc));
+                    for (label c = 0; c < refined.nCells; ++c)
+                        for (int k = 0; k < nc; ++k)
+                            v.push_back(cellValues[static_cast<std::size_t>(oldCell(c) * nc + k)]);
+                    o.internalUniform = allSame(v, nc);
+                    if (o.internalUniform) v.resize(static_cast<std::size_t>(nc));
+                    o.internal = v;
+                }
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                    const Patch& op = mesh.patches[p];
+                    const Patch& np = refined.patches[p];
+                    io::PatchFieldData& pd = o.patches[p];
+                    if (np.type == "processor" || np.type == "processorCyclic")
+                        io::refuse(kTool, "fields on processor patches");
+
+                    std::vector<double> pi;
+                    for (label i = 0; i < op.size; ++i) {
+                        const label c = mesh.owner[static_cast<std::size_t>(op.start + i)];
+                        for (int k = 0; k < nc; ++k) pi.push_back(cellValues[static_cast<std::size_t>(c * nc + k)]);
+                    }
+                    writtenForm(pd, pi, nc, op.size, true, wo, path + ": patch " + op.name, kTool, name);
+                    if (op.size == 0) {
+                        // An empty Field is written as an empty list, never "uniform".
+                        std::vector<std::pair<std::string, io::TokenList>> uniforms;
+                        for (const io::Entry* e : pd.dict.entries())
+                            if (!e->isDict() && !e->stream().empty() && e->stream()[0].isWord("uniform"))
+                                uniforms.emplace_back(e->keyword(), e->stream());
+                        for (const auto& [key, t] : uniforms) {
+                            int n = 0;
+                            for (std::size_t q = 1; q < t.size(); ++q)
+                                if (t[q].isNumber()) ++n;
+                            const char* lt = n == 1 ? "scalar" : n == 3 ? "vector" : n == 6 ? "symmTensor" : "tensor";
+                            if (n != 1 && n != 3 && n != 6 && n != 9)
+                                io::refuse(kTool, path + ": patch " + op.name + ": entry " + key);
+                            pd.dict.setText(key, emptyListText(lt, wo.binary));
+                        }
+                        if (pd.dict.found("value")) {
+                            pd.value.clear();
+                            pd.valueUniform = false;
+                        }
+                    }
+                    // New patch face -> old patch face (a split face copies its parent).
+                    std::vector<label> from;
+                    bool identity = np.size == op.size;
+                    for (label i = 0; i < np.size; ++i) {
+                        label old = np.start + i;
+                        if (!map.faceMap.empty()) {
+                            const std::size_t nf = static_cast<std::size_t>(np.start + i);
+                            if (map.faceKind[nf] != HexRefinementMap::FaceKind::copy)
+                                throw std::runtime_error("refineHexMesh: a boundary face without a parent face");
+                            old = map.faceMap[nf];
+                        }
+                        if (old < op.start || old >= op.start + op.size)
+                            throw std::runtime_error("refineHexMesh: a boundary face mapped from another patch");
+                        from.push_back(old - op.start);
+                        if (old - op.start != i) identity = false;
+                    }
+                    if (identity) continue;
+                    auto mapped = [&](const std::vector<double>& full, int n) {
+                        std::vector<double> v;
+                        v.reserve(from.size() * static_cast<std::size_t>(n));
+                        for (label i : from)
+                            for (int k = 0; k < n; ++k) v.push_back(full[static_cast<std::size_t>(i * n + k)]);
+                        return v;
+                    };
+                    io::WriteOptions to = wo;
+                    if (to.binary) {
+                        to.binary = false;
+                        to.precision = 0;
+                    }
+                    for (const ListEntry& le : listEntries(pd.dict, kTool)) {
+                        const std::vector<double> full =
+                            io::readPatchEntry(pd.dict, le.key, le.nc, static_cast<std::size_t>(op.size));
+                        if (full.size() != static_cast<std::size_t>(op.size) * static_cast<std::size_t>(le.nc))
+                            io::refuse(kTool, path + ": patch " + op.name + ": entry " + le.key + " size");
+                        pd.dict.setText(le.key, entryText(mapped(full, le.nc), le.nc, le.type, to));
+                    }
+                    if (pd.dict.found("value")) {
+                        const std::size_t n = static_cast<std::size_t>(op.size) * static_cast<std::size_t>(nc);
+                        const std::vector<double> full =
+                            pd.value.size() == n
+                                ? pd.value
+                                : io::readPatchEntry(pd.dict, "value", nc, static_cast<std::size_t>(op.size));
+                        if (full.size() != n) io::refuse(kTool, path + ": patch " + op.name + ": value size");
+                        const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+                        const std::vector<double> v = mapped(full, nc);
+                        pd.dict.setText("value", entryText(v, nc, ltype, to));
+                        pd.value = v;
+                        pd.valueUniform = false;
+                    }
+                }
+                io::writeField((fdir / name).string(), o, tname, wo);
+            }
+        }
         fs::remove_all(outDir / "sets");
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
