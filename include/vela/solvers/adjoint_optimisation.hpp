@@ -96,7 +96,11 @@ public:
     std::vector<scalar> pressureSource(label patchi) const;
     // Gradient of the adjoint velocity at the faces of a patch, as
     // adjointBoundaryCondition::computePatchGrad.
+    // The PolyMesh face of a face in the FvMesh numbering (patch starts):
+    // they differ in decomposed runs, where processor faces are internal.
+    label polyFaceOf(label f) const { return ctx_->mesh().polyFaces()[static_cast<std::size_t>(f)]; }
     std::vector<Tensor> patchGradUa(label patchi) const;
+    void moveDecomposable(const PolyMesh& pm, const std::vector<Vec3>& oldPoints);
     // adjointOutletVelocity::assignBoundaryValue on patch `patchi`.
     void adjointOutletVelocityValue(label patchi, Vec3* out) const;
     // adjointOutletVelocityFlux on patch `patchi`.
@@ -124,6 +128,10 @@ public:
         scalar Cw1 = 0, Cw2 = scalar(0.3), Cw3 = scalar(2.0), Cv1 = scalar(7.1), Cs = scalar(0.3);
         std::vector<scalar> mask;  // cells, then boundary faces
         std::vector<Tensor> gradU, msMult;
+        // Decomposed runs: momentumSourceMult as a processor patch holds it
+        // (OpenFOAM zeroes r and its derivatives on every patch), per cell
+        // for the neighbouring processor.
+        std::vector<Tensor> msMultProc;
         std::vector<SymmTensor> symmProdU;
         std::vector<Vec3> gradNuTilda;
         std::vector<scalar> Stilda, r, fw, prodDestr, Cdnut;
@@ -439,6 +447,9 @@ private:
     void readVolBSplines();
     void applyRestartPoints();
     void readRestartState();
+    void readRestartStateV1912();
+    void restartSensitivitiesV1912();
+    bool restartSensitivitiesPending_ = false;
     bool restartOpt_ = false, restartPointsApplied_ = false;
     void readBezier();
     // Control-point sensitivities of a parameterised type into

@@ -364,7 +364,10 @@ void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
         addQdot(E);
         return;
     }
-    addBuoyancyEnergySource(E);
+    if (regionCloudCoupled())
+        addCloudEnergySource(E);  // rho (U.g) + the cloud's Sh(he)
+    else
+        addBuoyancyEnergySource(E);
     addQdot(E);  // == Qdot (fluid regions with a combustion model)
 }
 
@@ -514,12 +517,16 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             const scalar* dr = ddtRho.data();
             const scalar* dv = divPhiHbyA.internal().data();
             const scalar* sr = o.Srho;  // == parcels.Srho()
+            // == fvModels.source(psi, p_rgh, rho): OpenFOAM 13 clouds'
+            // explicit Srho matrix, V-integrated (sum rhoTrans/dt).
+            const scalar* sm = o.Smass;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
                     scalar s = cs[c] - V * dr[c];
                     s = s - V * dv[c];
                     if (sr) s += V * sr[c];
+                    if (sm) s += sm[c];
                     D[c] = cd[c];
                     S[c] = s;
                 });
@@ -785,6 +792,7 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
     o.transient = true;
     o.reactingBuoyant = reacting_;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     storePrevIterRho();
     auto UEqn = assembleMomentumRho(final);
     if (momentumPredictor) {
@@ -842,6 +850,7 @@ void BuoyantPimpleSolver::foundationPressure(bool final, bool turbulence) {
     o.transient = true;
     o.reactingBuoyant = reacting_;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;

@@ -1,1 +1,0 @@
-- sprayDyMFoam and engineFoam run decomposed (`-parallel`), matching OpenFOAM v1912's decomposed runs (new `parallel` cases of their gates).

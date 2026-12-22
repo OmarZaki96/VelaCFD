@@ -1,1 +1,0 @@
-- overInterDyMFoam refuses restarts from a time with a nonzero flux instead of running with an initial flux correction that differs from OpenFOAM v1912.

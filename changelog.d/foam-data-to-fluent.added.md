@@ -1,1 +1,0 @@
-- `vela foamDataToFluent` writes fields as Fluent data files, matching OpenFOAM v1912's foamDataToFluent log and files.

@@ -1,1 +1,0 @@
-- `interMixingFoam`: three incompressible fluids, two of them miscible (MULES for the immiscible phase, D23 diffusion between the other two, sub-cycling, laminar/RAS/LES). Validated against OpenFOAM v1912 on its damBreak tutorial (surface tension, adjustable time step, outer correctors, kEpsilon, a restart, ~2e-10).

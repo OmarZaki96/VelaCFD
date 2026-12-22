@@ -47,6 +47,10 @@ public:
     double scalar01() { return static_cast<double>(sample()) / static_cast<double>(kM >> 17); }
     // A generator seeded with the next output.
     Random13 generator() { return Random13(sample()); }
+    // The state, to continue the stream elsewhere (CloudRandom::setState
+    // runs the same generator on the device).
+    std::uint64_t state() const { return x_; }
+    void setState(std::uint64_t s) { x_ = s; }
 
 private:
     static constexpr std::uint64_t kA = 0x5DEECE66DULL, kC = 0xBULL, kM = std::uint64_t(1) << 48;

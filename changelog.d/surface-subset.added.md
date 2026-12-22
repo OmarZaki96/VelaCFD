@@ -1,1 +1,0 @@
-- `vela surfaceSubset`: pick surface faces by points, edges, box, plane and face labels from a surfaceSubsetDict, matching OpenFOAM v1912 (`surface` entry refused).

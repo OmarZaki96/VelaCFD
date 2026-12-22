@@ -1,1 +1,0 @@
-- OpenFOAM Foundation `#calc` expressions (scalars, vectors, tensors, typed `$<type>` variables), `#includeConstraint` limit templates, the `UnMean` form of outletPhaseMeanVelocity, and OpenFOAM 13's alphat timing in steady fluid cases.

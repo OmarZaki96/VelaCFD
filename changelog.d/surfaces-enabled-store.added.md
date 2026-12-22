@@ -1,1 +1,0 @@
-- `surfaces` function objects skip a surface with `enabled false` and take a function-object-level `store` as every surface's default, as OpenFOAM v1912 (windAroundBuildings' `planes`).
