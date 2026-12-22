@@ -52,8 +52,12 @@ fixes and the GPU paths are still to come. What is implemented:
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
 
-The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
-`searchableBox`), `domain { min max cellSize }` (cellSize h, or (hx hy hz)
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
+`box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
+`searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
+and placed by `transform { origin e1 e3 }`, one region per instance: walls,
+triangulated to a third of the finest cube, when listed under refinement
+surfaces; a box otherwise is a refinement region), `domain { min max cellSize patches { zMin { name ground; type wall; } } }` (cellSize h, or (hx hy hz)
 for box-shaped cells: meshed as cubes in coordinates stretched per axis and
 stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;

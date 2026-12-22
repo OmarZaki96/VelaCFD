@@ -69,6 +69,215 @@ D3 getPoint(const io::Dictionary& d, const std::string& key) {
     return {v[0], v[1], v[2]};
 }
 
+// The sub-dictionary of `d` whose keyword is `key` or a pattern matching
+// it (snappyHexMesh's refinement surfaces and regions take regexes).
+const io::Dictionary* findMatching(const io::Dictionary* d, const std::string& key) {
+    if (!d) return nullptr;
+    if (const io::Dictionary* x = d->findDict(key)) return x;
+    for (const io::Entry* e : d->entries())
+        if (e->isDict() && e->isPattern() && e->matches(key)) return &e->dict();
+    return nullptr;
+}
+
+// Analytic geometry as a triangulation whose edges are at most `edge`
+// long (curved shapes) or exact (boxes): sphere/searchableSphere, box/
+// searchableBox, cylinder/searchableCylinder, and
+// searchableSurfaceCollection of those (each instance scaled, then placed
+// by its coordinate system; one region per instance). Triangles face out.
+bool isAnalytic(const std::string& t) {
+    return t == "sphere" || t == "searchableSphere" || t == "box" || t == "searchableBox" || t == "cylinder" ||
+           t == "searchableCylinder" || t == "searchableSurfaceCollection";
+}
+TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary& g, const std::string& key,
+                               double edge) {
+    TriSurfaceData s;
+    const std::string t = g.get<std::string>("type");
+    auto addPoint = [&](const D3& p) {
+        s.points.push_back({p[0], p[1], p[2]});
+        return static_cast<int>(s.points.size()) - 1;
+    };
+    if (t == "sphere" || t == "searchableSphere") {
+        const D3 o = g.found("origin") ? getPoint(g, "origin") : getPoint(g, "centre");
+        const double r = g.get<double>("radius");
+        if (g.found("radii")) io::refuse(kTool, "geometry " + key + ": spheroids (radii)");
+        // Icosahedron, each triangle split in four until short enough.
+        const double a = (1 + std::sqrt(5.0)) / 2;
+        std::vector<D3> v = {{-1, a, 0},  {1, a, 0},  {-1, -a, 0}, {1, -a, 0}, {0, -1, a},  {0, 1, a},
+                             {0, -1, -a}, {0, 1, -a}, {a, 0, -1},  {a, 0, 1},  {-a, 0, -1}, {-a, 0, 1}};
+        std::vector<std::array<int, 3>> f = {{0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11},
+                                             {1, 5, 9},  {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+                                             {3, 9, 4},  {3, 4, 2},  {3, 2, 6},   {3, 6, 8},  {3, 8, 9},
+                                             {4, 9, 5},  {2, 4, 11}, {6, 2, 10},  {8, 6, 7},  {9, 8, 1}};
+        for (D3& x : v) x = mul(1.0 / std::sqrt(dot(x, x)), x);
+        double len = 1.05 * r;
+        for (int it = 0; it < 10 && len > edge; ++it, len *= 0.5) {
+            std::map<std::pair<int, int>, int> mid;
+            auto midpoint = [&](int i, int j) {
+                const auto k = std::minmax(i, j);
+                const auto found = mid.find(k);
+                if (found != mid.end()) return found->second;
+                D3 m = mul(0.5, add(v[static_cast<std::size_t>(i)], v[static_cast<std::size_t>(j)]));
+                v.push_back(mul(1.0 / std::sqrt(dot(m, m)), m));
+                return mid[k] = static_cast<int>(v.size()) - 1;
+            };
+            std::vector<std::array<int, 3>> f2;
+            for (const auto& tr : f) {
+                const int ab = midpoint(tr[0], tr[1]), bc = midpoint(tr[1], tr[2]), ca = midpoint(tr[2], tr[0]);
+                f2.push_back({tr[0], ab, ca});
+                f2.push_back({tr[1], bc, ab});
+                f2.push_back({tr[2], ca, bc});
+                f2.push_back({ab, bc, ca});
+            }
+            f.swap(f2);
+        }
+        for (const D3& x : v) addPoint(add(o, mul(r, x)));
+        s.faces = f;
+    } else if (t == "box" || t == "searchableBox") {
+        const D3 lo = getPoint(g, "min"), hi = getPoint(g, "max");
+        for (int k = 0; k < 8; ++k) addPoint({k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]});
+        // Quads (outward) split in two.
+        const int q[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
+        for (const auto& x : q) {
+            s.faces.push_back({x[0], x[1], x[2]});
+            s.faces.push_back({x[0], x[2], x[3]});
+        }
+    } else if (t == "cylinder" || t == "searchableCylinder") {
+        const D3 p1 = getPoint(g, "point1"), p2 = getPoint(g, "point2");
+        const double r = g.get<double>("radius");
+        const D3 ax = sub(p2, p1);
+        const double L = std::sqrt(dot(ax, ax));
+        const D3 e3 = mul(1.0 / L, ax);
+        D3 e1 = std::abs(e3[0]) < 0.9 ? cross(e3, D3{1, 0, 0}) : cross(e3, D3{0, 1, 0});
+        e1 = mul(1.0 / std::sqrt(dot(e1, e1)), e1);
+        const D3 e2 = cross(e3, e1);
+        const int nTheta = std::max(12, static_cast<int>(std::ceil(2 * M_PI * r / edge)));
+        const int nL = std::max(1, static_cast<int>(std::ceil(L / edge)));
+        const int nR = std::max(1, static_cast<int>(std::ceil(r / edge)));
+        auto ring = [&](const D3& c, double rr) {
+            const int first = static_cast<int>(s.points.size());
+            for (int i = 0; i < nTheta; ++i) {
+                const double th = 2 * M_PI * i / nTheta;
+                addPoint(add(c, add(mul(rr * std::cos(th), e1), mul(rr * std::sin(th), e2))));
+            }
+            return first;
+        };
+        std::vector<int> side;
+        for (int j = 0; j <= nL; ++j) side.push_back(ring(add(p1, mul(L * j / nL, e3)), r));
+        for (int j = 0; j < nL; ++j)
+            for (int i = 0; i < nTheta; ++i) {
+                const int a0 = side[j] + i, a1 = side[j] + (i + 1) % nTheta, b0 = side[j + 1] + i,
+                          b1 = side[j + 1] + (i + 1) % nTheta;
+                s.faces.push_back({a0, a1, b1});
+                s.faces.push_back({a0, b1, b0});
+            }
+        // End caps: rings inwards to a centre point.
+        for (int end = 0; end < 2; ++end) {
+            const D3 c = end ? p2 : p1;
+            int outer = end ? side[nL] : side[0];
+            for (int k = nR - 1; k >= 0; --k) {
+                if (k == 0) {
+                    const int ci = addPoint(c);
+                    for (int i = 0; i < nTheta; ++i) {
+                        const int a = outer + i, b = outer + (i + 1) % nTheta;
+                        s.faces.push_back(end ? std::array<int, 3>{a, b, ci} : std::array<int, 3>{b, a, ci});
+                    }
+                    break;
+                }
+                const int inner = ring(c, r * k / nR);
+                for (int i = 0; i < nTheta; ++i) {
+                    const int a0 = outer + i, a1 = outer + (i + 1) % nTheta, b0 = inner + i,
+                              b1 = inner + (i + 1) % nTheta;
+                    if (end) {
+                        s.faces.push_back({a0, a1, b1});
+                        s.faces.push_back({a0, b1, b0});
+                    } else {
+                        s.faces.push_back({a1, a0, b0});
+                        s.faces.push_back({a1, b0, b1});
+                    }
+                }
+                outer = inner;
+            }
+        }
+    } else if (t == "searchableSurfaceCollection") {
+        const bool merge = g.getOrDefault<bool>("mergeSubRegions", false);
+        for (const io::Entry* e : g.entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& inst = e->dict();
+            const std::string member = inst.get<std::string>("surface");
+            const io::Dictionary* md = geom.findDict(member);
+            if (!md) throw std::runtime_error("geometry " + key + ": no geometry " + member);
+            const std::string mt = md->get<std::string>("type");
+            if (!isAnalytic(mt) || mt == "searchableSurfaceCollection")
+                io::refuse(kTool, "geometry " + key + ": collection member of type " + mt);
+            const D3 sc = inst.found("scale") ? getPoint(inst, "scale") : D3{1, 1, 1};
+            // Coordinate system: origin, and e1/e3 (or e1/e2, e2/e3) given
+            // directly or in a rotation { type axesRotation; } dictionary.
+            D3 org{0, 0, 0}, ax[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+            if (const io::Dictionary* tr = inst.findDict("transform")) {
+                if (tr->found("origin")) org = getPoint(*tr, "origin");
+                const io::Dictionary* rot =
+                    tr->findDict("rotation") ? tr->findDict("rotation") : tr->findDict("coordinateRotation");
+                const io::Dictionary& rd = rot ? *rot : *tr;
+                if (rot) {
+                    const std::string rt = rd.getOrDefault<std::string>("type", "axesRotation");
+                    if (rt != "axesRotation" && rt != "axes")
+                        io::refuse(kTool, "geometry " + key + ": rotation type " + rt);
+                }
+                auto unit = [](D3 x) { return mul(1.0 / std::sqrt(dot(x, x)), x); };
+                const bool h1 = rd.found("e1"), h2 = rd.found("e2"), h3 = rd.found("e3");
+                if (h1 && h3) {
+                    ax[0] = unit(getPoint(rd, "e1"));
+                    ax[2] = unit(getPoint(rd, "e3"));
+                    ax[1] = unit(cross(ax[2], ax[0]));
+                    ax[2] = cross(ax[0], ax[1]);
+                } else if (h1 && h2) {
+                    ax[0] = unit(getPoint(rd, "e1"));
+                    ax[1] = unit(getPoint(rd, "e2"));
+                    ax[2] = unit(cross(ax[0], ax[1]));
+                    ax[1] = cross(ax[2], ax[0]);
+                } else if (h2 && h3) {
+                    ax[1] = unit(getPoint(rd, "e2"));
+                    ax[2] = unit(getPoint(rd, "e3"));
+                    ax[0] = unit(cross(ax[1], ax[2]));
+                    ax[2] = cross(ax[0], ax[1]);
+                } else if (h1 || h2 || h3) {
+                    throw std::runtime_error("geometry " + key + ": transform needs two of e1 e2 e3");
+                }
+            }
+            const double scMin = std::min({std::abs(sc[0]), std::abs(sc[1]), std::abs(sc[2])});
+            const TriSurfaceData m = analyticSurface(geom, *md, member, edge / std::max(scMin, 1e-300));
+            const int first = static_cast<int>(s.points.size());
+            for (const auto& p : m.points) {
+                const D3 l{sc[0] * p[0], sc[1] * p[1], sc[2] * p[2]};
+                addPoint(add(org, add(mul(l[0], ax[0]), add(mul(l[1], ax[1]), mul(l[2], ax[2])))));
+            }
+            const bool flip = sc[0] * sc[1] * sc[2] < 0;
+            const int nReg0 = static_cast<int>(s.regionNames.size());
+            const std::size_t mRegions = std::max<std::size_t>(1, m.regionNames.size());
+            if (merge || mRegions == 1) {
+                s.regionNames.push_back(e->keyword());
+            } else {
+                for (std::size_t r = 0; r < mRegions; ++r)
+                    s.regionNames.push_back(e->keyword() + "_" + m.regionNames[r]);
+            }
+            for (std::size_t f = 0; f < m.faces.size(); ++f) {
+                auto tri = m.faces[f];
+                for (int& q : tri) q += first;
+                if (flip) std::swap(tri[1], tri[2]);
+                s.faces.push_back(tri);
+                const int mr = f < m.region.size() ? m.region[f] : 0;
+                s.region.push_back(nReg0 + (merge || mRegions == 1 ? 0 : mr));
+            }
+        }
+        return s;
+    } else {
+        io::refuse(kTool, "geometry type " + t);
+    }
+    s.region.assign(s.faces.size(), 0);
+    s.regionNames = {""};
+    return s;
+}
+
 // Triangle / axis-aligned box overlap by separating axes (the box's 3
 // axes, the triangle normal and the 9 edge cross products). Touching
 // counts as overlapping.
@@ -237,7 +446,7 @@ struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
-                invertedWalls = 0, skewJoined = 0;
+                invertedWalls = 0, skewJoined = 0, skewMerged = 0;
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -1489,6 +1698,140 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 out.swap(kept);
                 stats.skewJoined += nJoin;
             }
+            // Skewed wall faces the join left (mostly a cell's only wall
+            // face, a small triangle at one side of it): the cell merges with
+            // the neighbour cell, sharing a point with the face, that moves
+            // the centre over it, when every face of the merged cell keeps a
+            // positive pyramid and no face gets more skewed than it was or
+            // than checkMesh allows.
+            auto intSkew = [&](const std::vector<label>& v, const D3& c, const D3& a, const D3& co, const D3& cn) {
+                const D3 d = sub(cn, co), cpf = sub(c, co);
+                const double ad = dot(a, d);
+                if (std::abs(ad) <= 0) return 1e300;
+                const D3 sv = sub(cpf, mul(dot(a, cpf) / ad, d));
+                const double msv = std::sqrt(dot(sv, sv));
+                const D3 svh = mul(1.0 / (msv + 1e-300), sv);
+                double fd = 0.2 * std::sqrt(dot(d, d)) + 1e-300;
+                for (label q : v) fd = std::max(fd, std::abs(dot(svh, sub(points[static_cast<std::size_t>(q)], c))));
+                return msv / fd;
+            };
+            for (int pass = 0; pass < 3; ++pass) {
+                centres();
+                std::vector<std::vector<std::size_t>> facesOf(static_cast<std::size_t>(nCellsOut));
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    facesOf[static_cast<std::size_t>(out[i].own)].push_back(i);
+                    if (out[i].nei >= 0) facesOf[static_cast<std::size_t>(out[i].nei)].push_back(i);
+                }
+                auto other = [&](std::size_t i, label c) { return out[i].own == c ? out[i].nei : out[i].own; };
+                auto skewOf = [&](std::size_t k, label c, const D3& centre) {
+                    if (out[k].nei < 0) return wallSkew(out[k].v, centre);
+                    const label o = other(k, c);
+                    const D3& co = cc[static_cast<std::size_t>(o)];
+                    return out[k].own == c ? intSkew(out[k].v, fc[k], fa[k], centre, co)
+                                           : intSkew(out[k].v, fc[k], fa[k], co, centre);
+                };
+                std::vector<label> into(static_cast<std::size_t>(nCellsOut), -1);
+                std::vector<char> touched(static_cast<std::size_t>(nCellsOut), 0);
+                std::size_t nMerge = 0;
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    if (out[i].nei >= 0 || out[i].patch < 6) continue;
+                    const label c = out[i].own;
+                    if (touched[static_cast<std::size_t>(c)]) continue;
+                    const double si = wallSkew(out[i].v, cc[static_cast<std::size_t>(c)]);
+                    if (si <= 4) continue;
+                    const std::set<label> vi(out[i].v.begin(), out[i].v.end());
+                    double best = si;
+                    label bestN = -1;
+                    for (std::size_t h : facesOf[static_cast<std::size_t>(c)]) {
+                        if (out[h].nei < 0) continue;
+                        const label n = other(h, c);
+                        if (touched[static_cast<std::size_t>(n)]) continue;
+                        bool sharesPoint = false;
+                        for (label q : out[h].v) sharesPoint = sharesPoint || vi.count(q);
+                        if (!sharesPoint) continue;
+                        // Faces of the merged cell, and its centre.
+                        std::vector<std::pair<std::size_t, label>> fs;  // face, its old cell
+                        for (label x : {c, n})
+                            for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                                if (other(k, x) != (x == c ? n : c)) fs.emplace_back(k, x);
+                        D3 est{0, 0, 0};
+                        for (const auto& [k, x] : fs) est = add(est, fc[k]);
+                        est = mul(1.0 / static_cast<double>(fs.size()), est);
+                        double vol = 0;
+                        D3 m{0, 0, 0};
+                        for (const auto& [k, x] : fs) {
+                            const double pv = (out[k].own == x ? 1.0 : -1.0) * dot(fa[k], sub(fc[k], est)) / 3.0;
+                            vol += pv;
+                            m = add(m, mul(pv, add(mul(0.75, fc[k]), mul(0.25, est))));
+                        }
+                        if (vol <= 0) continue;
+                        m = mul(1.0 / vol, m);
+                        const double sm = wallSkew(out[i].v, m);
+                        if (sm >= best) continue;
+                        bool ok = true;
+                        for (const auto& [k, x] : fs) {
+                            const double sign = out[k].own == x ? 1.0 : -1.0;
+                            // With a margin: later point moves (layers) must
+                            // not turn the merged cell inside out.
+                            if (sign * dot(fa[k], sub(fc[k], m)) <=
+                                0.1 * std::sqrt(dot(fa[k], fa[k])) * std::cbrt(vol)) {
+                                ok = false;
+                                break;
+                            }
+                            if (k == i) continue;
+                            const double sNew = skewOf(k, x, m);
+                            if (sNew > std::max(4.0, skewOf(k, x, cc[static_cast<std::size_t>(x)]))) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (!ok) continue;
+                        best = sm;
+                        bestN = n;
+                    }
+                    if (bestN < 0) continue;
+                    // Cells next to the pair keep their centres this pass.
+                    for (label x : {c, bestN})
+                        for (std::size_t k : facesOf[static_cast<std::size_t>(x)])
+                            if (out[k].nei >= 0) touched[static_cast<std::size_t>(other(k, x))] = 1;
+                    into[static_cast<std::size_t>(bestN)] = c;
+                    ++nMerge;
+                }
+                if (nMerge == 0) break;
+                std::vector<label> renum(static_cast<std::size_t>(nCellsOut), -1);
+                label nNew = 0;
+                for (label c = 0; c < nCellsOut; ++c)
+                    if (into[static_cast<std::size_t>(c)] < 0) renum[static_cast<std::size_t>(c)] = nNew++;
+                for (label c = 0; c < nCellsOut; ++c)
+                    if (into[static_cast<std::size_t>(c)] >= 0)
+                        renum[static_cast<std::size_t>(c)] =
+                            renum[static_cast<std::size_t>(into[static_cast<std::size_t>(c)])];
+                std::vector<OutFace> kept;
+                for (OutFace& f : out) {
+                    f.own = renum[static_cast<std::size_t>(f.own)];
+                    if (f.nei >= 0) {
+                        f.nei = renum[static_cast<std::size_t>(f.nei)];
+                        if (f.nei == f.own) continue;  // between the merged pair
+                        if (f.nei < f.own) {
+                            std::swap(f.own, f.nei);
+                            std::reverse(f.v.begin(), f.v.end());
+                        }
+                    }
+                    kept.push_back(std::move(f));
+                }
+                out.swap(kept);
+                std::vector<char> cut2(static_cast<std::size_t>(nNew), 0);
+                std::vector<double> ref2(static_cast<std::size_t>(nNew), 0.0);
+                for (label c = 0; c < nCellsOut; ++c) {
+                    const auto r = static_cast<std::size_t>(renum[static_cast<std::size_t>(c)]);
+                    cut2[r] = cut2[r] || isCut[static_cast<std::size_t>(c)];
+                    ref2[r] = std::max(ref2[r], refVol[static_cast<std::size_t>(c)]);
+                }
+                isCut.swap(cut2);
+                refVol.swap(ref2);
+                nCellsOut = nNew;
+                stats.skewMerged += nMerge;
+            }
         }
     }
     std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
@@ -1751,6 +2094,15 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
         std::vector<Triangle> tris;
         std::vector<std::string> patchNames = {"xMin", "xMax", "yMin", "yMax", "zMin", "zMax"};
         std::vector<std::string> patchTypes(6, "patch");
+        // domain { patches { zMin { name ground; type wall; } } } names and
+        // types the sides of the box.
+        if (const io::Dictionary* dp = dict.subDict("domain").findDict("patches"))
+            for (std::size_t k = 0; k < 6; ++k)
+                if (const io::Dictionary* side = dp->findDict(patchNames[k])) {
+                    const std::string n = side->getOrDefault<std::string>("name", patchNames[k]);
+                    patchTypes[k] = side->getOrDefault<std::string>("type", patchTypes[k]);
+                    patchNames[k] = n;
+                }
         std::map<std::string, RefinementBox> boxes;
         std::map<std::string, std::pair<std::size_t, std::size_t>> surfaceTris;  // name -> range
         const io::Dictionary& geom = dict.subDict("geometry");
@@ -1762,25 +2114,42 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             const io::Dictionary& g = e->dict();
             const std::string type = g.get<std::string>("type");
             const std::string name = g.getOrDefault<std::string>("name", e->keyword());
-            if (type == "searchableBox") {
-                boxes[name] = {getPoint(g, "min"), getPoint(g, "max"), -1};
-                continue;
-            }
-            if (type != "triSurfaceMesh") io::refuse(kTool, "geometry type " + type);
-            // `file` names the surface file (snappyHexMesh), else the keyword.
-            fs::path file = root / "constant" / "triSurface" / g.getOrDefault<std::string>("file", e->keyword());
-            std::error_code ec;
-            if (!fs::exists(file, ec) && fs::exists(fs::path(file.string() + ".gz"), ec))
-                file = fs::path(file.string() + ".gz");
-            const std::string raw = io::readFileContents(file.string());
-            std::string ext = file.extension().string();
-            if (ext == ".gz") ext = fs::path(file.stem()).extension().string();
-            for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            const TriSurfaceData s =
-                ext == ".obj" ? readObjSurface(raw, e->keyword(), kTool) : readStlSurface(raw, e->keyword(), kTool);
+            const io::Dictionary* sl = findMatching(surfLevels, name);
             std::array<int, 2> level{0, 0};
-            const io::Dictionary* sl = surfLevels ? surfLevels->findDict(name) : nullptr;
             if (sl) level = readLevel(*sl, "refinement surfaces " + name);
+            TriSurfaceData s;
+            if (isAnalytic(type)) {
+                // Analytic shapes are walls when listed under refinement
+                // surfaces (as in snappyHexMesh); otherwise a box is a
+                // refinement region and the rest serve collections.
+                if (!sl) {
+                    if (type == "searchableBox" || type == "box")
+                        boxes[name] = {getPoint(g, "min"), getPoint(g, "max"), -1};
+                    continue;
+                }
+                double h0 = 0;
+                const io::Dictionary& dom = dict.subDict("domain");
+                try {
+                    h0 = dom.get<double>("cellSize");
+                } catch (const std::exception&) {
+                    const std::vector<double> v = dom.get<std::vector<double>>("cellSize");
+                    h0 = *std::min_element(v.begin(), v.end());
+                }
+                const double edge = h0 / std::pow(2.0, std::max(level[1], 0)) / 3.0;
+                s = analyticSurface(geom, g, e->keyword(), edge);
+            } else {
+                if (type != "triSurfaceMesh") io::refuse(kTool, "geometry type " + type);
+                // `file` names the surface file (snappyHexMesh), else the keyword.
+                fs::path file = root / "constant" / "triSurface" / g.getOrDefault<std::string>("file", e->keyword());
+                std::error_code ec;
+                if (!fs::exists(file, ec) && fs::exists(fs::path(file.string() + ".gz"), ec))
+                    file = fs::path(file.string() + ".gz");
+                const std::string raw = io::readFileContents(file.string());
+                std::string ext = file.extension().string();
+                if (ext == ".gz") ext = fs::path(file.stem()).extension().string();
+                for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                s = ext == ".obj" ? readObjSurface(raw, e->keyword(), kTool) : readStlSurface(raw, e->keyword(), kTool);
+            }
             const std::size_t nRegions = std::max<std::size_t>(1, s.regionNames.size());
             std::vector<int> regionPatch(nRegions);
             std::vector<std::array<int, 2>> regionLevel(nRegions, level);
@@ -1798,7 +2167,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 patchTypes.push_back("wall");
                 if (sl)
                     if (const io::Dictionary* rd = sl->findDict("regions"))
-                        if (const io::Dictionary* rr = rd->findDict(rn))
+                        if (const io::Dictionary* rr = findMatching(rd, rn))
                             regionLevel[r] = readLevel(*rr, "refinement surfaces " + name + " regions " + rn);
             }
             const std::size_t first = tris.size();
@@ -2493,6 +2862,8 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
             if (st.splitWalls) std::cout << ", " << st.splitWalls << " folded wall faces split";
             if (st.skewJoined) std::cout << ", " << st.skewJoined << " skewed wall faces joined to a neighbour";
+            if (st.skewMerged)
+                std::cout << ", " << st.skewMerged << " cells with a skewed wall face merged with a neighbour";
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
             if (st.invertedWalls)
                 std::cout << ", " << st.invertedWalls << " cells with an inverted face pyramid or not closed dropped";
