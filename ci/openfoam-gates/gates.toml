@@ -814,6 +814,13 @@ script = "tests/solvers/ami2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "periodicAmi2412"
+title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/periodic_ami2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "des2412"
 title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch), turbulenceFields fd/LESRegion and Curle (v2412 banner) against stored v2412 results"
 shard = "heat-a"

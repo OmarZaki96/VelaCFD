@@ -989,7 +989,8 @@ struct AmiWeights {
 
 template <class Map>
 AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
-                      const Map& toThisSide, const std::vector<PeriodicImage>& images = {PeriodicImage{}}) {
+                      const Map& toThisSide, const std::vector<PeriodicImage>& images = {PeriodicImage{}},
+                      bool conformal = true) {
     std::vector<std::vector<std::pair<label, Overlap>>> perFace(static_cast<std::size_t>(p.size));
     for (std::size_t m = 0; m < images.size(); ++m)
         for (const Overlap& o : amiOverlaps(mesh, g, p, nb, toThisSide, images[m]))
@@ -1006,7 +1007,8 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
             w.weights.push_back(scalar(o.area));
             sum += o.area;
         }
-        for (std::size_t k = first; k < w.weights.size(); ++k) w.weights[k] = scalar(w.weights[k] / sum);
+        const double denom = conformal ? sum : double(magSf);
+        for (std::size_t k = first; k < w.weights.size(); ++k) w.weights[k] = scalar(w.weights[k] / denom);
         w.coverage.push_back(scalar(sum / double(magSf)));
         w.offsets.push_back(static_cast<label>(w.faces.size()));
     }
@@ -1083,9 +1085,51 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
     const PointMap toThisSide = pointMap(g, p, nb, R, isIdentity);
     if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
     cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] = toThisSide.pointShift();
-    const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide, images);
     const bool periodic = p.type == "cyclicPeriodicAMI";
+    // OpenFOAM v2412 (cyclicPeriodicAMIPolyPatch::resetAMI) builds the
+    // periodic AMI with requireMatch false: every image's weights are its
+    // overlap areas over the face area (not over their sum), appended as
+    // they are, so a face's weights add up to its covered fraction.
+    const bool conformal = !(periodic && io::v2412Dialect());
+    const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide, images, conformal);
     if (periodic) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
+    // OpenFOAM v2412 (cyclicAMIPolyPatch::interpolate): with a rotational
+    // periodic patch, values of rank > 0 are interpolated in cylindrical
+    // coordinates about its axis: each donor's value goes into the frame at
+    // the neighbour face centre and back from the frame at this face's,
+    // R(this) R(neighbour)^T, R(x) the columns (e_r, e_theta, e_axis). The
+    // matrix coupling (component by component) has no such rotation.
+    bool cylindrical = false;
+    Vec3 cylAxis{}, cylOrigin{};
+    if (periodic && io::v2412Dialect()) {
+        for (const Patch& q : mesh.patches) {
+            if (q.name != c.periodicPatch) continue;
+            const Patch* qn = nullptr;
+            for (const Patch& r : mesh.patches)
+                if (r.name == q.coupling.neighbourPatch) qn = &r;
+            bool parallel = true;
+            if (qn) (void)forwardTransform(mesh, g, q, *qn, parallel);
+            if (!parallel) {
+                cylindrical = true;
+                cylAxis = q.coupling.rotationAxis;
+                cylOrigin = q.coupling.rotationCentre;
+                if (!(mag(cylAxis) > 0))
+                    io::refuse("cyclicPeriodicAMI", "patch " + p.name + ": periodicPatch " + q.name +
+                                                        " has a rotation without rotationAxis");
+                cylAxis = normalised(cylAxis);
+            }
+        }
+    }
+    auto cylFrame = [&](const Vec3& x, bool& ok) {
+        Vec3 r = x - cylOrigin;
+        r = r - cylAxis * dot(cylAxis, r);
+        const scalar m = mag(r);
+        ok = m >= scalar(1e-15);  // OpenFOAM's SMALL
+        if (!ok) return identity();
+        r = r / m;
+        return rows(r, cross(cylAxis, r), cylAxis);  // R^T
+    };
+    if (cylindrical) cp.donorTransform.resize(cp.donorCells.size(), -1);
     const scalar lwc = acmi ? scalar(-1) : c.lowWeightCorrection;
     for (label i = 0; i < p.size; ++i) {
         const label f = p.start + i;
@@ -1094,6 +1138,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
         const Vec3 d = g.faceCentres[f] - g.cellCentres[o];
         const label k0 = w.offsets[i], k1 = w.offsets[i + 1];
         const bool lowWeight = lwc > 0 && w.coverage[i] < lwc;
+        if (!conformal && k0 < k1 && !lowWeight) cp.rawWeightGhosts.push_back(cp.nGhosts);
         if (acmi && k0 == k1) {
             // Uncovered: interpolates to zero (OpenFOAM's AMI with no weights).
             cp.uncoveredGhosts.push_back(cp.nGhosts);
@@ -1123,18 +1168,34 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
             cp.donorWeights.push_back(1);
             cp.donorFaces.push_back(-1);
             if (periodic) cp.donorPointShift.push_back(Vec3{0, 0, 0});
+            if (cylindrical) cp.donorTransform.push_back(-1);
         } else {
             for (label k = k0; k < k1; ++k) {
                 const label fn = nb.start + w.faces[k];
                 const label on = mesh.owner[fn];
                 const Vec3 nn = g.faceAreas[fn] / mag(g.faceAreas[fn]);
                 const Vec3 dk = g.faceCentres[fn] - g.cellCentres[on];
-                dn += w.weights[k] * dk;
+                Tensor Q = identity();
+                if (cylindrical) {
+                    bool okO = true, okN = true;
+                    const Tensor RoT = cylFrame(g.faceCentres[f], okO), RnT = cylFrame(g.faceCentres[fn], okN);
+                    if (!okO || !okN)
+                        io::refuse("cyclicPeriodicAMI",
+                                   "patch " + p.name + ": a face centre on the periodic rotation axis");
+                    Q = mul(transpose(RoT), RnT);
+                }
+                // v2412: the neighbour deltas (vectors) interpolated in the
+                // cylindrical frames too (cyclicAMIFvPatch::delta).
+                dn += w.weights[k] * (cylindrical ? dot(Q, dk) : dk);
                 dni += w.weights[k] * dot(nn, dk);
                 cp.donorCells.push_back(on);
                 cp.donorWeights.push_back(w.weights[k]);
                 cp.donorFaces.push_back(fn);
                 if (periodic) cp.donorPointShift.push_back(images[static_cast<std::size_t>(w.image[k])].shift());
+                if (cylindrical) {
+                    cp.donorTransform.push_back(static_cast<label>(cp.transforms.size()));
+                    cp.transforms.push_back(Q);
+                }
             }
         }
         const scalar di = dot(nf, d);
@@ -1167,9 +1228,11 @@ std::vector<PeriodicImage> periodicImages(const PolyMesh& mesh, const MeshGeomet
         throw std::runtime_error("cyclicPeriodicAMI patch " + p.name + ": periodicPatch '" + name + "' not found");
     const Patch& per = mesh.patches[static_cast<std::size_t>(pi)];
     const label qi = findPatch(per.coupling.neighbourPatch);
-    if (per.type != "cyclic" || qi < 0) {
-        io::refuse("cyclicPeriodicAMI", "patch " + p.name + ": periodicPatch " + name +
-                                            " is not a cyclic patch (only a cyclic periodicPatch is supported)");
+    // The periodic patch gives only its transform: a cyclic or a cyclicAMI
+    // (coupledPolyPatch::forwardT in OpenFOAM).
+    if ((per.type != "cyclic" && per.type != "cyclicAMI") || qi < 0) {
+        io::refuse("cyclicPeriodicAMI",
+                   "patch " + p.name + ": periodicPatch " + name + " is not a cyclic or cyclicAMI patch");
     }
     const Patch& perNb = mesh.patches[static_cast<std::size_t>(qi)];
     PeriodicImage base;
@@ -1494,6 +1557,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
         }
     }
     if (!cp.donorPointShift.empty()) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
+    if (!cp.donorTransform.empty()) cp.donorTransform.resize(cp.donorCells.size(), -1);
     return cp;
 }
 

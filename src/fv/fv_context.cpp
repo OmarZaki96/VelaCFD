@@ -56,6 +56,9 @@ void FvContext::buildAddressing() {
         const bool weighted = cp.weighted();
         std::vector<char> uncovered(static_cast<std::size_t>(cp.nGhosts), 0);
         for (label g : cp.uncoveredGhosts) uncovered[static_cast<std::size_t>(g)] = 1;
+        std::vector<char> raw(static_cast<std::size_t>(cp.nGhosts), 0);
+        for (label g : cp.rawWeightGhosts) raw[static_cast<std::size_t>(g)] = 1;
+        const bool shares = !cp.uncoveredGhosts.empty() || !cp.rawWeightGhosts.empty();
         for (label g = 0; g < cp.nGhosts; ++g) {
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
@@ -64,15 +67,20 @@ void FvContext::buildAddressing() {
                 ifc.row.push_back(row);
                 ifc.col.push_back(mesh.nCells() + g);
                 if (weighted) ifc.weight.push_back(1);
-                if (!cp.uncoveredGhosts.empty()) ifc.diagShare.push_back(1);
+                if (shares) ifc.diagShare.push_back(1);
             }
+            scalar wSum = 0;
+            if (raw[static_cast<std::size_t>(g)])
+                for (label k = d0; k < d1; ++k) wSum += cp.donorWeights[k];
             for (label k = d0; k < d1; ++k) {
                 ifc.coeff.push_back(g);
                 ifc.row.push_back(row);
                 ifc.col.push_back(cp.donorCells[k]);
                 if (weighted) ifc.weight.push_back(cp.donorWeights[k]);
-                if (!cp.uncoveredGhosts.empty())
-                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1) : cp.donorWeights[k]);
+                if (shares)
+                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1)
+                                            : wSum > 0                             ? cp.donorWeights[k] / wSum
+                                                                                   : cp.donorWeights[k]);
             }
         }
         o.resize(nPI);
@@ -257,8 +265,18 @@ void fillGhostsKernel(const GhostView g, T* x) {
                 if (t >= 0) x[g.nCells + i] = transform(g.transforms[t], x[g.nCells + i]);
                 return;
             }
-            T s = g.donorWeights[d0] * x[g.donorCells[d0]];
-            for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
+            T s;
+            if (g.donorTransform) {
+                auto value = [&](label k) {
+                    const label dt = g.donorTransform[k];
+                    return dt >= 0 ? transform(g.transforms[dt], x[g.donorCells[k]]) : x[g.donorCells[k]];
+                };
+                s = g.donorWeights[d0] * value(d0);
+                for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * value(k);
+            } else {
+                s = g.donorWeights[d0] * x[g.donorCells[d0]];
+                for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
+            }
             const label t = g.transform[i];
             if (t >= 0) s = transform(g.transforms[t], s);
             x[g.nCells + i] = s;
