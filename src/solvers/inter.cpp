@@ -182,6 +182,12 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
             turbulence_->validate();
         }
+    } else if (foundationVoF_ && turbulenceProps_->simulationType == "twoPhaseTransport") {
+        // A model per phase; the mixture model is a placeholder (laminar).
+        turbulenceProps_->simulationType = "laminar";
+        turbulenceProps_->model.clear();
+        createTurbulence();
+        readPhaseTransport13();
     } else {
         createTurbulence();
     }
@@ -581,6 +587,7 @@ void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*alpha1_, alpha1data_));
+    phaseTransport13WriteData(data);
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
     ap.name = "alphaPhi0." + phase1_;
@@ -1681,6 +1688,7 @@ void InterSolver::step() {
     }
     rho00_ = std::move(rho0_);
     rho0_ = rho_->internal().clone();
+    if (!phaseTransport13_.empty()) phaseTransport13StepStart();
     // The end-of-step alpha flux becomes the old level once it has been
     // asked for (OpenFOAM keeps old levels only of fields that have one).
     if (hasAlphaPhi10Old_) alphaPhi10Old_ = alphaPhi10_->values().clone();
@@ -1730,6 +1738,7 @@ void InterSolver::step() {
         }
         storePrevIter();
         solveAlpha(final);
+        if (!phaseTransport13_.empty()) phaseTransport13Fluxes();
         if (io::foundationDialect() && typeid(*this) == typeid(InterSolver)) {
             // OpenFOAM Foundation's twoPhaseSolver::prePredictor: the
             // mixture's rho and nu after the alpha solve, which corrected
@@ -1757,6 +1766,7 @@ void InterSolver::step() {
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
             if (!turbulence_->frozen()) turbulence_->correct(final);
+            if (!phaseTransport13_.empty()) correctPhaseTransport13(final);
             profileMark("turbulence");
         }
     }

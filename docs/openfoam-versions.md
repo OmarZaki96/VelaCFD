@@ -450,6 +450,20 @@ static tank with sub-cycled alpha and an MRF annulus):
   after the alpha predictor (OpenFOAM 13 makes rho's old level only when
   the momentum equation asks for it), which matters whenever the initial
   velocity is not zero.
+- `simulationType twoPhaseTransport` (the climbingRod tutorial's form):
+  each phase reads `constant/momentumTransport.<phase>` and is laminar
+  `Stokes` or `Maxwell` (`nuM`, `lambda`, stress field `0/sigma.<phase>`);
+  the momentum stress is the sum of the phases' alpha-weighted stresses
+  times their densities (OpenFOAM 13's interpolated-viscosity forms), and a
+  Maxwell stress is transported with the phase flux the alpha predictor
+  leaves, after the pressure correctors. fvModels
+  `phaseLimitStabilisation` (`rate rLambda.<phase>`) holds the stress near
+  zero where the phase is absent. Static meshes, Euler time steps and
+  Gauss linear stress divergences only. Matches OpenFOAM 13 to ~1e-10 over
+  10 steps of a turning rod in a viscoelastic liquid (gate
+  `foundationTwoPhaseTransport`); the climbingRod tutorial matches to
+  ~2e-8 after 10 steps, well inside the ~2e-5 that OpenFOAM 13 itself moves
+  when its p_rgh tolerance changes from 1e-15 to 1e-14.
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.

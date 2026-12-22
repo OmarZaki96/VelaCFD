@@ -828,7 +828,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {
-            wrongRank<T>("wedge", p, "scalar, vector, symmetric tensor or tensor");
+            // Gradients of symmTensors (linearUpwind on a stress) are only read on
+            // coupled patches; on a wedge they behave as zeroGradient, as on symmetry.
+            return std::make_unique<SymmetryPatchField<T>>(ctx, patchi, "symmetry");
         } else {
             return std::make_unique<WedgePatchField<T>>(ctx, patchi);
         }
