@@ -1,1 +1,0 @@
-- Adaptive mesh refinement builds the faces of the refined mesh on several CPU threads (meshes without cyclic patches); results are unchanged.

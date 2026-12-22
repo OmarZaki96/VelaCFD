@@ -1,1 +1,0 @@
-- `vela surfaceInertia`: OpenFOAM's surfaceInertia utility (solid or `-shellProperties`, `-density`, `-referencePoint`), with OpenFOAM v1912's printed digits and `axes.obj`.

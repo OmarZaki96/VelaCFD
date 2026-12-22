@@ -1,1 +1,0 @@
-- multiphaseInterFoam (and compressibleMultiphaseInterFoam and icoReactingMultiphaseInterFoam) interpolates each phase's fraction and gradient to the faces once per sweep and shares them across the phase pairs, instead of once per pair. damBreak4phase runs 20% faster per step on an A100 (alpha kernels 1742 to 1180 per step). Results are bit-identical.
