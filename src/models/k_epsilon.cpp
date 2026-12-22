@@ -132,6 +132,16 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
         ov->interpolate(qp);
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = di[c] + qp[c]; });
         ov->interpolate(di);
+    } else if (io::v2412Dialect() && ov && !ov->solving()) {
+        // v2412 overset (incompressible): nut/sigma and the sum with nu are
+        // field results. It matters where an acceptor's donor became an
+        // acceptor at this mesh update: the update's single pass left the
+        // first acceptor with the donor's old value.
+        const label nc = nut_.internal().size();
+        parallel_for(nc, VELA_LAMBDA(label c) { di[c] = ni[c] * rs; });
+        ov->interpolate(di);
+        parallel_for(nc, VELA_LAMBDA(label c) { di[c] = di[c] + (vc ? vc[c] : nu); });
+        ov->interpolate(di);
     }
     return D;
 }
@@ -1654,6 +1664,19 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
         parallel_for(
             v.nActiveBoundaryFaces,
             VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+        const fv::Overset* ov = nut_.context().overset();
+        if (io::v2412Dialect() && ov && !ov->solving()) {
+            // v2412 overset: sqr(k), Cmu*sqr(k) and the division by epsilon
+            // are each field results, interpolated at the acceptors (an
+            // acceptor whose stencil holds another acceptor sees its donor's
+            // interpolated value); correctBoundaryConditions adds one more.
+            parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ki[c] * ki[c]; });
+            ov->interpolate(ni);
+            parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ni[c]; });
+            ov->interpolate(ni);
+            parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ni[c] / ei[c]; });
+            ov->interpolate(ni);
+        }
     } else {
         const scalar* xi = extra->internal().data();
         const scalar* xb = extra->boundary().data();
