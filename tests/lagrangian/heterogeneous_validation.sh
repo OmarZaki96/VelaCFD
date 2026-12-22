@@ -23,6 +23,9 @@
 #   shrink    constantVolume false (the diameter shrinks or grows) and
 #             hRetentionCoeff 0.5 (half the reaction heat stays in the
 #             parcel), 50 steps
+#   parallel  full on 2 processors (split across the inlet), against
+#             OpenFOAM -parallel (each processor's parcels, the reconstructed
+#             fields and the summaries); its control changes D12 by 0.1%
 #   restart   full, restarted from OpenFOAM's 0.5 s output
 #
 # Must-fail control: full with the diffusivity D12 changed by 0.1% in the
@@ -194,6 +197,45 @@ runVela "$WORK/control"
 
 compareCase full full 0.5 1
 compareCase shrink shrink 0.5 1
+
+# Decomposed: the duct split across its inlet (patch injection and parcels
+# crossing between the processors), compared with OpenFOAM -parallel parcel
+# by parcel on each processor and in the reconstructed fields.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+for c in parallel parallel_vela control_parallel; do
+    copyCase "$WORK/full" "$c"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (1 2 1); delta 0.001; }\n' \
+        > "$WORK/$c/system/decomposeParDict"
+    (cd "$WORK/$c" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $c"; exit 1; }
+done
+edit "$WORK/control_parallel/constant/${CLOUD}Properties" "re.sub(r'(\n\s*D12\s+)2.724e-4;', r'\g<1>2.726724e-4;', s)"
+(cd "$WORK/parallel" && $MPIRUN -np 2 reactingHeterogenousParcelFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/parallel/log.of"; exit 1; }
+for c in parallel_vela control_parallel; do
+    ($MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 < /dev/null &&
+        cd "$WORK/$c" && reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "vela -parallel failed in $c"; tail -20 "$WORK/$c/log.vela"; exit 1; }
+done
+grep -q "^nProcs : 2" "$WORK/parallel_vela/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+for p in 0 1; do
+    echo "-- parallel, processor$p, t = 1"
+    python3 "$COMPARE" "$WORK/parallel/processor$p/1/lagrangian/$CLOUD" \
+        "$WORK/parallel_vela/processor$p/1/lagrangian/$CLOUD" "$TOL" "$PARCEL_FIELDS" || fail=1
+done
+compareCase parallel parallel 0.5 1
+echo "-- control_parallel (D12 changed by 0.1%), must FAIL"
+if python3 "$COMPARE" "$WORK/parallel/processor0/1/lagrangian/$CLOUD" \
+    "$WORK/control_parallel/processor0/1/lagrangian/$CLOUD" "$TOL" "$PARCEL_FIELDS" >/dev/null &&
+    python3 "$COMPARE" "$WORK/parallel/processor1/1/lagrangian/$CLOUD" \
+        "$WORK/control_parallel/processor1/1/lagrangian/$CLOUD" "$TOL" "$PARCEL_FIELDS" >/dev/null; then
+    echo "== control_parallel: the perturbed run PASSED the comparison: FAIL"
+    fail=1
+else
+    echo "== control_parallel: detected (as it must be)"
+fi
 
 # Restart from OpenFOAM's 0.5 s output.
 for c in restart restart_vela; do

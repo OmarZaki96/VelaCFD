@@ -4,8 +4,10 @@
 // yPlus and wallShearStress on wall patches.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <ostream>
+#include <string>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -59,7 +61,12 @@ void wallHeatFluxPatch(const fv::FvView v, label b0, label n, const scalar* heI,
 }
 
 // wallShearStress = -(Sf/|Sf|) & devReff, devReff = -nuEff dev(twoSymm(grad(U))).
-void wallShearPatch(const fv::FvView v, label b0, label n, const Tensor* gradUb, const scalar* nuEffb, Vec3* out) {
+// Validation only: VELA_EMULATE_V1912_ALIASING reproduces the Debian v1912
+// build's `tmp<vectorField> & tmp<symmTensorField>`, which writes into the
+// vector's storage: on every odd face of the patch y uses the new x, and z
+// the new x and y.
+void wallShearPatch(const fv::FvView v, label b0, label n, const Tensor* gradUb, const scalar* nuEffb, Vec3* out,
+                    bool aliasing) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -72,6 +79,16 @@ void wallShearPatch(const fv::FvView v, label b0, label n, const Tensor* gradUb,
             T.xx -= t3;
             T.yy -= t3;
             T.zz -= t3;
+            if (aliasing && (k % 2) == 1) {
+                // (-nf) & R with R = -nuEff T (symmetric), component by
+                // component in place.
+                const scalar m = -nuEffb[b];
+                const Vec3 a = -nf;
+                const scalar x = a.x * m * T.xx + a.y * m * T.xy + a.z * m * T.xz;
+                const scalar y = x * m * T.xy + a.y * m * T.yy + a.z * m * T.yz;
+                out[b] = Vec3{x, y, x * m * T.xz + y * m * T.yz + a.z * m * T.zz};
+                return;
+            }
             out[b] = dot(nf, T) * nuEffb[b];
         });
 }
@@ -252,9 +269,11 @@ void WallFunctionObject::computeWallShearStress() {
         visc = host_.turbulence().nuEff().boundary().data();
     }
     const label nInt = ctx.nInternalFaces();
+    const char* alias = std::getenv("VELA_EMULATE_V1912_ALIASING");
+    const bool aliasing = alias && *alias && std::string(alias) != "0";
     for (label i : patches_) {
         wallShearPatch(ctx.view(), pl[i].start - nInt, pl[i].size, gradU.boundary().data(), visc,
-                       tau_->boundary().data());
+                       tau_->boundary().data(), aliasing);
     }
 }
 

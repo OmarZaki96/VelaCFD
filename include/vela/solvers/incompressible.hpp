@@ -780,6 +780,8 @@ protected:
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
+    // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
+    std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
@@ -1006,7 +1008,10 @@ protected:
     bool porous_ = false;
     // Called at the start of each SIMPLE iteration.
     virtual void beginIteration() {}
+    // The SIMPLE controls: fvSolution SIMPLE, or (adjointOptimisationFoam)
+    // the active primal solver's solutionControls when set.
     const io::Dictionary& dict() const;
+    const io::Dictionary* solutionControls_ = nullptr;
     // Pressure-implicit porosity: trTU (set by the momentum assembly) and
     // the number of U = trTU & (H - grad(p)) updates replacing the solve.
     std::unique_ptr<fv::VolField<SymmTensor>> trTU_;

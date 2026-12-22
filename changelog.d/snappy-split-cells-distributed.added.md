@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` accepts background meshes with cells that are not hexahedra (refineMesh's split cells, DTCHull tutorials) while refinement stays away from them, and `distributedTriSurfaceMesh` geometry in serial runs; both tutorials match OpenFOAM v1912 exactly.

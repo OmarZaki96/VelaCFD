@@ -1,1 +1,0 @@
-- `compressibleInterFilmFoam`: compressibleInterFoam with a thermoSingleLayer surface film and the `VoFPatchTransfer` film/VOF transfer model, matching OpenFOAM v1912 (gate `interFilm`).

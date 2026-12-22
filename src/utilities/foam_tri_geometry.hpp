@@ -13,6 +13,8 @@
 
 namespace vela::utilities::trigeom {
 
+using octree::v3;
+
 inline Vec3 crossV(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
@@ -36,7 +38,7 @@ inline bool triIntersect(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3
     if (v < -tol || u + v > 1.0 + tol) return false;
     t = dotV(edge2, qVec) * invDet;
     if (t < -tol) return false;
-    hit = Vec3{a.x + u * edge1.x + v * edge2.x, a.y + u * edge1.y + v * edge2.y, a.z + u * edge1.z + v * edge2.z};
+    hit = v3(a.x + u * edge1.x + v * edge2.x, a.y + u * edge1.y + v * edge2.y, a.z + u * edge1.z + v * edge2.z);
     return true;
 }
 
@@ -120,7 +122,7 @@ inline bool triOverlapsBox(const Vec3& a, const Vec3& b, const Vec3& c, const oc
         return false;
     if (bb.contains(a) || bb.contains(b) || bb.contains(c)) return true;
     auto corner = [&](int o) {
-        return Vec3{(o & 1) ? bb.max.x : bb.min.x, (o & 2) ? bb.max.y : bb.min.y, (o & 4) ? bb.max.z : bb.min.z};
+        return v3((o & 1) ? bb.max.x : bb.min.x, (o & 2) ? bb.max.y : bb.min.y, (o & 4) ? bb.max.z : bb.min.z);
     };
     static const int boxEdges[12][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}, {4, 5}, {5, 7},
                                         {6, 7}, {4, 6}, {0, 4}, {1, 5}, {3, 7}, {2, 6}};
