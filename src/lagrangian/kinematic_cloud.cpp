@@ -2592,9 +2592,6 @@ void KinematicCloud::readProperties() {
             else
                 throw std::runtime_error(rel + ": " + fm + ": unknown interactionType " + it +
                                          " (absorb, bounce, splashBai)");
-            if (film_.of13 && film_.interaction == 2)
-                refuse("surfaceFilmModel", rel + ": cloudFilmTransfer interactionType splashBai is not supported yet "
-                                                 "(absorb, bounce)");
             if (film_.of13 && reacting_.liquids.liquids.empty())
                 throw std::runtime_error(rel + ": cloudFilmTransfer needs the parcels' liquids");
             if (film_.interaction == 2) {
@@ -3312,7 +3309,17 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             throw std::logic_error("cloud " + name_ + ": parcel dispersion state missing");
     }
     const bool rndK = disp || brkRnd || filmSplash;
-    if (rndK) rndDevice_.assign(std::vector<CloudRandom>{rnd_});
+    // OpenFOAM 13's splashBai draws from the cloud's generator (rnd13_).
+    const bool rnd13K = filmSplash && film_.of13;
+    if (rnd13K && (disp || brkRnd))
+        throw std::logic_error("cloud " + name_ + ": cloudFilmTransfer splashBai with dispersion or breakup");
+    if (rnd13K) {
+        CloudRandom r;
+        r.setState(rnd13_.state());
+        rndDevice_.assign(std::vector<CloudRandom>{r});
+    } else if (rndK) {
+        rndDevice_.assign(std::vector<CloudRandom>{rnd_});
+    }
     CloudRandom* rndD = rndK ? rndDevice_.data() : nullptr;
     Vec3* UTurbP = disp ? P.UTurb.data() : nullptr;
     scalar* tTurbP = disp ? P.tTurb.data() : nullptr;
@@ -3851,7 +3858,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 const Vec3 nf = fNf[pf];
                                 const Vec3 Upw = fUw[pf];
                                 const double kPiD = 3.14159265358979323846;
-                                const scalar np = sprayCloud ? npCur : np0;
+                                const scalar np = sprayCloud || fOf13 ? npCur : np0;
                                 const scalar mass1 = rhoP * (kPi / scalar(6) * (d * d * d));
                                 // absorbM: the absorbed mass (negative when a splash
                                 // takes more than the parcel: mRatio = 0.2 + 0.9 rnd).
@@ -3885,7 +3892,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             absorbM = scalar(mTot);
                                         }
                                         else
-                                            mRatio = 0.2 + 0.6 * rndD[0].sample01();
+                                            mRatio = 0.2 + 0.6 * (fOf13 ? rndD[0].sample01Of13() : rndD[0].sample01());
                                     } else if (We < 2) {
                                         {
                                             absorb = true;
@@ -3905,13 +3912,30 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             absorbM = scalar(mTot);
                                         }
                                     } else {
-                                        mRatio = 0.2 + 0.9 * rndD[0].sample01();
+                                        mRatio = 0.2 + 0.9 * (fOf13 ? rndD[0].sample01Of13() : rndD[0].sample01());
                                     }
                                                                         if (mRatio >= 0) {
                                         // splashInteraction
                                         CloudRandom& rg = rndD[0];
                                         Vec3 t1{};
-                                        for (scalar magT = 0; magT < kTrackSmall;) {
+                                        if (fOf13) {
+                                            // normalised(perpendicular(nf)): the unit
+                                            // axis of nf's smallest magnitude (first on
+                                            // ties) crossed with nf.
+                                            Vec3 u{};
+                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y),
+                                                         az = std::abs(nf.z);
+                                            if (ax <= ay && ax <= az)
+                                                u.x = 1;
+                                            else if (ay <= az)
+                                                u.y = 1;
+                                            else
+                                                u.z = 1;
+                                            t1 = crossOF(u, nf);
+                                            const scalar magT = std::sqrt(dotOF(t1, t1));
+                                            t1 = magT > 0 ? t1 / magT : Vec3{};
+                                        }
+                                        for (scalar magT = fOf13 ? scalar(1) : scalar(0); magT < kTrackSmall;) {
                                             Vec3 v;
                                             v.x = scalar(rg.sample01());
                                             v.y = scalar(rg.sample01());
@@ -3932,7 +3956,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         double ESigmaSec = 0;
                                         double dNew[kMaxSplash], npNew[kMaxSplash];
                                         for (int q = 0; q < fPps; ++q) {
-                                            const double yq = rg.sample01();
+                                            const double yq = fOf13 ? rg.sample01Of13() : rg.sample01();
                                             dNew[q] = -dBar * std::log(std::exp(-dMin / dBar) - yq * K);
                                             npNew[q] = mRatio * np * (double(d) * d * d) /
                                                        (dNew[q] * dNew[q] * dNew[q]) / fPps;
@@ -3964,8 +3988,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             const double magCfUt = std::sqrt(double(dotOF(cfUt, cfUt)));
                                             for (int q = 0; q < fPps; ++q) {
                                                 // splashDirection
-                                                const double phiSi = 2 * kPiD * rg.sample01();
-                                                const double thetaSi = (rg.sample01() * (50 - 5) + 5) * kPiD / 180;
+                                                const double phiSi =
+                                                    2 * kPiD * (fOf13 ? rg.sample01Of13() : rg.sample01());
+                                                // v1912 degToRad(x) = x pi/180; OpenFOAM 13
+                                                // pi/180.0*x.
+                                                const double thetaSi =
+                                                    fOf13 ? kPiD / 180.0 * (rg.sample01Of13() * (50 - 5) + 5)
+                                                          : (rg.sample01() * (50 - 5) + 5) * kPiD / 180;
                                                 const scalar al = scalar(std::sin(thetaSi));
                                                 const scalar dc = scalar(std::cos(thetaSi));
                                                 const Vec3 nrm = al * (t1 * scalar(std::cos(phiSi)) +
@@ -3974,7 +4003,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 dir += nrm;
                                                 dir = dir / std::sqrt(dotOF(dir, dir));
                                                 TrackState sc = s;
-                                                const scalar fr = scalar(0.5 * rg.sample01());
+                                                const scalar fr =
+                                                    scalar(0.5 * (fOf13 ? rg.sample01Of13() : rg.sample01()));
                                                 bool okc = true;
                                                 track(m, sc, fr * (posC - posCf), 0, okc);
                                                 if (!okc) ok = false;
@@ -4256,7 +4286,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                            3, maxCount(pcN_));
     if (whN) collectWallHits(n);
     if (pcN) collectCollectorHits(n);
-    if (rndK) rnd_ = rndDevice_.toHost()[0];
+    if (rnd13K)
+        rnd13_.setState(rndDevice_.toHost()[0].state());
+    else if (rndK)
+        rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
                                  ": particle tracking failed (a parcel reached a wedge or cyclic patch, which is not "
@@ -6290,7 +6323,8 @@ void KinematicCloud::injectFromFilm() {
     std::vector<Vec3> pos;
     for (label j = 0; j < pp.size; ++j) {
         const FilmEject& e = filmEject_[static_cast<std::size_t>(j)];
-        if (!(e.d > 0)) continue;
+        // OpenFOAM 13: the faces with ejected mass.
+        if (film_.of13 ? !(e.mass > 0) : !(e.d > 0)) continue;
         const auto gf = static_cast<std::size_t>(pp.start + j);
         const label cell = pm.owner[gf];
         const Vec3 Sf = mesh_.geometry().faceAreas[gf];
@@ -6823,8 +6857,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                 fromInjector.push_back(static_cast<label>(ii));
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
-                // (OpenFOAM's order).
-                if (dispersion_ || film_.interaction == 2 ||
+                // (OpenFOAM's order). OpenFOAM 13 injects all of the
+                // step's parcels before they move (and sets nParticle
+                // after the loop).
+                if (dispersion_ || (film_.interaction == 2 && !foundation_) ||
                     (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
                                          reacting_.atomization == 2)))
                     flushInjected();

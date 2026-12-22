@@ -21,6 +21,12 @@
 # 5 fixed steps of 1e-4 s; tolerance 1e-9 (T and the species relative to
 # their change from the initial values); the drops reach the film in the
 # second step.
+# A second run tilts gravity so that the film hangs under the panel and
+# starts at 6e-4 m, above the dripping ejection's deltaStable 5e-4: the film
+# drips into the cloud (film and box fields, and the number of dripped
+# parcels, compared with OpenFOAM 13's). A third run splashes the drops
+# (interactionType splashBai: OpenFOAM 13's draws from the cloud generator
+# and its tangent directions; the splash parcels' count compared).
 # Must-fail control: drop velocity towards the film 20 -> 20.2 m/s.
 #
 # The meshes (box blockMesh, panel and film extruded by OpenFOAM 13's
@@ -68,8 +74,17 @@ solvers() {  # tolerance-tight solver entries for the given field regexes
     done
 }
 
-setUp() {  # dir [drop velocity]
-    local c=$1 cs=0.005 h2o=0.05 ud=${2:-20}
+setUp() {  # dir [drop velocity] [drip|splash]
+    local c=$1 cs=0.005 h2o=0.05 ud=${2:-20} gz=0 delta0=0 eject= hit="interactionType absorb;"
+    # drip: gravity tilted so that the film hangs under the panel, a film
+    # thicker than deltaStable at the start, and dripping ejection on.
+    if [ "${3:-}" = drip ]; then
+        gz=-3 delta0=6e-4
+        eject=" ejection { model dripping; drippingCoeffs { deltaStable 5e-4; minParticlesPerParcel 1; parcelDistribution { type fixedValue; value 5e-4; } } }"
+    fi
+    # splash: splashBai (Bai and Gosman): dry splashes on the bare panel,
+    # bounces, spreads and wet splashes where the inlet's film has come.
+    [ "${3:-}" = splash ] && hit="interactionType splashBai; deltaWet 2e-4; Adry 2630; Awet 1320; Cf 0.6;"
     rm -rf "$c"
     for d in 0/box 0/film 0/panel constant/box constant/film constant/panel system/box system/film system/panel; do
         mkdir -p "$c/$d"
@@ -155,7 +170,7 @@ EOF2
         "outlet { type fixedValue; value uniform 0; }" \
         "\"(sides|film|window)\" { type fixedFluxPressure; }"
     # Film fields.
-    field "$c/0/film/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform 0" \
+    field "$c/0/film/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform $delta0" \
         "inlet { type fixedValue; value uniform 1e-3; }" \
         "outlet { type zeroGradient; }" "sides { type zeroGradient; }" \
         "wall { type filmContactAngle; contactAngle { type gravitational; theta0 70; thetaAdv 90; thetaRec 50; gTheta 0.1; } value uniform 0; }" \
@@ -176,15 +191,15 @@ EOF2
         "insulatedWall { type zeroGradient; }"
     for r in box film; do
         { header uniformDimensionedVectorField g
-          printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n'
+          printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 %s);\n' "$gz"
         } > "$c/constant/$r/g"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/$r/momentumTransport"
     done
     { header dictionary fvModels; echo 'clouds { type clouds; libs ("liblagrangianParcel.so"); }'; } \
         > "$c/constant/box/fvModels"
-    { header dictionary fvModels; echo 'filmCloudTransfer { type filmCloudTransfer; }'; } > "$c/constant/film/fvModels"
+    { header dictionary fvModels; echo "filmCloudTransfer { type filmCloudTransfer;$eject }"; } > "$c/constant/film/fvModels"
     { header dictionary cloudProperties
-      cat <<'EOF2'
+      cat <<EOF2
 type reactingCloud;
 libs ("libfilmCloudTransfer.so");
 solution
@@ -222,7 +237,7 @@ subModels
     radiation off;
     standardWallInteractionCoeffs { type rebound; }
     singlePhaseMixtureCoeffs { phases ( liquid { H2O 1; } ); }
-    cloudFilmTransferCoeffs { interactionType absorb; }
+    cloudFilmTransferCoeffs { $hit }
 }
 cloudFunctions {}
 EOF2
@@ -398,6 +413,20 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for r in box film panel; do
         for f in $MESH; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
     done
+    # The dripping and splashing runs on the same meshes, with the number of
+    # parcels that dripped or splashed.
+    for v in drip splash; do
+        setUp "$WORK/$v" 20 $v
+        mkdir -p "$REF/$v/film" "$REF/$v/box"
+        for r in box film panel; do cp -r "$WORK/ref/constant/$r/polyMesh" "$WORK/$v/constant/$r/"; done
+        (cd "$WORK/$v" && foamMultiRun > log.foamMultiRun 2>&1) ||
+            { tail -20 "$WORK/$v/log.foamMultiRun"; echo "OpenFOAM failed"; exit 1; }
+        for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/$v/$END/film/$f" > "$REF/$v/film/$f.gz"; done
+        for f in U p_rgh phi T H2O O2; do gzip -9 -n -c "$WORK/$v/$END/box/$f" > "$REF/$v/box/$f.gz"; done
+        key="New film detached parcels"
+        [ $v = splash ] && key="New film splash parcels"
+        grep "$key" "$WORK/$v/log.foamMultiRun" | tail -1 | awk '{print $NF}' > "$REF/$v/parcels"
+    done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -410,11 +439,13 @@ runVela() {  # dir
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
-compare() {  # dir
+compare() {  # dir [reference subdirectory] [tolerance]
+    local ref=$WORK/reference${2:+/$2} tol=${3:-$TOL}
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/film" "$TOL" $FILM_NAMES &&
-        python3 "$FIELDS" "$1/$END/box" "$WORK/reference/box" "$TOL" $BOX_NAMES &&
-        python3 "$FIELDS" "$1/0/box" "$WORK/reference/box0" "$TOL" ph_rgh &&
+    python3 "$FIELDS" "$1/$END/film" "$ref/film" "$tol" $FILM_NAMES &&
+        python3 "$FIELDS" "$1/$END/box" "$ref/box" "$tol" $BOX_NAMES || return 1
+    [ -n "${2:-}" ] && return 0
+    python3 "$FIELDS" "$1/0/box" "$WORK/reference/box0" "$TOL" ph_rgh &&
         python3 "$FIELDS" "$1/$END/panel" "$WORK/reference/panel" "$TOL" T@300
 }
 
@@ -422,6 +453,11 @@ rm -rf "$WORK/reference"
 for r in box film panel; do mkdir -p "$WORK/reference/$r"; done
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/box/$f.gz" > "$WORK/reference/box/$f"; done
+for v in drip splash; do
+    mkdir -p "$WORK/reference/$v/film" "$WORK/reference/$v/box"
+    for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/$v/film/$f.gz" > "$WORK/reference/$v/film/$f"; done
+    for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/$v/box/$f.gz" > "$WORK/reference/$v/box/$f"; done
+done
 mkdir -p "$WORK/reference/box0"
 gunzip -c "$REF/box/ph_rgh.gz" > "$WORK/reference/box0/ph_rgh"
 gunzip -c "$REF/panel/T.gz" > "$WORK/reference/panel/T"
@@ -429,6 +465,26 @@ fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS film clouds"; else echo "FAIL film clouds"; fail=1; fi
+# Dripping: the film hangs under the panel (gravity tilted) and starts
+# thicker than deltaStable, so every film cell drips into the cloud.
+# Splashing: splashBai instead of absorb.
+for v in drip splash; do
+    setUp "$WORK/$v" 20 $v
+    runVela "$WORK/$v"
+    key="- parcels ejected"
+    [ $v = splash ] && key="- new splash parcels"
+    np=$(grep -- "$key" "$WORK/$v/log.vela" | tail -1 | awk '{print $NF}')
+    # The splashes leave films of 1e-7 m on the dry panel, whose velocity
+    # (a balance of large drop momenta and wall drag) amplifies round-off
+    # to ~2e-9: 10x the tolerance there.
+    tol=$TOL
+    [ $v = splash ] && tol=$(python3 -c "print(10*$TOL)")
+    if compare "$WORK/$v" $v "$tol" && [ "$np" = "$(cat "$REF/$v/parcels")" ]; then
+        echo "PASS film $v ($np parcels)"
+    else
+        echo "FAIL film $v (parcels: $np, OpenFOAM $(cat "$REF/$v/parcels"))"; fail=1
+    fi
+done
 setUp "$WORK/control" 20.2
 runVela "$WORK/control"
 if compare "$WORK/control" > "$WORK/control/compare.log" 2>&1; then

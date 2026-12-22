@@ -83,8 +83,17 @@ film pressure) and the liquid's sensible enthalpy, per face over the face
 area, VbyA and the time step, in the alpha, U and he equations of the
 film. `reactingLookupTableInjection` follows OpenFOAM 13's injection
 (`randomise` draws the injector from the cloud's generator). Gate
-foundationFilmClouds, 1e-11. Coupled clouds, `splashBai` and the film's
-`ejection` models are not supported yet.
+foundationFilmClouds, 1e-11. The film's `ejection` model `dripping`
+(`drippingCoeffs`: `deltaStable`, `minParticlesPerParcel`,
+`parcelDistribution` `fixedValue` or `RosinRammler`) sheds the film above
+`deltaStable` where it hangs under its wall, as implicit sinks in alpha,
+U and he, and the cloud injects that mass as parcels at the film surface
+in the next time step (same gate, a hanging film). interactionType
+`splashBai` splashes as OpenFOAM 13 does: its draws come from the cloud's
+generator (the one that picks the injectors), its tangent directions from
+the face normal alone, and the step's parcels are all injected before they
+move (same gate). Coupled clouds and the other ejection models are not
+supported yet.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType

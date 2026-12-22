@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
@@ -102,6 +103,17 @@ public:
                           const std::vector<scalar>& energyByArea);
     // The film's p internal field += VbyA (nHat & the momentum source).
     void addCloudPressure();
+    // filmCloudTransfer ejection (model dripping): correct() after a cloud
+    // evolve (fvModels.correct), and the ejected parcels per face of the
+    // surface patch (mass V deltaT alpha rho rate, diameter, and the face
+    // cell's U, rho, T, Cp) that the cloud takes at its next evolve.
+    bool ejecting() const { return ejection_; }
+    void correctEjection();
+    struct Ejected {
+        std::vector<double> mass, d, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejected ejectedToCloud() const;
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -145,6 +157,14 @@ private:
     // Per cell: the cloud's sources over VbyA (to be divided by deltaT).
     Array<scalar> cloudAlpha_, cloudHe_;
     Array<Vec3> cloudU_;
+    // dripping: deltaStable, minParticlesPerParcel, the parcel size
+    // distribution; per cell the ejection rate [1/s] and diameter.
+    bool ejection_ = false, correctEjection_ = false;
+    double deltaStable_ = 0;
+    label minParticlesPerParcel_ = 1;
+    lagrangian::Distribution13 dripDist_;
+    Array<scalar> ejRate_;
+    std::vector<double> ejDiameter_, magSfH_;
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.

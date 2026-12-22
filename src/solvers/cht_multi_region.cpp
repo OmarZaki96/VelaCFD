@@ -2057,6 +2057,19 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
         for (label k = 0; k < fp->size; ++k)
             Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
         c->setFilmState(delta, Uw);
+        if (f.film13->ejecting()) {
+            // cacheFilmFields: the film's ejected parcels of its last
+            // ejection correct, mapped to the cloud's patch faces.
+            const IsothermalFilmSolver::Ejected e = f.film13->ejectedToCloud();
+            const label sStart = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)].start;
+            std::vector<lagrangian::KinematicCloud::FilmEject> fe(static_cast<std::size_t>(fp->size));
+            for (label k = 0; k < fp->size; ++k) {
+                const auto j = static_cast<std::size_t>(L->toFilmH[static_cast<std::size_t>(k)] - sStart);
+                fe[static_cast<std::size_t>(k)] =
+                    lagrangian::KinematicCloud::FilmEject{e.mass[j], e.d[j], e.rho[j], e.T[j], e.Cp[j], e.U[j]};
+            }
+            c->setFilmEjection(std::move(fe));
+        }
     }
     r.pimple->evolveFoundationCloud();
     if (!L) return;
@@ -2987,8 +3000,10 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
             // fvModels.correct(): the clouds evolve once per time step.
-            if (outer == 0)
-                for (Region* r : order) evolveRegionCloud(*r);
+            for (Region* r : order) {
+                if (outer == 0) evolveRegionCloud(*r);
+                if (r->film13) r->film13->correctEjection();
+            }
             for (Region* r : order) {
                 if (r->film13) r->film13->prePredictor();
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
