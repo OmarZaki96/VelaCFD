@@ -846,6 +846,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::adjointShape:
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str(), out);
             case Kind::adjointOptimisation:
+                solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
                 return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str(), out);
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str(), out);
@@ -1326,6 +1327,7 @@ int main(int argc, char** argv) {
             }
         }
         solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
+        solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
         return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
     }
     if (argc > 1 && std::string(argv[1]) == "checkFaMesh")

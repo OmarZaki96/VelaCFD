@@ -620,21 +620,24 @@ void AdjointOptimisationSolver::solveAdjointEikonal(const std::vector<scalar>& s
     for (label c = 0; c < nc; ++c) susp[c] = -eikonalEpsilon_ * lapD.internal().data()[c];
     const Array<scalar> suspA(susp), srcA(source);
     fv::volScalarField& da = *da_;
-    const fv::DivScheme ds = schemes_.div("div(-yPhi,da)");
-    const fv::GradScheme gda = schemes_.grad("grad(da)");
+    // Scheme, solver and relaxation keys carry the field's name (daas1 when
+    // fields take the solver name).
+    const std::string daName = da.name();
+    const fv::DivScheme ds = schemes_.div("div(-yPhi," + daName + ")");
+    const fv::GradScheme gda = schemes_.grad("grad(" + daName + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gda : schemes_.grad(ds.interp.gradName);
     for (label iter = 0; iter < eikonalIters_; ++iter) {
         log_ << "Adjoint Eikonal Iteration : " << iter << "\n";
         fv::fvScalarMatrix M = fv::fvm::div(negYPhi, da, ds, dg);
         M.scale(2);
         M.addSuSp(suspA);
-        fv::fvScalarMatrix L = fv::fvm::laplacian(d, da, schemes_.laplacian("laplacian(yWall,da)"), gda);
+        fv::fvScalarMatrix L = fv::fvm::laplacian(d, da, schemes_.laplacian("laplacian(yWall," + daName + ")"), gda);
         L.scale(eikonalEpsilon_);
         M -= L;
         M.addSource(srcA, -1);
-        const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", "da", false);
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", daName, false);
         if (alpha > 0) M.relax(static_cast<scalar>(alpha));
-        const auto perf = M.solve(linearSolver("da"));
+        const auto perf = M.solve(linearSolver(daName));
         logSolve(perf, false);
         const scalar residual = perf.empty() ? 0 : perf[0].initialResidual;
         mem::synchronize();

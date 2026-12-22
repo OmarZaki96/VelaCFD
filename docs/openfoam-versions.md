@@ -544,6 +544,24 @@ extrusion dictionary yet (make the film mesh with OpenFOAM 13).
   mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
   parcels), also after a restart.
 
+- **adjointOptimisationFoam, v2412 cases** (an `optimisation/designVariables`
+  dictionary, `sensitivityType surfacePoints|surface|shapeESI|shapeFI|multiple`):
+  the case runs in the v2412 dialect, which changes what is computed, not
+  only the layout. The mesh-movement adjoint `ma` has v2412's source (the
+  divergence of the flow term in every cell, reverse-linear face values),
+  `surfacePoints` is v2412's E-SI form (face terms on every non-coupled
+  wall and inlet/outlet patch, symmetry points reflected, divided by the
+  point area), the adjoint eikonal term enters the flow term, and the wall
+  distance follows v2412 (meshWave patch values from the cells, one
+  combined wall patch, `SuSp` advection-diffusion form). With several
+  primal or adjoint solvers the fields carry the solver names (`Up1`,
+  `maas1`, `daas1`) and each adjoint solver's sensitivities are computed and
+  written right after its solution. Objective files, `uniform/solvers` and
+  `uniform/objectives` are written in v2412's layout. Nine of v2412's
+  sensitivityMaps tutorials (all but motorBike) agree with v2412 to about
+  1e-10 at tight solver tolerances; shape and topology optimisation with
+  v2412 design variables are refused.
+
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
   filmPanel0 tutorials): the film is evolved once per time step from the
