@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -54,10 +55,10 @@ void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string
 }
 
 void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
-                    const std::vector<std::string>& items) {
+                    const std::vector<std::string>& items, bool allowUniform) {
     std::ofstream os(path);
     writeFoamHeader(os, cls, loc, obj);
-    bool uniform = items.size() > 1;
+    bool uniform = allowUniform && items.size() > 1;
     for (std::size_t k = 1; uniform && k < items.size(); ++k) uniform = items[k] == items[0];
     if (uniform) {
         os << items.size() << "{" << items[0] << "}\n";
@@ -170,6 +171,57 @@ std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int
     }
     if (out.size() != want) throw std::runtime_error(path + ": cannot read the list");
     return out;
+}
+
+TrackState locate13(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& pos, label cell, bool& onBoundary,
+                    bool* inCell) {
+    const auto& co = mesh.cellOffsets();
+    const auto& cf = mesh.cellFaces();
+    const PolyMesh& pm = mesh.mesh();
+    const Vec3 disp = pos - mesh.geometry().cellCentres[static_cast<std::size_t>(cell)];
+    auto start = [&](label face, label tetPt) {
+        TrackState s;
+        s.cell = cell;
+        s.y = Bary{1, 0, 0, 0};
+        s.tetFace = face;
+        s.tetPt = tetPt;
+        s.face = -1;
+        s.stepFraction = 0;
+        return s;
+    };
+    scalar minF = std::numeric_limits<scalar>::max();
+    label minFace = -1, minTet = -1;
+    for (label k = co[static_cast<std::size_t>(cell)]; k < co[static_cast<std::size_t>(cell) + 1]; ++k) {
+        const label face = cf[static_cast<std::size_t>(k)];
+        for (label tp = 1; tp < pm.faceSize(face) - 1; ++tp) {
+            TrackState s = start(face, tp);
+            int tetTri = -1;
+            bool ok = true;
+            const scalar f = trackToTri(view, s, disp, 0, tetTri, ok);
+            if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+            if (tetTri == -1) {
+                onBoundary = false;
+                if (inCell) *inCell = true;
+                s.stepFraction = 0;
+                return s;
+            }
+            if (f < minF) {
+                minF = f;
+                minFace = face;
+                minTet = tp;
+            }
+        }
+    }
+    // Slightly outside the cell: on from the tet that got furthest.
+    if (inCell) *inCell = false;
+    TrackState s = start(minFace, minTet);
+    bool ok = true;
+    track(view, s, disp, 0, ok);
+    if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+    onBoundary = onFace(s);
+    s.stepFraction = 0;
+    s.face = -1;
+    return s;
 }
 
 TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& pos, label cell) {

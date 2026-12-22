@@ -449,6 +449,15 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         const std::string type = d.get<std::string>("type");
         // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
         d.findEntry("libs");
+        // OpenFOAM 13 functions module: `type fvModel` with a clouds model is
+        // the solver's cloud.
+        if (type == "fvModel" && host.runsCloudsModel()) {
+            const io::Dictionary* m = d.findDict("fvModel");
+            if (m && m->getOrDefault<std::string>("type", "") == "clouds") {
+                markAllUsed(d);
+                continue;
+            }
+        }
         Host* foHost = &host;
         if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");

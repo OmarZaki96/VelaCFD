@@ -855,6 +855,8 @@ public:
     // flow is read and kept, the mesh moves, only the function objects run
     // and only what they make is written (plus uniform/time).
     bool functionsModule() const { return functionsModule_; }
+    // The functions module's clouds fvModel function is this solver's cloud.
+    virtual bool runsCloudsModel() const { return false; }
 
 protected:
     bool functionsModule_ = false;

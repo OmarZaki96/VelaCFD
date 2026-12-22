@@ -405,6 +405,16 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         for (const auto& [k, v] : entries) text += k + " " + v + ";\n";
         return text + "}\n";
     }
+    if (directive == "includeModel" && name == "clouds" && positional.empty()) {
+        // etc/caseDicts/fvModels/clouds, entry named by name= (else clouds).
+        std::string entryName = "clouds", text;
+        for (const auto& [k, v] : named)
+            if (k == "name")
+                entryName = v;
+            else
+                text += k + " " + v + ";\n";
+        return entryName + "\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n" + text + "}\n";
+    }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;
     std::string type;

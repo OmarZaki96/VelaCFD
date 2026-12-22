@@ -615,6 +615,8 @@ private:
     std::unique_ptr<PairCollision> collision_;
     const Array<Vec3>* Ub_ = nullptr;
     scalar maxCo_ = 1;
+    // OpenFOAM 13 move-collide sub-cycles: the step fraction a move ends at.
+    scalar sfEnd_ = 1;
     int interpRho_ = 0, interpU_ = 0, interpMu_ = 0;  // 0 cell, 1 cellPoint
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties

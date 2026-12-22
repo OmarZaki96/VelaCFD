@@ -99,6 +99,10 @@ public:
     // False when the host has no velocity field (standalone postProcess
     // without U read): U() must not be called then.
     virtual bool hasU() const { return true; }
+    // OpenFOAM 13 functions module: the solver evolves the cloud of a
+    // `type fvModel` function object with an fvModel of type clouds (the
+    // function object list leaves that entry to it).
+    virtual bool runsCloudsModel() const { return false; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;

@@ -21,8 +21,10 @@ std::string cloudNumber(double x, int prec);
 // The FoamFile header (with the VelaCFD banner).
 void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string& loc, const std::string& obj);
 // A list file of preformatted items (N{item} when all items are equal).
+// allowUniform: all-equal items as "N{item}" (OpenFOAM's form for lists of
+// contiguous types; lists of lists are always written in full).
 void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
-                    const std::vector<std::string>& items);
+                    const std::vector<std::string>& items, bool allowUniform = true);
 // The tokens of a list file after its header: numbers and parentheses.
 // The text of a cloud list file: as it is, or (format binary) the same list
 // written as text with every digit.
@@ -42,6 +44,15 @@ std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int
 // that tracks the tangential part first). Throws std::runtime_error when
 // the tracking fails.
 TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& position, label cell);
+// OpenFOAM 13 tracking::locate: from the centre of `cell` ((1 0 0 0)),
+// the displacement to the position is tracked into each tet of the cell in
+// turn (the cell's faces in order, their triangles 1..n-2) until one holds
+// it; otherwise from the tet that got furthest on through the mesh.
+// `onBoundary` is set when that ends on a boundary face (OpenFOAM's failed
+// locate). `inCell` (optional) tells whether a tet of `cell` itself held
+// it. Static meshes.
+TrackState locate13(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& position, label cell,
+                    bool& onBoundary, bool* inCell = nullptr);
 // Marks a dictionary entry and everything in it as read (settings that
 // OpenFOAM does not read in this run, so not errors under -strict).
 void markEntryTreeUsed(const io::Entry& e);

@@ -2618,6 +2618,7 @@ void KinematicCloud::readProperties() {
             collision_ = std::make_unique<PairCollision>(sm.subDict("pairCollisionCoeffs"), mesh_,
                                                          static_cast<scalar>(cp.get<double>("youngsModulus")),
                                                          static_cast<scalar>(cp.get<double>("poissonsRatio")), rel);
+            collision_->setFoundation(foundation_);
         } else if (cm != "none") {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
         }
@@ -3204,6 +3205,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const scalar* alc = alphac_ ? alphac_->data() : nullptr;
     const Vec3 g = g_;
     const scalar maxCo = maxCo_, rhoMin = rhoMin_;
+    const scalar sfEnd = sfEnd_;
     const int nGD = mesh_.nGeometricD();
     const int gd0 = mesh_.geometricD()[0], gd1 = mesh_.geometricD()[1], gd2 = mesh_.geometricD()[2];
     const Vec3 mid = mesh_.boundsMidpoint();
@@ -3461,7 +3463,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 int nSrc = 0;
                 const scalar np0 = nPcl[i];
                 scalar npCur = np0;  // spray parcels: breakup changes nParticle
-                for (int iter = 0; keepP && s.stepFraction < 1 && iter < 1000000; ++iter) {
+                for (int iter = 0; keepP && s.stepFraction < sfEnd && iter < 1000000; ++iter) {
                     const scalar sfrac = s.stepFraction;
                     const Vec3 pcStart = pcN ? position(m, s) : Vec3{};
                     const Vec3 sv = tTime * Up;
@@ -3474,7 +3476,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         if (gd1 == -1) dev.y = pos.y;
                         if (gd2 == -1) dev.z = pos.z;
                     }
-                    scalar f = 1 - s.stepFraction;
+                    scalar f = sfEnd - s.stepFraction;
                     f = f < maxCo ? f : maxCo;
                     {
                         const scalar ms = std::sqrt(dotOF(sv, sv));
@@ -6444,6 +6446,21 @@ void KinematicCloud::inject(double time, double deltaT) {
     const auto flushInjected = [&]() {
         const label nNew = static_cast<label>(hn.size());
         if (nNew == 0) return;
+        if (foundation_ && !mesh_.moving()) {
+            // OpenFOAM 13 tracking::locate (from the cell centre, tet by tet).
+            const TrackMeshView hv = mesh_.hostView();
+            for (label i = 0; i < nNew; ++i) {
+                if (directNew[static_cast<std::size_t>(i)]) continue;
+                TrackState& s = hn.state[static_cast<std::size_t>(i)];
+                bool outside = false;
+                s = locate13(mesh_, hv, pos[static_cast<std::size_t>(i)], s.cell, outside);
+                if (outside)
+                    throw std::runtime_error("cloud " + name_ +
+                                             ": an injection position could not be reached from its cell centre "
+                                             "(a position outside the mesh is not supported yet)");
+            }
+            std::fill(directNew.begin(), directNew.end(), 1);
+        }
         Array<TrackState> S(hn.state);
         Array<Vec3> X(pos);
         Array<label> DN(directNew);
@@ -7420,6 +7437,10 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         if (parallel::active()) nSub = static_cast<label>(parallel::max(static_cast<scalar>(nSub)));
         if (nSub > 1) log_ << "    " << nSub << " move-collide subCycles\n";
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
+        // OpenFOAM 13 tracks each sub-cycle over its range of the step's
+        // fraction (k/n to (k+1)/n) with the whole step's track time.
+        if (foundation_ && nSub > 1 && mesh_.moving())
+            refuse("dynamicMesh", "cloud " + name_ + ": OpenFOAM 13 move-collide sub-cycles on a moving mesh");
         // On a moving mesh each sub-cycle tracks through its part of the
         // mesh motion (particle::stepFractionSpan, from the sub-cycle times
         // as Time::subCycle and operator++ accumulate them).
@@ -7437,8 +7458,17 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
                 meshDeltaT_ = dts;
             }
             halfStep(dt);
-            linearTrack(dt);
-            collision_->collide(parcels_, dt, *Ub_);
+            if (foundation_) {
+                sfEnd_ = static_cast<scalar>(static_cast<double>(k + 1) / static_cast<double>(nSub));
+                linearTrack(static_cast<scalar>(deltaT));
+                sfEnd_ = 1;
+            } else {
+                linearTrack(dt);
+            }
+            // The tangential overlaps grow by USlip times the time's deltaT:
+            // the sub-cycle's in v1912 (subCycleTime), the whole step's in
+            // OpenFOAM 13 (no sub-cycle time).
+            collision_->collide(parcels_, foundation_ ? static_cast<scalar>(deltaT) : dt, *Ub_);
             halfStep(dt);
         }
         collision_->checkStatus();
@@ -9177,8 +9207,13 @@ void KinematicCloud::writeTracks(double time) {
             act.push_back(h.active);
         }
         auto ident = [](const std::string& x) { return x; };
-        writeList(out + "/positions", cls, loc, "positions", pos, ident);
-        writeList(out + "/coordinates", cls, loc, "coordinates", co, ident);
+        if (foundation_) {
+            // OpenFOAM 13: positions holds the barycentric coordinates.
+            writeList(out + "/positions", "IOPosition", loc, "positions", co, ident);
+        } else {
+            writeList(out + "/positions", cls, loc, "positions", pos, ident);
+            writeList(out + "/coordinates", cls, loc, "coordinates", co, ident);
+        }
         writeList(out + "/U", "vectorField", loc, "U", U, vec);
         writeList(out + "/d", "scalarField", loc, "d", d, sc);
         writeList(out + "/dTarget", "scalarField", loc, "dTarget", std::vector<scalar>(np, 0), sc);
@@ -9481,16 +9516,21 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     // positions (Cartesian, with the cell) and coordinates (barycentric).
     {
         // positions need the Cartesian position: computed on the host.
-        std::vector<std::string> pos;
-        const std::vector<Vec3> xs = cartesianPositions(st);
-        for (std::size_t k = 0; k < st.size(); ++k) pos.push_back(vec(xs[k]) + " " + std::to_string(st[k].cell));
-        writeList(out + "/positions", cls, loc, "positions", pos, [](const std::string& x) { return x; });
         std::vector<std::string> co;
         for (const TrackState& s : st)
             co.push_back("(" + fmt(s.y.a, listPrec) + " " + fmt(s.y.b, listPrec) + " " + fmt(s.y.c, listPrec) + " " +
                          fmt(s.y.d, listPrec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
                          std::to_string(s.tetPt));
-        writeList(out + "/coordinates", cls, loc, "coordinates", co, [](const std::string& x) { return x; });
+        if (foundation_) {
+            // OpenFOAM 13: positions holds the barycentric coordinates.
+            writeList(out + "/positions", "IOPosition", loc, "positions", co, [](const std::string& x) { return x; });
+        } else {
+            std::vector<std::string> pos;
+            const std::vector<Vec3> xs = cartesianPositions(st);
+            for (std::size_t k = 0; k < st.size(); ++k) pos.push_back(vec(xs[k]) + " " + std::to_string(st[k].cell));
+            writeList(out + "/positions", cls, loc, "positions", pos, [](const std::string& x) { return x; });
+            writeList(out + "/coordinates", cls, loc, "coordinates", co, [](const std::string& x) { return x; });
+        }
     }
     writeList(out + "/U", "vectorField", loc, "U", U, vec);
     writeList(out + "/d", "scalarField", loc, "d", d, sc);
@@ -9987,7 +10027,10 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         cd0_ = cd_;
     }
     const std::string dir = timeDir + "/lagrangian/" + name_;
-    if (!std::filesystem::exists(dir + "/coordinates")) {
+    // OpenFOAM 13 writes the barycentric coordinates as positions.
+    const std::string coordFile =
+        foundation_ && !std::filesystem::exists(dir + "/coordinates") ? dir + "/positions" : dir + "/coordinates";
+    if (!std::filesystem::exists(coordFile)) {
         if (std::filesystem::exists(dir + "/positions"))
             refuse("positions", dir +
                                     ": a cloud in the pre-v1706 positions format (no coordinates file) is not "
@@ -9996,10 +10039,10 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         readRestartUniform(timeDir);
         return;
     }
-    const auto tok = listTokens(dir + "/coordinates");
+    const auto tok = listTokens(coordFile);
     const label n = tok.empty() ? 0 : std::stol(tok[0]);
     // coordinates: (a b c d) cell tetFace tetPt
-    const auto co = readNumbers(dir + "/coordinates", n, 7);
+    const auto co = readNumbers(coordFile, n, 7);
     std::vector<TrackState> st(static_cast<std::size_t>(n));
     for (label k = 0; k < n; ++k) {
         const double* x = co.data() + 7 * k;

@@ -261,6 +261,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    bool runsCloudsModel() const override { return s().runsCloudsModel(); }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {

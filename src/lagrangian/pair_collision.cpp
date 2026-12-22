@@ -8,6 +8,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
+
 #ifndef VELA_SINGLE_PRECISION
 #include "../utilities/foam_octree.hpp"  // double only
 #endif
@@ -60,6 +62,33 @@ Vec3 faceCentreOF(const PolyMesh& m, label f) {
         sumAc += ta * ttc;
     }
     return sumA > kVSmall ? sumAc / (3 * sumA) : c;
+}
+
+// OpenFOAM 13 face::centre (face::areaAndCentre): triangle centres around
+// the point average, weighted by their area projected on the face normal.
+Vec3 faceCentre13(const PolyMesh& m, label f) {
+    const label* v = m.face(f);
+    const label n = m.faceSize(f);
+    auto P = [&](label i) { return m.points[static_cast<std::size_t>(v[i])]; };
+    if (n == 3) return (scalar(1) / scalar(3)) * (P(0) + P(1) + P(2));
+    Vec3 c{0, 0, 0};
+    for (label i = 0; i < n; ++i) c += P(i);
+    c /= scalar(n);
+    Vec3 sumA{0, 0, 0};
+    for (label i = 0; i < n; ++i) sumA += crossOF(P((i + 1) % n) - P(i), c - P(i));
+    const scalar mA = mag(sumA);
+    const Vec3 hat = mA > 0 ? sumA / mA : Vec3{0, 0, 0};
+    scalar sumAn = 0;
+    Vec3 sumAnc{0, 0, 0};
+    for (label i = 0; i < n; ++i) {
+        const Vec3 next = P((i + 1) % n);
+        const Vec3 a = crossOF(next - P(i), c - P(i));
+        const Vec3 tc = P(i) + next + c;
+        const scalar an = dotOF(a, hat);
+        sumAn += an;
+        sumAnc += an * tc;
+    }
+    return sumAn > kVSmall ? (scalar(1) / scalar(3)) * sumAnc / sumAn : c;
 }
 
 // triangle::nearestPointClassify (distance and nearest point only).
@@ -594,7 +623,7 @@ void PairCollision::buildInteractionLists() {
     std::vector<std::vector<label>> perCell(static_cast<sz>(nc));
     const auto& Sf = mesh_.geometry().faceAreas;
     for (label f : wallFaces) {
-        centre[static_cast<sz>(f)] = faceCentreOF(pm, f);
+        centre[static_cast<sz>(f)] = io::foundationDialect() ? faceCentre13(pm, f) : faceCentreOF(pm, f);
         const Vec3 s = Sf[static_cast<sz>(f)];
         normal[static_cast<sz>(f)] = normalisedOF(s);
         BBox fb{{scalar(1e300), scalar(1e300), scalar(1e300)}, {scalar(-1e300), scalar(-1e300), scalar(-1e300)}};
@@ -1215,6 +1244,11 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const Vec3* AU = allU_.data();
     const scalar* AA = allAge_.data();
     const long long* AK = allKey_.data();
+    // The flat-wall tolerances: v1912 SMALL 1e-15, OpenFOAM 13 small
+    // (DBL_EPSILON), which also normalises the real-wall direction with
+    // |pW| + small and the referred one with |pW|.
+    const bool f13 = foundation_;
+    const scalar wallSmall = f13 ? scalar(2.220446049250313e-16) : kSmall;
     parallel_for(
         n, VELA_LAMBDA(label me) {
             Records R;
@@ -1316,13 +1350,19 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             label flatF[kSites], otherF[kSites], sharpF[kSites];
             int nFlat = 0, nOther = 0, nSharp = 0;
             bool overflowSites = false;
-            const scalar flatExcl = std::sqrt(3 * kSmall);
+            const scalar flatExcl = std::sqrt(3 * wallSmall);
             // A wall site: fc is the face, or -1 - k for referred wall face k.
             auto addSite = [&](const Vec3& nearPt, scalar dist, const Vec3& normal, label fc) {
                 if (!(dist < r)) return;
-                const Vec3 pW = normalisedOF(nearPt - xMe);
+                Vec3 pW = nearPt - xMe;
+                if (f13) {
+                    const scalar mp = std::sqrt(dotOF(pW, pW));
+                    pW = pW / (fc >= 0 ? mp + wallSmall : mp);
+                } else {
+                    pW = normalisedOF(pW);
+                }
                 const scalar align = dotOF(normal, pW);
-                if (align > scalar(1) - kSmall) {
+                if (align > scalar(1) - wallSmall) {
                     bool dup = false;
                     const scalar rng = (r * flatExcl) * (r * flatExcl);
                     for (int i = 0; i < nFlat && !dup; ++i) dup = magSqr(flatPt[i] - nearPt) < rng;

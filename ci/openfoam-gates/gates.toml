@@ -548,6 +548,13 @@ script = "tests/io/foundation_functions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationHopper"
+title = "OpenFOAM 13 functions module with a colliding cloud (hopper fill and emptying) and mapFieldsPar cloud mapping against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_hopper_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"

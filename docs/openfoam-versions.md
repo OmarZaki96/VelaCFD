@@ -81,6 +81,17 @@ supported; `subSolverTime` must be the start time. For these cases:
   boundary values, a dimensioned value) and `Time::writeAndEnd()` (through
   `const_cast<Time&>(mesh().time())`) are available.
 - Other function object types do not execute at the start yet.
+- With `constant/cloudProperties` (the hopperParticles tutorials) the
+  case runs as `icoUncoupledKinematicParcelFoam` (with dynamicMeshDict:
+  `icoUncoupledKinematicParcelDyMFoam`) with the cloud from
+  `#includeModel clouds(...)` (`type fvModel` in system/functions) named
+  `cloud`, nu and rho from `constant/physicalProperties`. As OpenFOAM 13,
+  the time directory is written before the cloud moves (the cloud written
+  at a time is the step before's), injected parcels are located from the
+  cell centre tet by tet, collision sub-cycles track over step fractions
+  with the full step's tangential overlap, wall directions are normalised
+  with DBL_EPSILON and wall faces use face::areaAndCentre centres.
+  Collision sub-cycles on a moving mesh are refused.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or

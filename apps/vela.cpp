@@ -700,6 +700,11 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
             io::refuse("foundationDialect", caseDir + "/system/controlDict: solver functions with subSolver " +
                                                 (sub.empty() ? std::string("(none)") : sub) +
                                                 " (incompressibleFluid only, for now)");
+        // A clouds fvModel function (constant/cloudProperties): the cloud
+        // in the frozen flow, as icoUncoupledKinematicParcelFoam.
+        if (fs::exists(caseDir + "/constant/cloudProperties"))
+            return fs::exists(caseDir + "/constant/dynamicMeshDict") ? "icoUncoupledKinematicParcelDyMFoam"
+                                                                     : "icoUncoupledKinematicParcelFoam";
         return "pimpleFoam";
     }
     const bool hasG = fs::exists(caseDir + "/constant/g");

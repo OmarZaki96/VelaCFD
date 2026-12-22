@@ -32,6 +32,7 @@ public:
     IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~IcoUncoupledKinematicParcelSolver() override;
     int run() override;
+    bool runsCloudsModel() const override { return functionsModule_; }
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;

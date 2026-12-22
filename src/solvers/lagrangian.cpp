@@ -38,24 +38,31 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     // Nothing is solved on the mesh: fvSolution's solvers (usually empty)
     // are not used, as in OpenFOAM.
     (void)case_.fvSolution().findDict("solvers");
-    log_ << "Reading transportProperties\n\n";
-    const std::string file = case_.constantDir() + "/transportProperties";
+    // OpenFOAM 13 functions module (clouds fvModel on a frozen
+    // incompressibleFluid): physicalProperties (viscosityModel constant, nu,
+    // rho), the cloud "cloud".
+    const bool of13 = functionsModule_;
+    if (of13 && cloudName() == "kinematicCloud") cloudName() = "cloud";
+    log_ << (of13 ? "Reading physicalProperties\n\n" : "Reading transportProperties\n\n");
+    const std::string file = case_.constantDir() + (of13 ? "/physicalProperties" : "/transportProperties");
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
     static thread_local io::Dictionary tp;
     tp = io::readDictionary(file, po);
     io::notices().watch(tp, file, {});
-    const std::string model = tp.getOrDefault<std::string>("transportModel", "Newtonian");
-    if (model != "Newtonian")
-        io::refuse("transportModel", file + ": transportModel " + model + " is not supported yet (Newtonian)");
+    const std::string model = of13 ? tp.getOrDefault<std::string>("viscosityModel", "constant")
+                                   : tp.getOrDefault<std::string>("transportModel", "Newtonian");
+    if (model != (of13 ? "constant" : "Newtonian"))
+        io::refuse("transportModel", file + ": " + (of13 ? "viscosityModel " : "transportModel ") + model +
+                                         " is not supported yet (" + (of13 ? "constant" : "Newtonian") + ")");
     const scalar nu = fv::options_detail::readDimensionedScalar(tp, "nu");
-    const scalar rhoInf = fv::options_detail::readDimensionedScalar(tp, "rhoInf");
+    const scalar rhoInf = fv::options_detail::readDimensionedScalar(tp, of13 ? "rho" : "rhoInf");
     rho_ = std::make_unique<fv::volScalarField>(ctx, "rho", rhoInf, "calculated");
     mu_ = std::make_unique<fv::volScalarField>(ctx, "mu", nu * rhoInf, "calculated");
     // The turbulence model of the carrier is constructed but not used by
     // the cloud (mu is the laminar viscosity).
-    const std::string turb = case_.constantDir() + "/turbulenceProperties";
+    const std::string turb = case_.constantDir() + (of13 ? "/momentumTransport" : "/turbulenceProperties");
     if (io::fileExists(turb)) {
         static thread_local io::Dictionary td;
         td = io::readDictionary(turb, po);
@@ -196,11 +203,15 @@ int IcoUncoupledKinematicParcelSolver::run() {
             updateWallVelocity();
         }
         cloud_->setMeshDeltaT(time_->deltaT());
+        // OpenFOAM 13 functions module: the time is written before the
+        // function objects run, so the cloud written is the previous step's
+        // (its clouds fvModel function evolves after the write).
+        if (functionsModule_ && time_->writeTime()) writeFields();
         log_ << "Evolving " << cloud_->name() << "\n";
         cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
-        if (time_->writeTime()) writeFields();
+        if (!functionsModule_ && time_->writeTime()) writeFields();
         logExecutionTime();
         executeFunctionObjects();
         if (stopRequested_) {
