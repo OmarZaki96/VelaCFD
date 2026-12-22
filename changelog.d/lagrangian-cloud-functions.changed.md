@@ -1,1 +1,0 @@
-- Clouds with post-processing `cloudFunctions` (`patchPostProcessing`, `particleTracks`, `facePostProcessing`, `particleCollector`, `particleErosion`, `voidFraction`, `patchCollisionDensity`) now run, with each function reported as ignored (its output is not written yet); `particleTrap` and `particleCollector` with `removeCollected` are still refused.

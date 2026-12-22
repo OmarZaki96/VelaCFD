@@ -1,1 +1,0 @@
-- The steady `lumpedPointMotion/building` tutorial runs as written: static-mesh applications (simpleFoam, potentialFoam, icoFoam, ...) no longer refuse a `constant/dynamicMeshDict`, which OpenFOAM does not read for them, and a dictionary only merged into others by `$name;` (such as `"(cellDisplacement)" { $p; ... }`) reports its unread keywords at its own level instead of loudly.

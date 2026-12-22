@@ -176,8 +176,8 @@ static void testSolverControls() {
     const linalg::SolverControls dd = fv::solverControls(d.subDict("d"));
     CHECK(!dd.krylovAcceleration);
     // VELA_PCG_GAMG swaps a PCG preconditioner for GAMG (one V-cycle).
-    Dictionary e =
-        parseDictionary("p { solver PCG; preconditioner DIC; tolerance 1e-7; }\n", "/case/system/fvSolution");
+    Dictionary e = parseDictionary("p { solver PCG; preconditioner DIC; tolerance 1e-7; solverSelection exact; }\n",
+                                   "/case/system/fvSolution");
     CHECK(fv::solverControls(e.subDict("p")).preconditioner == "DIC");
     setenv("VELA_PCG_GAMG", "1", 1);
     const linalg::SolverControls pe = fv::solverControls(e.subDict("p"));

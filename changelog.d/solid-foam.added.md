@@ -1,1 +1,0 @@
-- `solidFoam` (OpenFOAM v2412): energy transport in a single solid region, PIMPLE or SIMPLE, with `betavSolid` and fvOptions, on static meshes. Validated against v2412 and, in CI, against a one-solid-region `chtMultiRegionFoam` case of v1912.
