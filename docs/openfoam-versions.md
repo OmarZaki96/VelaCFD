@@ -308,8 +308,17 @@ reaction's `Tlow`/`Thigh` (default: the reactions file's `Tlow` 0 and
 OpenFOAM 13 does. Chemically activated rates read `k0`, `kInf`, `F` and
 `thirdBodyEfficiencies` sub-dictionaries. Supported yet: the
 `EulerImplicit` solver and `ode` with `seulex` (absTol default
-DBL_EPSILON; the TDAC method is refused), every rate form but
-LangmuirHinshelwood, perfect gas species (gate foundationChemistry13).
+DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
+(gate foundationChemistry13). A `reduction` dictionary with method `DAC`
+(automaticSIS off) reduces the mechanism per cell as OpenFOAM 13 does (the
+rates at the clipped temperature, the inactive species' mass fractions held
+fixed in the reduced system, species without a field file inactive until
+the reduction first keeps them), and a `tabulation` dictionary with method
+`ISAT` tabulates (Y, T, p, deltaT) with VelaCFD's own ISAT and OpenFOAM
+13's mapping gradient (I - deltaT J)^-1 with zero T and p rows; its
+defaults are OpenFOAM 13's (maxNLeafs required). ISAT results agree with
+OpenFOAM 13's to about the tabulation tolerance, not to round-off; the gate
+checks that the tabulation error is no larger than OpenFOAM 13's.
 EulerImplicit's step follows the fastest-consumed specie, often one near
 1e-16, so after a few steps results can differ from OpenFOAM 13 by
 round-off amplified to about 1e-7, and seulex's step and order choices

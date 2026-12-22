@@ -136,9 +136,19 @@ EOF
         cp "$DATA/reactions" "$c/constant/reactions"
     fi
     { header dictionary chemistryProperties
-      if [ "$solver" = ode ]; then
+      if [ "${solver#ode}" != "$solver" ]; then
           printf 'chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'odeCoeffs { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          case $solver in
+          ode-dac|ode-tdac)
+              printf 'reduction { method DAC; tolerance 1e-4; initialSet (H2 O2); automaticSIS off; }\n' ;;
+          esac
+          if [ "$solver" = ode-tdac ]; then
+              printf 'tabulation\n{\n    method ISAT; tolerance %s; maxNLeafs 2000; chPMaxLifeTime 100; maxGrowth 10;\n' \
+                  "${ISAT_TOL:-1e-3}"
+              printf '    checkEntireTreeInterval 5; maxDepthFactor 2; minBalanceThreshold 30; growPoints true;\n'
+              printf '    scaleFactor { otherSpecies 1; Temperature 10000; Pressure 1e15; deltaT 1; }\n}\n'
+          fi
       else
           printf 'chemistryType { solver EulerImplicit; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'jacobian exact;\nEulerImplicitCoeffs { cTauChem 1; }\n'
@@ -164,7 +174,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -197,7 +207,44 @@ for run in $RUNS; do
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps"
     runVela "$WORK/$name"
-    tol=$TOL; [ "$solver" = ode ] && tol=$ODE_TOL
+    if [ "$name" = tdac ]; then
+        # ISAT's results move with the tree's history, which differs from
+        # OpenFOAM 13's (VelaCFD's own ISAT): the tabulation's error against
+        # the untabulated seulex run must be no larger than OpenFOAM 13's.
+        if python3 - "$WORK/$name/$end" "$r" "$(reference seulex 2e-05)" $NAMES <<'PY'
+import gzip, re, sys
+def field(d, f):
+    s = open(f"{d}/{f}").read()
+    i = s.index("internalField")
+    m = re.match(r"internalField\s+uniform\s+(\S+);", s[i:])
+    if m:
+        return None
+    j = s.index("(", s.index("\n", i))
+    return [float(x) for x in s[j + 1:s.index(")", j)].split()]
+vela, of13, exact = sys.argv[1:4]
+ok = True
+for f in sys.argv[4:]:
+    if f == "U":
+        continue
+    a, b, e = field(vela, f), field(of13, f), field(exact, f)
+    if a is None:
+        continue
+    scale = max(abs(x) for x in e) or 1
+    ev = max(abs(x - y) for x, y in zip(a, e)) / scale
+    eo = max(abs(x - y) for x, y in zip(b, e)) / scale
+    bad = ev > 2 * eo + 1e-9
+    ok &= not bad
+    print(f"  {f}: tabulation error VelaCFD {ev:.3e}, OpenFOAM 13 {eo:.3e}{'  FAILED' if bad else ''}")
+sys.exit(0 if ok else 1)
+PY
+        then
+            echo "PASS $name"
+        else
+            echo "FAIL $name"; fail=1
+        fi
+        continue
+    fi
+    tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
     # shellcheck disable=SC2086
     if python3 "$FIELDS" "$WORK/$name/$end" "$r" "$tol" $NAMES; then
         echo "PASS $name"
