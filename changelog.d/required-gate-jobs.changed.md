@@ -1,0 +1,1 @@
+- CI: the required "OpenFOAM case compatibility" check now also waits on the adjointOptimisationFoam, particle collision and DPMFoam/MPPICFoam validation jobs, so a failing gate in any of them blocks a merge. `run_gates.py --check` fails when a gate job is left out.

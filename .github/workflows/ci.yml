@@ -264,18 +264,22 @@ jobs:
           key: of-results-${{ matrix.shard }}-${{ github.run_id }}
 
   openfoam-compat:
-    # The required check: passes only when the build and every gate shard
-    # passed (branch protection requires this name).
+    # The required check: passes only when the build, every gate shard and
+    # every gate job of its own passed (branch protection requires this
+    # name). Every job that needs gates-build must be listed here;
+    # `run_gates.py --check` fails otherwise.
     name: OpenFOAM case compatibility
-    needs: [gates-build, openfoam-gates]
+    needs: [gates-build, openfoam-gates, lagrangian-collisions, lagrangian-dpm, adjoint-optimisation]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Every OpenFOAM gate shard passed
+      - name: Every OpenFOAM gate passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "build: ${{ needs.gates-build.result }}, gate shards: ${{ needs.openfoam-gates.result }}"
-          [ "${{ needs.gates-build.result }}" = success ] && [ "${{ needs.openfoam-gates.result }}" = success ]
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
 
   lagrangian-collisions:
     # Particle collisions (pairCollision) on the hopperInitialState tutorial
