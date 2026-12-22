@@ -1053,7 +1053,7 @@ does, point for point:
   both versions.
 
 Not supported yet (stop with `unsupported`): other geometry types (such as
-`triSurfaceMesh`, `extrudedCircle`, spheroids), projected faces on
+`triSurfaceMesh`, `extrudedCircle`; spheroids on v1912 cases), projected faces on
 OpenFOAM 13 cases, projection with `scale` other than 1, `mergePatchPairs`,
 and the `-blockTopology`, `-noClean` and `-sets` options.
 
@@ -1109,16 +1109,23 @@ values (within 1e-4, as `#eval round(...)` gives), a patch face may be
 named `(<block> <face>)` by its block and hex face index, and the
 optional `prescale`, `transform` (a cartesian system with an `origin` and
 an `axisAngle` rotation; other rotations are refused) and `scale` are
-applied to the points in v2412's order. Without that banner, the v1912
-forms apply (the origin form is read the same way).
+applied to the points in v2412's order. A `sphere` geometry may have a
+vector `radius` (a spheroid, v2412's searchableSphere): points project to
+its nearest point as v2412 finds it (the 2-D ellipse root for oblate and
+prolate shapes, the 3-D ellipsoid root otherwise), so the
+spheroidProjected and spheroid7Projected tutorials are identical; and
+`#eval` reads `$[(vector) scoped/name]` (and `(scalar)` / `(label)`
+casts) as v2412 does. Without that banner, the v1912 forms apply (the
+origin form is read the same way).
 
 Validation: `tests/utilities/block_mesh2412_validation.sh` (gate
 `blockMesh2412`) compares every polyMesh file with stored v2412 output for
 three synthetic cases (all arc forms and gradings in binary, an ASCII
 wedge built from `#eval` values, and a transformed two-block case with
 `(block face)` patch faces) and two projection cases (a cube in a sphere
-with projected edges and faces, and a face and edges projected onto a
-cylinder). The angledDuct tutorials and the
+with projected edges and faces, the same cube in an ellipsoid with three
+different radii taken through `$[(vector) ...]`, and a face and edges
+projected onto a cylinder). The angledDuct tutorials and the
 moveDynamicMesh badMove and faceZoneBlock meshes are identical too. The arc-origin tutorials that run here
 (cylinder, mixer, rotatingCylinders, offsetCylinder, plateHole,
 chargedWire, oscillatingCylinder, squareBend and squareBendLiq,

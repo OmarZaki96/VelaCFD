@@ -214,11 +214,178 @@ std::vector<double> divisions(int n, const Grading& g) {
 // Searchable geometry for projected vertices, edges and faces:
 // searchableSphere / searchableCylinder::findNearest, with their hit tests
 // against a squared search distance.
+// OpenFOAM v2412 searchableSphere with per-axis radii: the nearest point
+// on an ellipse / ellipsoid in the positive quadrant / octant (radii in
+// decreasing order), by bisection on the distance function's root.
+namespace spheroid {
+constexpr int kMaxIters = 100;
+constexpr double kTolCloseness = 1e-3;
+inline bool equal(double a, double b) { return std::abs(a - b) <= 1e-300; }
+inline double sqr(double x) { return x * x; }
+
+double rootEllipse(double r0, double z0, double z1, double g) {
+    const double n0 = r0 * z0;
+    double s0 = z1 - 1;
+    double s1 = (g < 0 ? 0 : std::hypot(n0, z1) - 1);
+    double s = 0;
+    int nIters = 0;
+    while (nIters++ < kMaxIters) {
+        s = (s0 + s1) / 2;
+        if (equal(s, s0) || equal(s, s1)) break;
+        g = sqr(n0 / (s + r0)) + sqr(z1 / (s + 1)) - 1;
+        if (std::abs(g) < kTolCloseness) break;
+        if (g > 0)
+            s0 = s;
+        else
+            s1 = s;
+    }
+    return s;
+}
+
+double rootEllipsoid(double r0, double r1, double z0, double z1, double z2, double g) {
+    const double n0 = r0 * z0;
+    const double n1 = r1 * z1;
+    double s0 = z2 - 1;
+    double s1 = (g < 0 ? 0 : std::sqrt(sqr(n0) + sqr(n1) + sqr(z2)) - 1);
+    double s = 0;
+    int nIters = 0;
+    while (nIters++ < kMaxIters) {
+        s = (s0 + s1) / 2;
+        if (equal(s, s0) || equal(s, s1)) break;
+        g = sqr(n0 / (s + r0)) + sqr(n1 / (s + r1)) + sqr(z2 / (s + 1)) - 1;
+        if (std::abs(g) < kTolCloseness) break;
+        if (g > 0)
+            s0 = s;
+        else
+            s1 = s;
+    }
+    return s;
+}
+
+// Squared distance to the ellipse (e0 >= e1) from (y0, y1) >= 0.
+double ellipse(double e0, double e1, double y0, double y1, double& x0, double& x1) {
+    if (equal(y1, 0)) {
+        const double numer0 = e0 * y0;
+        const double denom0 = sqr(e0) - sqr(e1);
+        if (numer0 < denom0) {
+            const double xde0 = numer0 / denom0;
+            x0 = e0 * xde0;
+            x1 = e1 * std::sqrt(1 - sqr(xde0));
+            return sqr(x0 - y0) + sqr(x1);
+        }
+        x0 = e0;
+        x1 = 0;
+        return sqr(y0 - e0);
+    }
+    if (equal(y0, 0)) {
+        x0 = 0;
+        x1 = e1;
+        return sqr(y1 - e1);
+    }
+    const double z0 = y0 / e0;
+    const double z1 = y1 / e1;
+    double eval = sqr(z0) + sqr(z1);
+    const double g = eval - 1;
+    if (std::abs(g) < kTolCloseness) {
+        x0 = y0;
+        x1 = y1;
+        if (!equal(eval, 1)) {
+            eval = std::sqrt(eval);
+            x0 /= eval;
+            x1 /= eval;
+        }
+        return sqr(x0 - y0) + sqr(x1 - y1);
+    }
+    const double r0 = sqr(e0 / e1);
+    const double sbar = rootEllipse(r0, z0, z1, g);
+    x0 = r0 * y0 / (sbar + r0);
+    x1 = y1 / (sbar + 1);
+    eval = sqr(x0 / e0) + sqr(x1 / e1);
+    if (!equal(eval, 1)) {
+        eval = std::sqrt(eval);
+        x0 /= eval;
+        x1 /= eval;
+    }
+    return sqr(x0 - y0) + sqr(x1 - y1);
+}
+
+// Squared distance to the ellipsoid (e0 >= e1 >= e2) from (y0, y1, y2) >= 0.
+double ellipsoid(double e0, double e1, double e2, double y0, double y1, double y2, double& x0, double& x1, double& x2) {
+    if (equal(y2, 0)) {
+        const double numer0 = e0 * y0;
+        const double numer1 = e1 * y1;
+        const double denom0 = sqr(e0) - sqr(e2);
+        const double denom1 = sqr(e1) - sqr(e2);
+        if (numer0 < denom0 && numer1 < denom1) {
+            const double xde0 = numer0 / denom0;
+            const double xde1 = numer1 / denom1;
+            const double disc = (1 - sqr(xde0) - sqr(xde1));
+            if (disc > 0) {
+                x0 = e0 * xde0;
+                x1 = e1 * xde1;
+                x2 = e2 * std::sqrt(disc);
+                return sqr(x0 - y0) + sqr(x1 - y1) + sqr(x2);
+            }
+        }
+        x2 = 0;
+        return ellipse(e0, e1, y0, y1, x0, x1);
+    }
+    if (equal(y1, 0)) {
+        x1 = 0;
+        if (equal(y0, 0)) {
+            x0 = 0;
+            x2 = e2;
+            return sqr(y2 - e2);
+        }
+        return ellipse(e0, e2, y0, y2, x0, x2);
+    }
+    if (equal(y0, 0)) {
+        x0 = 0;
+        return ellipse(e1, e2, y1, y2, x1, x2);
+    }
+    const double z0 = y0 / e0;
+    const double z1 = y1 / e1;
+    const double z2 = y2 / e2;
+    double eval = sqr(z0) + sqr(z1) + sqr(z2);
+    const double g = eval - 1;
+    if (std::abs(g) < kTolCloseness) {
+        x0 = y0;
+        x1 = y1;
+        x2 = y2;
+        if (equal(eval, 1)) return 0;
+        eval = std::sqrt(eval);
+        x0 /= eval;
+        x1 /= eval;
+        x2 /= eval;
+        return sqr(x0 - y0) + sqr(x1 - y1) + sqr(x2 - y2);
+    }
+    const double r0 = sqr(e0 / e2);
+    const double r1 = sqr(e1 / e2);
+    const double sbar = rootEllipsoid(r0, r1, z0, z1, z2, g);
+    x0 = r0 * y0 / (sbar + r0);
+    x1 = r1 * y1 / (sbar + r1);
+    x2 = y2 / (sbar + 1);
+    eval = sqr(x0 / e0) + sqr(x1 / e1) + sqr(x2 / e2);
+    if (!equal(eval, 1)) {
+        eval = std::sqrt(eval);
+        x0 /= eval;
+        x1 /= eval;
+        x2 /= eval;
+    }
+    return sqr(x0 - y0) + sqr(x1 - y1) + sqr(x2 - y2);
+}
+}  // namespace spheroid
+
 struct Geometry {
     enum class Kind { cylinder, sphere } kind = Kind::sphere;
     std::string name;
     Vec3 p1{}, p2{};  // cylinder axis ends; sphere centre in p1
     double radius = 0;
+    // v2412 spheroid: per-axis radii, their order (largest first) and shape.
+    bool spheroid = false;
+    std::array<double, 3> radii{};
+    std::array<int, 3> order{0, 1, 2};
+    enum class Shape { general, oblate, prolate } shape = Shape::general;
 
     // The nearest point; true when it is a hit within sqrt(distSqr).
     bool nearestHit(const Vec3& sample, double distSqr, Vec3& hit) const {
@@ -226,6 +393,46 @@ struct Geometry {
         auto V = [](double x, double y, double z) {
             return Vec3{static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z)};
         };
+        if (kind == Kind::sphere && spheroid) {
+            using spheroid::sqr;
+            const int ma = order[0], me = order[1], mi = order[2];
+            std::array<double, 3> rel{static_cast<double>(sample.x) - static_cast<double>(p1.x),
+                                      static_cast<double>(sample.y) - static_cast<double>(p1.y),
+                                      static_cast<double>(sample.z) - static_cast<double>(p1.z)};
+            unsigned octant = 0;
+            for (int k = 0; k < 3; ++k)
+                if (rel[static_cast<std::size_t>(k)] < 0) octant |= 1u << k;
+            for (int k = 0; k < 3; ++k)
+                if (octant & (1u << k)) rel[static_cast<std::size_t>(k)] = -rel[static_cast<std::size_t>(k)];
+            std::array<double, 3> near{rel[0], rel[1], rel[2]};
+            auto at = [](std::array<double, 3>& a, int k) -> double& { return a[static_cast<std::size_t>(k)]; };
+            const std::array<double, 3>& R = radii;
+            auto r = [&](int k) { return R[static_cast<std::size_t>(k)]; };
+            double d2 = 0;
+            if (shape == Shape::oblate) {
+                const double axisDist = std::hypot(at(rel, ma), at(rel, me));
+                double nearAxis = 0;
+                d2 = spheroid::ellipse(r(ma), r(mi), axisDist, at(rel, mi), nearAxis, at(near, mi));
+                nearAxis /= (axisDist + 1e-300);
+                at(near, ma) = at(rel, ma) * nearAxis;
+                at(near, me) = at(rel, me) * nearAxis;
+            } else if (shape == Shape::prolate) {
+                const double axisDist = std::hypot(at(rel, me), at(rel, mi));
+                double nearAxis = 0;
+                d2 = spheroid::ellipse(r(ma), r(mi), at(rel, ma), axisDist, at(near, ma), nearAxis);
+                nearAxis /= (axisDist + 1e-300);
+                at(near, me) = at(rel, me) * nearAxis;
+                at(near, mi) = at(rel, mi) * nearAxis;
+            } else {
+                d2 = spheroid::ellipsoid(r(ma), r(me), r(mi), at(rel, ma), at(rel, me), at(rel, mi), at(near, ma),
+                                         at(near, me), at(near, mi));
+            }
+            for (int k = 0; k < 3; ++k)
+                if (octant & (1u << k)) at(near, k) = -at(near, k);
+            hit = V(near[0] + static_cast<double>(p1.x), near[1] + static_cast<double>(p1.y),
+                    near[2] + static_cast<double>(p1.z));
+            return d2 <= distSqr;
+        }
         if (kind == Kind::sphere) {
             const Vec3 n = sample - p1;
             const double magN = mag(n);
@@ -1357,9 +1564,29 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     G.kind = Geometry::Kind::sphere;
                     G.p1 = vec(g.found("centre") ? "centre" : "origin");
                     if (const io::Entry* r = g.findEntry("radius");
-                        r && !r->isDict() && !r->stream().empty() && r->stream()[0].isPunct('('))
-                        io::refuse("blockMesh", "geometry '" + G.name + "': a sphere with per-axis radii (spheroid)");
-                    G.radius = g.get<double>("radius");
+                        r && !r->isDict() && !r->stream().empty() && r->stream()[0].isPunct('(')) {
+                        if (!g_esi2412)
+                            io::refuse("blockMesh",
+                                       "geometry '" + G.name + "': a sphere with per-axis radii (spheroid)");
+                        G.radii = g.get<std::array<double, 3>>("radius");
+                        // getOrdering: indices by decreasing radius (stable).
+                        std::stable_sort(G.order.begin(), G.order.end(), [&](int a, int b) {
+                            return G.radii[static_cast<std::size_t>(a)] > G.radii[static_cast<std::size_t>(b)];
+                        });
+                        const double ra = G.radii[static_cast<std::size_t>(G.order[0])];
+                        const double rm = G.radii[static_cast<std::size_t>(G.order[1])];
+                        const double rn = G.radii[static_cast<std::size_t>(G.order[2])];
+                        if (spheroid::equal(ra, rn)) {
+                            G.radius = ra;  // a sphere
+                        } else {
+                            G.spheroid = true;
+                            G.shape = spheroid::equal(ra, rm)   ? Geometry::Shape::oblate
+                                      : spheroid::equal(rm, rn) ? Geometry::Shape::prolate
+                                                                : Geometry::Shape::general;
+                        }
+                    } else {
+                        G.radius = g.get<double>("radius");
+                    }
                 } else {
                     io::refuse("blockMesh", "geometry '" + G.name + "' of type " + type +
                                                 " is not supported yet (cylinder, sphere)");

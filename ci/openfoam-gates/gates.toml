@@ -367,7 +367,7 @@ estimate = 1
 
 [[gate]]
 name = "blockMesh2412"
-title = "blockMesh on OpenFOAM v2412 cases (arc origin form, v2412 arcs, grading forms, v2412 dictionary syntax) against stored v2412 output"
+title = "blockMesh on OpenFOAM v2412 cases (arc origin form, v2412 arcs, grading forms, v2412 dictionary syntax, sphere/spheroid/cylinder projection) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/block_mesh2412_validation.sh"
 estimate = 1

@@ -930,12 +930,31 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
             continue;
         }
         ++i;
-        std::string name;
+        std::string name, cast;
         if (i < raw.size() && raw[i] == '{') {
             const std::size_t e = raw.find('}', i);
             if (e == std::string::npos) lx.error("#eval: unterminated ${");
             name = raw.substr(i + 1, e - i - 1);
             i = e + 1;
+        } else if (i < raw.size() && raw[i] == '[') {
+            // $[(type) scoped/name]: the entry's value (the cast only names
+            // its type).
+            const std::size_t e = raw.find(']', i);
+            if (e == std::string::npos) lx.error("#eval: unterminated $[");
+            std::string in = raw.substr(i + 1, e - i - 1);
+            i = e + 1;
+            std::size_t b = in.find_first_not_of(" \t");
+            if (b != std::string::npos && in[b] == '(') {
+                const std::size_t c = in.find(')', b);
+                if (c == std::string::npos) lx.error("#eval: unterminated cast in $[");
+                cast = in.substr(b + 1, c - b - 1);
+                cast.erase(0, cast.find_first_not_of(" \t"));
+                cast.erase(cast.find_last_not_of(" \t") + 1);
+                b = c + 1;
+            }
+            in = b == std::string::npos ? std::string() : in.substr(b);
+            const std::size_t f = in.find_first_not_of(" \t"), l = in.find_last_not_of(" \t");
+            name = f == std::string::npos ? std::string() : in.substr(f, l - f + 1);
         } else {
             // (stringOps validVariableChar: alphanumerics, '.', ':', '_';
             // "$r/sqrt(3)" is $r divided.)
@@ -946,6 +965,25 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
         const Entry* e = ctx.findScoped(name, false);
         if (!e || e->isDict()) lx.error("#eval: $" + name + " is not a value entry");
         e->markUsed();
+        if (cast == "vector") {
+            // (vector) cast of a "(x y z)" value: the expression's vector(x,y,z).
+            std::vector<std::string> nums;
+            for (const Token& v : e->stream()) {
+                if (v.isPunct('(') || v.isPunct(')')) continue;
+                if (!v.isNumber()) lx.error("#eval: $[(vector) " + name + "] is not a vector");
+                char buf[64];
+                if (v.isScalar())
+                    std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
+                else
+                    std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(v.labelValue));
+                nums.push_back(buf);
+            }
+            if (nums.size() != 3) lx.error("#eval: $[(vector) " + name + "] is not a vector");
+            expr += " vector(" + nums[0] + "," + nums[1] + "," + nums[2] + ") ";
+            continue;
+        }
+        if (!cast.empty() && cast != "scalar" && cast != "label")
+            lx.error("#eval: $[(" + cast + ") ...] casts are not supported yet");
         expr += " (";
         for (const Token& v : e->stream()) {
             if (v.isScalar()) {

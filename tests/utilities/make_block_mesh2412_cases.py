@@ -373,12 +373,28 @@ boundary
 );
 """
 
+# "spheroid": the "project" cube in an ellipsoid with three different
+# radii (v2412's searchableSphere with a vector radius), the radius taken
+# through a #eval "$[(vector) ...]" cast.
+SPHEROID = (
+    PROJECT.replace("radius 1;", "radius #eval{ 0.5*$[(vector) ../../rad] };")
+    .replace("geometry\n{", "rad  (2.4 2 1.6);\n\ngeometry\n{", 1)
+    .replace(
+        """    (-$vo -$vo -$vo) ( $vo -$vo -$vo) ( $vo  $vo -$vo) (-$vo  $vo -$vo)
+    (-$vo -$vo  $vo) ( $vo -$vo  $vo) ( $vo  $vo  $vo) (-$vo  $vo  $vo)""",
+        """    (-$xo -$vo -$zo) ( $xo -$vo -$zo) ( $xo  $vo -$zo) (-$xo  $vo -$zo)
+    (-$xo -$vo  $zo) ( $xo -$vo  $zo) ( $xo  $vo  $zo) (-$xo  $vo  $zo)""",
+    )
+    .replace("vi   #eval{ 0.45*$vo };", "vi   #eval{ 0.45*$vo };\nxo   #eval{ 1.2*$vo };\nzo   #eval{ 0.8*$vo };")
+)
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
     "transform": (CONTROL, TRANSFORM),
     "project": (CONTROL, PROJECT),
     "cylinder": (CONTROL, CYLINDER),
+    "spheroid": (CONTROL, SPHEROID),
 }
 
 

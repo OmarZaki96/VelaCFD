@@ -13,8 +13,9 @@
 # values expanded at 16; and a "transform" case (prescale, an axisAngle
 # transform with an origin, scale, #eval cell counts and (block face)
 # patch faces); "project" (a cube in a sphere: projected edges, some
-# reversed and graded, and faces projected by (block face) and by vertices)
-# and "cylinder" (a face and edges projected onto a cylinder).
+# reversed and graded, and faces projected by (block face) and by vertices),
+# "cylinder" (a face and edges projected onto a cylinder) and "spheroid"
+# (the "project" cube in an ellipsoid, its radius read via "$[(vector) ..]").
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
 # points to the bit), and so must the log from "Create time" on (v2412's
@@ -36,7 +37,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge transform project cylinder"
+CASES="arcs wedge transform project cylinder spheroid"
 FILES="points faces owner neighbour boundary"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"
