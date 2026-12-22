@@ -329,8 +329,17 @@ with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
 Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated), and `window`
-averages stop the run with `unsupported [fieldAverageWindow]`.
+averages of an earlier one (reported as approximated).
+
+In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
+`approximate` (the weight becomes dt/w once the averaging time exceeds the
+window) or `exact` (the fields of the steps inside the window are kept and
+averaged exactly, as v2412's fieldAverageItem, on a time or iteration
+base), `windowName` (the means become `<field>Mean_<windowName>`) and
+`useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
+fieldAverage2412). An exact window refuses `allowRestart yes` (the
+intermediate window fields are not written) and `prime2Mean`; in other
+cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
 With `subRegion <surfaces object>.<surface>` the fields sampled on a stored
 surface (a `surfaces` function object with `store true`, before this one)

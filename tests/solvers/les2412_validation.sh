@@ -190,7 +190,7 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         (cd "$WORK/ref_$v" && blockMesh > log.blockMesh 2>&1 && pimpleFoam > log.pimpleFoam 2>&1) ||
             { tail -30 "$WORK/ref_$v/log.pimpleFoam"; exit 1; }
         mkdir -p "$REF/$v"
-        for f in $VARS; do gzip -9n -c "$WORK/ref_$v/$T/$f" > "$REF/$v/$f.gz"; done
+        for f in $VARS; do gzip -9n -c "$WORK/ref_$v/$T/$f" > "$REF/$v/${f//:/_}.gz"; done
     done
     echo "reference written to $REF"
     exit 0
@@ -210,7 +210,7 @@ compare() {
     variant "$2"
     mkdir -p "$WORK/ref/$2"
     local f
-    for f in $VARS; do gunzip -c "$REF/$2/$f.gz" > "$WORK/ref/$2/$f"; done
+    for f in $VARS; do gunzip -c "$REF/$2/${f//:/_}.gz" > "$WORK/ref/$2/$f"; done
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$WORK/$1/$T" "$WORK/ref/$2" "$TOL" $VARS
 }

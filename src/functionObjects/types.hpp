@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -447,7 +448,17 @@ private:
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
+        // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
+        // with windowType approximate (beta = dt/window once the averaging
+        // time exceeds it) or exact (the stored fields inside the window).
+        double window = -1;
+        enum class Window { none, approximate, exact } windowType = Window::none;
+        std::string meanName, prime2MeanName;  // OpenFOAM names (<field>Mean[_<windowName>], prefixed)
+        std::deque<double> windowTimes;        // exact: time since each stored field (oldest first)
+        std::deque<std::pair<Array<scalar>, Array<scalar>>> windowS;  // exact: stored scalar fields
+        std::deque<std::pair<Array<Vec3>, Array<Vec3>>> windowV;      // exact: stored vector fields
     };
+    void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
