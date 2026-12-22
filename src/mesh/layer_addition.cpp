@@ -197,12 +197,34 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     std::vector<D3> normal(nPoints, D3{0, 0, 0});
     std::vector<double> areaSum(nPoints, 0.0), h(nPoints, 1e300);
     std::map<std::pair<label, label>, std::vector<std::size_t>> wallEdges;
+    std::vector<D3> slideN(nPoints, D3{0, 0, 0});        // unit normal of the slide plane a point is on
+    std::map<std::pair<label, label>, label> slideEdge;  // edges of slide faces -> patch
     for (std::size_t f = 0; f < nFaces; ++f) {
         if (F[f].nei >= 0) continue;
         const bool lay = F[f].patch >= 0 && static_cast<std::size_t>(F[f].patch) < layered.size() &&
                          layered[static_cast<std::size_t>(F[f].patch)];
         if (!lay) {
-            for (label q : F[f].v) fixed[static_cast<std::size_t>(q)] = 1;
+            const bool slide = F[f].patch >= 0 && static_cast<std::size_t>(F[f].patch) < s.slidePatches.size() &&
+                               s.slidePatches[static_cast<std::size_t>(F[f].patch)];
+            if (!slide) {
+                for (label q : F[f].v) fixed[static_cast<std::size_t>(q)] = 1;
+                continue;
+            }
+            D3 fc, fa;
+            faceGeom(P, F[f].v, fc, fa);
+            const double a = std::sqrt(dot(fa, fa));
+            if (a <= 0) continue;
+            for (std::size_t k = 0; k < F[f].v.size(); ++k) {
+                const auto q = static_cast<std::size_t>(F[f].v[k]);
+                // A point on two slide planes (an edge of the box) stays.
+                if (slideN[q][0] != 0 || slideN[q][1] != 0 || slideN[q][2] != 0) {
+                    if (dot(slideN[q], fa) < 0.999 * a) fixed[q] = 1;
+                } else {
+                    slideN[q] = mul(1.0 / a, fa);
+                }
+                const label r = F[f].v[(k + 1) % F[f].v.size()];
+                slideEdge[{std::min(F[f].v[k], r), std::max(F[f].v[k], r)}] = F[f].patch;
+            }
             continue;
         }
         wall.push_back(f);
@@ -223,7 +245,16 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     stats.wallFaces = wall.size();
     // Open or non-manifold edges of the layered region keep their points.
     for (const auto& [e, fs] : wallEdges)
-        if (fs.size() != 2) fixed[static_cast<std::size_t>(e.first)] = fixed[static_cast<std::size_t>(e.second)] = 1;
+        if (fs.size() != 2 && !(fs.size() == 1 && slideEdge.count(e)))
+            fixed[static_cast<std::size_t>(e.first)] = fixed[static_cast<std::size_t>(e.second)] = 1;
+    // Points on a slide plane grow along it.
+    auto inPlane = [&](std::size_t p, const D3& v) {
+        const D3& n = slideN[p];
+        return sub(v, mul(dot(v, n), n));
+    };
+    for (std::size_t p = 0; p < nPoints; ++p)
+        if (isWallPoint[p] && (slideN[p][0] != 0 || slideN[p][1] != 0 || slideN[p][2] != 0))
+            normal[p] = inPlane(p, normal[p]);
     // Points whose wall faces face opposite ways (both sides of a thin part)
     // have no direction to grow in.
     for (std::size_t p = 0; p < nPoints; ++p) {
@@ -293,12 +324,12 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         for (std::size_t p = 0; p < nPoints; ++p) {
             const D3& b = (*bottom)[p];
             if (!isWallPoint[p] || !std::isfinite(b[0])) continue;
-            const D3 d = sub(P[p], b);
+            const D3 d = inPlane(p, sub(P[p], b));
             const double m = std::sqrt(dot(d, d));
             // Every wall point drops to the real surface; those that cannot
             // have a column (too thin, fixed, or the wrong way) without
             // one.
-            P[p] = b;
+            P[p] = sub(P[p], d);
             grownFrom[p] = 2;
             if (fixed[p] || wrongWay[p] || m < s.minThickness * h[p]) continue;
             normal[p] = mul(-1.0 / m, d);
@@ -435,6 +466,25 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (u.size() < 3) continue;
                 const label c1 = cellOf(fs[0], k), c2 = cellOf(fs[1], k);
                 if (c1 != c2) faces.push_back({u, c1, c2, -1});
+            }
+        }
+        // Side faces on slide planes, facing out of the plane.
+        for (const auto& [e, fs] : wallEdges) {
+            if (fs.size() != 1 || !grown[fs[0]]) continue;
+            const auto se = slideEdge.find(e);
+            if (se == slideEdge.end()) continue;
+            const D3& n = slideN[static_cast<std::size_t>(e.first)];
+            for (int k = 1; k <= N; ++k) {
+                std::vector<label> q{lvl(e.first, k - 1), lvl(e.first, k), lvl(e.second, k), lvl(e.second, k - 1)};
+                std::vector<label> u;
+                for (std::size_t i = 0; i < q.size(); ++i)
+                    if (u.empty() || u.back() != q[i]) u.push_back(q[i]);
+                while (u.size() > 1 && u.front() == u.back()) u.pop_back();
+                if (u.size() < 3) continue;
+                D3 fc, fa;
+                faceGeom(pts, u, fc, fa);
+                if (dot(fa, n) < 0) std::reverse(u.begin(), u.end());
+                faces.push_back({u, cellOf(fs[0], k), -1, se->second});
             }
         }
     };

@@ -75,7 +75,8 @@ and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
 mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
-maxSlope 0.25; }` (featureAngle to maxSlope: the offset surface). The
+maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
@@ -324,3 +325,34 @@ There is no OpenFOAM result to match, so each stage is tested on:
 
 Determinism: the same input gives the same mesh, on CPU and GPU, so the
 mesher can run in the validation gates.
+
+## cfMesh-compatible tools
+
+OpenFOAM v2412 ships cfMesh, and its tutorials (the adjoint topology
+optimisation cases) call `surfaceToFMS`, `FMSToSurface` and
+`cartesian2DMesh`. Vela runs them in place of cfMesh.
+
+- **`vela surfaceToFMS <surface.stl>`** writes `<surface>.fms`, and
+  **`vela FMSToSurface <in.fms> <out.stl|obj|vtk>`** writes a surface from
+  an FMS file. Both give the same files as v2412 byte for byte (apart from
+  the date line of OBJ and VTK files). Reading surfaces other than STL, and
+  the `-exportSubsets` and `-exportFeatureEdges` options, are refused.
+- **`vela cartesian2DMesh`** reads cfMesh's `system/meshDict`
+  (`surfaceFile`, `maxCellSize`, `boundaryCellSize`,
+  `boundaryCellSizeRefinementThickness`, and `boundaryLayers` with
+  `patchBoundaryLayers` `nLayers` and `thicknessRatio`; other entries are
+  refused) and meshes the region inside a surface extruded in z. The mesh
+  is not cfMesh's: cfMesh's algorithm is its own (and GPL), so Vela builds
+  an equivalent mesh with the poly-hexcore mesher. The outline of the
+  surface is meshed in a slab one `maxCellSize` thick, refined to
+  `boundaryCellSize` within `boundaryCellSizeRefinementThickness` of the
+  walls, with layers grown along the slab's front and back
+  (`layerControls slidePatches`); the slab's bottom faces are the 2-D cells,
+  extruded to the surface's full height. Patches are the FMS patches (types
+  from the file) plus `bottomEmptyFaces` and `topEmptyFaces` (type empty),
+  as cfMesh names them. On the final surface of the adjoint
+  `R_05x_NB_01x` case it makes 33,719 cells in 1.8 s (cfMesh: 33,902 cells
+  in 2.4 s), layers on 99% of the wall, `Mesh OK.`
+
+The gate `tests/meshing/cfmesh_validation.sh` checks the FMS tools against
+files written by v2412 and the 2-D meshes with checkMesh.

@@ -332,6 +332,13 @@ script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "cfMeshTools"
+title = "cfMesh-compatible tools: surfaceToFMS/FMSToSurface vs v2412, cartesian2DMesh mesh checks"
+shard = "utilities"
+script = "tests/meshing/cfmesh_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"

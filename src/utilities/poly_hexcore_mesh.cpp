@@ -37,6 +37,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "poly_hexcore_core.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1238,11 +1239,23 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // A wall's patch: that of the nearest triangle near its leaf, solid
     // surfaces first. A sheet wall takes the triangle of the nearest sheet
     // pair whose normal points into its cell.
+    // Triangles near a cube: its box grown a little, so that a surface on
+    // a cube face is found from both cubes; grown more until something is
+    // found.
+    auto queryNear = [&](std::size_t leaf, std::vector<int>& out) {
+        const D3 lo = tree.lower(leaf), hi = tree.upper(leaf);
+        const double h = hi[0] - lo[0];
+        for (double g : {1e-6, 0.5, 2.0}) {
+            const D3 a{lo[0] - g * h, lo[1] - g * h, lo[2] - g * h}, b{hi[0] + g * h, hi[1] + g * h, hi[2] + g * h};
+            grid.query(a, b, out);
+            if (!out.empty()) return;
+        }
+    };
     auto wallPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
         D3 c{0, 0, 0};
         for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
         c = mul(1.0 / static_cast<double>(v.size()), c);
-        grid.query(tree.lower(leaf), tree.upper(leaf), hits);
+        queryNear(leaf, hits);
         double best = std::numeric_limits<double>::max();
         label patch = 6;
         for (int pass = 0; pass < 2 && best == std::numeric_limits<double>::max(); ++pass)
@@ -1265,7 +1278,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         for (std::size_t k = 0; k < v.size(); ++k)
             n = add(n, cross(sub(points[static_cast<std::size_t>(v[k])], c),
                              sub(points[static_cast<std::size_t>(v[(k + 1) % v.size()])], c)));
-        grid.query(tree.lower(leaf), tree.upper(leaf), hits);
+        queryNear(leaf, hits);
         double best = std::numeric_limits<double>::max();
         int tBest = -1;
         for (int t : hits) {
@@ -2174,30 +2187,10 @@ std::vector<std::array<double, 3>> wallOnSurface(const PolyMesh& mesh, const std
 
 }  // namespace
 
-int runPolyHexcoreMesh(const std::vector<std::string>& args) {
-    std::string caseDir = ".";
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const std::string& s = args[i];
-        if (s == "-case" && i + 1 < args.size()) {
-            caseDir = args[++i];
-        } else if (s == "-help" || s == "-h" || s == "--help") {
-            std::cout << "Usage: vela polyHexcoreMesh [-case <dir>]\n"
-                         "VelaCFD's octree mesher (hexahedral core, cut cells at the surface, optional prism layers), "
-                         "driven by system/polyHexcoreMeshDict. Writes constant/polyMesh.\n";
-            return 0;
-        } else {
-            std::cerr << "vela polyHexcoreMesh: unknown option " << s << " (see -help)\n";
-            return 1;
-        }
-    }
-    try {
-        const auto t0 = std::chrono::steady_clock::now();
+PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& dict,
+                              const std::map<std::string, SurfaceOverride>* surfaces) {
+    {
         const fs::path root(caseDir);
-        io::ParseOptions po;
-        po.caseDir = caseDir;
-        const io::Dictionary dict = io::readDictionary((root / "system" / "polyHexcoreMeshDict").string(), po);
-        const io::ControlDict control = io::readControlDict(caseDir);
-
         // Geometry.
         std::vector<Triangle> tris;
         std::vector<std::string> patchNames = {"xMin", "xMax", "yMin", "yMax", "zMin", "zMax"};
@@ -2245,6 +2238,8 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 }
                 const double edge = h0 / std::pow(2.0, std::max(level[1], 0)) / 3.0;
                 s = analyticSurface(geom, g, e->keyword(), edge);
+            } else if (surfaces && surfaces->count(e->keyword())) {
+                s = surfaces->at(e->keyword()).surface;
             } else {
                 if (type != "triSurfaceMesh") io::refuse(kTool, "geometry type " + type);
                 // `file` names the surface file (snappyHexMesh), else the keyword.
@@ -2272,7 +2267,11 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 if (const io::Dictionary* gr = g.findDict("regions"))
                     if (const io::Dictionary* r1 = gr->findDict(rn)) pn = r1->getOrDefault<std::string>("name", pn);
                 patchNames.push_back(pn);
-                patchTypes.push_back("wall");
+                {
+                    const auto ov = surfaces ? surfaces->find(e->keyword()) : decltype(surfaces->end()){};
+                    const bool typed = surfaces && ov != surfaces->end() && r < ov->second.types.size();
+                    patchTypes.push_back(typed ? ov->second.types[r] : "wall");
+                }
                 if (sl)
                     if (const io::Dictionary* rd = sl->findDict("regions"))
                         if (const io::Dictionary* rr = findMatching(rd, rn))
@@ -2998,6 +2997,14 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 bottom = wallOnSurface(mesh, layered, tris, *gridPtr, tris0, cellSize);
             }
             mesher::LayerStats lst;
+            // layerControls slidePatches (zMin zMax): layers slide along
+            // these box sides (2-D meshes one cell thick).
+            ls.slidePatches.assign(mesh.patches.size(), 0);
+            if (const io::Dictionary* lc = dict.findDict("layerControls"))
+                if (lc->found("slidePatches"))
+                    for (const std::string& n : lc->get<std::vector<std::string>>("slidePatches"))
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                            if (mesh.patches[p].name == n) ls.slidePatches[p] = 1;
             mesh = mesher::addLayers(mesh, layered, cellSize, ls, lst, fromSurface ? &bottom : nullptr);
             mesh.validate();
             std::cout << "Layers: " << nLayers << " on " << lst.layeredFaces << " of " << lst.wallFaces
@@ -3057,6 +3064,34 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 q.z = static_cast<scalar>(dlo[2] + (static_cast<double>(q.z) - dlo[2]) / stretch[2]);
             }
 
+        return mesh;
+    }
+}
+
+int runPolyHexcoreMesh(const std::vector<std::string>& args) {
+    std::string caseDir = ".";
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& s = args[i];
+        if (s == "-case" && i + 1 < args.size()) {
+            caseDir = args[++i];
+        } else if (s == "-help" || s == "-h" || s == "--help") {
+            std::cout << "Usage: vela polyHexcoreMesh [-case <dir>]\n"
+                         "VelaCFD's octree mesher (hexahedral core, cut cells at the surface, optional prism layers), "
+                         "driven by system/polyHexcoreMeshDict. Writes constant/polyMesh.\n";
+            return 0;
+        } else {
+            std::cerr << "vela polyHexcoreMesh: unknown option " << s << " (see -help)\n";
+            return 1;
+        }
+    }
+    try {
+        const auto t0 = std::chrono::steady_clock::now();
+        const fs::path root(caseDir);
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary dict = io::readDictionary((root / "system" / "polyHexcoreMeshDict").string(), po);
+        const io::ControlDict control = io::readControlDict(caseDir);
+        const PolyMesh mesh = buildPolyHexcoreMesh(caseDir, dict, nullptr);
         const fs::path out = root / "constant" / "polyMesh";
         fs::create_directories(out);
         const io::WriteOptions wo = control.writeOptions();
