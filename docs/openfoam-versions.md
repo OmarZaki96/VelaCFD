@@ -60,6 +60,7 @@ prints the mapping:
 | `shockFluid` | `rhoCentralFoam` |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
+| `solidDisplacement` | `solidDisplacementFoam` (OpenFOAM 13 form, below) |
 
 Other modules are refused; `-solver <application>` picks an application
 by hand.
@@ -72,8 +73,38 @@ A transient `multicomponentFluid` region is a fluid region that also
 solves its species as OpenFOAM 13 does (one `div(phi,Yi_h)` scheme for the
 species and the energy, unity-Lewis diffusion with kappa/Cp, the `Yi`
 solver settings; gate foundationMulticomponentRegion, next to a film and a
-solid, 1e-11). Clouds in such a region (the multiRegion/film tutorials'
-`clouds` fvModel and cloud/film transfer) are not supported yet.
+solid, 1e-11). Such a region in a case with film regions may hold the
+`clouds` fvModel (also from `#includeModel clouds`): a `reactingCloud`
+that evolves once per time step before the predictors, as OpenFOAM 13's
+`clouds::correct`. A coupled cloud (`coupled yes`, explicit source terms)
+puts its mass into rhoEqn and the p_rgh equation, its momentum into U, its
+species into Yi and its enthalpy into he (semiImplicit schemes are refused
+in a region). Its `surfaceFilmModel cloudFilmTransfer` with the film
+region's `filmCloudTransfer` fvModel puts the parcels that hit the film
+patch into the film (interactionType `absorb` or `bounce`): mass,
+momentum relative to the wall velocity (its film-normal part enters the
+film pressure) and the liquid's sensible enthalpy, per face over the face
+area, VbyA and the time step, in the alpha, U and he equations of the
+film. `reactingLookupTableInjection` follows OpenFOAM 13's injection
+(`randomise` draws the injector from the cloud's generator). Gate
+foundationFilmClouds, 1e-11. The film's `ejection` model `dripping`
+(`drippingCoeffs`: `deltaStable`, `minParticlesPerParcel`,
+`parcelDistribution` `fixedValue` or `RosinRammler`) sheds the film above
+`deltaStable` where it hangs under its wall, as implicit sinks in alpha,
+U and he, and the cloud injects that mass as parcels at the film surface
+in the next time step (same gate, a hanging film). interactionType
+`splashBai` splashes as OpenFOAM 13 does: its draws come from the cloud's
+generator (the one that picks the injectors), its tangent directions from
+the face normal alone, and the step's parcels are all injected before they
+move (same gate). The other ejection models are not supported yet.
+multiRegion/film hotBoxes, splashPanel, cylinder and cylinderDripping match
+OpenFOAM 13 with tight solver tolerances (splashPanel's injector sits on cell edges, where the
+tracking's ties leave its parcels 1e-6 apart; moved off them they agree to
+1e-12). A film's symmetry planes take OpenFOAM 13's constraint: zero snGrad
+of p, rho and alpha, and `rAU*H()` without its normal part. OpenFOAM 13's
+`mappedExtrudedWall` is a wall (wall functions, wall distance). The film's
+gradients take the selected scheme: `filmGauss` or plain `Gauss` (as the
+cylinder tutorials).
 Transient cases of fluid, multicomponentFluid and solid regions follow
 OpenFOAM 13's foamMultiRun order: every region's predictors (the solid
 energy before the gas pressure), then the pressure correctors, with alphat
@@ -284,6 +315,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equations. eConst/hConst energies then use OpenFOAM 13's reference
   `Tref` = 298.15 K (v1912: Cv T), which sets the energy carried by the
   transferred mass.
+- fvModels `compressible::VoFTurbulenceDamping` (interface turbulence
+  damping of a mixture `kEpsilon` or `kOmega` model): the epsilon or omega
+  equation gains the interface fraction times `C2` (`beta/betaStar^2`)
+  `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
+  phase's thermo. Per-phase turbulence (`phase`) is refused.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
@@ -331,6 +367,31 @@ shockTube, forwardStep and LadenburgJet60psi tutorials):
   wall functions are read and unused, as in OpenFOAM 13.
 - With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
 
+### solidDisplacement (OpenFOAM 13)
+
+A Foundation `solidDisplacement` case (the solidDisplacement/plateHole and
+beamEndLoad tutorials) runs VelaCFD's solidDisplacementFoam with OpenFOAM
+13's inputs and step:
+
+- `constant/physicalProperties` holds `rho`, `E`, `nu`, `Cv`, `kappa` and
+  `alphav` (`{ type uniform; value ...; }` or a plain value) with
+  `planeStress` and `thermalStress`; `0/T` is read always and written
+  back. The controls are in `PIMPLE`: `compactNormalStress` (required),
+  `accelerationFactor` (default 1).
+- One `D` solve per outer corrector: the module's corrector loop lacks
+  its `do`, so `nCorrectors` and the `D` tolerance change nothing.
+- In steady cases (`d2dt2Schemes` default `steadyState`, else ddtSchemes')
+  `D += (accelerationFactor - 1)(D - D.oldTime())` after each solve,
+  from a run's second step (D.oldTime() is first made by that expression).
+- Thermal stress solves the solid energy equation first (solver controls
+  `e`); unsteady cases use the `DFinal` and `eFinal` controls.
+
+Checked against OpenFOAM 13: plateHole and beamEndLoad with tight solvers
+to 1e-13 (the tutorials' GAMG differs from OpenFOAM 13's in its first
+iterations, 1e-4 after 100 plateHole iterations; beamEndLoad's 10000
+match at write precision); gate foundationSolidDisplacement (a steady
+thermal-stress case with acceleration and a d2dt2 Euler case) 1e-13.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
@@ -376,8 +437,17 @@ static tank with sub-cycled alpha and an MRF annulus):
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
-  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
-  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+  its tables can read one tuple file through `columns (0 1)`.
+  `motionSolver motionSolverList; solvers { ... }` moves the mesh with
+  each listed solver (solidBody, or one sixDoFRigidBodyMotion body) and
+  adds up their displacements, as OpenFOAM 13 does, so a point that two
+  zones share moves by both (gate foundationMotionSolverList, exact
+  points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
+  constraint patches (movingCone's mover alone matches OpenFOAM 13).
+  Rigid-body movers, a mover together with a topology changer (the
+  `refiner` of rotatingCube, sloshingTank3D3DoF and floatingObject, the
+  `meshToMesh` mesh sequence of movingCone) and other topology changers
+  are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -644,8 +714,32 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops, adjoint
-  kOmegaSST, and topology optimisation.
+  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
+  kOmegaSST.
+
+- **adjointOptimisationFoam, v2412 topology optimisation**
+  (`designVariables` of `type topO`, `updateMethod nullSpace`, a
+  `topOSource` in `fvOptions`): porosity-based, laminar. The design is one
+  value per cell, Helmholtz-filtered (`radius` or `meanRadiusMult`,
+  `growFromWalls`) and projected with any of v2412's interpolation
+  functions (linear, tanh, sinh, SIMP, exp, BorrvallPetersson, invBP);
+  `betaMax` is given or Darcy-based (`DarcyCoeffs`, the inlet's width in
+  2-D, its hydraulic diameter in 3-D). nullSpace honours
+  `strictMaxDVChange` and reads its keys from `updateMethod` itself or
+  its `nullSpace` sub-dictionary; fixed porous zones, `IOcells` and
+  `adjointPorousZones` are applied; a start-time `alpha` field sets the
+  initial design. Each primal and adjoint solver takes its SIMPLE
+  controls (`consistent`, `momentumPredictor`,
+  `nNonOrthogonalCorrectors`) from its own `solutionControls`, as v1912
+  and v2412 do; objectives may carry a `target`; outlets may use
+  `adjointOutletVelocityFlux`. Written as v2412 writes them:
+  `uniform/topOVars`, `uniform/updateMethodDict`, `alpha`, `alphaTilda`,
+  `beta`, and the fluid-solid interface after each design update in
+  `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
+  R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
+  cases on a coarser mesh agree with v2412 to round-off over three
+  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
+  designs, turbulent porosity, and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

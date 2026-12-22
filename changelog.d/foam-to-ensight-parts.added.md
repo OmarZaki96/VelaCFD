@@ -1,1 +1,0 @@
-- `vela foamToEnsightParts` writes an EnSight Gold case with one part per cellZone and patch, matching OpenFOAM v1912's foamToEnsightParts log, partsInfo and output byte for byte.

@@ -2988,6 +2988,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     case_.purgeOldTimes();
