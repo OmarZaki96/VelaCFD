@@ -4121,6 +4121,9 @@ or `-templateDir` (VelaCFD does not ship them; without either it refuses).
   processors), non-constraint, non-mapped patches typed `wall` (category
   wall) or `patch`; header format follows `writeFormat`.
 - `-parallel` writes every `processor*` directory.
+- On v2412 cases the field and boundary headers carry the `arch` line, as
+  v2412 always writes it (the cavity tutorial and snappyMultiRegionHeater's
+  parallel call are identical with v2412).
 
 Refused: meshes in time directories, `writeCompression`, binary boundary
 files holding numbers other than labels, dictionary entries in the
