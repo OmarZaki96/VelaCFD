@@ -384,14 +384,17 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  with OpenFOAM 13's rules (below), alone or with a `solidBody` mover that
+  with OpenFOAM 13's rules (below), alone, with a `solidBody` mover that
   moves the whole mesh (`cellZone all`; sloshingTank3D3DoF matches OpenFOAM
-  13 to 2e-10 over 10 steps of refinement and unrefinement). The Foundation solid-body
+  13 to 2e-10 over 10 steps of refinement and unrefinement) or with a
+  `rigidBodyMotion` mover of one moving body (floatingObject matches
+  OpenFOAM 13 to 2e-9 over 5 steps that all refine). The Foundation solid-body
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
-  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
-  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+  its tables can read one tuple file through `columns (0 1)`. Other movers
+  with the refiner (a `solidBody` zone, `multiSolidBodyMotionSolver` lists,
+  several moving bodies) and other topology changers are refused.
 - The `refiner` topology changer follows OpenFOAM 13, which differs from
   v1912's dynamicRefineFvMesh: no refinement on the first step of a run,
   then every `refineInterval` steps counted before the time step advances;
@@ -408,9 +411,22 @@ static tank with sub-cycled alpha and an MRF annulus):
   the motion of the step, a new point's initial position is the inverse
   of the last motion's transformation of its position, and the pressure
   keeps its reference level (OpenFOAM 13 does not set it again after a
-  change; the reference cell keeps its label). A 3-D dam break with
-  refinement and unrefinement matches OpenFOAM 13 to 1e-11, also in a
-  closed turning box (gate `foundationRefiner`). Restarts and decomposed
+  change; the reference cell keeps its label). With a rigid body a new
+  point's initial position comes from the body's transformation scaled by
+  its weight (three passes of the point-edge distance over the new initial
+  points, the distance wave stopped beyond `outerDistance`), kept points
+  keep their weights, a point of weight zero (up to DBL_EPSILON) keeps the
+  displacement it took from its hexRef8 master point (an edge's lower
+  point, a face's first point, the first point of a cell's first face), and
+  the body continues from its state; new faces start at the point
+  OpenFOAM 13 starts them. OpenFOAM 13's quaternion slerp (through acos of
+  w), its swept-volume face centre (projected areas) and DBL_EPSILON
+  weight limits are followed: on small rotations they decide the round-off
+  of the mesh flux. A 3-D dam break with refinement and unrefinement
+  matches OpenFOAM 13 to 1e-11, also in a closed turning box, and a cube
+  floating in the dam break to 6e-9 (U in a few cells next to split
+  faces; the other fields 5e-11) after 40 steps and 25 mesh changes (gate
+  `foundationRefiner`). Restarts and decomposed
   runs with a mover and the refiner, and other movers with it, are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for

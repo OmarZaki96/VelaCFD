@@ -110,6 +110,28 @@ Vec3 decompositionCentre(const label* v, label n, const std::vector<Vec3>& p) {
     Vec3 mid{};
     for (label k = 0; k < n; ++k) mid += p[v[k]];
     mid /= scalar(n);
+    if (foundationGeometryFlag()) {
+        // OpenFOAM 13's face::centre: weights projected on the face normal
+        // (they differ on the non-planar faces of a deforming mesh).
+        Vec3 sumN{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = p[v[k]];
+            const Vec3& r = p[v[(k + 1) % n]];
+            sumN += cross(r - q, mid - q);
+        }
+        const scalar magN = mag(sumN);
+        const Vec3 hat = magN > vSmall ? sumN / magN : Vec3{};
+        scalar sumAn = 0;
+        Vec3 sumAnc{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = p[v[k]];
+            const Vec3& r = p[v[(k + 1) % n]];
+            const scalar an = dot(cross(r - q, mid - q), hat);
+            sumAn += an;
+            sumAnc += an * (q + r + mid);
+        }
+        return sumAn > vSmall ? ((scalar(1) / scalar(3)) * sumAnc) / sumAn : mid;
+    }
     scalar sumA = 0;
     Vec3 sumAc{};
     for (label k = 0; k < n; ++k) {

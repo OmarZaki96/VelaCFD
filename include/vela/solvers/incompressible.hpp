@@ -782,6 +782,13 @@ protected:
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
+    // A solver rebuilt after a refinement of a mesh moved by a body: the
+    // body state to continue from and the run's start time (its
+    // pointDisplacement conditions).
+    std::vector<double> carriedBodyState_;
+    std::vector<double> carriedBodyWeights_;     // OpenFOAM's mapped point weights
+    std::vector<Vec3> carriedBodyDisplacement_;  // and point displacements
+    std::string bodyStartTime_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).

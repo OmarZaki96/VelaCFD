@@ -51,6 +51,7 @@
 #include "vela/mesh/refined_base_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
@@ -72,6 +73,12 @@ struct MeshRefinement {
     // points of the current mesh, for the rebuilt solver (empty before the
     // first change).
     std::vector<Vec3> points0;
+    // ... moved by a body (rigidBodyMotion): its state, and the start time
+    // of the run (where its pointDisplacement conditions are).
+    std::vector<double> bodyState;
+    std::vector<double> bodyWeights;     // per point of the current mesh
+    std::vector<Vec3> bodyDisplacement;  // the mapped point displacements
+    std::string bodyStartTime;
     // A decomposed run: every processor holds the whole (undecomposed) mesh
     // in the engine and refines it as v1912's synchronised hexRef8 does
     // (children stay on their parent's processor); this processor's mesh is
@@ -859,6 +866,10 @@ void IncompressibleSolver::createRefinement() {
             // from the initial points of the new mesh.
             motion_->setPoints0(refinement_->points0);
             meshPoints0_ = refinement_->points0;
+            carriedBodyState_ = refinement_->bodyState;
+            carriedBodyWeights_ = refinement_->bodyWeights;
+            carriedBodyDisplacement_ = refinement_->bodyDisplacement;
+            bodyStartTime_ = refinement_->bodyStartTime;
         }
         return;
     }
@@ -880,9 +891,12 @@ void IncompressibleSolver::createRefinement() {
         if (!setup_.movingRefinement)
             io::refuse("dynamicMesh", "a mover with the refiner topology changer works in incompressibleVoF only "
                                       "so far");
-        if (!motion_->solidBody() || motion_->nMovingPoints() != polyMesh_->points.size())
-            io::refuse("dynamicMesh", "a mover with the refiner topology changer: only the solidBody motion solver "
-                                      "moving the whole mesh (cellZone all) is supported so far");
+        const bool wholeSolidBody = motion_->solidBody() && motion_->nMovingPoints() == polyMesh_->points.size();
+        if (!wholeSolidBody && motion_->solver() != "rigidBodyMotion")
+            io::refuse("dynamicMesh",
+                       "a mover with the refiner topology changer: only the solidBody motion solver "
+                       "moving the whole mesh (cellZone all) and rigidBodyMotion are supported so "
+                       "far");
         if (parallel::active())
             io::refuse("dynamicMesh", "a mover with the refiner topology changer in a decomposed run is not "
                                       "supported yet");
@@ -1213,7 +1227,40 @@ bool IncompressibleSolver::refineMesh() {
         },
         log_, dist ? &candidates : nullptr);
     if (!changed) return false;
-    if (motion_) {
+    if (motion_ && motion_->bodyMotion()) {
+        // OpenFOAM's rigidBodyMeshMotion::topoChange (the body's motion of
+        // the previous step), and the body state for the rebuilt solver.
+        if (!bodyMotion_) throw std::logic_error("refineMesh: a body motion before its first move");
+        std::vector<Vec3> p0 = meshPoints0_;
+        std::vector<double> w = carriedBodyWeights_;  // empty: the motion's own
+        // The point displacements, mapped as OpenFOAM maps pointDisplacement
+        // (a new point copies its master's).
+        std::vector<Vec3> disp(meshPoints0_.size());
+        for (std::size_t k = 0; k < disp.size(); ++k) disp[k] = movedMesh_->points[k] - meshPoints0_[k];
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            std::vector<Vec3> q;
+            std::vector<double> nw;
+            if (!bodyMotion_->topoChangePoints0(*meshes[i + 1], maps[i].pointMap, p0, w, q, nw))
+                io::refuse("dynamicMesh", "a mover with the refiner topology changer: " + motion_->solver() +
+                                              " with more than one moving body is not supported yet");
+            p0 = std::move(q);
+            w = std::move(nw);
+            std::vector<Vec3> nd(maps[i].pointMap.size());
+            for (std::size_t k = 0; k < nd.size(); ++k) {
+                const label o = maps[i].pointMap[k] >= 0         ? maps[i].pointMap[k]
+                                : k < maps[i].pointMaster.size() ? maps[i].pointMaster[k]
+                                                                 : -1;
+                if (o < 0) throw std::logic_error("refineMesh: a new point without a master");
+                nd[k] = disp[static_cast<std::size_t>(o)];
+            }
+            disp = std::move(nd);
+        }
+        refinement_->bodyDisplacement = std::move(disp);
+        refinement_->points0 = std::move(p0);
+        refinement_->bodyWeights = std::move(w);
+        refinement_->bodyState = bodyMotion_->state();
+        refinement_->bodyStartTime = bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_;
+    } else if (motion_) {
         // OpenFOAM's solidBodyMotionSolver::topoChange: a kept point keeps
         // its initial position, a new one takes the inverse of the last
         // motion's transformation (the previous time's) of its position.
@@ -1237,8 +1284,13 @@ bool IncompressibleSolver::refineMesh() {
         distributeChange(*polyMesh_, *dist, meshes, maps, oldVolumes, localExtras);
     }
 
-    // The fields mapped to the new mesh, written for the rebuilt solver.
+    // The fields mapped to the new mesh, written for the rebuilt solver
+    // (a body motion's point field: remade by the rebuilt motion).
     std::vector<io::FieldData> data = collectFieldData(true);
+    if (motion_)
+        data.erase(std::remove_if(data.begin(), data.end(),
+                                  [](const io::FieldData& f) { return f.className.rfind("point", 0) == 0; }),
+                   data.end());
     // OpenFOAM maps every boundary value and evaluates the conditions only
     // when the solver next corrects them, so the snapshot keeps the current
     // values of conditions that do not write one (zeroGradient), and the

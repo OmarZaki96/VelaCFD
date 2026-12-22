@@ -17,10 +17,20 @@
 # case closes the box and turns it (a solidBody mover, rotatingMotion, with
 # the refiner): the mesh is refined at its moved points, a new point's
 # initial position is the inverse of the last motion of its position, and
-# the pressure keeps its reference level through the rebuild. Fields
+# the pressure keeps its reference level through the rebuild. A third case
+# floats a cube in the open box (a rigidBodyMotion mover, the cube free to
+# rise and turn, with the refiner): a new point's initial position comes
+# from the body's motion scaled by its weight (OpenFOAM 13's
+# rigidBodyMeshMotion::topoChange, three passes of the point-edge distance,
+# which stops beyond outerDistance), a kept point keeps its weight, a point
+# of zero weight keeps the displacement mapped from its hexRef8 master
+# point, the body continues from its state, and the new faces start where
+# OpenFOAM's do (their first points name those masters). Fields
 # (alpha.water, U, p_rgh, phi) are compared cell by cell matched by position
-# (compare_refined.py), after 40 steps (0.04 s).
-# Must-fail control: nBufferLayers 1 -> 0 (a different refined mesh).
+# (compare_refined.py), after 40 steps (0.04 s); the floating case to 3e-8
+# (U differs by about 1e-8 in a few cells next to split faces).
+# Must-fail controls: nBufferLayers 1 -> 0 (a different refined mesh), and
+# the floating cube's outerDistance 0.05 -> 0.06 (other mesh motion).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (OpenFOAM 13 runs on VelaCFD's blockMesh and setFields output).
@@ -38,9 +48,10 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationRefiner"
 COMPARE="$HERE/../solvers/compare_refined.py"
 TOL=${VELA_REFINER_TOL:-1e-8}
+FLOAT_TOL=${VELA_REFINER_FLOAT_TOL:-3e-8}
 TIMES="0.04"
 FIELDS="alpha.water U p_rgh phi"
-CASES="static moving"
+CASES="static moving floating"
 MESH="points faces owner neighbour boundary"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -48,19 +59,53 @@ header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-field() {  # file class dims internal wall-condition atmosphere-condition
+field() {  # file class dims internal wall-condition atmosphere-condition [body-condition]
     { header "$2" "$(basename "$1")"
       printf 'dimensions %s;\ninternalField %s;\nboundaryField\n{\n' "$3" "$4"
-      printf '    walls { %s }\n    atmosphere { %s }\n}\n' "$5" "$6"
+      printf '    walls { %s }\n    atmosphere { %s }\n' "$5" "$6"
+      if [ -n "${7:-}" ]; then printf '    body { %s }\n' "$7"; fi
+      printf '}\n'
     } > "$1"
 }
 
-setUp() {  # dir nBufferLayers static|moving
+floatingMesh() {  # blockMeshDict: the box with a cube cut out of its middle (26 blocks)
+    python3 - <<'EOF'
+X, Z, N, NZ = [0, 0.06, 0.10, 0.16], [0, 0.02, 0.06, 0.08], [3, 2, 3], [1, 2, 1]
+v = lambda i, j, k: i + 4 * j + 16 * k
+blocks, patches = [], {"atmosphere": [], "walls": [], "body": []}
+for k in range(3):
+    for j in range(3):
+        for i in range(3):
+            if (i, j, k) == (1, 1, 1):
+                continue
+            c = [v(i, j, k), v(i + 1, j, k), v(i + 1, j + 1, k), v(i, j + 1, k)]
+            c += [p + 16 for p in c]
+            blocks.append("hex (%s) (%d %d %d) simpleGrading (1 1 1)" % (" ".join(map(str, c)), N[i], N[j], NZ[k]))
+            for d, f in (((-1, 0, 0), (0, 4, 7, 3)), ((1, 0, 0), (1, 2, 6, 5)), ((0, -1, 0), (0, 1, 5, 4)),
+                         ((0, 1, 0), (3, 7, 6, 2)), ((0, 0, -1), (0, 3, 2, 1)), ((0, 0, 1), (4, 5, 6, 7))):
+                n = (i + d[0], j + d[1], k + d[2])
+                name = "body" if n == (1, 1, 1) else None
+                if min(n) < 0 or max(n) > 2:
+                    name = "atmosphere" if d[1] == 1 else "walls"
+                if name:
+                    patches[name].append("(%s)" % " ".join(str(c[q]) for q in f))
+print("convertToMeters 1;")
+print("vertices ( %s );" % " ".join("(%g %g %g)" % (X[i], X[j], Z[k])
+                                     for k in range(4) for j in range(4) for i in range(4)))
+print("blocks ( %s );" % " ".join(blocks))
+print("boundary\n(")
+for name, t in (("atmosphere", "patch"), ("walls", "wall"), ("body", "wall")):
+    print("    %s { type %s; faces (%s); }" % (name, t, " ".join(patches[name])))
+print(");")
+EOF
+}
+
+setUp() {  # dir nBufferLayers static|moving|floating
     local c=$1 top=patch
     [ "$3" = moving ] && top=wall
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
-      cat <<EOF
+      if [ "$3" = floating ]; then floatingMesh; else cat <<EOF
 convertToMeters 1;
 vertices ( (0 0 0) (0.16 0 0) (0.16 0.16 0) (0 0.16 0) (0 0 0.04) (0.16 0 0.04) (0.16 0.16 0.04) (0 0.16 0.04) );
 blocks ( hex (0 1 2 3 4 5 6 7) (8 8 2) simpleGrading (1 1 1) );
@@ -70,6 +115,7 @@ boundary
     walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7)); }
 );
 EOF
+      fi
     } > "$c/system/blockMeshDict"
     { header dictionary setFieldsDict
       cat <<'EOF'
@@ -128,6 +174,38 @@ EOF
         > "$c/constant/g"
     { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     { header dictionary dynamicMeshDict
+      if [ "$3" = floating ]; then
+          cat <<'EOF'
+mover
+{
+    type motionSolver;
+    libs ("librigidBodyMeshMotion.so");
+    motionSolver rigidBodyMotion;
+    rigidBodyMotionCoeffs
+    {
+        report on;
+        solver { type Newmark; }
+        accelerationRelaxation 0.7;
+        bodies
+        {
+            cube
+            {
+                type cuboid;
+                parent root;
+                L (0.04 0.04 0.04);
+                mass 0.032;
+                centreOfMass (0 0 0);
+                transform (1 0 0 0 1 0 0 0 1) (0.08 0.08 0.04);
+                joint { type composite; joints ( { type Py; } { type Rz; } ); }
+                patches (body);
+                innerDistance 0.01;
+                outerDistance 0.05;
+            }
+        }
+    }
+}
+EOF
+      fi
       if [ "$3" = moving ]; then
           cat <<'EOF'
 mover
@@ -159,7 +237,16 @@ topoChanger
 }
 EOF
     } > "$c/constant/dynamicMeshDict"
-    if [ "$3" = moving ]; then
+    if [ "$3" = floating ]; then
+        field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' \
+            'type pressureInletOutletVelocity; value uniform (0 0 0);' 'type movingWallVelocity; value uniform (0 0 0);'
+        field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' 'type fixedFluxPressure; value uniform 0;' \
+            'type prghTotalPressure; p0 uniform 0; value uniform 0;' 'type fixedFluxPressure; value uniform 0;'
+        field "$c/0/alpha.water" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;' \
+            'type inletOutlet; inletValue uniform 0; value uniform 0;' 'type zeroGradient;'
+        field "$c/0/pointDisplacement" pointVectorField '[0 1 0 0 0 0 0]' 'uniform (0 0 0)' \
+            'type fixedValue; value uniform (0 0 0);' 'type fixedValue; value uniform (0 0 0);' 'type calculated;'
+    elif [ "$3" = moving ]; then
         field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' \
             'type movingWallVelocity; value uniform (0 0 0);' 'type movingWallVelocity; value uniform (0 0 0);'
         field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' 'type fixedFluxPressure; value uniform 0;' \
@@ -208,11 +295,11 @@ runVela() {  # dir
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
-compareAll() {  # dir reference
+compareAll() {  # dir reference [tolerance]
     local t ok=0
     for t in $TIMES; do
         # shellcheck disable=SC2086
-        python3 "$COMPARE" "$2" "$t" "$1" "$t" "$TOL" $FIELDS || ok=1
+        python3 "$COMPARE" "$2" "$t" "$1" "$t" "${3:-$TOL}" $FIELDS || ok=1
     done
     return $ok
 }
@@ -236,7 +323,9 @@ for k in $CASES; do
         fail=1
     fi
     grep -q "Unrefined" "$REF/$k/changes.txt" || { echo "  $k: the reference has no unrefinement"; fail=1; }
-    if compareAll "$WORK/case-$k" "$r"; then
+    tol=$TOL
+    [ "$k" = floating ] && tol=$FLOAT_TOL
+    if compareAll "$WORK/case-$k" "$r" "$tol"; then
         echo "PASS refiner dam break, $k ($(wc -l < "$REF/$k/changes.txt") mesh changes)"
     else
         echo "FAIL refiner dam break, $k"; fail=1
@@ -251,6 +340,18 @@ if compareAll "$WORK/control" "$WORK/reference-static" > "$WORK/control/compare.
     echo "must-fail control PASSED: the comparison cannot see the buffer layers"; fail=1
 else
     echo "PASS must-fail control (nBufferLayers 1 -> 0)"
+fi
+
+setUp "$WORK/control-floating" 1 floating
+sed -i 's/outerDistance 0.05;/outerDistance 0.06;/' "$WORK/control-floating/constant/dynamicMeshDict"
+grep -q "outerDistance 0.06;" "$WORK/control-floating/constant/dynamicMeshDict"
+prepare "$WORK/control-floating"
+runVela "$WORK/control-floating"
+if compareAll "$WORK/control-floating" "$WORK/reference-floating" "$FLOAT_TOL" > "$WORK/control-floating/compare.log" 2>&1; then
+    cat "$WORK/control-floating/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the body's mesh motion"; fail=1
+else
+    echo "PASS must-fail control (outerDistance 0.05 -> 0.06)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation refiner validation: PASS" ||
