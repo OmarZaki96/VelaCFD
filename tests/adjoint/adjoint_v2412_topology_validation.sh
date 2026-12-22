@@ -242,16 +242,19 @@ prepare() {
 # extract <case> <out>: the compared results, as text.
 extract() {
     python3 - "$1" "$2" <<'PY'
-import base64, os, re, shutil, struct, sys
+import base64, gzip, os, re, shutil, struct, sys
 case, out = sys.argv[1], sys.argv[2]
 shutil.rmtree(out, ignore_errors=True)
 os.makedirs(out)
 times = sorted((d for d in os.listdir(case) if re.fullmatch(r'[0-9.]+', d)), key=float)
 last = times[-1]
 
+def raw(path):
+    return open(path, 'rb').read() if os.path.exists(path) else gzip.open(path + '.gz').read()
+
 def lists(path):
     """Every 'key [nonuniform List<scalar>] N ( ... )' list of a file, ascii or binary, as text."""
-    b = open(path, 'rb').read()
+    b = raw(path)
     binary = re.search(rb'format\s+binary', b[:2000]) is not None
     res, pos = [], 0
     pat = re.compile(rb'(\w+)\s+(?:nonuniform\s+List<scalar>\s*)?(\d+)\s*\(')
@@ -276,12 +279,12 @@ for f in sorted(os.listdir(od)):
     shutil.copy(os.path.join(od, f), os.path.join(out, 'objective_' + f))
 u = os.path.join(case, last, 'uniform')
 open(os.path.join(out, 'topOVars'), 'w').write('\n'.join(lists(os.path.join(u, 'topOVars'))) + '\n')
-um = open(os.path.join(u, 'updateMethodDict'), 'rb').read().decode('latin-1')
+um = raw(os.path.join(u, 'updateMethodDict')).decode('latin-1')
 um = um.split('// * * *', 1)[-1]
 keep = [m.group(0) for m in re.finditer(r'^\s*(\w+)\s+[-0-9.eE+]+;', um, re.M)]
 open(os.path.join(out, 'updateMethod'), 'w').write('\n'.join(k.strip() for k in keep) + '\n')
 sd = os.path.join(u, 'solvers')
-for f in sorted(os.listdir(sd)):
+for f in sorted(x.removesuffix('.gz') for x in os.listdir(sd)):
     s = [l for l in lists(os.path.join(sd, f)) if l.startswith('sensitivities')]
     if s:
         open(os.path.join(out, 'solver_' + f), 'w').write(s[0] + '\n')
