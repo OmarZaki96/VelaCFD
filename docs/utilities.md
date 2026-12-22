@@ -35,7 +35,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela refineHexMesh` | refineHexMesh | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
-| `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
+| `vela renumberMesh` | renumberMesh | done (CuthillMcKee, random, manual; serial and -parallel) |
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
@@ -297,9 +297,25 @@ is the pivot v1912's bisection settles on, within a tolerance of
 `-reconstruct` joins the fields of the selected times of a case that
 redistributePar decomposed (the processor meshes must have
 `faceProcAddressing`) like reconstructPar, in the libraries' written form.
+Each time uses the processor meshes of that time (a mesh written to a time
+directory by a redistribution, else `constant`); processors without cells
+are skipped. The undecomposed mesh is not rewritten (v1912 writes its own
+reconstruction, in a different cell order).
 
-Refused: redistributing an already decomposed case to another count, no
-mode flag on an undecomposed case (v1912 then decomposes into a new time
+Without `-decompose` or `-reconstruct`, a decomposed case is redistributed
+to the `numberOfSubdomains` of the (`-decomposeParDict`) dictionary: the
+fields of the start time (`startFrom`, `-latestTime`, `-time`) are joined
+on the undecomposed mesh and decomposed again. As v1912 (without
+`-overwrite`) the new processor meshes and fields go to the next time
+(time + deltaT), each processor that held no mesh gets an empty mesh in
+`constant`, and `-cellDist` writes the wanted processor of each cell as
+`cellDist` on the old processors at the time read. The new processor meshes
+are decomposePar's with fvMeshDistribute's cell order (the cells as they
+arrive from the old processors, each in its old order), so the pressure
+reference cell and the solution match a v1912 run; faces and points keep
+decomposePar's order. Under `mpirun ... -parallel` the master does the work.
+
+Refused: no mode flag on an undecomposed case (v1912 then decomposes into a new time
 and writes empty meshes to the other processors), `-allRegions`,
 `-dry-run`, scotch and other graph methods, compressed files, Lagrangian
 clouds and patch types whose written form is not decoded.
@@ -313,6 +329,16 @@ processors), channel395 (split across the cyclic), reactingFoam SandiaD_LTS
 (radiation and wall-function patches) and overLaplacianDyMFoam heatTransfer
 (overset, cellMotion); `-reconstruct` default, `-latestTime` and
 `-withZero`; refusals; a must-fail control (a different split).
+
+`tests/parallel/redistribute_par_validation.sh` (gate `redistributePar`)
+runs the v1912 tutorial mesh/parallel/cavity step by step under mpirun in
+both codes (method simple, writePrecision 17, solvers to 1e-14, shortened
+runs): decomposition, renumberMesh -parallel CuthillMcKee and random (with
+writeMaps), icoFoam, redistribution 2 -> 5 processors with `-cellDist`,
+icoFoam on 5 and `-reconstruct`. Processor meshes, addressing and
+renumbered fields are compared file by file, solution fields to 1e-8
+(1e-14 in practice), the redistributed and reconstructed ones matched by
+cell and face centre; a must-fail control changes nu by 0.1%.
 
 ## mapFieldsPar
 
@@ -2513,14 +2539,24 @@ does with its default `CuthillMcKee` method:
   round where needed; boundary faces and points keep their order.
 - Zones and sets are renumbered (zones sorted, face zone flips following
   turned faces); snappyHexMesh's `cellLevel` follows its cells.
-- The start time's volume, surface and point fields are mapped (surface
-  values are not negated on turned faces) and written back as OpenFOAM
-  writes them. The mesh and fields go to the start time with
-  `-overwrite`, else to the start time plus deltaT.
+- The start time's volume, surface and point fields are mapped (oriented
+  surface fields, such as OpenFOAM's `phi`, change sign on turned faces;
+  others keep their values) and written back as OpenFOAM writes them. The
+  mesh and fields go to the start time with `-overwrite`, else to the
+  start time plus deltaT.
+- `method random` (randomRenumber: `Random(0)`, ten sweeps of swaps) and
+  `method manual` (`manualCoeffs { dataFile <file>; }`, a new-to-old
+  labelList in the mesh's instance) besides CuthillMcKee. `writeMaps true`
+  writes `cellMap`, `faceMap` and `pointMap` to the polyMesh and the
+  volScalarFields `cellID` and `origCellID`.
+- `-parallel` (mpirun): each processor renumbers its own mesh (processor
+  faces are not part of the graph, the log reports the sums and maxima
+  over processors); the processor addressing (`cell`/`face`/
+  `pointProcAddressing`) follows the new numbering, flipped faces negated.
 
-Refused: other methods and dictionary options (`random`, `reverse`,
-`sortCoupledFaceCells`, ...), time options, `-parallel`, processor
-patches.
+Refused: other methods and dictionary options (`reverse`,
+`sortCoupledFaceCells`, `blockSize`, ...), time options and processor
+patches in a serial run.
 
 ### Validation
 
