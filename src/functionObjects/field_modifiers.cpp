@@ -2333,7 +2333,7 @@ std::vector<double> sumOverProcessors(const std::vector<double>& v) {
 
 ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"), io::v2412Dialect());
     const PolyMesh& mesh = host.polyMesh();
     const auto& pl = host.context().patches();
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };

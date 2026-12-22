@@ -632,7 +632,11 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     const auto& model = host.turbulence();
     const bool hasK = model.findField("k") != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+    // OpenFOAM reads a single `field` before `fields` (v1912 and v2412).
+    const std::vector<std::string> names = dict.found("field")
+                                               ? std::vector<std::string>{dict.get<std::string>("field")}
+                                               : dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : names) {
         // v2412 adds the DES fields fd and LESRegion.
         if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
             const bool sa =
