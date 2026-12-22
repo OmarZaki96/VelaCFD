@@ -2,3 +2,4 @@
 - `nutUSpaldingWallFunction` with a `tolerance` other than 0.01 and `wallDist` method `exactDistance` (OpenFOAM v2412).
 - interfaceTrackingFvMesh reads the OpenFOAM v2412 finite-area layout (`constant/finite-area`, `<time>/finite-area`); contactAngleCavity matches v2412.
 - Spalart-Allmaras DES models in cases with a v2412 banner: the ft2 trip term follows v2412's `ft2` switch (off by default), and `turbulenceFields` writes `fd` and `LESRegion`; vortexShed matches v2412. Gate `des2412`.
+- The OpenFOAM v2412 `Curle` function object (cases with a v2412 banner): acoustic pressure at observer points or at the faces of an OBJ/STL surface, written as observer tables or a collated EnSight series; the vortexShed tutorial's outputs match v2412.

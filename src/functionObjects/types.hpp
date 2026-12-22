@@ -786,6 +786,15 @@ struct EnsightSurfaceSeries {
     long long geometryOf = -1;  // build count of the last geometry written
 };
 
+struct VtpArray;
+// One collated EnSight write of cell values on a surface (the series of
+// `surface` under foDir); v2412: OpenFOAM v2412's state file (fieldsDict).
+void writeEnsightSurfaceSeries(const std::filesystem::path& foDir, const std::string& surface,
+                               const std::string& timeName, double time, int P, bool binary, bool collate,
+                               bool meshChanged, EnsightSurfaceSeries& series, const std::vector<Vec3>& points,
+                               const std::vector<label>& conn, const std::vector<label>& offsets,
+                               const std::vector<VtpArray>& arrays, bool v2412);
+
 class Surfaces : public FunctionObject {
 public:
     Surfaces(Host& host, std::string name, const io::Dictionary& dict);
@@ -1764,6 +1773,20 @@ public:
 private:
     Vec3 force() const;
     void compute();
+    // OpenFOAM v2412 form: the acoustic pressure p(Curle) at observer
+    // points (input point) or at the face centres of a surface file (input
+    // surface), written per observer (output point, observer<i>.dat) or as
+    // an EnSight surface series (output surface).
+    void execute2412();
+    std::vector<scalar> pBoundary() const;
+    bool v2412_ = false;
+    bool surfaceOut_ = false, ensightBinary_ = false, ensightCollate_ = true;
+    std::string pName_ = "p";
+    std::vector<Vec3> observers_;
+    std::vector<Vec3> surfPoints_;
+    std::vector<label> surfConn_, surfOffsets_;
+    EnsightSurfaceSeries series_;
+    std::vector<scalar> pb0_, pb00_;  // p's patch values at the old and old-old times
     std::vector<label> patchIds_;
     double c0_ = 0;
     std::string result_;

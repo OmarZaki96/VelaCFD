@@ -815,7 +815,7 @@ estimate = 1
 
 [[gate]]
 name = "des2412"
-title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch) and turbulenceFields fd/LESRegion (v2412 banner) against stored v2412 results"
+title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch), turbulenceFields fd/LESRegion and Curle (v2412 banner) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/des2412_validation.sh"
 estimate = 1

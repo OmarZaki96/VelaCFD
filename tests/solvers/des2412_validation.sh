@@ -6,7 +6,8 @@
 # case with a v2412 banner selects: v2412 builds SpalartAllmarasDES/DDES on
 # SpalartAllmarasBase, where the ft2 trip term is a switch (off by
 # default; v1912 always has it), and its turbulenceFields function object
-# writes the DES fields fd (the DDES shielding function) and LESRegion.
+# writes the DES fields fd (the DDES shielding function) and LESRegion;
+# v2412's Curle function object (observer points or a surface).
 # OpenFOAM v1912, which CI installs, has neither, so the results are
 # compared with what OpenFOAM v2412 computed for the same case, stored in
 # tests/solvers/data/des2412 (17 digits).
@@ -15,8 +16,11 @@
 # with a uniform inlet at 1 m/s, pimpleFoam with SpalartAllmarasDDES
 # (delta cubeRootVol) and nutLowReWallFunction walls, 3 steps of 0.005 s,
 # every linear solver converged to 1e-14; turbulenceFields (fd LESRegion)
-# at every step. U, p, nuTilda, nut, fd and LESRegion (cells and patch
-# values) must agree within 1e-8 of their largest reference value.
+# at every step, and the v2412 Curle function object at two observer
+# points and at the face centres of an OBJ surface (EnSight series). U, p,
+# nuTilda, nut, fd and LESRegion (cells and patch values) and the Curle
+# tables must agree within 1e-8 of their largest reference value; the
+# EnSight values (5 digits) within 1e-4 and the series files exactly.
 # Must-fail control: the same case with a v1912 banner (the v1912 model,
 # ft2 always on; no turbulenceFields, which v1912 lacks) must FAIL.
 #
@@ -67,7 +71,29 @@ writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;
 writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
 EOD
       if [ "$ver" = v2412 ]; then
-          echo 'functions { turbulenceFields1 { type turbulenceFields; libs (fieldFunctionObjects); writeControl writeTime; fields (fd LESRegion); } }'
+          cat <<'EOD'
+functions
+{
+    turbulenceFields1 { type turbulenceFields; libs (fieldFunctionObjects); writeControl writeTime; fields (fd LESRegion); }
+    curlePoint { type Curle; libs (fieldFunctionObjects); patches (walls); c0 343; input point; output point;
+                 observerPositions ((0.5 0.8 0.025) (1.4 -0.3 0.025)); executeControl timeStep; executeInterval 1; }
+    curleSurface { type Curle; libs (fieldFunctionObjects); patches (walls); c0 343; input surface; surface surface.obj;
+                   output surface; surfaceType ensight; formatOptions { ensight { format ascii; collateTimes true; } }
+                   executeControl timeStep; executeInterval 1; }
+}
+EOD
+          python3 - "$c/surface.obj" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("# observer surface\n")
+    for j in range(4):
+        for i in range(5):
+            f.write("v %r %r 0.025\n" % (0.1 + 0.2 * i, 0.7 + 0.1 * j))
+    for j in range(3):
+        for i in range(4):
+            a = 1 + i + 5 * j
+            f.write("f %d %d %d %d\n" % (a, a + 1, a + 6, a + 5))
+PY
       fi
     } > "$c/system/controlDict"
     { header dictionary blockMeshDict
@@ -132,6 +158,9 @@ EOD
 
 FIELDS_LIST="U p nuTilda nut turbulenceProperties:fd turbulenceProperties:LESRegion"
 TIMES="0.005 0.01 0.015"
+CURLE_FILES="curlePoint/0/observer0.dat curlePoint/0/observer1.dat curleSurface/surface/fieldsDict
+curleSurface/surface/surface.case curleSurface/surface/data/00000000/pCurle curleSurface/surface/data/00000002/pCurle
+curleSurface/surface/data/00000002/time"
 
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     command -v pimpleFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -142,6 +171,10 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     for t in $TIMES; do
         mkdir -p "$REF/$t"
         for f in $FIELDS_LIST; do gzip -9n -c "$WORK/ref/$t/$f" > "$REF/$t/$f.gz"; done
+    done
+    for f in $CURLE_FILES; do
+        mkdir -p "$(dirname "$REF/postProcessing/$f")"
+        cp "$WORK/ref/postProcessing/$f" "$REF/postProcessing/$f"
     done
     echo "reference written to $REF"
     exit 0
@@ -184,6 +217,29 @@ sys.exit(0 if a == b else 1)
 PY
     done
 done
+# Curle (v2412 form): observer tables within TOL of their largest value,
+# the EnSight values (5 digits) within 1e-4, the series files identical.
+python3 - "$WORK/v2412/postProcessing" "$REF/postProcessing" "$TOL" $CURLE_FILES <<'PY' || { echo "FAIL: des2412 (Curle)"; exit 1; }
+import sys
+mine, ref, tol, files = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4:]
+ok = True
+for f in files:
+    a, b = open(mine + "/" + f).read(), open(ref + "/" + f).read()
+    if f.endswith(".dat") or f.endswith("pCurle"):
+        num = lambda s: [float(w) for w in s.split() if w[0] in "-0123456789." and w.count(".") <= 1 and w[-1].isdigit()]
+        x, y = num(a), num(b)
+        scale = max(abs(v) for v in y)
+        err = max(abs(p - q) for p, q in zip(x, y)) / scale if len(x) == len(y) else float("inf")
+        limit = tol if f.endswith(".dat") else 1e-4
+        same_text = [l for l in a.splitlines() if l.startswith("#")] == [l for l in b.splitlines() if l.startswith("#")]
+        good = err <= limit and same_text
+        print("  %s: rel %.2e (tol %g)%s %s" % (f, err, limit, "" if same_text else ", headers differ", "ok" if good else "FAILED"))
+    else:
+        good = a == b
+        print("  %s: %s" % (f, "identical" if good else "DIFFER"))
+    ok = ok and good
+sys.exit(0 if ok else 1)
+PY
 run v1912 v1912
 echo "== v1912 banner, v1912 SpalartAllmarasDDES with ft2 (must FAIL)"
 if compare v1912 U p nuTilda nut; then

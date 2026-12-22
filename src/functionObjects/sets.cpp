@@ -1912,7 +1912,7 @@ void readEnsightSeries(const fs::path& file, EnsightSurfaceSeries& series) {
 void writeEnsightSurface(const fs::path& foDir, const std::string& surface, const std::string& timeName, double time,
                          int P, bool binary, bool collate, bool pointData, bool meshChanged,
                          EnsightSurfaceSeries& series, const std::vector<Vec3>& points, const std::vector<label>& conn,
-                         const std::vector<label>& offsets, const std::vector<VtpArray>& arrays) {
+                         const std::vector<label>& offsets, const std::vector<VtpArray>& arrays, bool v2412 = false) {
     const std::string surfName = ensightFileName(surface);
     const char* per = pointData ? " per node:    1  " : " per element: 1  ";
     char buf[512];
@@ -1975,7 +1975,23 @@ void writeEnsightSurface(const fs::path& foDir, const std::string& surface, cons
                 ++nMeshes;
                 geomIds.push_back(k);
             }
-        {
+        if (v2412) {
+            // v2412 ensightOutput::writerCaching: times (16 digits) before
+            // geometry, quoted types, a name only when it differs.
+            std::ofstream fd(base / "fieldsDict");
+            fd << "// State file for writer output\n\ntimes           " << series.times.size() << " (";
+            for (double t : series.times) fd << ' ' << fmtG(t, 16);
+            fd << " );\n\ngeometry        " << geomIds.size() << " (";
+            for (std::size_t g : geomIds) fd << ' ' << g;
+            fd << " );\n\nfields\n{\n";
+            for (const auto& [name, nc] : series.fields) {
+                fd << "    " << name << "\n    {\n        type            \"" << (nc == 1 ? "scalar" : "vector")
+                   << "\";\n";
+                if (ensightVarName(name) != name) fd << "        name            " << ensightVarName(name) << ";\n";
+                fd << "    }\n";
+            }
+            fd << "}\n\n// End\n";
+        } else {
             std::ofstream fd(base / "fieldsDict");
             fd << "// Summary of Ensight fields, times\n\n";
             fd << "geometry        " << geomIds.size() << " (";
@@ -2018,6 +2034,15 @@ void writeEnsightSurface(const fs::path& foDir, const std::string& surface, cons
 }
 
 }  // namespace
+
+void writeEnsightSurfaceSeries(const std::filesystem::path& foDir, const std::string& surface,
+                               const std::string& timeName, double time, int P, bool binary, bool collate,
+                               bool meshChanged, EnsightSurfaceSeries& series, const std::vector<Vec3>& points,
+                               const std::vector<label>& conn, const std::vector<label>& offsets,
+                               const std::vector<VtpArray>& arrays, bool v2412) {
+    writeEnsightSurface(foDir, surface, timeName, time, P, binary, collate, false, meshChanged, series, points, conn,
+                        offsets, arrays, v2412);
+}
 
 // An isoSurface cut from the current iso field: cell values, patch values
 // (the owner cell's on empty patches) and volPointInterpolation point values.
