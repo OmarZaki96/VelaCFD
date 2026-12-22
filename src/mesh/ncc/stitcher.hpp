@@ -49,8 +49,10 @@ struct StitchResult {
     // patch faces and faces at their edges), with the new geometry.
     std::vector<int> changedFaces;
     std::vector<D3> changedSf, changedCf;
-    // The magnitudes of their areas before the stitch (set by the caller).
+    // Their areas (and magnitudes) and centres before the stitch (set by
+    // the caller).
     std::vector<double> changedPolyMagArea;
+    std::vector<D3> changedPolySf, changedPolyCf;
 };
 
 // OpenFOAM's face::areaAndCentre of mesh face f.

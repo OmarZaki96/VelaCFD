@@ -18,6 +18,8 @@
 //  - movingWallVelocity walls move with the mesh;
 //  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
+#include <limits>
+#include <memory>
 #include <ostream>
 
 #include "vela/core/exec.hpp"
@@ -38,6 +40,11 @@
 namespace vela::solvers {
 
 namespace {
+// A velocity condition whose nonConformalError faces OpenFOAM 13 sets to
+// movingWallSlipVelocity (fvMeshStitcher::postUnconformVolFields).
+bool movingWallVelocity(const fv::PatchField<Vec3>& pf) {
+    return pf.type() == "movingWallVelocity" || pf.type() == "movingWallSlipVelocity";
+}
 constexpr scalar kVSmallMotion = scalar(1e-300);
 }
 
@@ -89,6 +96,21 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 
 void IncompressibleSolver::setupMeshMotion() {
     if (!meshDynamic()) return;
+    checkMovingNonConformalCouples();
+    // fvMeshStitcher::postUnconformVolFields: the nonConformalError patches
+    // of an original patch whose velocity is a moving wall take
+    // movingWallSlipVelocity.
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        const Patch& p = ctx_->patches()[i];
+        if (p.type != "nonConformalError" || !p.coupling.stitchMoving) continue;
+        for (label j = 0; j < U_->nPatches(); ++j)
+            if (ctx_->patches()[j].name == p.coupling.originalPatch && movingWallVelocity(U_->patchField(j))) {
+                fv::PatchFieldSpec<Vec3> spec;
+                spec.type = "movingWallSlipVelocity";
+                spec.fieldName = U_->name();
+                U_->setPatchField(i, std::make_unique<fv::MovingWallSlipVelocityPatchField>(*ctx_, i, spec));
+            }
+    }
     mesh_->allowCrankNicolsonMotion(crankNicolsonOnMovingMesh());
     if (motion_) {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
@@ -411,6 +433,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         std::vector<Vec3>& p = movedMesh_->points;
         for (std::size_t i = 0; i < p.size(); ++i) p[i] = oldPoints[i] + (p[i] - oldPoints[i]);
     }
+    // OpenFOAM 13 non-conformal couples are stitched again on the moved
+    // points: the stitched faces' layout before the move, for the face
+    // fields mapped across the new stitch.
+    const NonConformalStitchLayout stitchBefore = nonConformalStitchLayout(*mesh_);
+    NonConformalStitchLayout stitchMeshPhi;
     if (decomposedCouplings_) {
         std::shared_ptr<const parallel::AmiHalo> amiHalo;
         label haloOffset = 0;
@@ -419,6 +446,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         ctx_->meshMoved(amiHalo);
     } else {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
+        // The stitch before its error faces are resized: the new mesh flux
+        // is shared out on it.
+        stitchMeshPhi = nonConformalStitchLayout(*mesh_);
+        if (!stitchMeshPhi.empty()) remapStitchedFaceFields(stitchBefore, stitchMeshPhi, dt);
         ctx_->meshMoved();
     }
     if (ctx_->nGhosts() > 0) U_->refreshOldTimeGhosts();
@@ -434,6 +465,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         if (newStep && crankNicolsonMeshPhi()) meshPhiOld_ = meshPhi_.clone();
         scalar* m = meshPhi_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
+        // Non-conformal couples: the swept volumes of the whole original
+        // faces shared out to their stitched faces by area.
+        if (!stitchMeshPhi.empty()) remapNonConformalMeshFlux(nullptr, stitchMeshPhi, meshPhi_);
         // fvc::meshPhi(U): the backward scheme combines this step's and the
         // previous step's swept volumes (the written meshPhi stays the
         // swept volume / deltaT).
@@ -465,6 +499,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     // dynamicMotionSolverFvMesh::update: U.correctBoundaryConditions().
     fv::volVectorField& U = *U_;
     const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
+    if (!stitchMeshPhi.empty()) stitchedFaceVelocity(nonConformalStitchLayout(*mesh_), newStep);
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi) U.correctFixedValueBoundaries();
@@ -714,6 +749,103 @@ void IncompressibleSolver::writeMovedPoints() const {
     if (interfaceTracking_)
         interfaceTracking_->write(tdir, io::timeName(time_->value(), case_.control()), case_.control().writeOptions());
     writeBodyState();
+}
+
+// The face fields across a new stitch of OpenFOAM 13 non-conformal couples
+// (fvMeshStitcher::disconnect / connect around fvMesh::movePoints), in
+// OpenFOAM 13's order: the mesh flux of the previous step (its old time);
+// the new mesh flux (the swept volumes, shared out again once moveMesh
+// computes it), which sizes the error faces; then, on the final stitch, the
+// face velocity and the fluxes at every level.
+void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
+                                                   const NonConformalStitchLayout& after, double deltaT) {
+    if (setup_.pressureName != "p" || compressible_ || !setup_.stitchMovingCouples)
+        io::refuse("nonConformalCyclic",
+                   "OpenFOAM 13 non-conformal couples on moving meshes are supported in "
+                   "incompressibleFluid (pimpleFoam) only");
+    const label nf = ctx_->nFaces();
+    if (meshPhiPrev_.size() == nf) remapNonConformalMeshFlux(&before, after, meshPhiPrev_);
+    {
+        Array<scalar> m(nf);
+        const scalar rDt = scalar(1) / static_cast<scalar>(deltaT);
+        const scalar* sv = mesh_->sweptVolumes().data();
+        scalar* mp = m.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { mp[f] = sv[f] * rDt; });
+        remapNonConformalMeshFlux(nullptr, after, m);
+        mesh_->setFaceAreas(nonConformalErrorAreas(before, after, m, deltaT));
+    }
+    const NonConformalStitchLayout final = nonConformalStitchLayout(*mesh_);
+    for (Array<Vec3>* a : {&Uf_, &UfOld_, &UfOldOld_})
+        if (a->size() == nf) remapNonConformalValues(before, final, *a);
+    for (Array<scalar>* a : {&phi_->values(), &phiOld_, &phiOldOld_})
+        if (a->size() == nf) remapNonConformalFlux(before, final, *a);
+}
+
+// What the moving non-conformal couples have been validated with
+// (incompressibleFluid against OpenFOAM 13): the rest is refused.
+void IncompressibleSolver::checkMovingNonConformalCouples() const {
+    const auto& patches = ctx_->patches();
+    bool any = false;
+    for (const Patch& p : patches) any = any || (p.type == "nonConformalCyclic" && p.coupling.stitchMoving);
+    if (!any) return;
+    const std::string what = "nonConformalCyclic";
+    auto refuse = [&](const std::string& why) {
+        io::refuse(what, "OpenFOAM 13 non-conformal couples on a moving mesh: " + why + " is not supported yet");
+    };
+    if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
+        if (d->getOrDefault<bool>("correctMeshPhi", false)) refuse("correctMeshPhi yes");
+        if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false)) refuse("moveMeshOuterCorrectors");
+    }
+    if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
+        refuse("a ddt(U) scheme other than Euler");
+    if (!mrf_->empty()) refuse("MRF");
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const Patch& p = patches[i];
+        if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;
+        const std::string pt = p_->patchField(static_cast<label>(i)).type();
+        if (pt != "nonConformalCyclic") refuse("a " + pt + " condition on " + p.name);
+        if (turbulence_ && turbulence_->type() != "laminar")
+            for (const Patch& o : patches)
+                if (o.name == p.coupling.originalPatch && o.type == "wall")
+                    refuse("a turbulence model with a wall original patch (" + o.name + ")");
+    }
+}
+
+// fvMeshStitcher::postUnconformVolFields: the nonConformalError patches
+// of U are evaluated on the new stitch, and the face velocity of every
+// stitched and error face is the interpolate of U.
+// On a new time step's move OpenFOAM stores Uf's old time level after
+// this (the stitcher leaves the old levels alone), so the old level takes
+// these values too.
+void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& layout, bool newStep) {
+    if (Uf_.size() != ctx_->nFaces()) return;
+    fv::volVectorField& U = *U_;
+    const label nif = ctx_->nInternalFaces();
+    for (const auto& o : layout.origs) U.patchField(o.errorPatch).evaluate(U.internal().data(), U.boundary().data());
+    if (ctx_->nGhosts() > 0) U.updateGhosts();
+    const auto Ui = fv::fvc::interpolate(U);
+    const Vec3* ui = Ui.values().data();
+    Vec3* uf = Uf_.data();
+    for (const auto& s : layout.sides) {
+        const label f0 = s.ghost0;
+        parallel_for(s.nActive, VELA_LAMBDA(label i) { uf[f0 + i] = ui[f0 + i]; });
+    }
+    const Vec3* ub = U.boundary().data();
+    for (const auto& o : layout.origs) {
+        const label e0 = o.error0;
+        parallel_for(2 * o.size, VELA_LAMBDA(label i) { uf[e0 + i] = ub[e0 - nif + i]; });
+    }
+    if (!newStep || UfOld_.size() != Uf_.size()) return;
+    Vec3* uo = UfOld_.data();
+    const Vec3* un = Uf_.data();
+    for (const auto& s : layout.sides) {
+        const label f0 = s.ghost0;
+        parallel_for(s.nActive, VELA_LAMBDA(label i) { uo[f0 + i] = un[f0 + i]; });
+    }
+    for (const auto& o : layout.origs) {
+        const label e0 = o.error0;
+        parallel_for(2 * o.size, VELA_LAMBDA(label i) { uo[e0 + i] = un[e0 + i]; });
+    }
 }
 
 void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {

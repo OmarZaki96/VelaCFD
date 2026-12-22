@@ -23,6 +23,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -435,7 +436,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
-    polyMesh_ = &case_.readMesh();
+    {
+        struct StitchScope {
+            explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
+            ~StitchScope() { allowMovingNonConformalStitch(false); }
+        } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        polyMesh_ = &case_.readMesh();
+    }
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());

@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 #include "ncc/stitcher.hpp"
@@ -1281,6 +1283,66 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
 
 namespace {
 
+// The number of ghosts kept for a nonConformalCyclic patch on a moving mesh
+// (stitched again at every move, with a changing number of faces): the
+// face fields keep their size, the faces beyond the stitched ones are
+// placeholders. VELA_NCC_GHOST_FACTOR (default 4) per original face of
+// both sides.
+label nonConformalGhostCapacity(label nOrig, label nNbrOrig) {
+    label factor = 4;
+    if (const char* e = std::getenv("VELA_NCC_GHOST_FACTOR"); e && *e) factor = std::max(1, std::atoi(e));
+    return factor * (nOrig + nNbrOrig) + 64;
+}
+
+label patchIndex(const PolyMesh& mesh, const std::string& name) {
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+        if (mesh.patches[i].name == name) return static_cast<label>(i);
+    return -1;
+}
+
+// After the stitched faces of a moving nonConformalCyclic patch:
+// placeholders up to the patch's capacity, faces of negligible area at its
+// original patch's first face, left out of the cells' face lists and the
+// matrices (ghostPlaceholder). (The original patch's nonConformalError
+// faces are boundary faces: FvMesh.)
+void addMovingNonConformalGhosts(const PolyMesh& mesh, const MeshGeometry& g, label pi, label ni, Couplings& cp,
+                                 std::vector<std::pair<label, std::pair<Vec3, Vec3>>>& ownGeometry) {
+    const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+    const Patch& np = mesh.patches[static_cast<std::size_t>(ni)];
+    const label oi = patchIndex(mesh, p.coupling.originalPatch), noi = patchIndex(mesh, np.coupling.originalPatch);
+    if (oi < 0 || noi < 0)
+        throw std::runtime_error("nonConformalCyclic patch " + p.name + ": original patches not found");
+    const Patch& op = mesh.patches[static_cast<std::size_t>(oi)];
+    const Patch& nop = mesh.patches[static_cast<std::size_t>(noi)];
+    const label n = cp.stitchedPatchSize[static_cast<std::size_t>(pi)];
+    const label capacity = nonConformalGhostCapacity(op.size, nop.size);
+    if (n > capacity)
+        throw std::runtime_error("nonConformalCyclic patch " + p.name + ": " + std::to_string(n) +
+                                 " stitched faces, more than the " + std::to_string(capacity) +
+                                 " kept for a moving mesh; raise VELA_NCC_GHOST_FACTOR");
+    if (op.size == 0) return;
+    const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+    cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+    const label f = op.start;
+    const label o = mesh.owner[static_cast<std::size_t>(f)];
+    const Vec3 Cf = g.faceCentres[static_cast<std::size_t>(f)];
+    const Vec3 d = Cf - g.cellCentres[static_cast<std::size_t>(o)];
+    const Vec3 Sf = d * (rootVSmall / std::max(mag(d), rootVSmall));
+    for (label k = n; k < capacity; ++k) {
+        ownGeometry.push_back({cp.nGhosts, {Sf, Cf}});
+        cp.weight.push_back(scalar(0.5));
+        cp.delta.push_back(scalar(2) * d);
+        cp.ghostFace.push_back(f);
+        cp.ghostTransform.push_back(-1);
+        cp.donorCells.push_back(o);
+        cp.donorWeights.push_back(1);
+        cp.donorFaces.push_back(f);
+        cp.ghostPlaceholder.push_back(1);
+        cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+        ++cp.nGhosts;
+    }
+}
+
 // The ghosts of an OpenFOAM 13 nonConformalCyclic patch (stitched by
 // computeGeometry): one per stitched face, whose neighbour is the cell of
 // the same face of the neighbour patch. Delta and weights as OpenFOAM 13's
@@ -1329,6 +1391,7 @@ void addNonConformalGhosts(const PolyMesh& mesh, const MeshGeometry& g, label pi
         cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
         ++cp.nGhosts;
     }
+    if (p.coupling.stitchMoving) addMovingNonConformalGhosts(mesh, g, pi, ni, cp, ownGeometry);
 }
 
 }  // namespace
@@ -1340,6 +1403,13 @@ thread_local bool oversetPatchesAllowed = false;
 }
 
 void allowOversetPatches(bool allow) { oversetPatchesAllowed = allow; }
+
+namespace {
+thread_local bool movingStitchAllowed = false;
+}
+
+void allowMovingNonConformalStitch(bool allow) { movingStitchAllowed = allow; }
+bool movingNonConformalStitchAllowed() { return movingStitchAllowed; }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;
@@ -1455,6 +1525,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
         }
     }
     if (!cp.donorPointShift.empty()) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
+    if (!cp.ghostPlaceholder.empty()) cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
     if (!ownGeometry.empty()) {
         cp.ghostOwnGeometry.assign(static_cast<std::size_t>(cp.nGhosts), 0);
         cp.ghostSf.assign(static_cast<std::size_t>(cp.nGhosts), Vec3{});

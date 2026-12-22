@@ -444,11 +444,35 @@ conditions with `patchType nonConformalCyclic` act on the coupled faces
 (not `energyJump` or `porousBafflePressure`). Wall functions on original
 patches that are walls follow OpenFOAM 13's wall-cell fractions: a wall
 cell whose wall is partly covered by the couple has its epsilon (omega) and
-G set in proportion to the uncovered wall area. Moving meshes, couples with
-a transform, `nonConformalMappedWall`
-and processor couples still run each pair of original patches as a
-`cyclicAMI` pair (with the couple's transform), reported as approximated
-(mixerVessel2D runs within about 0.5 % of OpenFOAM 13 after one step).
+G set in proportion to the uncovered wall area.
+
+On a moving mesh in `incompressibleFluid` (pimpleFoam) the couples are
+stitched again after every move, as OpenFOAM 13's moving stitcher does:
+the face fields (Uf, phi and their old time levels, the mesh flux) are
+mapped across the new stitch (area-weighted onto the original faces, then
+shared out to the new coupled faces), and each original patch's
+`nonConformalError` patch gets two faces per original face that carry the
+mesh-flux mismatch of the faceted interface. On those faces the velocity is
+`movingWallSlipVelocity` when the original patch's velocity is a moving
+wall (`movingWallVelocity`, `movingWallSlipVelocity`), and the face
+velocity Uf of every coupled and error face is the interpolate of U after
+the stitch. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
+adjustable time steps, laminar and kEpsilon, restarts from OpenFOAM 13 or
+VelaCFD output). Not yet supported there (refused): a ddt(U) scheme other
+than Euler, `correctMeshPhi yes`, `moveMeshOuterCorrectors`, MRF zones,
+jump conditions on the couple, and turbulence models with a wall original
+patch. The error patches must be the last patches of the mesh (as
+`createNonConformalCouples` writes them). The other solvers' moving
+meshes, couples with a transform, `nonConformalMappedWall` and processor
+couples still run each pair of original patches as a `cyclicAMI` pair
+(with the couple's transform), reported as approximated (mixerVessel2D
+then runs within about 0.5 % of OpenFOAM 13 after one step).
+
+`incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
+time step: maxCo (no default) and maxDeltaT (no default) limit it once the
+Courant number is above small, the step grows by at most `deltaTFactor`
+(1.2), and without a limit (the first step of a run from rest) the step is
+left as given, not fitted to the write times.
 Also read for these cases:
 
 - `movingWallSlipVelocity`: slip on a moving wall, whose normal velocity is

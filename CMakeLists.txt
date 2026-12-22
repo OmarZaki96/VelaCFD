@@ -50,6 +50,7 @@ set(VELA_HOST_SOURCES
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
+  src/mesh/ncc_remap.cpp
   src/mesh/ncc/ncc_mesh.cpp
   src/mesh/ncc/patch_intersection.cpp
   src/mesh/ncc/polygon_triangulate.cpp

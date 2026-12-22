@@ -826,11 +826,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
-    // OpenFOAM 13's nonConformalError patches: no faces on a static stitched
-    // mesh (the uncovered area stays on the original patch).
+    // OpenFOAM 13's nonConformalError patches: no faces here (the uncovered
+    // area stays on the original patch). A zero gradient condition, as
+    // OpenFOAM 13's: it does not fix the level of a pressure.
     if (p.type == "nonConformalError") {
         spec.type = "nonConformalError";
-        return std::make_unique<M>(ctx, patchi, K::calculated, spec);
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {

@@ -21,6 +21,15 @@
 # fanPressureJump on the coupled faces. The partly covered wall cells are
 # constrained in part (OpenFOAM 13's wall-cell fractions). U, p, phi, k,
 # epsilon and nut. Must-fail control: fan curve 0.5 -> 0.505.
+# Third case (rotor): a moving mesh. A 2-D annulus whose inner ring (r 0.5
+# to 1, 6 cells per quarter turn) rotates (solidBody, 1 rad/s) inside an
+# outer ring (r 1 to 1.5, 8 cells per quarter turn); the couple is stitched
+# again at every step, the face fields are mapped across the new stitch and
+# the nonConformalError faces carry the mesh-flux mismatch of the faceted
+# interface (with the original patches' movingWallSlipVelocity). Laminar,
+# PIMPLE, Euler, 10 steps: U, p, phi, Uf and meshPhi, and phi on the
+# coupled faces (nearly no flux relative to the moving faces: compared
+# against the largest |phi|, 1e-2). Must-fail control: omega 1 -> 1.001.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -40,6 +49,11 @@ TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
 END=20
 FANEND=0.2
 FANFIELDS="U p phi k epsilon nut"
+ROTEND=0.2
+ROTFIELDS="U p phi Uf meshPhi"
+# p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
+# the pressure solver's tolerance shows at 1e-10 of it.
+ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -223,6 +237,136 @@ open(path, "w").write(s)
 PY
 }
 
+# 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
+# not matching at r = 1 (nonCouple1 / nonCouple2).
+rotorBlockMesh() {
+    python3 - <<'PY'
+import math
+nr, nth_r, nth_s = 4, 6, 8
+R = [0.5, 1.0, 1.0, 1.5]  # rotor inner, rotor outer, stator inner, stator outer
+z = [0.0, 0.1]
+def vid(ri, k, zi): return zi * 16 + ri * 4 + (k % 4)
+out = ["vertices", "("]
+for zi in range(2):
+    for ri in range(4):
+        for k in range(4):
+            a = k * math.pi / 2
+            out.append("    (%.17g %.17g %.17g)" % (R[ri] * math.cos(a), R[ri] * math.sin(a), z[zi]))
+out += [");", "blocks", "("]
+for k in range(4):
+    for r0, r1, nth, zone in ((0, 1, nth_r, "rotor"), (2, 3, nth_s, "stator")):
+        h = [vid(r0, k, 0), vid(r1, k, 0), vid(r1, k + 1, 0), vid(r0, k + 1, 0),
+             vid(r0, k, 1), vid(r1, k, 1), vid(r1, k + 1, 1), vid(r0, k + 1, 1)]
+        out.append("    hex (%s) %s (%d %d 1) simpleGrading (1 1 1)" % (" ".join(map(str, h)), zone, nr, nth))
+out += [");", "edges", "("]
+for zi in range(2):
+    for ri in range(4):
+        for k in range(4):
+            a = (k + 0.5) * math.pi / 2
+            out.append("    arc %d %d (%.17g %.17g %.17g)" % (vid(ri, k, zi), vid(ri, k + 1, zi),
+                                                         R[ri] * math.cos(a), R[ri] * math.sin(a), z[zi]))
+out += [");", "boundary", "("]
+def faces(ri, outward):
+    f = []
+    for k in range(4):
+        a, b, c, d = vid(ri, k, 0), vid(ri, k + 1, 0), vid(ri, k + 1, 1), vid(ri, k, 1)
+        f.append("(%d %d %d %d)" % ((a, d, c, b) if outward else (a, b, c, d)))
+    return " ".join(f)
+out.append("    rotor { type wall; faces (%s); }" % faces(0, False))
+out.append("    stator { type wall; faces (%s); }" % faces(3, True))
+out.append("    nonCouple1 { type patch; faces (%s); }" % faces(1, True))
+out.append("    nonCouple2 { type patch; faces (%s); }" % faces(2, False))
+fb = []
+for k in range(4):
+    for r0, r1 in ((0, 1), (2, 3)):
+        fb.append("(%d %d %d %d)" % (vid(r0, k, 0), vid(r0, k + 1, 0), vid(r1, k + 1, 0), vid(r1, k, 0)))
+        fb.append("(%d %d %d %d)" % (vid(r0, k, 1), vid(r1, k, 1), vid(r1, k + 1, 1), vid(r0, k + 1, 1)))
+out.append("    frontAndBack { type empty; faces (%s); }" % " ".join(fb))
+out.append(");")
+print("\n".join(out))
+PY
+}
+
+# Moving-mesh variant: the inner ring rotates at omega (rad/s).
+rotorCase() {  # dir omega
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict; rotorBlockMesh; } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $ROTEND; deltaT 0.02;
+writeControl timeStep; writeInterval 10;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "(pcorr|p).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE
+{
+    nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0;
+    correctPhi yes; correctMeshPhi no; pRefCell 0; pRefValue 0;
+}
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 0.01;'; } \
+        > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    { header dictionary dynamicMeshDict
+      cat <<EOF
+mover
+{
+    type motionSolver; libs ("libfvMotionSolvers.so"); motionSolver solidBody; cellZone rotor;
+    solidBodyMotionFunction rotatingMotion; origin (0 0 0); axis (0 0 1); omega $2;
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
+    { header volVectorField U
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    rotor { type movingWallVelocity; value uniform (0 0 0); }
+    stator { type noSlip; }
+    nonCouple1 { type movingWallSlipVelocity; value uniform (0 0 0); }
+    nonCouple2 { type movingWallSlipVelocity; value uniform (0 0 0); }
+}
+EOF
+    } > "$c/0/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    rotor { type zeroGradient; }
+    stator { type zeroGradient; }
+    nonCouple1 { type zeroGradient; }
+    nonCouple2 { type zeroGradient; }
+}
+EOF
+    } > "$c/0/p"
+}
+
 # The patches createNonConformalCouples adds (zero faces, at the end of the
 # boundary; the faces stay on the original patches).
 addCouplePatches() {  # dir
@@ -250,15 +394,17 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
-    for c in ref reffan; do
+    rotorCase "$WORK/refrotor" 1
+    for c in ref reffan refrotor; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -269,6 +415,9 @@ for f in U p phi; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
 rf="$WORK/reference/fan/$FANEND"
 mkdir -p "$rf"
 for f in $FANFIELDS; do gunzip -c "$REF/fan/$f.gz" > "$rf/$f"; done
+rr="$WORK/reference/rotor/$ROTEND"
+mkdir -p "$rr"
+for f in $ROTFIELDS; do gunzip -c "$REF/rotor/$f.gz" > "$rr/$f"; done
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -289,17 +438,17 @@ for name in ("nonConformalCyclic_on_nonCouple1", "nonConformalCyclic_on_nonCoupl
 PY
 }
 
-comparePhi() {  # vela-file ref-file tol
-    python3 - "$1" "$2" "$3" <<'PY'
+comparePhi() {  # vela-file ref-file tol [scale: in place of the largest coupled-face |phi|]
+    python3 - "$1" "$2" "$3" "${4:-0}" <<'PY'
 import sys
 def read(p):
     return {l.split()[0]: [float(x) for x in l.split()[1:]] for l in open(p)}
-a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+a, b, tol, scale = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 ok = True
 for k in b:
     if len(a.get(k, [])) != len(b[k]):
         print("  %s: %d faces, reference %d" % (k, len(a.get(k, [])), len(b[k]))); ok = False; continue
-    d = max(abs(x - y) for x, y in zip(a[k], b[k])); m = max(abs(y) for y in b[k])
+    d = max(abs(x - y) for x, y in zip(a[k], b[k])); m = scale or max(abs(y) for y in b[k])
     print("  %s: %d faces, max |diff| = %.3e (max |ref| = %.3e)" % (k, len(b[k]), d, m))
     ok = ok and d <= tol * m
 sys.exit(0 if ok else 1)
@@ -347,6 +496,28 @@ if python3 "$FIELDS" "$WORK/fancontrol/$FANEND" "$rf" "$TOL" $FANFIELDS > "$WORK
     echo "must-fail control PASSED: the comparison cannot see the fan"; fail=1
 else
     echo "PASS must-fail control (fan curve 0.5 -> 0.505)"
+fi
+
+rotorCase "$WORK/rotor" 1
+runVela "$WORK/rotor"
+couplePhi "$WORK/rotor/$ROTEND/phi" > "$WORK/rotor/couplePhi"
+couplePhi "$rr/phi" > "$WORK/reference/rotor/couplePhi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotor/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS &&
+    comparePhi "$WORK/rotor/couplePhi" "$WORK/reference/rotor/couplePhi" "$ROTTOL" 1e-2; then
+    echo "PASS rotating non-conformal couple"
+else
+    echo "FAIL rotating non-conformal couple"; fail=1
+fi
+
+rotorCase "$WORK/rotorcontrol" 1.001
+runVela "$WORK/rotorcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotorcontrol/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS > "$WORK/rotorcontrol/compare.log" 2>&1; then
+    cat "$WORK/rotorcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
+else
+    echo "PASS must-fail control (omega 1 -> 1.001)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

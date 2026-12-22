@@ -28,6 +28,7 @@
 #include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
 
 namespace vela::functionObjects {
@@ -509,6 +510,10 @@ public:
     // walls, and with correctPhi makes phi the corrected absolute flux of
     // Uf, then relative to the mesh motion.
     void moveMesh(bool correctPhi, bool finalIter);
+    void stitchedFaceVelocity(const NonConformalStitchLayout& layout, bool newStep);
+    void checkMovingNonConformalCouples() const;
+    void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
+                                 double deltaT);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
@@ -653,6 +658,11 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // OpenFOAM 13 non-conformal couples on a moving mesh are stitched
+        // again at every move, with the face fields mapped across the new
+        // stitch (pimpleFoam / incompressibleFluid); else they run as
+        // cyclicAMI pairs.
+        bool stitchMovingCouples = false;
         // A pressure without a fixed level gets no reference cell
         // (setRefCell): dnsFoam sets none and solves the singular equation.
         bool noPressureReference = false;

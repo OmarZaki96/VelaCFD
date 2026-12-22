@@ -29,6 +29,9 @@ struct PatchCoupling {
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     std::string originalPatch;       // nonConformalCyclic: the patch it is stitched from
+    // nonConformalCyclic on a moving mesh: stitched again at every move,
+    // with room for more stitched faces than the first stitch makes.
+    bool stitchMoving{false};
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
     // cyclicPeriodicAMI: the stored number of periodic transforms (updated

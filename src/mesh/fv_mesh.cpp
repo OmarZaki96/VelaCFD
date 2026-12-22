@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
+#include "ncc/stitcher.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
 
@@ -61,8 +65,31 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     const label nG = cp.nGhosts;
     const label nPI = mesh.nInternalFaces();
     const label nPF = mesh.nFaces();
+    // The nonConformalError patches of moving non-conformal couples (no
+    // poly faces): two faces per face of their original patch (OpenFOAM
+    // 13's moving fvMeshStitcher), boundary faces after the poly ones.
+    const label np = static_cast<label>(mesh.patches.size());
+    std::vector<label> errorOrig(static_cast<std::size_t>(np), -1);
+    label nE = 0;
+    for (label pi = 0; pi < np; ++pi) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+        if (p.type != "nonConformalError" || !p.coupling.stitchMoving) {
+            if (nE > 0)
+                throw std::runtime_error("patch " + p.name +
+                                         ": patches after the nonConformalError patches of moving non-conformal "
+                                         "couples are not supported");
+            continue;
+        }
+        label oi = -1;
+        for (label j = 0; j < np; ++j)
+            if (mesh.patches[static_cast<std::size_t>(j)].name == p.coupling.originalPatch) oi = j;
+        if (oi < 0 || p.size != 0)
+            throw std::runtime_error("nonConformalError patch " + p.name + ": no original patch");
+        errorOrig[static_cast<std::size_t>(pi)] = oi;
+        nE += 2 * mesh.patches[static_cast<std::size_t>(oi)].size;
+    }
     nInternalFaces_ = nPI + nG;
-    nFaces_ = nPF + nG;
+    nFaces_ = nPF + nG + nE;
 
     // PolyMesh face of each FvMesh face.
     std::vector<label>& polyFace = polyFace_;
@@ -73,6 +100,19 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
 
     patches_ = mesh.patches;
     for (Patch& p : patches_) p.start += nG;
+    {
+        label e = nPF + nG;
+        for (label pi = 0; pi < np; ++pi) {
+            const label oi = errorOrig[static_cast<std::size_t>(pi)];
+            if (oi < 0) continue;
+            const Patch& op = mesh.patches[static_cast<std::size_t>(oi)];
+            Patch& p = patches_[static_cast<std::size_t>(pi)];
+            p.start = e;
+            p.size = 2 * op.size;
+            for (label i = 0; i < p.size; ++i) polyFace[e + i] = op.start + i / 2;
+            e += p.size;
+        }
+    }
 
     // Geometry in FvMesh numbering (cell arrays without ghosts).
     MeshGeometry pg = std::move(geometry_);
@@ -92,6 +132,24 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
                 geometry_.faceCentres[nPI + gi] = cp.ghostCf[gi];
             }
     geometry_.stitch = pg.stitch;
+    // The error faces: +-rootVSmall n of the unstitched face, at its centre
+    // (resized after each move to carry the mesh-flux error).
+    if (nE > 0) {
+        if (!pg.stitch) throw std::logic_error("nonConformalError faces: the mesh was not stitched");
+        const ncc::StitchResult& st = *pg.stitch;
+        std::unordered_map<label, std::size_t> changed;
+        for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
+        const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+        for (label k = 0; k < nE; ++k) {
+            const label f = nPF + nG + k;
+            const auto it = changed.find(polyFace[f]);
+            if (it == changed.end()) throw std::logic_error("nonConformalError faces: original face not stitched");
+            const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
+            const Vec3 Sf(scalar(a.x), scalar(a.y), scalar(a.z));
+            geometry_.faceAreas[f] = Sf * ((k % 2 == 0 ? rootVSmall : -rootVSmall) / mag(Sf));
+            geometry_.faceCentres[f] = Vec3(scalar(c.x), scalar(c.y), scalar(c.z));
+        }
+    }
     const MeshGeometry& g = geometry_;
 
     std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);
@@ -157,6 +215,8 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             // for non-coupled patches.
             d = nf * dot(nf, g.faceCentres[f] - Co);
             if (!bcFace.empty() && bcFace[f - nInternalFaces_]) d = bcDelta[f - nInternalFaces_];
+            // nonConformalErrorFvPatch::delta: Cf - C
+            if (f >= nPF + nG) d = g.faceCentres[f] - Co;
         }
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;
@@ -181,6 +241,8 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
             for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
         }
+        for (std::size_t gi = 0; gi < cp.ghostPlaceholder.size(); ++gi)
+            if (cp.ghostPlaceholder[gi]) listed[nPI + static_cast<label>(gi)] = 0;
         std::vector<label> offsets(nCells_ + 1, 0);
         for (label f = 0; f < nFaces_; ++f) {
             if (listed[f]) ++offsets[owner[f] + 1];
@@ -320,11 +382,17 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     geometryStale_ = false;
     build(moved, sameTopology);
     std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
-    for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
+    // (none on the error faces: their mesh flux is set by the solver)
+    const label nPolyFaces = moved.nFaces() + couplings_.nGhosts;
+    for (label f = 0; f < nFaces_; ++f) swept[f] = f < nPolyFaces ? sv[polyFace_[f]] : scalar(0);
     sweptVolumes_.assign(swept);
 }
 
 bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings) {
+    // Non-conformal couples are stitched again (computeGeometry) on the host.
+    if (std::any_of(moved.patches.begin(), moved.patches.end(),
+                    [](const Patch& p) { return p.type == "nonConformalCyclic"; }))
+        return false;
     static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");
     if (!deviceGeometry_ || !deviceGeometry_->matches(moved)) deviceGeometry_ = std::make_unique<DeviceGeometry>(moved);
     deviceGeometry_->compute(oldPoints, moved.points, foundationGeometry());

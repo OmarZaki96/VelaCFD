@@ -150,6 +150,13 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         io::PatchFieldData& pd = out.patches[i];
         const fv::PatchField<T>& pf = field.patchField(static_cast<label>(i));
         if (pd.type.empty()) pd.type = pf.type();
+        // OpenFOAM 13's moving non-conformal couples: the error patches of
+        // a moving wall's velocity are movingWallSlipVelocity.
+        if (patches[i].type == "nonConformalError" && pf.type() != pd.type && !isConstraint(pf.type())) {
+            pd.type = pf.type();
+            pd.dict.setText("type", pf.type());
+            pd.dict.setText("patchType", "nonConformalError");
+        }
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         pd.value.clear();

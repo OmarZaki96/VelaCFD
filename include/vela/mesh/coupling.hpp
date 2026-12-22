@@ -59,6 +59,10 @@ struct Couplings {
     // patch (which has no poly faces), else -1. Empty without such patches.
     std::vector<label> stitchedPatchSize;
     std::vector<Vec3> ghostSf, ghostCf;
+    // Per ghost (empty when there are none): 1 for the placeholders after
+    // the stitched faces of a moving nonConformalCyclic patch (left out of
+    // the cells' face lists and the matrices).
+    std::vector<char> ghostPlaceholder;
 
     // cyclicACMI faces without overlap: their ghost is zero (one donor,
     // weight 0) but the matrix coefficient still goes on the owner's
@@ -149,5 +153,12 @@ Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const
 // Overset patches are refused by buildCouplings unless the overset solvers
 // allow them (before they build their mesh).
 void allowOversetPatches(bool allow);
+
+// OpenFOAM 13 nonConformalCyclic couples on moving meshes are stitched
+// again at every move only for the solvers that map their face fields
+// across the new stitch (before they read their mesh); elsewhere they run
+// as cyclicAMI pairs.
+void allowMovingNonConformalStitch(bool allow);
+bool movingNonConformalStitchAllowed();
 
 }  // namespace vela

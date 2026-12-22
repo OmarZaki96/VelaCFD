@@ -51,9 +51,14 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
 
     auto res = std::make_shared<ncc::StitchResult>(ncc::stitch(sm, specs));
     res->changedPolyMagArea.resize(res->changedFaces.size());
+    res->changedPolySf.resize(res->changedFaces.size());
+    res->changedPolyCf.resize(res->changedFaces.size());
     for (std::size_t i = 0; i < res->changedFaces.size(); ++i) {
         const label f = res->changedFaces[i];
         res->changedPolyMagArea[i] = double(mag(g.faceAreas[static_cast<std::size_t>(f)]));
+        const Vec3 pa = g.faceAreas[static_cast<std::size_t>(f)], pc = g.faceCentres[static_cast<std::size_t>(f)];
+        res->changedPolySf[i] = {double(pa.x), double(pa.y), double(pa.z)};
+        res->changedPolyCf[i] = {double(pc.x), double(pc.y), double(pc.z)};
         const ncc::D3& a = res->changedSf[i];
         const ncc::D3& c = res->changedCf[i];
         g.faceAreas[static_cast<std::size_t>(f)] = Vec3(scalar(a.x), scalar(a.y), scalar(a.z));
