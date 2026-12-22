@@ -26,6 +26,9 @@ public:
     // the sensitivities from the fields of the start time (v1912's
     // computeSensitivities utility), solving nothing but the adjoint mesh
     // movement.
+    // OpenFOAM v2412 optimisationDict layout (optimisation/designVariables):
+    // switches the case to the v2412 dialect before any model is built.
+    static void detectV2412Layout(const std::string& caseDir);
     static void setSensitivitiesOnly(bool on) { sensitivitiesOnly_ = on; }
 
     // One adjointSimple iteration.
@@ -51,6 +54,26 @@ public:
         // Multipliers of d(Sf)/db and of dx/db taken directly (moment), one
         // per boundary face.
         std::vector<Vec3> dSdbMult, dxdbDirectMult;
+        // Volume-based objectives (v2412 uniformityCellZone): the cells of
+        // each zone and its statistics; the adjoint momentum source dJ/dv
+        // and the multiplier of div(dx/db) per cell (empty when unused).
+        std::vector<std::string> zoneNames;
+        std::vector<std::vector<label>> zoneCells;
+        std::vector<Vec3> zoneUMean;
+        std::vector<scalar> zoneUVar, zoneVol;
+        std::vector<Vec3> dJdvCell;
+        std::vector<scalar> divDxDbMult;
+        std::vector<scalar> dJdTMvar1Cell;     // source of the first adjoint turbulence equation
+        std::vector<Tensor> gradDxDbMultCell;  // added to the flow term (powerDissipation)
+        // v2412 normalisation: J and every derivative divided by normFactor
+        // (the first JCycle/weight unless given).
+        bool normalise = false, hasNormFactor = false;
+        scalar normFactor = 1;
+        // flowRatePartition: inlet patches, target fractions, the outlet
+        // fractions (patchValues) and their differences to the targets.
+        std::vector<label> inletPatches;
+        std::vector<scalar> targetFractions, flowRateDiff;
+        scalar inletFlowRate = 0;
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
@@ -227,7 +250,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false;
+        bool isConstraint = false, isNull = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         std::vector<Objective> objectives;
@@ -259,6 +282,7 @@ private:
     void aggregateSensitivities();
     std::string fieldSuffix_;    // the active solver's field suffix (useSolverNameForFields)
     bool isConstraint_ = false;  // the active solver is a constraint
+    bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
@@ -290,6 +314,8 @@ private:
     // Builds the primal solvers' renamed fields and models (useSolverNameForFields).
     void setupPrimalSolvers(const std::vector<std::string>& names, const std::vector<std::string>& suffixes);
 
+    static bool translateV2412OptimisationDict(io::Dictionary& d);
+    bool v2412Layout_ = false;
     void readOptimisationDict();
     void readOptimisationLoop();
     // The primal (adjoint false) or adjoint solve of one optimisation cycle:
@@ -315,7 +341,8 @@ private:
     // point of all boxes).
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
     void moveMesh(const std::vector<Vec3>& cpMovement);
-    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName) const;
+    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName,
+                            bool initial = false) const;
     // Primal field averaging (solutionControls/averaging, v1912
     // incompressibleVars/RASModelVariables mean fields): running means of
     // U, p, phi and the turbulence fields, used by the objective
@@ -341,15 +368,31 @@ private:
     // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
     // follow the field names.
     std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
-    scalar JCycle(const Objective& o) const { return mean_.average ? o.JMean : o.J; }
+    scalar JCycle(const Objective& o) const {
+        const scalar j = mean_.average ? o.JMean : o.J;
+        return o.hasNormFactor ? j / o.normFactor : j;
+    }
     void readAdjointFields();
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
+    void normaliseObjectives();
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
+    void writeObjectiveFileV2412(double t) const;
+    void writeUniformV2412() const;
+    void writeShapeUniformV2412() const;
+    bool meshMoved_ = false;
+    void writeCpuCostRow(label lineSearchIters, bool header);
+    void tagAdjointSolverName(io::FieldData& fd) const;
+    label cpuCostPrimalTotal_ = 0, cpuCostAdjointTotal_ = 0;
+    scalar cpuCostLast_ = 0;
+    void writeInstantSeparatorV2412(label primal) const;
+    std::vector<label> primalAverageIter_;
+    std::vector<std::vector<scalar>> v2412Derivatives_;  // per adjoint solver (sensitivitySurfacePoints)
+    std::vector<char> v2412DerivativesSet_;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
     int runSensitivitiesOnly();
@@ -358,6 +401,9 @@ private:
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();
+    void applyRestartPoints();
+    void readRestartState();
+    bool restartOpt_ = false, restartPointsApplied_ = false;
     void readBezier();
     // Control-point sensitivities of a parameterised type into
     // derivativeFiles_ (written as the given base names).

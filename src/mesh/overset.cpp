@@ -352,8 +352,12 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
 
     // tgt cell tree bounding box (points of the tgt zone, slightly wider).
     Box tbb;
+    std::vector<Box> boxes;
+    boxes.reserve(tgt.cells.size());
     for (label c : tgt.cells) {
-        const Box b = cellBox(m, t, c);
+        Box b = cellBox(m, t, c);
+        b.add(g.cellCentres[c]);
+        boxes.push_back(b);
         tbb.add(b.min);
         tbb.add(b.max);
     }
@@ -362,9 +366,77 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
         tbb.min = tbb.min - Vec3{ext, ext, ext};
         tbb.max = tbb.max + Vec3{ext, ext, ext};
     }
+    // The first tgt cell (zone order) holding p. A uniform grid of bins
+    // lists, in zone order, the cells whose box (a little wider than the
+    // tolerance of pointInCell) meets the bin, so the first hit among p's
+    // bin is the first hit of a scan over all tgt cells: only cells whose
+    // box holds p can hold it. Built on the first search.
+    const label nt = static_cast<label>(tgt.cells.size());
+    std::array<label, 3> nBins{1, 1, 1};
+    Vec3 binSize{1, 1, 1};
+    std::vector<label> binOff, binCells;
+    auto binOf = [&](const Vec3& p, int d) {
+        const scalar x = (cmpt(p, d) - cmpt(tbb.min, d)) / cmpt(binSize, d);
+        const label i = x > 0 ? static_cast<label>(x) : 0;
+        return i < nBins[d] ? i : nBins[d] - 1;
+    };
+    auto buildBins = [&] {
+        const Vec3 span = tbb.span();
+        const scalar big = std::max(span.x, std::max(span.y, span.z));
+        int nd = 0;
+        for (int d = 0; d < 3; ++d)
+            if (cmpt(span, d) > scalar(1e-3) * big) ++nd;
+        // About two cells per bin, spread over the extended directions.
+        const double per = std::pow(std::max(1.0, nt / 2.0), 1.0 / std::max(1, nd));
+        for (int d = 0; d < 3; ++d) {
+            const bool ext = cmpt(span, d) > scalar(1e-3) * big;
+            nBins[d] = ext ? std::max<label>(1, std::min<label>(1024, static_cast<label>(per))) : 1;
+        }
+        binSize = Vec3{span.x / nBins[0], span.y / nBins[1], span.z / nBins[2]};
+        for (int d = 0; d < 3; ++d)
+            if (!(cmpt(binSize, d) > 0)) {
+                nBins[d] = 1;
+                if (d == 0) binSize.x = 1;
+                if (d == 1) binSize.y = 1;
+                if (d == 2) binSize.z = 1;
+            }
+        const scalar tol = scalar(1e-9) * big + scalar(1e-12);
+        const label nb = nBins[0] * nBins[1] * nBins[2];
+        std::vector<std::array<label, 6>> range(static_cast<std::size_t>(nt));
+        binOff.assign(static_cast<std::size_t>(nb) + 1, 0);
+        for (label i = 0; i < nt; ++i) {
+            const Box& b = boxes[static_cast<std::size_t>(i)];
+            auto& r = range[static_cast<std::size_t>(i)];
+            for (int d = 0; d < 3; ++d) {
+                const Vec3 lo{b.min.x - tol, b.min.y - tol, b.min.z - tol};
+                const Vec3 hi{b.max.x + tol, b.max.y + tol, b.max.z + tol};
+                r[d] = binOf(lo, d);
+                r[3 + d] = binOf(hi, d);
+            }
+            for (label z = r[2]; z <= r[5]; ++z)
+                for (label y = r[1]; y <= r[4]; ++y)
+                    for (label x = r[0]; x <= r[3]; ++x)
+                        ++binOff[static_cast<std::size_t>((z * nBins[1] + y) * nBins[0] + x) + 1];
+        }
+        for (label k = 0; k < nb; ++k) binOff[static_cast<std::size_t>(k) + 1] += binOff[static_cast<std::size_t>(k)];
+        binCells.resize(static_cast<std::size_t>(binOff.back()));
+        std::vector<label> fill(binOff.begin(), binOff.end() - 1);
+        for (label i = 0; i < nt; ++i) {
+            const auto& r = range[static_cast<std::size_t>(i)];
+            for (label z = r[2]; z <= r[5]; ++z)
+                for (label y = r[1]; y <= r[4]; ++y)
+                    for (label x = r[0]; x <= r[3]; ++x)
+                        binCells[static_cast<std::size_t>(
+                            fill[static_cast<std::size_t>((z * nBins[1] + y) * nBins[0] + x)]++)] = i;
+        }
+    };
     auto findTgt = [&](const Vec3& p) -> label {
-        for (label c : tgt.cells)
+        if (binOff.empty()) buildBins();
+        const label k = (binOf(p, 2) * nBins[1] + binOf(p, 1)) * nBins[0] + binOf(p, 0);
+        for (label j = binOff[static_cast<std::size_t>(k)]; j < binOff[static_cast<std::size_t>(k) + 1]; ++j) {
+            const label c = tgt.cells[static_cast<std::size_t>(binCells[static_cast<std::size_t>(j)])];
             if (pointInCell(m, t, g, c, p)) return c;
+        }
         return -1;
     };
     auto updateCell = [&](label sc, label tgti) -> bool {

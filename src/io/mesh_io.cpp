@@ -154,7 +154,7 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
             refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
                                            " is not supported yet (none, translational, or none given)");
         }
-        for (const char* k : {"moveUpdate", "method", "matchTol"}) (void)d.findEntry(k);
+        for (const char* k : {"moveUpdate", "method", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
         return;
     }
     d.readIfPresent("sampleMode", m.sampleMode);
@@ -332,7 +332,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

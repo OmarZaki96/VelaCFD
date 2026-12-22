@@ -321,6 +321,9 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    // Multi-region coupling: the velocity field (its conditions) and its file data.
+    fv::volVectorField& velocityField() { return *U_; }
+    const io::FieldData& velocityData() const { return Udata_; }
     const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
@@ -381,7 +384,10 @@ public:
     // Face force per unit area of the p_rgh equations: -ghf snGrad(rho)
     // with rho = pRghDensity() (interFoam adds surface tension).
     virtual fv::surfaceScalarField pRghFaceForce() const;
-    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|).
+    // reconstruct((faceForce - snGrad(p_rgh)) |Sf|) at the current fields.
+    fv::volVectorField pRghForce() const;
+    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|), or == netForce_
+    // when it is set.
     void solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter);
     // The p_rgh corrector (pEqn.H of interFoam and the Boussinesq solvers):
     // phig = rAUf faceForce |Sf|, laplacian(rAUf, p_rgh) == div(phiHbyA),
@@ -466,6 +472,14 @@ public:
     bool stopAfterFunctionObjects(bool done, const std::function<void()>& write);
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
+    // OpenFOAM Foundation PIMPLE outerCorrectorResidualControl (the PIMPLE
+    // dictionary's, nullptr without one): called at the start of outer
+    // iterations 2, 3, ...; true when, for every controlled field solved,
+    // the initial residual of its first solve in the previous iteration is
+    // below `tolerance` or, relative to the first solve of the time step,
+    // below `relTol`. `solveIndex` (empty at the start of the step) keeps
+    // where each field's solves of the iteration begin.
+    bool outerCorrectorConverged(const io::Dictionary* control, std::map<std::string, std::size_t>& solveIndex);
     // A fluid region of a multi-region case: the multi-region solver sets
     // the time step and advances the region's time with its own.
     void regionIncrementTime(double deltaT);
@@ -886,6 +900,10 @@ protected:
     void readActiveBaffles();
     void updateActiveBaffles();
     std::unique_ptr<fv::volVectorField> U_;
+    // OpenFOAM 13 isothermalFluid's netForce: the relaxed net
+    // pressure-buoyancy force of the last p_rgh corrector, which the next
+    // momentum predictor solves against (null: not used).
+    std::unique_ptr<fv::volVectorField> netForce_;
     // SRF solvers build HbyA as a copy of the velocity with its conditions
     // (no constrainHbyA): assigning rAU*H keeps fixed values and blends
     // inletOutlet-type conditions, valueFraction*refValue + (1 -

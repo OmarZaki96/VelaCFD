@@ -46,18 +46,46 @@ inline void bucketScan(label nb, label* po, label* pf, label* pt) {
     });
 }
 
-// Entry order within each bucket (buckets hold a few entries each).
+// Entry order within each bucket. Entries are distinct, so any sort gives
+// the same lists: insertion sort for the usual few entries, heap sort
+// (O(k log k)) for crowded buckets, where insertion sort's O(k^2) moves
+// made dense packings (MPPIC column) spend ms per call in one thread.
+VELA_HD inline void siftDown(label* a, label root, label n) {
+    const label v = a[root];
+    for (;;) {
+        label child = 2 * root + 1;
+        if (child >= n) break;
+        if (child + 1 < n && a[child + 1] > a[child]) ++child;
+        if (a[child] <= v) break;
+        a[root] = a[child];
+        root = child;
+    }
+    a[root] = v;
+}
+
 inline void bucketSort(label nb, const label* po, label* pl) {
     parallel_for(
         nb, VELA_LAMBDA(label c) {
-            for (label i = po[c] + 1; i < po[c + 1]; ++i) {
-                const label v = pl[i];
-                label j = i - 1;
-                while (j >= po[c] && pl[j] > v) {
-                    pl[j + 1] = pl[j];
-                    --j;
+            const label lo = po[c], k = po[c + 1] - lo;
+            label* a = pl + lo;
+            if (k <= 32) {
+                for (label i = 1; i < k; ++i) {
+                    const label v = a[i];
+                    label j = i - 1;
+                    while (j >= 0 && a[j] > v) {
+                        a[j + 1] = a[j];
+                        --j;
+                    }
+                    a[j + 1] = v;
                 }
-                pl[j + 1] = v;
+                return;
+            }
+            for (label r = k / 2 - 1; r >= 0; --r) siftDown(a, r, k);
+            for (label e = k - 1; e > 0; --e) {
+                const label t = a[0];
+                a[0] = a[e];
+                a[e] = t;
+                siftDown(a, 0, e);
             }
         });
 }

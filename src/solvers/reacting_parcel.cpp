@@ -215,6 +215,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         primary.rho = rho_.get();
         primary.T = &thermo_->T();
         primary.thermo = thermo_.get();
+        primary.alphat = [this] { return alphat(); };
         film_ = SurfaceFilm::New(case_, ctx, g_, primary, startTimeName_, log_);
         if (film_ && lts_)
             io::refuse("ddtSchemes",
@@ -302,25 +303,43 @@ void ReactingParcelSolver::evolveCloud() {
     if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
     const bool filmCloud = film_ && cloud_->surfaceFilmModel();
     const fv::FvContext& ctx = *ctx_;
-    const Patch* filmPatch = filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
+    // The film's primary patches' faces, in the film's order.
+    std::vector<label> filmFaces;
+    if (filmCloud)
+        for (const label pi : film_->primaryPatches()) {
+            const Patch& p = ctx.patches()[static_cast<std::size_t>(pi)];
+            for (label k = 0; k < p.size; ++k) filmFaces.push_back(p.start + k);
+        }
     if (filmCloud) {
         // ThermoSurfaceFilm: the film thickness (SurfaceFilmModel::inject
         // caches it before the injection) and the carrier velocity on the
-        // film's patch.
+        // film's patches.
         if (!filmAttached_) {
-            cloud_->attachFilm(filmPatch->name);
+            std::vector<std::string> names;
+            for (const label pi : film_->primaryPatches()) names.push_back(ctx.patches()[static_cast<std::size_t>(pi)].name);
+            cloud_->attachFilm(names);
             filmAttached_ = true;
         }
         const std::vector<Vec3> Ub = U_->boundary().toHost();
-        std::vector<Vec3> Uw(static_cast<std::size_t>(filmPatch->size));
-        for (label k = 0; k < filmPatch->size; ++k)
-            Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(filmPatch->start + k - ctx.nInternalFaces())];
+        std::vector<Vec3> Uw(filmFaces.size());
+        for (std::size_t k = 0; k < filmFaces.size(); ++k)
+            Uw[k] = Ub[static_cast<std::size_t>(filmFaces[k] - ctx.nInternalFaces())];
         cloud_->setFilmState(film_->primaryPatchDelta(), Uw);
+        if (film_->injection()) {
+            // SurfaceFilmModel::inject: the film's ejected parcels.
+            const SurfaceFilm::Ejection e = film_->primaryPatchEjection();
+            std::vector<lagrangian::KinematicCloud::FilmEject> fe(e.mass.size());
+            for (std::size_t k = 0; k < fe.size(); ++k)
+                fe[k] =
+                    lagrangian::KinematicCloud::FilmEject{e.mass[k], e.diameter[k], e.rho[k], e.T[k], e.Cp[k], e.U[k]};
+            cloud_->setFilmEjection(std::move(fe));
+        }
     }
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (filmCloud)
         for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
-            film_->addSources(filmPatch->start + h.patchFace, h.mass, h.momentum, h.pressure, h.energy);
+            film_->addSources(filmFaces[static_cast<std::size_t>(h.patchFace)], h.mass, h.momentum, h.pressure,
+                              h.energy);
     if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
     profileMark("cloud");
@@ -577,11 +596,13 @@ void ReactingParcelSolver::updateFilmSources() {
         // primaryMassTrans on the film's primary patch for the film wall
         // functions (nutkFilmWallFunction, alphatFilmWallFunction).
         const label nIn = ctx_->nInternalFaces();
-        const Patch& pp = ctx_->patches()[static_cast<std::size_t>(film_->primaryPatch())];
         const std::vector<scalar> pm = film_->primaryPatchMassTransfer();
         std::vector<scalar> mb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
-        for (label j = 0; j < pp.size; ++j)
-            mb[static_cast<std::size_t>(pp.start + j - nIn)] = pm[static_cast<std::size_t>(j)];
+        std::size_t j = 0;
+        for (const label pi : film_->primaryPatches()) {
+            const Patch& pp = ctx_->patches()[static_cast<std::size_t>(pi)];
+            for (label k = 0; k < pp.size; ++k, ++j) mb[static_cast<std::size_t>(pp.start + k - nIn)] = pm[j];
+        }
         Array<scalar> a;
         a.assign(mb);
         setWallMassTransfer(a);

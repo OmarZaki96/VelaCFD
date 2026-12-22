@@ -342,7 +342,9 @@ public:
     // (mass, tangential momentum, impingement pressure, energy, per patch
     // face, in OpenFOAM's order) are taken after the evolve.
     bool surfaceFilmModel() const { return film_.interaction >= 0; }
-    void attachFilm(const std::string& patchName);
+    // Several patches: their faces numbered on in the order given (the
+    // per-face lists and FilmHit::patchFace use that numbering).
+    void attachFilm(const std::vector<std::string>& patchNames);
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -350,6 +352,15 @@ public:
         Vec3 momentum;
     };
     std::vector<FilmHit> takeFilmHits() { return std::move(filmHits_); }
+    // SurfaceFilmModel::inject: the parcels the film's injection models
+    // (curvatureSeparation, drippingInjection) eject, per patch face (patch
+    // order; d <= 0: none), from the film's last step. Created before the
+    // injectors' parcels in the next evolve.
+    struct FilmEject {
+        double mass = 0, d = 0, rho = 0, T = 0, Cp = 0;
+        Vec3 U{};
+    };
+    void setFilmEjection(std::vector<FilmEject> e) { filmEject_ = std::move(e); }
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
@@ -500,6 +511,8 @@ public:
     void addChildren(ParcelArrays& p, scalar trackTime, bool injection, bool correct);
     // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
+    // SurfaceFilmModel::inject (public: it launches device lambdas).
+    void injectFromFilm();
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     // Cloud::move in a decomposed run: the parcels that stopped on a
@@ -689,6 +702,13 @@ private:
         // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
         // since SOI.
         TimeFunction Umag13, pps13, massFlowRate13f;
+        // OpenFOAM v1912 coneInjection (type 7): per injector of
+        // positionAxis its position, unit axis, the two tangents and its
+        // cell; Umag a function of the time since SOI. Parcel i of a step
+        // leaves injector i % n.
+        std::vector<D3v> conePos, coneAxis, coneTan1, coneTan2;
+        std::vector<label> coneCells;
+        TimeFunction coneUmag;
         double mScale13 = 1;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
@@ -744,6 +764,7 @@ private:
     // with an engine time (OpenFOAM's userTimeToTime).
     double userToSeconds(double t) const { return case_.userTimeScale() != 1 ? t / case_.userTimeScale() : t; }
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
@@ -938,10 +959,13 @@ private:
         label patch = -1;      // polyMesh patch
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
-        label splashParcelType = -1;
+        label splashParcelType = -1, ejectedParcelType = -1;
     } film_;
+    std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;
     Array<Vec3> filmUw_, filmNf_, filmCf_;
+    std::vector<label> filmFaces_;  // the film patches' faces (FvMesh numbering), in film face order
+    Array<label> filmKOfB_;         // per boundary face: its film face index, -1 off the film
     // Per parcel of a move: the patch face of its film hit (-1 none) and
     // the sources it brings.
     Array<label> filmFace_;
@@ -950,7 +974,7 @@ private:
     std::vector<FilmHit> filmHits_;
     // SurfaceFilmModel / ThermoSurfaceFilm counters (since the last write,
     // and the totals at the last write or restart).
-    mutable label filmTransferred_ = 0, filmSplashed_ = 0;
+    mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
     static constexpr int kMaxSplash = 8;
 };

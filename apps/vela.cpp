@@ -264,6 +264,7 @@ enum class Kind {
     solid,
     acoustic,
     isothermalFilm,
+    film,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -488,6 +489,7 @@ const std::vector<Application> applications = {
      "acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412)"},
     {"isothermalFilm", Kind::isothermalFilm,
      "transient isothermal liquid film on a film mesh one cell thick (OpenFOAM 13 isothermalFilm module)"},
+    {"film", Kind::film, "transient liquid film with its energy equation (OpenFOAM 13 film module)"},
     {"solidFoam", Kind::solid, "energy transport in a solid (heSolidThermo), PIMPLE or SIMPLE (OpenFOAM v2412)"},
 };
 
@@ -731,6 +733,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "XiFluid") return "XiFoam";
     if (module == "isothermalFilm") return "isothermalFilm";
+    if (module == "film") return "film";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
@@ -757,16 +760,23 @@ std::string applicationOf(const std::string& caseDir) {
     // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
     if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
         rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        bool anyFilm = false, anyFluid = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+                                                    " (fluid, multicomponentFluid, solid and film regions run as "
+                                                    "chtMultiRegionFoam)");
+            anyFilm = anyFilm || m == "film";
+            anyFluid = anyFluid || m == "fluid";
         }
+        (void)anyFilm;
+        (void)anyFluid;
         bool steady = false;
         for (const io::Entry* e : rs->entries()) {
-            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
+                continue;
             try {
                 const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
                 if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
@@ -837,6 +847,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::adjointShape:
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str(), out);
             case Kind::adjointOptimisation:
+                solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
                 return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str(), out);
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str(), out);
@@ -954,6 +965,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::AcousticSolver>(o, label.c_str(), out);
             case Kind::isothermalFilm:
                 return apps::runSolver<solvers::IsothermalFilmSolver>(o, label.c_str(), out);
+            case Kind::film:
+                return apps::runSolver<solvers::FilmSolver>(o, label.c_str(), out);
             case Kind::solid:
                 return apps::runSolver<solvers::SolidFoamSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
@@ -1315,6 +1328,7 @@ int main(int argc, char** argv) {
             }
         }
         solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
+        solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
         return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
     }
     if (argc > 1 && std::string(argv[1]) == "checkFaMesh")

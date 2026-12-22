@@ -79,6 +79,9 @@ public:
         // values on the primary patch faces (patch order).
         std::string mappedRegion;
         std::function<std::vector<double>()> wallT;
+        // The turbulent thermal diffusivity (mappedConvectiveHeatTransfer's
+        // convectiveHeatTransfer condition: alphaEff = alpha + alphat).
+        std::function<const fv::volScalarField*()> alphat;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -104,7 +107,11 @@ public:
     // at a face of it (kinematicSingleLayer::addSources: mass, tangential
     // momentum, impingement pressure, energy; taken at the film's next
     // step), and the film thickness on the patch faces (patch order).
+    // primaryPatch: the first of the sample patches (the film's coupled
+    // patches in order); the per-face values below run over all of them,
+    // concatenated in primaryPatches order.
     label primaryPatch() const;
+    const std::vector<label>& primaryPatches() const;
 
     // The film region for function objects with `region <name>`: its
     // name, mesh, context, schemes and the film fields by name (Uf, deltaf,
@@ -117,6 +124,17 @@ public:
     const fv::volVectorField* findVectorField(const std::string& name) const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's injection models (curvatureSeparation, drippingInjection):
+    // per primary patch face (patch order), the mass and parcel diameter
+    // the film ejects (cloudMassTrans, cloudDiameterTrans of its last step),
+    // its surface velocity Us, density, surface temperature Ts and Cp on
+    // the coupled patch, as SurfaceFilmModel::cacheFilmFields reads them.
+    bool injection() const;
+    struct Ejection {
+        std::vector<double> mass, diameter, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejection primaryPatchEjection() const;
 
     // The film's sources to the primary region (thermoSingleLayer::Srho,
     // Srho(vapour) and Sh with standardPhaseChange): the mass and energy

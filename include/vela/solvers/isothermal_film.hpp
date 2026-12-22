@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,12 +23,46 @@ namespace vela::solvers {
 // pressure corrector of other solvers is an implicit alpha corrector here.
 // Fields: delta, U, p, T (heRhoThermo, the film's thermo is not solved);
 // written: delta, alpha, U, phi, alphaRhoPhi.
+//
+// `thermal`: OpenFOAM 13's film module, which also solves the film energy
+//   ddt(alpha, rho, he) + div(alphaRhoPhi, he) - Sp(contErr, he)
+//     - laplacian(alpha kappa/Cpv, he) = 0
+// (unityLewisFourier) after the momentum predictor. `region`: a region of a
+// foamMultiRun case, driven by the multi-region solver.
 class IsothermalFilmSolver : public IncompressibleSolver {
 public:
-    IsothermalFilmSolver(const std::string& caseDir, std::ostream& log);
+    IsothermalFilmSolver(const std::string& caseDir, std::ostream& log, const std::string& region = {},
+                         bool thermal = false);
     ~IsothermalFilmSolver() override;
     int run() override;
     void step();
+
+    // foamMultiRun stages of one outer corrector (OpenFOAM's solver
+    // interface): beginStep() at the start of a time step, then
+    // prePredictor, momentumPredictor, thermophysicalPredictor,
+    // pressureCorrector of every outer corrector.
+    void beginStep();
+    void prePredictor();
+    void thermophysicalPredictor(bool final);
+    void pressureCorrector(bool final);
+    // The largest time step the film allows (maxCo, maxDeltaT); 1e300 if
+    // not limited.
+    double maxDeltaT(scalar co) const;
+    bool adjustTimeStep() const { return adjustTimeStep_; }
+    // Called before the energy equation is assembled (coupled walls).
+    void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // Called whenever the film takes the external pressure (OpenFOAM pe()):
+    // mappedFilmPressure surfaces map the fluid's pressure here.
+    void setBeforePe(std::function<void()> f) { beforePe_ = std::move(f); }
+    fv::volScalarField& pressureField() { return *p_; }
+    const fv::volScalarField& density() const { return *rho_; }
+    // Called after each thermo correction.
+    void setAfterThermo(std::function<void()> f) { afterThermo_ = std::move(f); }
+    thermo::FluidThermo& thermo() { return *thermo_; }
+    const fv::FvContext& context() const { return *ctx_; }
+    void writeRegionFields() { writeFields(); }
+    using IncompressibleSolver::regionIncrementTime;
+    void solveEnergy(bool final);
 
     // The parts of one PIMPLE iteration (public for the device lambdas).
     void continuityPredictor();
@@ -75,7 +110,7 @@ private:
     Array<scalar> filmFace_;
     std::vector<label> wallPatches_;
     label surfacePatch_ = -1;
-    Array<scalar> contErr_, alpha0_, rho0_;
+    Array<scalar> contErr_, alpha0_, rho0_, he0_;
     Array<Vec3> U0_;
     std::unique_ptr<fv::fvVectorMatrix> UEqn_;
     scalar sigma_ = 0, deltaWet_ = 0;
@@ -90,6 +125,14 @@ private:
     double maxDeltaT_ = 1e300;
     bool adjustTimeStep_ = false;
     double cumulativeContErr_ = 0;
+    bool thermal_ = false;
+    std::function<void()> beforeEnergy_, afterThermo_, beforePe_;
+};
+
+// OpenFOAM 13's film module (`solver film;`): the thermal film.
+class FilmSolver : public IsothermalFilmSolver {
+public:
+    FilmSolver(const std::string& caseDir, std::ostream& log) : IsothermalFilmSolver(caseDir, log, {}, true) {}
 };
 
 }  // namespace vela::solvers

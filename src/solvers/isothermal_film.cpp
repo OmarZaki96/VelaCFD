@@ -136,12 +136,16 @@ void alphaRhoU(fv::volVectorField& out, const fv::volScalarField& alpha, const f
 
 // ------------------------------------------------------------------------
 
-IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
-          Setup s{"p", false, true};
-          s.deferTurbulence = true;
-          return s;
-      }()) {
+IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
+                                           bool thermal)
+    : IncompressibleSolver(caseDir, log, "PIMPLE",
+                           [&region] {
+                               Setup s{"p", false, true};
+                               s.deferTurbulence = true;
+                               s.region = region;
+                               return s;
+                           }()),
+      thermal_(thermal) {
     const fv::FvContext& ctx = *ctx_;
     if (ctx.nGhosts() > 0)
         io::refuse("isothermalFilm", "OpenFOAM 13 isothermalFilm cases with coupled (cyclic, processor) patches are "
@@ -171,16 +175,22 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
         const io::Dictionary* cd = pd.dict.findDict("contactAngle");
         if (!cd) throw std::runtime_error("delta: patch " + pd.name + ": filmContactAngle needs a contactAngle dictionary");
         const std::string type = cd->get<std::string>("type");
-        if (type != "gravitational")
+        if (type != "gravitational" && type != "constant")
             io::refuse("isothermalFilm", "delta: patch " + pd.name + ": filmContactAngle contactAngle type " + type +
-                                             " is not supported yet (gravitational)");
+                                             " is not supported yet (constant, gravitational)");
         const scalar deg = kPi / scalar(180);
         ContactAngle ca;
         ca.patch = pi;
         ca.theta0 = deg * fv::options_detail::readDimensionedScalar(*cd, "theta0");
-        ca.thetaAdv = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaAdv");
-        ca.thetaRec = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaRec");
-        ca.gTheta = fv::options_detail::readDimensionedScalar(*cd, "gTheta");
+        if (type == "constant") {
+            // cos(theta0) everywhere: no advancing or receding change.
+            ca.thetaAdv = ca.thetaRec = ca.theta0;
+            ca.gTheta = 1;
+        } else {
+            ca.thetaAdv = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaAdv");
+            ca.thetaRec = deg * fv::options_detail::readDimensionedScalar(*cd, "thetaRec");
+            ca.gTheta = fv::options_detail::readDimensionedScalar(*cd, "gTheta");
+        }
         contactAngles_.push_back(ca);
     }
     const label nc = ctx.nCells();
@@ -240,6 +250,29 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                                              (tp.model.empty() ? "" : " " + tp.model) +
                                              " is not supported yet (laminar Stokes)");
     }
+    // The film module's thermophysical transport: laminar unityLewisFourier
+    // (the default without constant/thermophysicalTransport).
+    if (thermal_) {
+        const std::string file = case_.constantDir() + "/thermophysicalTransport";
+        if (io::fileExists(file)) {
+            static thread_local io::Dictionary td;
+            td = io::readDictionary(file, case_.parseOptions());
+            io::notices().watch(td, file, {});
+            const io::Dictionary* lam = td.findDict("laminar");
+            const std::string model = lam ? lam->getOrDefault<std::string>("model", "unityLewisFourier")
+                                          : std::string("unityLewisFourier");
+            if (!lam || model != "unityLewisFourier")
+                io::refuse("film", file + ": film thermophysical transport other than laminar unityLewisFourier is "
+                                          "not supported yet");
+        }
+        if (thermo_->settings().dict.findDict("thermoType")) {
+            const std::string energy = thermo_->settings().dict.findDict("thermoType")->get<std::string>("energy");
+            if (energy != "sensibleInternalEnergy" && energy != "sensibleEnthalpy")
+                io::refuse("film", "film energy " + energy + " (sensibleInternalEnergy or sensibleEnthalpy)");
+        }
+        log_ << "Selecting thermophysical transport type laminar\n"
+             << "Selecting default laminar thermophysical transport model unityLewisFourier\n";
+    }
     // (the solver applies the Stokes stress itself; the model object is the
     // base solver's laminar placeholder)
     createTurbulence(nullptr, false);
@@ -288,8 +321,9 @@ void IsothermalFilmSolver::initFilmMesh() {
     const std::vector<label>& owner = polyMeshRef().owner;
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
-        if (p.type != "filmWall" && p.type != "filmSurface") continue;
-        if (p.type == "filmWall") {
+        const bool wall = p.type == "filmWall" || p.type == "mappedFilmWall";
+        if (!wall && p.type != "filmSurface" && p.type != "mappedFilmSurface") continue;
+        if (wall) {
             wallPatches_.push_back(static_cast<label>(i));
             nWall += p.size;
         } else {
@@ -301,7 +335,7 @@ void IsothermalFilmSolver::initFilmMesh() {
         for (label k = 0; k < p.size; ++k) {
             const label f = p.start + k;
             film[static_cast<std::size_t>(f - nInt)] = 1;
-            if (p.type != "filmWall") continue;
+            if (!wall) continue;
             const label c = owner[static_cast<std::size_t>(f)];
             const Vec3 s = g.faceAreas[static_cast<std::size_t>(f)];
             const scalar ms = magV(s);
@@ -756,7 +790,12 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     t.snGradAlpha = Array<scalar>(nf);
     t.alphaf = Array<scalar>(nf);
     // pe = p (no film momentum sources); pc = -laplacian(sigma, delta).
+    // p.correctBoundaryConditions() evaluates the patches in order; a
+    // mappedFilmPressure patch (last: extrudeToRegionMesh's surface) then
+    // writes the fluid's pressure into its face cells, i.e. into every film
+    // cell, after the other patches took their (previous) cell values.
     p_->correctBoundaryConditions();
+    if (beforePe_) beforePe_();
     fv::volScalarField sig(ctx, "sigma", sigma_, "calculated");
     fv::volScalarField lap = fv::fvc::laplacian(sig, *delta_, schemes_.laplacian("laplacian(sigma,delta)"));
     Array<scalar> q(nc), xs(nc);
@@ -1072,24 +1111,94 @@ void IsothermalFilmSolver::continuityErrors(bool finalIter) {
     log_ << "\n";
 }
 
-void IsothermalFilmSolver::step() {
+void IsothermalFilmSolver::beginStep() {
     clearSolverRecords();
     U_->storeOldTime();
     alpha0_ = alpha_->internal().clone();
     rho0_ = rho_->internal().clone();
     U0_ = U_->internal().clone();
+    if (thermal_) he0_ = thermo_->he().internal().clone();
+}
+
+void IsothermalFilmSolver::prePredictor() { continuityPredictor(); }
+
+void IsothermalFilmSolver::thermophysicalPredictor(bool final) {
+    if (thermal_) solveEnergy(final);
+    thermo_->correct();
+    thermo_->rho(*rho_);
+    if (afterThermo_) afterThermo_();
+}
+
+void IsothermalFilmSolver::pressureCorrector(bool final) {
+    const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
+    const label nCorr = pd ? std::max<label>(0, pd->getOrDefault<label>("nCorrectors", 1)) : 1;
+    correctAlpha(final, nCorr);
+}
+
+void IsothermalFilmSolver::step() {
+    beginStep();
     const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
     const label nOuter = pd ? std::max<label>(1, pd->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
-    const label nCorr = pd ? std::max<label>(0, pd->getOrDefault<label>("nCorrectors", 1)) : 1;
     for (label outer = 1; outer <= nOuter; ++outer) {
         const bool final = outer == nOuter;
         log_ << "PIMPLE: Iteration " << outer << "\n";
-        continuityPredictor();
+        prePredictor();
         momentumPredictor(final);
-        thermo_->correct();
-        thermo_->rho(*rho_);
-        correctAlpha(final, nCorr);
+        thermophysicalPredictor(final);
+        pressureCorrector(final);
     }
+}
+
+// fvm::ddt(alpha, rho, he) + fvm::div(alphaRhoPhi, he) - fvm::Sp(contErr, he)
+//   - fvm::laplacian(alpha kappa/Cpv, he) == 0
+void IsothermalFilmSolver::solveEnergy(bool final) {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    if (beforeEnergy_) beforeEnergy_();
+    thermo_->updateEnergyBoundaries();
+    fv::volScalarField& he = thermo_->he();
+    fv::volScalarField gamma = thermo_->alphahe();
+    {
+        const scalar* ai = alpha_->internal().data();
+        const scalar* ab = alpha_->boundary().data();
+        scalar* gi = gamma.internal().data();
+        scalar* gb = gamma.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { gi[c] = ai[c] * gi[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { gb[b] = ab[b] * gb[b]; });
+    }
+    const std::string hn = he.name();
+    fv::fvScalarMatrix eqn = fv::fvm::div(*alphaRhoPhi_, he, schemes_.div("div(alphaRhoPhi," + hn + ")"));
+    eqn -= fv::fvm::laplacian(gamma, he, schemes_.laplacian("laplacian(alphahe," + hn + ")"));
+    {
+        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        const scalar* a = alpha_->internal().data();
+        const scalar* a0 = alpha0_.data();
+        const scalar* r = rho_->internal().data();
+        const scalar* r0 = rho0_.data();
+        const scalar* h0 = he0_.data();
+        const scalar* ce = contErr_.data();
+        scalar* D = eqn.ldu().diag().data();
+        scalar* S = eqn.source().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = m.V[c];
+                D[c] += rDt * a[c] * r[c] * V;
+                S[c] += rDt * a0[c] * r0[c] * h0[c] * V;
+                D[c] -= ce[c] * V;
+            });
+    }
+    const double rf = fv::relaxFactor(case_.fvSolution(), "equations", hn, final);
+    if (rf > 0) eqn.relax(static_cast<scalar>(rf));
+    logSolve(eqn.solve(linearSolver(final ? hn + "Final" : hn)));
+}
+
+double IsothermalFilmSolver::maxDeltaT(scalar co) const {
+    if (!adjustTimeStep_) return 1e300;
+    double lim = maxDeltaT_;
+    if (co > std::numeric_limits<scalar>::epsilon())
+        lim = std::min(lim, double(maxCo_) / co * time_->deltaT());
+    return lim;
 }
 
 int IsothermalFilmSolver::run() {

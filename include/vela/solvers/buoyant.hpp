@@ -45,10 +45,20 @@ public:
     void addEnergySource(fv::fvScalarMatrix& E) override;
     // Qdot and kappa of a fluid region with species.
     void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
+    // OpenFOAM 13 fluid's hydrostaticInitialisation (PIMPLE
+    // hydrostaticInitialisation yes): ph_rgh from "0", nHydrostaticCorrectors
+    // solves of laplacian(rhof, ph_rgh) == div(phig) with p and rho updated
+    // from the thermo; ph_rgh is written into "0" and assigned to p_rgh.
+    // Returns false when the dictionary does not ask for it.
+    bool foundationHydrostaticInitialisation();
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
+    bool foundationMulticomponent_ = false;
+    io::FieldData phRghData_;
+    std::unique_ptr<fv::volScalarField> phRgh_;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
@@ -61,6 +71,14 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
+    // OpenFOAM 13 foamMultiRun stages of one outer corrector (outerCorrector
+    // split): momentum predictor, energy (and species), pressure corrector
+    // (with turbulence).
+    // OpenFOAM 13 thermophysicalTransportPredictor (alphat from nut).
+    void foundationTransportPredict(bool firstOuter);
+    void foundationMomentum(bool final);
+    void foundationEnergy(bool final);
+    void foundationPressure(bool final, bool turbulence);
     BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
                         bool movingMesh = false, bool overset = false, bool reacting = false);
     int run() override;
@@ -70,6 +88,8 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
+private:
+    std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
 };
 
 // rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one
