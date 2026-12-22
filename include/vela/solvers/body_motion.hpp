@@ -76,6 +76,9 @@ public:
         static const std::string none;
         return none;
     }
+    // The point whose moves add up to that displacement (sixDoF: the
+    // centre of rotation; rigidBody: the bodyIdCofG body's frame origin).
+    virtual bool displacementPoint(Vec3& /*out*/) const { return false; }
 
     // The state OpenFOAM's sixDoFRigidBodyState function object reports
     // (sixDoFRigidBodyMotion only; false for other motions): centre of

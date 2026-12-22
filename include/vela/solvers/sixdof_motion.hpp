@@ -46,6 +46,7 @@ public:
     std::string description() const override;
     const std::string& velocityName() const override;
     const std::string& displacementName() const override;
+    bool displacementPoint(Vec3& out) const override;
     Vec3 velocity() const override;
     bool sixDoFState(SixDoFState& out) const override;
 

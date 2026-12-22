@@ -150,7 +150,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     }
     if (overset_) {
         createTurbulence(nullptr, false);
-        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        // realizableKE is validated in v2412 (rigidBodyHull).
+        if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
+            detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).

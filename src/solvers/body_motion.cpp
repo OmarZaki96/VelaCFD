@@ -18,6 +18,21 @@ namespace vela::solvers {
 
 namespace bodymotion {
 
+namespace {
+// Whether every face of the patch has the same unit normal (to 1e-8).
+bool planarPatch(const PolyMesh& mesh, const Patch& p) {
+    if (p.size == 0) return true;
+    const MeshGeometry g = computeGeometry(mesh);
+    const Vec3 a0 = g.faceAreas[static_cast<std::size_t>(p.start)];
+    const Vec3 n0 = a0 / mag(a0);
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+        if (mag(a / mag(a) - n0) > scalar(1e-8)) return false;
+    }
+    return true;
+}
+}  // namespace
+
 void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,
                       double outerDistance, const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
                       const std::string& startTime, const std::string& what) {
@@ -145,11 +160,16 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             }
         } else if (pd.type == "symmetryPlane" && mesh.patches[i].type == "symmetryPlane" && !body) {
             symmetryPatches.push_back(static_cast<label>(i));
+        } else if (pd.type == "symmetry" && mesh.patches[i].type == "symmetry" && !body &&
+                   planarPatch(mesh, mesh.patches[i])) {
+            // A planar symmetry patch constrains its points as a symmetry
+            // plane does.
+            symmetryPatches.push_back(static_cast<label>(i));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
                    pd.type != "empty") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
-                                          " yet (fixedValue, symmetryPlane, "
+                                          " yet (fixedValue, symmetryPlane, planar symmetry, "
                                           "calculated, zeroGradient and empty are)");
         }
     }

@@ -572,8 +572,8 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
     // v2412 cOfGdisplacement: each solve adds the centre of rotation's move
     // to the displacement a drivenLinearMotion reads (a part listed after
     // the body sees it this step, one listed before it the next step).
-    BodyMotion::SixDoFState s0;
-    const bool track = !bodyMotion_->displacementName().empty() && bodyMotion_->sixDoFState(s0);
+    Vec3 c0{};
+    const bool track = !bodyMotion_->displacementName().empty() && bodyMotion_->displacementPoint(c0);
     std::vector<Vec3> points;
     if (bodyForces_.size() == 1) {
         Vec3 F{}, M{};
@@ -585,12 +585,10 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
             bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
         points = bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
     }
-    BodyMotion::SixDoFState s1;
-    if (track && bodyMotion_->sixDoFState(s1)) {
+    Vec3 c1{};
+    if (track && bodyMotion_->displacementPoint(c1)) {
         Vec3& acc = publishedDisplacements_[bodyMotion_->displacementName()];
-        acc = acc + Vec3{static_cast<scalar>(s1.centreOfRotation[0] - s0.centreOfRotation[0]),
-                         static_cast<scalar>(s1.centreOfRotation[1] - s0.centreOfRotation[1]),
-                         static_cast<scalar>(s1.centreOfRotation[2] - s0.centreOfRotation[2])};
+        acc = acc + (c1 - c0);
     }
     return points;
 }

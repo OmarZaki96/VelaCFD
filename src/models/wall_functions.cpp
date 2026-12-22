@@ -127,21 +127,31 @@ scalar WallFunctionCoeffs::yPlusLam() const {
 std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
+    // Wall face groups: one per wall patch (v1912), or all wall faces as one
+    // combined patch in patch order (v2412 cellDistFuncs::
+    // useCombinedWallPatch: a corner cell sees the faces of the other wall
+    // patches too).
+    std::vector<std::vector<label>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
-        // Faces of the patch around each point (OpenFOAM
-        // cellDistFuncs::getPointNeighbours: the face and every patch face
+        if (groups.empty() || !io::v2412Dialect()) groups.emplace_back();
+        for (label f = patch.start; f < patch.start + patch.size; ++f) groups.back().push_back(f);
+    }
+    for (const auto& faces : groups) {
+        // Faces of the group around each point (OpenFOAM
+        // cellDistFuncs::getPointNeighbours: the face and every group face
         // sharing a point with it).
+        const label n = static_cast<label>(faces.size());
         std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
-        std::vector<Vec3> ctr(static_cast<std::size_t>(patch.size));
-        for (label i = 0; i < patch.size; ++i) {
-            const label f = patch.start + i;
+        std::vector<Vec3> ctr(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             ctr[i] = faceCentre(mesh, f);
             for (label k = 0; k < mesh.faceSize(f); ++k) pointFaces[mesh.face(f)[k]].push_back(i);
         }
         std::vector<label> nbrs;
-        for (label i = 0; i < patch.size; ++i) {
-            const label f = patch.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -149,7 +159,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
             nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
             const Vec3& c = cellCentres[mesh.owner[f]];
             scalar d = 1e300;
-            for (label j : nbrs) d = std::min(d, faceDistance(mesh, patch.start + j, ctr[j], c));
+            for (label j : nbrs) d = std::min(d, faceDistance(mesh, faces[j], ctr[j], c));
             y[f - nIn] = d;
         }
     }

@@ -470,6 +470,10 @@ void SixDoFMotion::writeState(const std::string& timeDir, const std::string& loc
 
 const std::string& SixDoFMotion::velocityName() const { return d_->velocityName; }
 const std::string& SixDoFMotion::displacementName() const { return d_->displacementName; }
+bool SixDoFMotion::displacementPoint(Vec3& out) const {
+    out = toVec(d_->x);
+    return true;
+}
 Vec3 SixDoFMotion::velocity() const { return toVec(d_->v); }
 
 std::string SixDoFMotion::description() const {

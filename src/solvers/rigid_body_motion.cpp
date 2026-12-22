@@ -32,6 +32,7 @@
 
 #include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -55,6 +56,7 @@ struct Restraint {
     V axis{};
     M refQ = eye();
     std::shared_ptr<fv::Function1<Vec3>> omega;  // prescribedRotation
+    std::shared_ptr<fv::Function1<Vec3>> force;  // externalForce (global, at the fixed anchor)
 };
 
 // Numbers of an entry's tokens, punctuation skipped.
@@ -182,6 +184,12 @@ public:
     Vec3 forceMomentPoint(std::size_t b) const override {
         return toVec(kin(q_, qd_)[forceBodies_.at(b)].o);
     }
+    const std::string& displacementName() const override { return displacementName_; }
+    bool displacementPoint(Vec3& out) const override {
+        if (bodyCofG_ < 0) return false;
+        out = toVec(kin(q_, qd_)[static_cast<std::size_t>(bodyCofG_)].o);
+        return true;
+    }
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                 bool firstIter) override {
         return newPointsBodies(deltaT, deltaT0, {fluidForce}, {fluidMoment}, firstIter);
@@ -232,7 +240,11 @@ private:
     }
 
     std::string rhoName_ = "rho", solver_ = "Newmark";
-    double rhoInf_ = 1, aRelax_ = 1;
+    double rhoInf_ = 1, aRelax_ = 1, aDamp_ = 1;
+    // v2412 cOfGdisplacement: the displacement name and the body whose
+    // frame origin (cCofR(bodyIdCofG)) it follows.
+    std::string displacementName_;
+    int bodyCofG_ = -1;
     label nIter_ = 1;  // solves per call (each from the step's start state)
     double gamma_ = 0.5, beta_ = 0.25, voc_ = 0.5, aoc_ = 0.5;
     std::vector<Body> bodies_;
@@ -386,6 +398,10 @@ Vn RigidBodyMotion::dynamics(const Vn& q, const Vn& qd, const std::vector<V>& F,
                 const V Mb = vsub(vscale(-rs.stiffness * theta, aDir), vscale(rs.damping * vdot(wb, aDir), aDir));
                 addMoment(b, mv(f.R, Mb));
             }
+        } else if (rs.type == "externalForce") {
+            // v2412: the force at a fixed global location (moment location x
+            // force about the global origin).
+            addForce(b, rs.anchor, toV(rs.force->value(time_)));
         } else if (rs.type == "prescribedRotation") {
             // v1912: a moment along the axis (taken as global) of
             // 0.5 |I| ((omega - w) . axis)/deltaT, |I| the Frobenius norm of
@@ -421,7 +437,9 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     aRelax_ = c.getOrDefault<scalar>("accelerationRelaxation", 1);
     nIter_ = c.getOrDefault<label>("nIter", 1);
     if (nIter_ < 1) throw std::runtime_error(c.path() + "/nIter: must be at least 1");
-    if (c.getOrDefault<scalar>("accelerationDamping", 1) != 1) {
+    // accelerationDamping: v2412 scales the relaxed acceleration by it.
+    aDamp_ = c.getOrDefault<scalar>("accelerationDamping", 1);
+    if (aDamp_ != 1 && !io::v2412Dialect()) {
         io::refuse("dynamicMesh", c.path() + "/accelerationDamping: not supported yet with rigidBodyMotion");
     }
     if (c.found("g"))
@@ -443,6 +461,7 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     }
     const io::Dictionary& bodies = c.subDict("bodies");
     std::vector<std::pair<double, double>> distances;
+    std::vector<std::vector<std::size_t>> ofBodyJoints;
     for (const io::Entry* e : bodies.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& b = *bodies.findDict(e->keyword());
@@ -484,6 +503,22 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
             body.rt = {t[9], t[10], t[11]};
         }
         addJoint(b.subDict("joint"), b.path() + "/joint", body.joints);
+        {
+            // OpenFOAM numbers a composite joint's leading sub-joints as
+            // massless bodies before the body itself (root is 0).
+            const io::Dictionary& jd = b.subDict("joint");
+            std::vector<std::size_t> sub;  // elementary joints per sub-joint
+            if (jd.get<std::string>("type") == "composite") {
+                for (const io::Dictionary& sd : dictList(jd, "joints")) {
+                    std::vector<Joint> tmp;
+                    addJoint(sd, jd.path() + "/joints", tmp);
+                    sub.push_back(tmp.size());
+                }
+            } else {
+                sub.push_back(body.joints.size());
+            }
+            ofBodyJoints.push_back(std::move(sub));
+        }
         body.q0 = nq_;
         if (body.parent >= 0) body.chain = bodies_[static_cast<std::size_t>(body.parent)].chain;
         for (std::size_t j = 0; j < body.joints.size(); ++j) {
@@ -499,6 +534,32 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
         bodies_.push_back(std::move(body));
     }
     if (bodies_.empty()) throw std::runtime_error(bodies.path() + ": no bodies");
+    displacementName_ = c.getOrDefault<std::string>("cOfGdisplacement", "none");
+    if (displacementName_ == "none") displacementName_.clear();
+    const label idCofG = c.getOrDefault<label>("bodyIdCofG", -1);
+    if (!displacementName_.empty()) {
+        if (idCofG < 0) throw std::runtime_error(c.path() + "/bodyIdCofG: needed with cOfGdisplacement");
+        // The OpenFOAM body id: a composite joint's leading sub-joints are
+        // bodies of their own; their frame origin is the body's when the
+        // sub-joints after them only rotate.
+        label id = 1;
+        for (std::size_t b = 0; b < bodies_.size() && bodyCofG_ < 0; ++b) {
+            const std::vector<std::size_t>& sub = ofBodyJoints[b];
+            std::size_t j0 = 0;
+            for (std::size_t k = 0; k < sub.size(); ++k, ++id) {
+                j0 += sub[k];
+                if (id != idCofG) continue;
+                for (std::size_t j = j0; j < bodies_[b].joints.size(); ++j)
+                    if (bodies_[b].joints[j].prismatic)
+                        io::refuse("dynamicMesh", c.path() +
+                                                      "/bodyIdCofG: a composite sub-joint followed by a "
+                                                      "prismatic one is not supported");
+                bodyCofG_ = static_cast<int>(b);
+                break;
+            }
+        }
+        if (bodyCofG_ < 0) throw std::runtime_error(c.path() + "/bodyIdCofG: no body " + std::to_string(idCofG));
+    }
     if (forceBodies_.empty()) throw std::runtime_error(bodies.path() + ": no body has patches");
     if (const io::Dictionary* rd = c.findDict("restraints")) {
         for (const io::Entry* e : rd->entries()) {
@@ -523,6 +584,9 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
                 r.stiffness = k.get<scalar>("stiffness");
                 r.damping = k.get<scalar>("damping");
                 r.refQ = readTensor(k, "referenceOrientation");
+            } else if (r.type == "externalForce" && io::v2412Dialect()) {
+                r.anchor = toV(k.get<Vec3>("location"));
+                r.force = fv::Function1<Vec3>::New("force", k);
             } else if (r.type == "prescribedRotation") {
                 r.axis = unit(toV(k.get<Vec3>("axis")));
                 r.refQ = readTensor(k, "referenceOrientation");
@@ -530,7 +594,8 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
             } else {
                 io::refuse("dynamicMesh", k.path() + ": rigidBody restraint " + r.type +
                                               " is not supported yet (linearSpring, linearDamper, "
-                                              "linearAxialAngularSpring and sphericalAngularDamper are)");
+                                              "linearAxialAngularSpring, sphericalAngularDamper, prescribedRotation "
+                                              "and, v2412, externalForce are)");
             }
             restraints_.push_back(r);
         }
@@ -611,7 +676,7 @@ void RigidBodyMotion::solveStep(double dt, const std::vector<Vec3>& fluidForce, 
         return Mo;
     };
     const auto relax = [&](const Vn& a) {
-        for (std::size_t i = 0; i < n; ++i) qdd_[i] = aRelax_ * a[i] + (1 - aRelax_) * qdd_[i];
+        for (std::size_t i = 0; i < n; ++i) qdd_[i] = aDamp_ * (aRelax_ * a[i] + (1 - aRelax_) * qdd_[i]);
     };
     if (solver_ == "Newmark") {
         relax(dynamics(q_, qd_, F, moments(q_, qd_)));

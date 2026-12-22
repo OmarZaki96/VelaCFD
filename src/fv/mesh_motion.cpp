@@ -536,13 +536,13 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
                         if (q->bodyMotion())
                             io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
                                                                    "motion solvers is not supported yet");
-                    if (part->solver_ != "sixDoFRigidBodyMotion")
+                    if (part->solver_ != "sixDoFRigidBodyMotion" && part->solver_ != "rigidBodyMotion")
                         io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
                     part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
                 } else {
                     io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
-                                                  " in a list of motion solvers is not supported yet (solidBody "
-                                                  "and sixDoFRigidBodyMotion are)");
+                                                  " in a list of motion solvers is not supported yet (solidBody, "
+                                                  "sixDoFRigidBodyMotion and rigidBodyMotion are)");
                 }
                 part->description_ = e->keyword() + ": " + part->description_ + " (" +
                                      std::to_string(part->zonePoints_.size()) + " points)";

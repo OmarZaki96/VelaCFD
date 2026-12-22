@@ -279,12 +279,21 @@ void OverInterSolver::updateOverset() {
         if (alphaStepOld_.size() == nc) ov.interpolate(alphaStepOld_.data());
     }
     firstOversetUpdate_ = false;
-    // v2412 interpolates through each field's correctBoundaryConditions():
+    // v2412's interpolateFields() changes the cell values only (one pass);
     // the other patches (the overset one: the cell value) are evaluated with
-    // the interpolated cells.
-    if (v24_) alpha1_->correctBoundaryConditions();
+    // the interpolated cells, without a second acceptor pass.
+    const auto refreshBoundary = [&](fv::VolField<scalar>& f) {
+        if (ov.suppressed(f.name())) {
+            f.correctBoundaryConditions();
+            return;
+        }
+        overset_->suppress(f.name());
+        f.correctBoundaryConditions();
+        overset_->unsuppress(f.name());
+    };
+    if (v24_) refreshBoundary(*alpha1_);
     ov.interpolate(alpha2_->internal().data());
-    if (v24_) alpha2_->correctBoundaryConditions();
+    if (v24_) refreshBoundary(*alpha2_);
     ov.interpolate(rho_->internal().data());
     if (v24_) {
         if (rho0_.size() == nc) ov.interpolate(rho0_.data());
