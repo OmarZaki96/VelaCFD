@@ -652,6 +652,13 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
+    std::unique_ptr<fv::surfaceScalarField> rhof;
+    if (correctPhiRho_) {
+        rhof = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(*correctPhiRho_));
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] *= r[f]; });
+    }
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         fv::volScalarField divPhi = fv::fvc::div(*phi_);
         if (correctPhiDivU_) {
@@ -669,7 +676,15 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    correctPhiContinuityErrors();
+    if (rhof) {
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(
+            v.m.nFaces, VELA_LAMBDA(label f) {
+                if (v.active(f) != 0) ph[f] /= r[f];
+            });
+    }
+    if (correctPhiContinuityErrs_) correctPhiContinuityErrors();
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {

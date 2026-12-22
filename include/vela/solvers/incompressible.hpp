@@ -839,6 +839,11 @@ protected:
     // interPhaseChangeDyMFoam: the divergence of the step-start absolute
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
+    // CorrectPhi logs the continuity errors (off for cavitatingDyMFoam).
+    bool correctPhiContinuityErrs_ = true;
+    // CorrectPhi on the mass flux interpolate(rho) phi, divided back
+    // afterwards (cavitatingDyMFoam).
+    const fv::volScalarField* correctPhiRho_ = nullptr;
     std::vector<scalar> meshPhiHost_;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
