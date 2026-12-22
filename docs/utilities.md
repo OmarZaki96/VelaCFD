@@ -1191,6 +1191,16 @@ the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
 
+In the OpenFOAM v2412 dialect the log is v2412's (the replacements, the
+boundary's patches and patch groups, the merged boundary printed as
+`fieldDict:`, `Loading/Loaded/Merging` lines per file) and files are written
+in v2412's spaced form with the controlDict's compression. The
+`changeDictionary2412` gate (`tests/utilities/change_dictionary2412_validation.sh`)
+compares files and logs with stored v2412 output for a synthetic case with
+cyclics and v2412 patch types (changes by patch name, expression and group,
+`-disablePatchGroups`, `-constant -dict`, a missing field); every
+changeDictionary call the v2412 tutorial sweep reaches is identical.
+
 ## stitchMesh
 
 ```bash
