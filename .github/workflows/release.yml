@@ -85,6 +85,17 @@ jobs:
             echo "::error::No '## [$VER]' section found in CHANGELOG.md"
             exit 1
           fi
+          # GitHub refuses a release body over 125,000 characters, and the
+          # generated PR list is added to it. A longer section is cut to its
+          # Highlights with a link to the full section.
+          if [ "$(wc -c < notes.md)" -gt 90000 ]; then
+            # GitHub's anchor of "## [0.7.0] - 2026-12-22" is 070---2026-12-22.
+            anchor=$(grep -m1 "^## \[$VER\]" CHANGELOG.md | tr '[:upper:]' '[:lower:]' | sed 's/^## //; s/[^a-z0-9 -]//g; s/ /-/g')
+            awk '/^### / && seen++ {exit} {print}' notes.md > short.md
+            printf '\nThe full list of changes is in [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md#%s).\n' \
+              "$GITHUB_REPOSITORY" "$TAG" "$anchor" >> short.md
+            mv short.md notes.md
+          fi
           cat notes.md
 
       - name: Create source archive

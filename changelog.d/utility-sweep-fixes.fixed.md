@@ -1,4 +1,0 @@
-- `<case>`, `<system>` and `<constant>` include paths now resolve correctly when the case is given as a relative path such as `../a` (for example the added case of `vela mergeMeshes`). `vela mergeMeshes` also reads `<case>` includes in the master case's controlDict.
-- `vela collapseEdges` now honours `startFrom latestTime` and `startFrom firstTime`, and reports the controlDict switches as OpenFOAM does.
-- `vela orientFaceZone` now prints vectors at the controlDict writePrecision and reports the controlDict switches as OpenFOAM does.
-- `vela collapseEdges` now handles meshes with cell, face and point zones. Zones follow the renumbering as in OpenFOAM. A mesh that has an element in two zones of the same kind is still refused.

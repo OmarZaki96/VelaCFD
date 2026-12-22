@@ -194,6 +194,10 @@ public:
 
     // Build from a mesh's internal faces (owner = lower, neighbour = upper).
     static LduAddressing fromMesh(const PolyMesh& mesh);
+    // `base` (faces only) with the given interface entries added: the same
+    // as constructing from base's faces and `interfaces`, without
+    // regrouping the faces.
+    static LduAddressing withInterfaces(const LduAddressing& base, InterfaceAddressing interfaces);
 
     label nCells() const { return nCells_; }
     label nFaces() const { return nFaces_; }
@@ -262,6 +266,8 @@ public:
 
 private:
     void build();
+    void checkInterfaces() const;
+    void upload();
     void mergeInterfaceEntries();
 
     label nCells_ = 0;
@@ -277,7 +283,9 @@ private:
     mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
     Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
-    mutable std::unique_ptr<Coloring> coloring_;
+    // Shared by addressings of the same rows (a moving mesh builds its
+    // addressing again each move, usually with the same rows).
+    mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();

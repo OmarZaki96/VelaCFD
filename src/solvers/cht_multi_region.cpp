@@ -1860,7 +1860,10 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             ExternalCoupled::RegionAccess a;
             a.name = rp->name;
             a.ctx = rp->ctx;
-            a.polyMeshDir = caseDir_ + "/constant/" + rp->name + "/polyMesh";
+            // Decomposed: each processor's own region mesh.
+            a.polyMeshDir =
+                (parallel::nRanks() > 1 ? caseDir_ + "/processor" + std::to_string(parallel::myRank()) : caseDir_) +
+                "/constant/" + rp->name + "/polyMesh";
             a.owner = rp.get();
             a.field = [](void* owner, const std::string& n) -> fv::volScalarField* {
                 Region& r = *static_cast<Region*>(owner);

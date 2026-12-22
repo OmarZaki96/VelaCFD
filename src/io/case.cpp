@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/case.hpp"
 
+#include "vela/io/file_handler.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -721,7 +723,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
     dataDir_ =
-        parallel::active() ? (fs::path(dir_) / ("processor" + std::to_string(parallel::myRank()))).string() : dir_;
+        parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
     parse_.caseDir = dir_;
     notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);

@@ -1,1 +1,0 @@
-- `fixedJumpAMI` and `uniformJumpAMI` on scalar fields over `cyclicAMI` pairs, including rotational and non-matching ones. Validated against OpenFOAM v1912 (gates `pipeFixedJumpAMI`, `pipeFixedJumpAMIRefined`, `pipeUniformJumpAMI`).

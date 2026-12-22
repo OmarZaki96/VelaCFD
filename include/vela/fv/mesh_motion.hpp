@@ -164,6 +164,7 @@ private:
     // Reads one motion solver (dynamicMeshDict, or an entry of
     // dynamicMultiMotionSolverFvMeshCoeffs).
     void parse(const io::Dictionary& dict, const PolyMesh& mesh, const io::MeshExtras& extras);
+    void parseList(const io::Dictionary& solvers, const PolyMesh& mesh, const io::MeshExtras& extras);
     std::vector<label> readCellSet(const std::string& name, const std::string& where) const;
     std::vector<label> selectedPoints(const io::Dictionary& c, const PolyMesh& mesh,
                                       const io::MeshExtras& extras) const;

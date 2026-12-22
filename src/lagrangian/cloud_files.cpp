@@ -13,6 +13,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/utilities/cloud_files.hpp"
 
 namespace vela::lagrangian {
 
@@ -68,12 +69,44 @@ void writeCloudList(const std::string& path, const std::string& cls, const std::
     os << "\n\n// ************************************************************************* //\n";
 }
 
-std::vector<std::string> cloudListTokens(const std::string& path) {
-    std::ifstream in(path);
+std::string cloudFileText(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot read " + path);
     std::stringstream ss;
     ss << in.rdbuf();
-    const std::string t = ss.str();
+    std::string t = ss.str();
+    // A binary list (writeFormat binary): its text form.
+    const std::size_t ff = t.find("FoamFile");
+    const std::size_t close = ff == std::string::npos ? ff : t.find('}', ff);
+    if (close != std::string::npos) {
+        const std::string h = t.substr(ff, close - ff);
+        const std::size_t f = h.find("format");
+        if (f != std::string::npos && h.find("binary", f) != std::string::npos &&
+            h.find("binary", f) < h.find(';', f)) {
+            const utilities::cloud::ListFile l = utilities::cloud::readList(path);
+            io::WriteOptions o;
+            o.precision = 0;  // shortest text that reads back exactly
+            t = utilities::cloud::listText(l, "", o);
+        }
+    }
+    return t;
+}
+
+void binaryCloudFiles(const std::string& dir, const std::string& location) {
+    io::WriteOptions o;
+    o.binary = true;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+        if (!e.is_regular_file()) continue;
+        const std::string path = e.path().string();
+        const std::string cls = utilities::cloud::fileClass(path);
+        if (!utilities::cloud::supported(cls, e.path().filename().string())) continue;
+        const utilities::cloud::ListFile l = utilities::cloud::readList(path);
+        utilities::cloud::writeList(path, l, location, o);
+    }
+}
+
+std::vector<std::string> cloudListTokens(const std::string& path) {
+    const std::string t = cloudFileText(path);
     std::string clean;
     for (std::size_t i = 0; i < t.size(); ++i) {
         if (t.compare(i, 2, "//") == 0) {

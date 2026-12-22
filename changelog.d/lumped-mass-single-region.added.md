@@ -1,1 +1,0 @@
-- `lumpedMassWallTemperature` outside multi-region cases (buoyantPimpleFoam/rhoPimpleFoam fluids, `kappaMethod fluidThermo`): the v1912 buoyantPimpleFoam hotRoom tutorial now runs as shipped.
