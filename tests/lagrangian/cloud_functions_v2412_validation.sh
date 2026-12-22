@@ -23,6 +23,13 @@
 # evolve's trackingData holds at its end (those of the last parcel moved),
 # not the parcel's own.
 #
+# The same case with pairCollision (DEM walls, no patch interaction) checks
+# that Re and We take the carrier values of the last parcel moved in the last
+# move-collide sub-cycle (no particlePostProcessing; reference
+# data/cloudFunctionsV2412Colliding). The collisions' round-off grows over
+# the ~400 sub-cycles per step, so this case is compared within 1e-7
+# (relative; numbers below 1e-3 compared to 1e-3).
+#
 # Must-fail control: WeberNumber with sigma 1% larger must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
@@ -39,14 +46,43 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/cloudFunctionsV2412"
+REFC="$HERE/data/cloudFunctionsV2412Colliding"
 TOL=${VELA_CF_TOL:-1e-10}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
 
-makeCase() {  # dir [sigma]
-    python3 - "$1" "${2:-0.07}" <<'PY'
+makeCase() {  # dir [sigma] [colliding]
+    python3 - "$1" "${2:-0.07}" "${3:-0}" <<'PY'
 import os, sys
-case, sigma = sys.argv[1], sys.argv[2]
+case, sigma, colliding = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
+collision = '''    patchInteractionModel none;
+    collisionModel pairCollision;
+    pairCollisionCoeffs
+    {
+        maxInteractionDistance 0.001;
+        writeReferredParticleCloud no;
+        pairModel pairSpringSliderDashpot;
+        pairSpringSliderDashpotCoeffs
+        {
+            useEquivalentSize no;
+            alpha 0.12;
+            b 1.5;
+            mu 0.52;
+            cohesionEnergyDensity 0;
+            collisionResolutionSteps 12;
+        }
+        wallModel wallLocalSpringSliderDashpot;
+        wallLocalSpringSliderDashpotCoeffs
+        {
+            useEquivalentSize no;
+            collisionResolutionSteps 12;
+            walls { youngsModulus 1e6; poissonsRatio 0.23; alpha 0.12; b 1.5; mu 0.43; cohesionEnergyDensity 0; }
+        }
+    }
+''' if colliding else '''    patchInteractionModel standardWallInteraction;
+    standardWallInteractionCoeffs { type rebound; e 0.9; mu 0.1; }
+    collisionModel none;
+'''
 def put(path, cls, obj, body, loc=None):
     p = os.path.join(case, path)
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -93,7 +129,7 @@ put('constant/kinematicCloudProperties', 'dictionary', 'kinematicCloudProperties
     interpolationSchemes { rho cell; U cellPoint; mu cell; }
     integrationSchemes { U Euler; }
 }
-constantProperties { rho0 964; }
+constantProperties { rho0 964;''' + (' youngsModulus 6e5; poissonsRatio 0.35;' if colliding else '') + ''' }
 subModels
 {
     particleForces { sphereDrag; gravity; }
@@ -112,16 +148,12 @@ subModels
         }
     }
     dispersionModel none;
-    patchInteractionModel standardWallInteraction;
-    standardWallInteractionCoeffs { type rebound; e 0.9; mu 0.1; }
-    surfaceFilmModel none;
+''' + collision + '''    surfaceFilmModel none;
     stochasticCollisionModel none;
-    collisionModel none;
 }
 cloudFunctions
 {
-    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }
-    Re1 { type ReynoldsNumber; }
+''' + ('' if colliding else '    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }\n') + '''    Re1 { type ReynoldsNumber; }
     We1 { type WeberNumber; sigma ''' + sigma + '''; }
 }
 ''')
@@ -135,6 +167,7 @@ extract() {
     rm -rf "${o:?}"
     mkdir -p "$o"
     for f in "$c"/postProcessing/lagrangian/kinematicCloud/particlePostProcessing1/*/*.dat; do
+        [ -f "$f" ] || continue
         t=$(basename "$(dirname "$f")")
         cp "$f" "$o/post_${t}_$(basename "$f")"
     done
@@ -146,10 +179,10 @@ extract() {
 
 # compare <reference dir> <dir>: the same files, words and number layout;
 # numbers within TOL relative to each file's largest magnitude.
-compare() {
-    python3 - "$1" "$2" "$TOL" <<'PY'
+compare() {  # ref dir [tol] [floor]
+    python3 - "$1" "$2" "${3:-$TOL}" "${4:-1e-14}" <<'PY'
 import os, re, sys
-ref, got, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ref, got, tol, floor = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
 num = r'-?\d+\.?\d*(?:[eE][-+]?\d+)?'
 ok = True
 for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
@@ -166,8 +199,8 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
         ok = False
         continue
     na, nb = [float(x) for x in re.findall(num, a)], [float(x) for x in re.findall(num, b)]
-    # Each number relative to itself (absolute below 1e-14).
-    d = max((abs(x - y) / max(abs(x), 1e-14) for x, y in zip(na, nb)), default=0)
+    # Each number relative to itself (to floor below floor).
+    d = max((abs(x - y) / max(abs(x), floor) for x, y in zip(na, nb)), default=0)
     good = d <= tol
     ok &= good
     print(f'  {f}: max relative difference = {d:.2e} {"ok" if good else "FAIL"}')
@@ -177,12 +210,16 @@ PY
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v icoUncoupledKinematicParcelFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    c="$WORK/of"
-    rm -rf "${c:?}"
-    makeCase "$c"
-    (cd "$c" && icoUncoupledKinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
-    extract "$c" "$REF"
-    echo "== reference written: $REF"
+    for k in 0 1; do
+        c="$WORK/of$k"
+        rm -rf "${c:?}"
+        makeCase "$c" 0.07 $k
+        (cd "$c" && icoUncoupledKinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
+        r=$REF
+        [ $k = 1 ] && r=$REFC
+        extract "$c" "$r"
+        echo "== reference written: $r"
+    done
     exit 0
 fi
 
@@ -199,6 +236,14 @@ makeCase "$c"
 run "$c"
 extract "$c" "$c.out"
 compare "$REF" "$c.out" || fail=1
+
+echo "== cloud functions, pairCollision cloud (move-collide sub-cycles)"
+c="$WORK/colliding"
+rm -rf "${c:?}"
+makeCase "$c" 0.07 1
+run "$c"
+extract "$c" "$c.out"
+compare "$REFC" "$c.out" 1e-7 1e-3 || fail=1
 
 echo "== must-fail control: WeberNumber sigma 1% larger"
 c="$WORK/control"

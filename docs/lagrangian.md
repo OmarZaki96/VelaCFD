@@ -195,8 +195,9 @@ The v2412 `ReynoldsNumber` and `WeberNumber` cloud functions (`sigma`) of
 kinematic clouds write the `Re` and `We` parcel fields at write times. As in
 v2412, every parcel's number uses the carrier density, velocity and
 viscosity left in the evolve's tracking data, which are those of the last
-parcel moved, not its own. Thermo, reacting, spray, MPPIC and colliding
-(with collisions) clouds refuse them for now. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+parcel moved, not its own (with collisions: the last parcel moved in the
+last move-collide sub-cycle's linear track). Thermo, reacting, spray and
+MPPIC clouds refuse them for now. `tests/lagrangian/cloud_functions_v2412_validation.sh`
 compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
