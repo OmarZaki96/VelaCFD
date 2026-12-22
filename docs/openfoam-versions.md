@@ -649,7 +649,25 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   amplifies round-off. The solver-level `consistent` key, which v2412
   ignores, is ignored. Line searches with the other update methods run
   but are not yet checked against v2412. Refused: Bezier optimisation
-  loops and adjoint kOmegaSST.
+  loops.
+
+- **adjointOptimisationFoam, v2412 adjoint k-omega SST**
+  (`adjointRASModel adjointkOmegaSST`, with the primal `kOmegaSST`): the
+  adjoint `ka` and `wa` equations with their v2412 conditions
+  (`adjointZeroInlet`, `adjointOutletKa`/`adjointOutletWa`,
+  `adjointFarFieldTMVar1`/`adjointFarFieldTMVar2`, `kaqRWallFunction`,
+  `waWallFunction`), the mean-flow source of the adjoint momentum
+  equation, the wall-function terms (including dJ/dnut of `force` and
+  `moment` objectives) and the FI sensitivity term. As in v2412, the
+  model's terms are interpolated with `reverseLinear` unless
+  `interpolationSchemes` names them (`coeffsDiff`, `div(dR_dGradOmega)`,
+  `div(dR_dGradK)`, `sourceAdjontkOmegaSST`), and the primal model is
+  validated again before every primal solution, after the adjoint model
+  has reset omega in the wall cells. v2412's sbend and NACA0012 lift
+  k-omega SST tutorials agree with v2412 to 2e-9 in the sensitivities
+  after 30 iterations. Refused: several primal solvers, decomposed runs,
+  averaged primal fields, `F3`, coupled patches, other interpolation
+  schemes for these terms and objectives with cell sources for k.
 
 - **adjointOptimisationFoam, v2412 topology optimisation**
   (`designVariables` of `type topO`, `updateMethod nullSpace`, a

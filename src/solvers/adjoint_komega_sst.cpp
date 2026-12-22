@@ -46,9 +46,7 @@ Vec3 unitNormal(const FvMeshView& m, label f) { return m.Sf[f] / m.magSf[f]; }
 
 // OpenFOAM's tensor algebra, in its order of operations.
 scalar trT(const Tensor& t) { return t.xx + t.yy + t.zz; }
-SymmTensor twoSymmT(const Tensor& t) {
-    return {2 * t.xx, t.xy + t.yx, t.xz + t.zx, 2 * t.yy, t.yz + t.zy, 2 * t.zz};
-}
+SymmTensor twoSymmT(const Tensor& t) { return {2 * t.xx, t.xy + t.yx, t.xz + t.zx, 2 * t.yy, t.yz + t.zy, 2 * t.zz}; }
 SymmTensor devTwoSymmT(const Tensor& t) {
     const scalar sph = (2.0 / 3.0) * trT(t);
     return {2 * t.xx - sph, t.xy + t.yx, t.xz + t.zx, 2 * t.yy - sph, t.yz + t.zy, 2 * t.zz - sph};
@@ -65,7 +63,9 @@ Tensor dev2T(const Tensor& t) {
     r.zz -= d;
     return r;
 }
-SymmTensor scaleS(const SymmTensor& s, scalar a) { return {s.xx * a, s.xy * a, s.xz * a, s.yy * a, s.yz * a, s.zz * a}; }
+SymmTensor scaleS(const SymmTensor& s, scalar a) {
+    return {s.xx * a, s.xy * a, s.xz * a, s.yy * a, s.yz * a, s.zz * a};
+}
 SymmTensor addS(const SymmTensor& a, const SymmTensor& b) {
     return {a.xx + b.xx, a.xy + b.xy, a.xz + b.xz, a.yy + b.yy, a.yz + b.yz, a.zz + b.zz};
 }
@@ -294,8 +294,7 @@ public:
         for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
     }
     void gradientBoundaryCoeffs(const scalar* internal, const scalar* boundary, scalar* out) const override {
-        if (kind_ != Kind::waWall)
-            return fv::MixedPatchField<scalar>::gradientBoundaryCoeffs(internal, boundary, out);
+        if (kind_ != Kind::waWall) return fv::MixedPatchField<scalar>::gradientBoundaryCoeffs(internal, boundary, out);
         for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
     }
 
@@ -381,7 +380,8 @@ void AdjointOptimisationSolver::sstRead(const io::Dictionary& ar) {
         const std::string e = schemes_.entry("interpolationSchemes", sch);
         if (e == "reverseLinear") return true;
         if (e != "linear")
-            io::refuse("adjointkOmegaSST", std::string("interpolation scheme ") + sch + " other than linear (" + e + ")");
+            io::refuse("adjointkOmegaSST",
+                       std::string("interpolation scheme ") + sch + " other than linear (" + e + ")");
         return false;
     };
     a.revCoeffsDiff = reverseFor("coeffsDiff");
@@ -557,9 +557,10 @@ void AdjointOptimisationSolver::sstUpdatePrimalRelatedFields() {
     const std::vector<scalar> k = gather(sst.k()), om = gather(sst.omega()), nut = gather(sst.nut());
     const std::vector<scalar> y = sstWallDistance(o, sst);
     const scalar nu = turbulence_->nu();
-    for (auto* v : {&a.CDkOmega, &a.CDkOmegaPlus, &a.F1, &a.F2, &a.c1Pk, &a.c2Pk, &a.c3Pk, &a.alphaK, &a.alphaOmega,
-                    &a.beta, &a.gamma, &a.c1F1, &a.c2F1, &a.c3F1, &a.c4F1, &a.c1nut, &a.c2nut, &a.c3nut, &a.c1GP,
-                    &a.c2GP, &a.dnutdomega, &a.dnutdk, &a.DOmegaEff, &a.DkEff})
+    for (auto* v :
+         {&a.CDkOmega,   &a.CDkOmegaPlus, &a.F1,    &a.F2,   &a.c1Pk,       &a.c2Pk,   &a.c3Pk,      &a.alphaK,
+          &a.alphaOmega, &a.beta,         &a.gamma, &a.c1F1, &a.c2F1,       &a.c3F1,   &a.c4F1,      &a.c1nut,
+          &a.c2nut,      &a.c3nut,        &a.c1GP,  &a.c2GP, &a.dnutdomega, &a.dnutdk, &a.DOmegaEff, &a.DkEff})
         v->assign(static_cast<std::size_t>(n), 0);
     const scalar bs = a.betaStar, aW2 = a.alphaOmega2;
     for (label i = 0; i < n; ++i) {
@@ -611,9 +612,9 @@ void AdjointOptimisationSolver::sstUpdatePrimalRelatedFields() {
         }
         // dnut_domega, dnut_dk (dF2_domega, dF2_dk).
         const scalar oneMinusF2 = 1 - F2 * F2;
-        const scalar dF2domega = -scalar(2) * arg2 * oneMinusF2 *
-                                 (a.c2nut[i] * scalar(2) * std::sqrt(ki) / (bs * sq(wi) * yi) +
-                                  a.c3nut[i] * scalar(500) * nu / sq(wi * yi));
+        const scalar dF2domega =
+            -scalar(2) * arg2 * oneMinusF2 *
+            (a.c2nut[i] * scalar(2) * std::sqrt(ki) / (bs * sq(wi) * yi) + a.c3nut[i] * scalar(500) * nu / sq(wi * yi));
         const scalar dF2dk = a.c2nut[i] * scalar(2) * arg2 * oneMinusF2 / (bs * wi * yi * std::sqrt(ki));
         const scalar mult = a.a1 * ki / (a.b1 * a.S[i] * F2 * F2);
         a.dnutdomega[i] = -(a.c1nut[i] * ki / sq(wi)) - mult * dF2domega;
@@ -653,8 +654,8 @@ namespace {
 // snGrad(f)*magSf over all faces (boundary: the patch snGrad).
 template <class T>
 std::vector<T> snGradMagSf(const Ops& o, const fv::VolField<T>& f, const fv::FvSchemes& schemes) {
-    const auto sg = fv::fvc::snGrad(f, schemes.snGrad("snGrad(" + f.name() + ")"),
-                                    schemes.grad("grad(" + f.name() + ")"));
+    const auto sg =
+        fv::fvc::snGrad(f, schemes.snGrad("snGrad(" + f.name() + ")"), schemes.grad("grad(" + f.name() + ")"));
     std::vector<T> v = faceValues(sg);
     for (label fc = 0; fc < o.nf; ++fc) v[fc] = v[fc] * o.m.magSf[fc];
     return v;
@@ -683,8 +684,8 @@ Array<Vec3> AdjointOptimisationSolver::sstMeanFlowSource() {
     // convectionMeanFlowSource(primal, adjoint)
     const auto convection = [&](const fv::volScalarField& primal, const std::vector<scalar>& adj) {
         const fv::DivScheme ds = schemes_.div("div(" + phip_->name() + "," + primal.name() + ")");
-        const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + primal.name() + ")"
-                                                                           : ds.interp.gradName);
+        const fv::GradScheme gs =
+            schemes_.grad(ds.interp.gradName.empty() ? "grad(" + primal.name() + ")" : ds.interp.gradName);
         const std::vector<scalar> pf = faceValues(fv::fvc::interpolate(*phip_, primal, ds.interp, gs));
         const std::vector<scalar> af = o.interpolate(adj);
         std::vector<Vec3> ip(static_cast<std::size_t>(o.nf)), flux(static_cast<std::size_t>(o.nf));
@@ -983,8 +984,8 @@ std::vector<scalar> AdjointOptimisationSolver::sstDRdF1() const {
     for (label i = 0; i < n; ++i) {
         if (!o.active(i)) continue;
         r[i] = nut[i] * (cdk[i] * (a.alphaK1 - a.alphaK2) + cdw[i] * (a.alphaOmega1 - a.alphaOmega2));
-        const scalar GP = minS(a.GbyNu0[i], (a.c1 / a.a1) * a.betaStar * om[i] *
-                                                maxS(a.a1 * om[i], a.b1 * a.F2[i] * std::sqrt(a.S2[i])));
+        const scalar GP = minS(
+            a.GbyNu0[i], (a.c1 / a.a1) * a.betaStar * om[i] * maxS(a.a1 * om[i], a.b1 * a.F2[i] * std::sqrt(a.S2[i])));
         coeffs[i] = a.zeroFirstCell[i] * wa[i] *
                     ((a.gamma1 - a.gamma2) * ((2.0 / 3.0) * om[i] * divU[i] - GP) +
                      om[i] * om[i] * (a.beta1 - a.beta2) + a.CDkOmega[i]);
@@ -1026,8 +1027,8 @@ std::vector<scalar> AdjointOptimisationSolver::sstF1Source(int var) const {
         if (var == 2) {
             dX[i] = pre * (-a.c1F1[i] * std::sqrt(k[i]) / (a.betaStar * om[i] * om[i] * y[i]) -
                            a.c2F1[i] * scalar(500) * nu / sq(om[i] * y[i]) +
-                           a.c3F1[i] * scalar(4) * a.alphaOmega2 * k[i] / sq(a.CDkOmegaPlus[i] * y[i]) *
-                               a.CDkOmega[i] / om[i]);
+                           a.c3F1[i] * scalar(4) * a.alphaOmega2 * k[i] / sq(a.CDkOmegaPlus[i] * y[i]) * a.CDkOmega[i] /
+                               om[i]);
         } else {
             dX[i] = pre * (a.c1F1[i] * 0.5 / (a.betaStar * om[i] * std::sqrt(k[i]) * y[i]) +
                            a.c4F1[i] * scalar(4) * a.alphaOmega2 / (a.CDkOmegaPlus[i] * sq(y[i])));
@@ -1125,13 +1126,14 @@ void AdjointOptimisationSolver::sstCorrect() {
         const scalar nu = turbulence_->nu();
         for (label c = 0; c < nc; ++c) {
             const scalar ki = k[c], wi = om[c], F2 = a.F2[c], S = a.S[c];
-            const scalar arg2 = minS(maxS((scalar(2) / a.betaStar) * std::sqrt(ki) / (wi * y[c]),
-                                          scalar(500) * nu / (sq(y[c]) * wi)),
-                                     scalar(100));
+            const scalar arg2 =
+                minS(maxS((scalar(2) / a.betaStar) * std::sqrt(ki) / (wi * y[c]), scalar(500) * nu / (sq(y[c]) * wi)),
+                     scalar(100));
             const scalar dF2dw = -scalar(2) * arg2 * (1 - F2 * F2) *
                                  (a.c2nut[c] * scalar(2) * std::sqrt(ki) / (a.betaStar * sq(wi) * y[c]) +
                                   a.c3nut[c] * scalar(500) * nu / sq(wi * y[c]));
-            const scalar dF2dk = a.c2nut[c] * scalar(2) * arg2 * (1 - F2 * F2) / (a.betaStar * wi * y[c] * std::sqrt(ki));
+            const scalar dF2dk =
+                a.c2nut[c] * scalar(2) * arg2 * (1 - F2 * F2) / (a.betaStar * wi * y[c] * std::sqrt(ki));
             const scalar pre = a.c2GP[c] * a.c1 * a.betaStar / a.a1;
             dGPdw[c] = pre * (maxS(a.a1 * wi, a.b1 * F2 * S) + a.c1nut[c] * a.a1 * wi +
                               (scalar(1) - a.c1nut[c]) * wi * a.b1 * S * dF2dw);
@@ -1271,8 +1273,8 @@ void AdjointOptimisationSolver::sstCorrect() {
                         src[c] += a.c1Pk[c] * kaV[c] * m.V[c] *
                                   ((nutb[b] + nuw) * magGradUw * Cmu25 / (2.0 * sqrtk * kappa * yw[b]));
                         if (ypl < yPlus)
-                            src[c] += a.c1Pk[c] * kaV[c] * m.V[c] * dnut_dk * magGradUw * Cmu25 * sqrtk /
-                                      (kappa * yw[b]);
+                            src[c] +=
+                                a.c1Pk[c] * kaV[c] * m.V[c] * dnut_dk * magGradUw * Cmu25 * sqrtk / (kappa * yw[b]);
                     }
                 }
             });
@@ -1301,8 +1303,8 @@ std::vector<Tensor> AdjointOptimisationSolver::sstFISensitivityTerm() const {
     const std::vector<Vec3> Uf = o.interpolate(gather(*Up_));
     const auto convDiv = [&](const fv::volScalarField& primal) {
         const fv::DivScheme ds = schemes_.div("div(" + phip_->name() + "," + primal.name() + ")");
-        const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + primal.name() + ")"
-                                                                           : ds.interp.gradName);
+        const fv::GradScheme gs =
+            schemes_.grad(ds.interp.gradName.empty() ? "grad(" + primal.name() + ")" : ds.interp.gradName);
         const std::vector<scalar> pf = faceValues(fv::fvc::interpolate(*phip_, primal, ds.interp, gs));
         std::vector<Tensor> flux(static_cast<std::size_t>(o.nf));
         for (label f = 0; f < o.nf; ++f) flux[f] = outer(pf[f] * Uf[f], m.Sf[f]);
@@ -1323,9 +1325,8 @@ std::vector<Tensor> AdjointOptimisationSolver::sstFISensitivityTerm() const {
     const std::vector<Tensor> gDk = gradOf("(DkEff*rasModel::gradK)", DkGk);
     const std::vector<Tensor> gDw = gradOf("(DomegaEff*rasModel::gradOmega)", DwGw);
     const std::vector<Vec3> gKa = gather(fv::fvc::grad(*ka_, schemes_.grad("grad(" + ka_->name() + ")")));
-    const std::vector<Vec3> gZwa = gather(
-        fv::fvc::grad(scatter(ctx, "(" + wa_->name() + "*zeroFirstCell)", zwa),
-                      schemes_.grad("grad((" + wa_->name() + "*zeroFirstCell))")));
+    const std::vector<Vec3> gZwa = gather(fv::fvc::grad(scatter(ctx, "(" + wa_->name() + "*zeroFirstCell)", zwa),
+                                                        schemes_.grad("grad((" + wa_->name() + "*zeroFirstCell))")));
     const std::vector<scalar> dRdnut = sstDRdnut(), dRdF1 = sstDRdF1();
     std::vector<Tensor> out(static_cast<std::size_t>(n), Tensor{});
     for (label c = 0; c < nc; ++c) {

@@ -1012,8 +1012,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             }
             activateAdjoint(0);
         } else if (model == "adjointkOmegaSST" && v2412Layout_) {
-            if (nPrimalSolvers() > 1)
-                io::refuse("adjointkOmegaSST", "adjointkOmegaSST with several primal solvers");
+            if (nPrimalSolvers() > 1) io::refuse("adjointkOmegaSST", "adjointkOmegaSST with several primal solvers");
             for (label k = 0; k < nAdjointSolvers(); ++k) {
                 activateAdjoint(k);
                 if (isNullAdjoint_) continue;
