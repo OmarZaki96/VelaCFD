@@ -82,7 +82,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (lts_ && ((!parcelFoam && !(coal && !simple)) || heterogeneous()))
         io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
-    if (parallel::active() && (movingMesh || engineMesh || heterogeneous()))
+    if (parallel::active() && (movingMesh || engineMesh))
         io::refuse("parallel", app + ": Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (movingMesh && refinement_)
         io::refuse("dynamicMeshDict",

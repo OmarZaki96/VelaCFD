@@ -292,8 +292,10 @@ v1912 details reproduced: the `O2` coefficient is not read (the carrier
 specie must be named O2); each `F<i>` file holds the last parcel's value
 for every parcel; a restart reads `F0` only and every parcel burns again
 (`canCombust 1`); the reaction mass is written as
-`heterogeneousReactionModel { mass ...; }`. Not supported: other
-heterogeneous models, surface films and `-parallel`.
+`heterogeneousReactionModel { mass ...; }`. Decomposed runs (`-parallel`)
+are supported; each processor's `F<i>` files hold its own last parcel's
+value, as v1912's. Not supported: other heterogeneous models and surface
+films.
 
 ## Particle collisions (pairCollision)
 
