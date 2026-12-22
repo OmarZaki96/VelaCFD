@@ -142,7 +142,7 @@ def render(vela):
          "[Migrating from OpenFOAM](migrating-from-openfoam.md#what-happens-with-unsupported-settings).",
          "",
          f"**Coverage of OpenFOAM v1912:** {len(v1912_apps)} of its {len(of_solvers)} solver applications "
-         f"and {len([u for u in util_names if u in of_utils])} of its {len(of_utils)} utilities.",
+         f"and {len([u for u in util_names | app_names if u in of_utils])} of its {len(of_utils)} utilities.",
          "",
          "## Applications",
          "",
@@ -169,7 +169,8 @@ def render(vela):
     L += table([(f"`{u}`", n, gate_links(u, texts, only_utilities) or "")
                 for u, n in sorted(utils, key=lambda x: x[0].lower())],
                ["Utility", "What it does", "Validation against OpenFOAM"])
-    umissing = sorted((x for x in of_utils if x not in util_names), key=str.lower)
+    # moveMesh and the like are v1912 utilities that vela lists as applications.
+    umissing = sorted((x for x in of_utils if x not in util_names | app_names), key=str.lower)
     L += ["", f"### OpenFOAM v1912 utilities not ported yet ({len(umissing)})", "",
           "Use OpenFOAM's own for these: VelaCFD reads and writes the same files.", ""]
     L += columns(umissing)

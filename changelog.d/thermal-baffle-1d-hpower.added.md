@@ -1,1 +1,0 @@
-- `compressible::thermalBaffle1D<hPowerSolidThermoPhysics>`: 1-D thermal baffles whose solid conductivity follows `kappa0 (T/Tref)^n0` at the mean face temperature. Validated against OpenFOAM v1912 buoyantSimpleFoam on circuitBoardCooling.

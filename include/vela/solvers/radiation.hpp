@@ -31,6 +31,9 @@
 // solarLoad: direct, sky-diffuse and ground-reflected sunlight per band on
 // the walls (qr, qprimaryRad_<band>) with v1912's shading rays; no gas
 // source, single-region solvers only.
+//
+// laserDTRM: a laser beam as discrete transfer rays tracked through the
+// cells (laser_dtrm.cpp); its absorbed power Q is the energy source.
 
 #include <functional>
 #include <memory>
@@ -100,6 +103,13 @@ public:
     // solidAbsorption), per face of the patch; host values.
     using WallEmissivityFn = std::function<std::vector<double>(label patchi)>;
     void setWallEmissivity(WallEmissivityFn f) { wallEmissivity_ = std::move(f); }
+    // The solver's volScalarFields by name (null if none): the phase
+    // fractions that localDensityAbsorptionEmission looks up.
+    using FieldLookup = std::function<const fv::volScalarField*(const std::string&)>;
+    void setFieldLookup(FieldLookup f) { fieldLookup_ = std::move(f); }
+    // Files other than fields written at write times into <case>/<time>
+    // (laserDTRM's DTRMCloud).
+    virtual void writeFiles(const std::string& /*timeDir*/, int /*precision*/) const {}
 
     // sootModel mixtureFractionSoot<...> (v1912): an output field
     // soot = sootMax mapField/mapFieldMax, set after every correct(); it
@@ -116,6 +126,7 @@ public:
 protected:
     const fv::volScalarField* Qdot_ = nullptr;
     WallEmissivityFn wallEmissivity_;
+    FieldLookup fieldLookup_;
     const Array<scalar>*aDisp_ = nullptr, *EDisp_ = nullptr;
 
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}

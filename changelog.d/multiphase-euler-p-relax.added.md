@@ -1,1 +1,0 @@
-- multiphaseEulerFoam cases accept field relaxation of `p_rgh`, as OpenFOAM v1912 applies it after the phase fluxes.

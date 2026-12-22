@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
+#include <memory>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -30,10 +32,25 @@ LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, 
     build();
 }
 
-void LduAddressing::build() {
-    if (hLower_.size() != hUpper_.size()) {
-        throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
-    }
+LduAddressing LduAddressing::withInterfaces(const LduAddressing& base, InterfaceAddressing interfaces) {
+    if (base.hasInterfaces() || base.nHalo_ > 0)
+        throw std::invalid_argument("LduAddressing::withInterfaces: the base has interface entries");
+    LduAddressing a;
+    a.nCells_ = base.nCells_;
+    a.nFaces_ = base.nFaces_;
+    a.interfaces_ = std::move(interfaces);
+    a.hLower_ = base.hLower_;
+    a.hUpper_ = base.hUpper_;
+    a.hRowOffsets_ = base.hRowOffsets_;
+    a.hRowCols_ = base.hRowCols_;
+    a.hRowEntries_ = base.hRowEntries_;
+    a.checkInterfaces();
+    if (!a.interfaces_.row.empty()) a.mergeInterfaceEntries();
+    a.upload();
+    return a;
+}
+
+void LduAddressing::checkInterfaces() const {
     const InterfaceAddressing& ifc = interfaces_;
     const std::size_t nIfc = ifc.row.size();
     if (ifc.col.size() != nIfc || ifc.coeff.size() != nIfc || (!ifc.weight.empty() && ifc.weight.size() != nIfc)) {
@@ -45,6 +62,25 @@ void LduAddressing::build() {
             throw std::invalid_argument("LduAddressing: invalid interface entry");
         }
     }
+}
+
+void LduAddressing::upload() {
+    lower_.assign(hLower_);
+    upper_.assign(hUpper_);
+    rowOffsets_.assign(hRowOffsets_);
+    rowCols_.assign(hRowCols_);
+    rowEntries_.assign(hRowEntries_);
+    if (!hRowWeights_.empty()) rowWeights_.assign(hRowWeights_);
+    if (!hRowDiagShares_.empty()) rowDiagShares_.assign(hRowDiagShares_);
+}
+
+void LduAddressing::build() {
+    if (hLower_.size() != hUpper_.size()) {
+        throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
+    }
+    checkInterfaces();
+    const InterfaceAddressing& ifc = interfaces_;
+    const std::size_t nIfc = ifc.row.size();
 
     // Row gather structure: each face contributes one entry to the owner
     // row (column neighbour, upper coefficient) and one to the neighbour
@@ -90,14 +126,7 @@ void LduAddressing::build() {
     }
 
     if (nIfc > 0) mergeInterfaceEntries();
-
-    lower_.assign(hLower_);
-    upper_.assign(hUpper_);
-    rowOffsets_.assign(hRowOffsets_);
-    rowCols_.assign(hRowCols_);
-    rowEntries_.assign(hRowEntries_);
-    if (!hRowWeights_.empty()) rowWeights_.assign(hRowWeights_);
-    if (!hRowDiagShares_.empty()) rowDiagShares_.assign(hRowDiagShares_);
+    upload();
 }
 
 void LduAddressing::mergeInterfaceEntries() {
@@ -125,12 +154,14 @@ void LduAddressing::mergeInterfaceEntries() {
     ents.reserve(nnz);
     if (weighted) wts.reserve(nnz);
     for (label c = 0; c < nCells_; ++c) {
-        std::vector<label> extra(byRow.begin() + cnt[c], byRow.begin() + cnt[c + 1]);
-        std::stable_sort(extra.begin(), extra.end(), [&](label a, label b) { return ifc.col[a] < ifc.col[b]; });
+        label* extra = byRow.data() + cnt[c];
+        const std::size_t nExtra = static_cast<std::size_t>(cnt[c + 1] - cnt[c]);
+        if (nExtra > 1)
+            std::stable_sort(extra, extra + nExtra, [&](label a, label b) { return ifc.col[a] < ifc.col[b]; });
         label k = hRowOffsets_[c];
         std::size_t q = 0;
-        while (k < hRowOffsets_[c + 1] || q < extra.size()) {
-            const bool takeFace = q == extra.size() || (k < hRowOffsets_[c + 1] && hRowCols_[k] <= ifc.col[extra[q]]);
+        while (k < hRowOffsets_[c + 1] || q < nExtra) {
+            const bool takeFace = q == nExtra || (k < hRowOffsets_[c + 1] && hRowCols_[k] <= ifc.col[extra[q]]);
             if (takeFace) {
                 cols.push_back(hRowCols_[k]);
                 ents.push_back(hRowEntries_[k]);
@@ -212,9 +243,42 @@ LduAddressingView LduAddressing::view() const {
     return v;
 }
 
+namespace {
+// Colourings of recently coloured row structures (this thread's): a moving
+// mesh builds its addressing (and every GAMG level's) again each move, and
+// the rows usually come out the same. The colouring is a function of the
+// rows alone, so an equal structure takes the same one. Bounded by entries
+// and by cells, so that it holds about one GAMG hierarchy of the largest
+// system.
+struct ColoringCacheEntry {
+    label nCells = 0, nFaces = 0;
+    std::vector<label> offsets, cols, entries;
+    std::shared_ptr<const Coloring> coloring;
+};
+std::deque<ColoringCacheEntry>& coloringCache() {
+    thread_local std::deque<ColoringCacheEntry> cache;
+    return cache;
+}
+constexpr std::size_t coloringCacheEntries = 24;
+}  // namespace
+
 const Coloring& LduAddressing::coloring() const {
-    if (!coloring_) {
-        auto col = std::make_unique<Coloring>();
+    if (coloring_) return *coloring_;
+    auto& cache = coloringCache();
+    for (auto it = cache.begin(); it != cache.end(); ++it) {
+        if (it->nCells == nCells_ && it->nFaces == nFaces_ && it->offsets == hRowOffsets_ && it->cols == hRowCols_ &&
+            it->entries == hRowEntries_) {
+            coloring_ = it->coloring;
+            if (it != cache.begin()) {
+                ColoringCacheEntry e = std::move(*it);
+                cache.erase(it);
+                cache.push_front(std::move(e));
+            }
+            return *coloring_;
+        }
+    }
+    {
+        auto col = std::make_shared<Coloring>();
         std::vector<label> color(nCells_, -1);
         std::vector<char> used;
         label nColors = 0;
@@ -328,6 +392,27 @@ const Coloring& LduAddressing::coloring() const {
         }
         coloring_ = std::move(col);
     }
+    ColoringCacheEntry e;
+    e.nCells = nCells_;
+    e.nFaces = nFaces_;
+    e.offsets = hRowOffsets_;
+    e.cols = hRowCols_;
+    e.entries = hRowEntries_;
+    e.coloring = coloring_;
+    cache.push_front(std::move(e));
+    // At most coloringCacheEntries, and about three times the cells of the
+    // largest system (a hierarchy holds about twice its finest level).
+    label maxCells = 0;
+    for (const auto& c : cache) maxCells = std::max(maxCells, c.nCells);
+    std::size_t total = 0;
+    std::size_t keep = 0;
+    for (const auto& c : cache) {
+        if (keep >= coloringCacheEntries || total + static_cast<std::size_t>(c.nCells) > 3 * static_cast<std::size_t>(maxCells))
+            break;
+        total += static_cast<std::size_t>(c.nCells);
+        ++keep;
+    }
+    cache.resize(std::max<std::size_t>(keep, 1));
     return *coloring_;
 }
 
