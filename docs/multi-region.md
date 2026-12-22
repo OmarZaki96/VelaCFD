@@ -293,8 +293,16 @@ step: `writeNow` runs one more step, writes it and stops.
 The exchanged fields are the scalar fields of the regions (T in the
 tutorial) on `fixedValue`, `mixed` and `externalCoupled` patches; other
 conditions (`externalCoupledTemperature` included: it reports the wall heat
-flux of single-region compressible solvers), `executeControl`, decomposed
-runs and more than one `externalCoupled` object are refused.
+flux of single-region compressible solvers), `executeControl` and more
+than one `externalCoupled` object are refused.
+
+Decomposed runs work as in OpenFOAM: the master processor handles the lock
+file and writes and reads the data files. A patch's rows in `<field>.out`
+are those of processor 0, then 1, and so on, and each processor takes its
+own rows from `<field>.in` in the same order. `patchPoints` merges the
+points that processors share on a patch (a shared point is listed with the
+lowest processor that has it), and `patchFaces` numbers the faces' points
+in that merged list.
 
 The same function object runs in the single-region solvers (OpenFOAM's
 `externalCoupledSquareBendLiq` tutorial with rhoPimpleFoam), through the

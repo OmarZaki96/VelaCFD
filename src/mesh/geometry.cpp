@@ -7,13 +7,12 @@
 #include <limits>
 
 #include "vela/core/host_parallel.hpp"
+#include "vela/mesh/geometry_kernels.hpp"
 
 namespace vela {
 
 namespace {
-constexpr scalar vSmall = std::numeric_limits<scalar>::min() * 1e3;
-// OpenFOAM ROOTVSMALL (1e-150 in double; 1e-18 in single).
-constexpr scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1e-150) : scalar(1e-18);
+using geom::vSmall;
 constexpr scalar pi = 3.14159265358979323846;
 }  // namespace
 
@@ -28,141 +27,16 @@ void setFoundationGeometry(bool on) { foundationGeometryFlag() = on; }
 bool foundationGeometry() { return foundationGeometryFlag(); }
 
 void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) {
-    const label n = mesh.faceSize(f);
-    const label* v = mesh.face(f);
-    if (n == 3) {
-        const Vec3 &a = mesh.points[v[0]], &b = mesh.points[v[1]], &c = mesh.points[v[2]];
-        centre = (scalar(1) / scalar(3)) * (a + b + c);
-        area = scalar(0.5) * cross(b - a, c - a);
-        return;
-    }
-    Vec3 est = mesh.points[v[0]];
-    for (label k = 1; k < n; ++k) est += mesh.points[v[k]];
-    est /= scalar(n);
-
-    if (foundationGeometryFlag()) {
-        // OpenFOAM 13 face::areaAndCentre: the triangles' centres weighted
-        // by their areas projected on the face normal (v1912: their
-        // magnitudes); the same centre up to round-off.
-        Vec3 sumA{};
-        for (label k = 0; k < n; ++k) {
-            const Vec3& p = mesh.points[v[k]];
-            const Vec3& q = mesh.points[v[(k + 1) % n]];
-            sumA += cross(q - p, est - p);
-        }
-        const scalar magA = mag(sumA);
-        const Vec3 hat = magA > vSmall ? sumA / magA : Vec3{};
-        scalar sumAn = 0;
-        Vec3 sumAnc{};
-        for (label k = 0; k < n; ++k) {
-            const Vec3& p = mesh.points[v[k]];
-            const Vec3& q = mesh.points[v[(k + 1) % n]];
-            const Vec3 a = cross(q - p, est - p);
-            const Vec3 c = p + q + est;
-            const scalar an = dot(a, hat);
-            sumAn += an;
-            sumAnc += an * c;
-        }
-        area = scalar(0.5) * sumA;
-        centre = sumAn > vSmall ? ((scalar(1) / scalar(3)) * sumAnc) / sumAn : est;
-        return;
-    }
-
-    Vec3 sumN{}, sumAc{};
-    scalar sumA = 0;
-    for (label k = 0; k < n; ++k) {
-        const Vec3& p = mesh.points[v[k]];
-        const Vec3& q = mesh.points[v[(k + 1) % n]];
-        const Vec3 c = p + q + est;
-        const Vec3 nTri = cross(q - p, est - p);
-        const scalar a = mag(nTri);
-        sumN += nTri;
-        sumA += a;
-        sumAc += a * c;
-    }
-    if (sumA < rootVSmall) {
-        centre = est;
-        area = Vec3{};
-    } else {
-        centre = ((scalar(1) / scalar(3)) * sumAc) / sumA;
-        area = scalar(0.5) * sumN;
-    }
+    geom::faceCentreAndArea(mesh.face(f), mesh.faceSize(f), mesh.points.data(), foundationGeometryFlag(), centre, area);
 }
-
-namespace {
-// Volume swept by triangle (a, b, c) moving linearly to (A, B, C), with the
-// arithmetic of OpenFOAM v1912 (bit for bit, so mesh fluxes agree to the
-// last place): the prism between the two triangles split into three
-// tetrahedra in two ways, the two sums averaged. (The swept volume is exact
-// either way; only the round-off depends on the formula, and on meshes with
-// rigidly moving layers that round-off decides the relative flux.)
-scalar triangleSweptVolume(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& A, const Vec3& B, const Vec3& C) {
-    const scalar s = dot(A - a, cross(b - a, c - a)) + dot(B - b, cross(c - b, A - b)) +
-                     dot(c - C, cross(B - C, A - C)) + dot(A - a, cross(b - a, c - a)) +
-                     dot(b - B, cross(A - B, C - B)) + dot(c - C, cross(b - C, A - C));
-    return scalar(1.0 / 12.0) * s;
-}
-
-// The decomposition point of a face: the area-weighted centre of the
-// triangles (point, next point, point average), as v1912 face::centre.
-Vec3 decompositionCentre(const label* v, label n, const std::vector<Vec3>& p) {
-    if (n == 3) return scalar(1.0 / 3.0) * (p[v[0]] + p[v[1]] + p[v[2]]);
-    Vec3 mid{};
-    for (label k = 0; k < n; ++k) mid += p[v[k]];
-    mid /= scalar(n);
-    if (foundationGeometryFlag()) {
-        // OpenFOAM 13's face::centre: weights projected on the face normal
-        // (they differ on the non-planar faces of a deforming mesh).
-        Vec3 sumN{};
-        for (label k = 0; k < n; ++k) {
-            const Vec3& q = p[v[k]];
-            const Vec3& r = p[v[(k + 1) % n]];
-            sumN += cross(r - q, mid - q);
-        }
-        const scalar magN = mag(sumN);
-        const Vec3 hat = magN > vSmall ? sumN / magN : Vec3{};
-        scalar sumAn = 0;
-        Vec3 sumAnc{};
-        for (label k = 0; k < n; ++k) {
-            const Vec3& q = p[v[k]];
-            const Vec3& r = p[v[(k + 1) % n]];
-            const scalar an = dot(cross(r - q, mid - q), hat);
-            sumAn += an;
-            sumAnc += an * (q + r + mid);
-        }
-        return sumAn > vSmall ? ((scalar(1) / scalar(3)) * sumAnc) / sumAn : mid;
-    }
-    scalar sumA = 0;
-    Vec3 sumAc{};
-    for (label k = 0; k < n; ++k) {
-        const Vec3& q = p[v[k]];
-        const Vec3& r = p[v[(k + 1) % n]];
-        const Vec3 c3 = q + r + mid;
-        const scalar a2 = mag(cross(q - mid, r - mid));
-        sumA += a2;
-        sumAc += a2 * c3;
-    }
-    return sumA > scalar(1e-300) ? sumAc / (scalar(3) * sumA) : mid;
-}
-}  // namespace
 
 std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec3>& oldPoints,
                                      const std::vector<Vec3>& newPoints) {
     const label nF = mesh.nFaces();
     std::vector<scalar> sv(static_cast<std::size_t>(nF), scalar(0));
     hostParallelFor(nF, [&](label f) {
-        // Every face (triangles too) is split into triangles from its
-        // centre to its edges, the centre last.
-        const label n = mesh.faceSize(f);
-        const label* v = mesh.face(f);
-        const Vec3 c0 = decompositionCentre(v, n, oldPoints);
-        const Vec3 c1 = decompositionCentre(v, n, newPoints);
-        scalar s = 0;
-        for (label k = 0; k < n; ++k) {
-            const label p = v[k], q = v[(k + 1) % n];
-            s += triangleSweptVolume(c0, oldPoints[p], oldPoints[q], c1, newPoints[p], newPoints[q]);
-        }
-        sv[f] = s;
+        sv[f] = geom::faceSweptVolume(mesh.face(f), mesh.faceSize(f), oldPoints.data(), newPoints.data(),
+                                       foundationGeometryFlag());
     });
     return sv;
 }

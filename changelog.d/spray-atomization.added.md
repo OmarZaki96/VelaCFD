@@ -1,1 +1,0 @@
-- Spray clouds support the `blobsSheetAtomization` and `LISA` atomization models (liquid-core parcels), validated against OpenFOAM v1912 on the aachenBomb tutorial.

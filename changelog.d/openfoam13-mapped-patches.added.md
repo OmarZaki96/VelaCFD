@@ -1,1 +1,0 @@
-- OpenFOAM Foundation mapped patches (`mapped`, `neighbourRegion`/`neighbourPatch`, `transformType` none/translational/computed) and the `mappedValue` condition (with `samePatch`); Foundation CHT cases with split regions now run.

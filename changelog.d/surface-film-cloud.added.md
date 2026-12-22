@@ -1,1 +1,0 @@
-- Parcels landing on surface films in `reactingParcelFoam` (`surfaceFilmModel thermoSurfaceFilm`: absorb, bounce, or `splashBai` splashing into new parcels); validated on the splashPanel tutorial.
