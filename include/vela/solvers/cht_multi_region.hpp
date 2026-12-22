@@ -20,6 +20,7 @@
 
 #include <iosfwd>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,7 @@ public:
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
+    void refreshFilmKappa(Region& r);
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
@@ -85,6 +87,11 @@ private:
     std::string num(double x) const;
     void createFunctionObjects();
     std::unique_ptr<class ExternalCoupled> external_;
+    // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
+    // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
+    std::set<std::string> filmRegionNames_;
+    std::vector<std::string> solveOrder_;
+    int runFoamMultiRun();
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute
