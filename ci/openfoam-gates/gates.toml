@@ -685,7 +685,7 @@ name = "pdr"
 title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/pdr_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "potentialFreeSurfaceDyM"

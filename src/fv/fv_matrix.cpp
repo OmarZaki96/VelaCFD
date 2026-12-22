@@ -694,6 +694,28 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
     return solveImpl(solver, &su);
 }
 
+// v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab
+// hand b - A x of their start vector to "initialResidual:<field>" while the
+// solution control's firstIteration flag is set (the other solvers pass
+// initial = false, which a mesh with solution data never stores).
+template <class T>
+void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
+                                       const Array<scalar>& b) const {
+    FieldRegistry& reg = context().registry();
+    if (!reg.hasResidualFields()) return;
+    std::vector<scalar>* out = reg.residualField("initialResidual:" + psi_->name());
+    if (!out) return;
+    const std::string& s = solver.controls().dictSolver;
+    if ((s != "GAMG" && s != "PBiCGStab") || !reg.firstIteration()) return;
+    const label n = context().nCells();
+    Array<scalar> ax(n);
+    A_.Amul(ax.span(), x.cspan());
+    scalar* pa = ax.data();
+    const scalar* pb = b.data();
+    parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    *out = ax.toHost();
+}
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
@@ -741,12 +763,21 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             }
         }
         A_.setNormShift(shift.size() ? shift.data() : nullptr);
+        storeInitialResidual(solver, x, b);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
         A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
     } else {
+        if (context().registry().hasResidualFields()) {
+            for (int d = 0; d < nc; ++d) {
+                const std::string r = "initialResidual:" + psi_->name() + names[d];
+                if (context().registry().residualField(r))
+                    io::refuse("functionObjects", "solverInfo writeResidualFields of the components of " +
+                                                      psi_->name() + " (" + r + ")");
+            }
+        }
         // All solved components at once: they share the off-diagonal
         // coefficients, so the solver can sweep them in the same kernels.
         std::vector<int> dirs;

@@ -209,6 +209,23 @@ public:
     using LesDeltaFn = std::function<const Array<scalar>*(const std::string& name)>;
     void setLesDelta(LesDeltaFn f) { lesDelta_ = std::move(f); }
     const Array<scalar>* lesDelta(const std::string& name) const { return lesDelta_ ? lesDelta_(name) : nullptr; }
+    // v1912 per-cell initial residual fields ("initialResidual:<field>",
+    // solverInfo writeResidualFields): a registered field takes b - A x of
+    // the field's GAMG or PBiCGStab solves while the solution control's
+    // firstIteration flag is set. Only solvers that keep that flag as v1912
+    // does (firstIterationTracked) offer them.
+    void setFirstIterationTracked(bool b) { firstIterationTracked_ = b; }
+    bool firstIterationTracked() const { return firstIterationTracked_; }
+    void setFirstIteration(bool b) { firstIteration_ = b; }
+    bool firstIteration() const { return firstIteration_; }
+    void addResidualField(const std::string& name, std::size_t nCells) {
+        residualFields_.emplace(name, std::vector<scalar>(nCells, scalar(0)));
+    }
+    std::vector<scalar>* residualField(const std::string& name) {
+        const auto it = residualFields_.find(name);
+        return it == residualFields_.end() ? nullptr : &it->second;
+    }
+    bool hasResidualFields() const { return !residualFields_.empty(); }
     // Flux fields that are mass fluxes (kg/s; OpenFOAM tells them by their
     // dimensions): conditions divide them by the boundary density.
     void setMassFlux(const std::string& phiName) { massFluxes_.insert(phiName); }
@@ -310,6 +327,9 @@ private:
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
     LesDeltaFn lesDelta_;
+    bool firstIterationTracked_ = false;
+    bool firstIteration_ = true;
+    std::map<std::string, std::vector<scalar>> residualFields_;
     std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
