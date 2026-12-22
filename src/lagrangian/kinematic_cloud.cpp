@@ -2576,6 +2576,12 @@ void KinematicCloud::readProperties() {
             const io::Dictionary& fc = sm.subDict("thermoSurfaceFilmCoeffs");
             const std::string it = fc.get<std::string>("interactionType");
             film_.ejectedParcelType = fc.getOrDefault<label>("ejectedParcelType", -1);
+            // v2412 (ThermoSurfaceFilm on a KinematicSurfaceFilm): read for
+            // finite-area films (velocityFilmShell walls, see useAreaFilm).
+            if (fc.found("injectionOffset")) film_.injectionOffset = fc.get<double>("injectionOffset");
+            if (fc.found("minDiameter")) film_.minDiameter = fc.get<double>("minDiameter");
+            if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
+                refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm parcelTypes is not supported yet");
             if (reacting_.spray)
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm in spray clouds is not supported yet");
             if (it == "absorb")
@@ -5167,6 +5173,14 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
 
 }  // namespace
 
+void KinematicCloud::useAreaFilm() {
+    film_.areaFilm = true;
+    if (film_.interaction == 2)
+        io::refuse("surfaceFilmModel",
+                   "cloud " + name_ +
+                       ": thermoSurfaceFilm splashBai on a finite-area film is not supported yet (absorb, bounce)");
+}
+
 void KinematicCloud::attachFilm(const std::vector<std::string>& patchNames) {
     // The film's primary patches: their faces numbered on in the order
     // given (k), with their unit face normals and face centres.
@@ -6951,7 +6965,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                                                  ": cannot find parcel injection cell for (" + std::to_string(p.x) +
                                                  " " + std::to_string(p.y) + " " + std::to_string(p.z) + ")");
                 } else if (in.type == 7) {
-                    if (v2412Injection_) {
+                    if (v2412Injection_ || io::v2412Dialect()) {
                         // v2412: rnd.shuffle(injectorOrder_) (Fisher-Yates
                         // from the end, Random::position<label>(0, i)).
                         for (label q = static_cast<label>(in.coneOrder.size()) - 1; q > 0; --q) {

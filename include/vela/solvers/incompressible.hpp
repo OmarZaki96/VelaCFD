@@ -102,6 +102,10 @@ public:
             dt_ = dtFunction_(t_);
         }
     }
+    // functionObject::adjustTimeStep that only shortens the step (v2412
+    // setTimeStepFaRegion): f(deltaT) is the step it asks for, applied
+    // once per time index when shorter.
+    void setDeltaTAdjuster(std::function<double(double)> f) { dtAdjuster_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -130,6 +134,8 @@ private:
     std::string name_;
     std::function<double(double)> dtFunction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    std::function<double(double)> dtAdjuster_;
+    long long dtAdjusterIndex_ = -1;  // the time index the adjuster last cut the step at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 

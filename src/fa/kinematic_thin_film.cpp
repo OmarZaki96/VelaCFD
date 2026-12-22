@@ -158,9 +158,17 @@ struct KinematicThinFilm::Impl {
     void evolve(const std::vector<P3>& minusSnGradU, double deltaT);
 };
 
+namespace {
+std::vector<const KinematicThinFilm*>& filmRegistry() {
+    static std::vector<const KinematicThinFilm*> films;
+    return films;
+}
+}  // namespace
+
 KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::string& startTime,
                                      const io::Dictionary& dict, const std::string& where)
     : d_(std::make_unique<Impl>()) {
+    filmRegistry().push_back(this);
     Impl& s = *d_;
     s.where = where;
     io::ParseOptions po;
@@ -324,7 +332,25 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     }
 }
 
-KinematicThinFilm::~KinematicThinFilm() = default;
+KinematicThinFilm::~KinematicThinFilm() {
+    auto& films = filmRegistry();
+    films.erase(std::remove(films.begin(), films.end(), this), films.end());
+}
+
+const std::vector<const KinematicThinFilm*>& KinematicThinFilm::instances() { return filmRegistry(); }
+
+double KinematicThinFilm::courantNumber(double deltaT) const {
+    const Impl& s = *d_;
+    const FaMesh& m = *s.mesh;
+    double co = 0;
+    bool any = false;
+    for (std::size_t e = 0; e < s.phif.size(); ++e) {
+        const double v = (m.deltaCoeffs[e] * std::abs(s.phif[e])) / m.magLe[e];
+        co = any ? std::max(co, v) : v;
+        any = true;
+    }
+    return co * deltaT;
+}
 
 void KinematicThinFilm::addSources(std::size_t face, double mass, const P3& momentum, double pressure) {
     Impl& s = *d_;
@@ -338,6 +364,13 @@ const std::vector<double>& KinematicThinFilm::cloudDiameterTrans() const { retur
 const std::vector<double>& KinematicThinFilm::h() const { return d_->h.internal; }
 const std::vector<P3>& KinematicThinFilm::Uf() const { return d_->Uf.internal; }
 const std::vector<double>& KinematicThinFilm::rho() const { return d_->rho.internal; }
+std::vector<double> KinematicThinFilm::Tf() const { return d_->Tf.internal; }
+std::vector<double> KinematicThinFilm::Cp() const {
+    const Impl& s = *d_;
+    std::vector<double> c(s.Tf.internal.size());
+    for (std::size_t i = 0; i < c.size(); ++i) c[i] = s.liquidView.Cp(s.pRef, s.Tf.internal[i], s.X.data());
+    return c;
+}
 
 void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     for (const char* k :

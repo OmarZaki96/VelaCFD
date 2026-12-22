@@ -357,6 +357,13 @@ public:
     bool surfaceFilmModel() const { return film_.interaction >= 0; }
     // kinematicSurfaceFilm: the film is a finite-area film (velocityFilmShell).
     bool areaSurfaceFilm() const { return film_.interaction >= 0 && film_.areaFilm; }
+    // thermoSurfaceFilm on a finite-area film (v2412 velocityFilmShell
+    // wall, no film region): the solver found the film.
+    void useAreaFilm();
+    // v2412 injection forms (coneInjection's injector shuffle): set by
+    // solvers that only exist in v2412, or for v2412-only boundary
+    // conditions (velocityFilmShell films).
+    void setV2412Injection() { v2412Injection_ = true; }
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);

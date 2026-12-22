@@ -686,7 +686,13 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   pitzDailyWithSprinklers): `absorb` adds the parcels' mass, momentum and
   impact pressure to the film sources, `bounce` reflects them, and
   separated film mass is injected as parcels `injectionOffset` x
-  max(d, h) off the wall (`minDiameter` drops small ones). v2412's
+  max(d, h) off the wall (`minDiameter` drops small ones). With
+  reactingParcelFoam, a `thermoSurfaceFilm` cloud does the same on a
+  velocityFilmShell film (no film region; liquidFilmStepWithSprinklers),
+  its ejected parcels taking the film's temperature `T0` and liquid heat
+  capacity; `const`/`hConst` thermo with a `reactingMixture` is read, and
+  the `setTimeStepFaRegion` function object shortens the step to keep the
+  film Courant number below `regionFaMaxCo`. v2412's
   `coneInjection` shuffles its injector order with the cloud's random
   numbers before each parcel; the v2412 cloud does the same. Refused:
   turbulent films, the `BrunDrippingInjection` and `curvatureSeparation`

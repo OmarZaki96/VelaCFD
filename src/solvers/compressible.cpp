@@ -2973,6 +2973,9 @@ void CompressibleSolver::writeFieldsRho() {
     if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
+    // Objects the boundary conditions keep (v2412 velocityFilmShell films).
+    ctx_->registry().writeObjects(case_.dataDir() + "/" + time_->timeName(), time_->timeName(),
+                                  case_.control().writePrecision);
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

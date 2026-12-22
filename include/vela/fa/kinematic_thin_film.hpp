@@ -47,6 +47,12 @@ public:
     KinematicThinFilm(const std::string& dataDir, const std::string& startTime, const io::Dictionary& dict,
                       const std::string& where);
     ~KinematicThinFilm();
+    // liquidFilmBase::CourantNumber: max over the edges of
+    // deltaCoeffs |phif| / |Le| times deltaT.
+    double courantNumber(double deltaT) const;
+    // The films that exist now (Time::cobjects<regionFaModel>()), in the
+    // order they were made.
+    static const std::vector<const KinematicThinFilm*>& instances();
     KinematicThinFilm(const KinematicThinFilm&) = delete;
     KinematicThinFilm& operator=(const KinematicThinFilm&) = delete;
 
@@ -66,6 +72,10 @@ public:
     const std::vector<double>& h() const;
     const std::vector<P3>& Uf() const;
     const std::vector<double>& rho() const;
+    // The film temperature (T0) and liquid heat capacity at pRef, per face
+    // (liquidFilmModel Tf() and Cp(): ThermoSurfaceFilm's ejected parcels).
+    std::vector<double> Tf() const;
+    std::vector<double> Cp() const;
     // Writes the film fields into <timeDir>/finite-area.
     void write(const std::string& timeDir, const std::string& timeName, int precision) const;
 

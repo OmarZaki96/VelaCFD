@@ -11,7 +11,9 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fa/kinematic_thin_film.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/velocity_film_shell_patch_field.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
@@ -221,6 +223,28 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
             io::refuse("ddtSchemes",
                        app + ": local time stepping (localEuler) with a surface film is not supported yet");
     }
+    if (!film_ && cloud_ && cloud_->surfaceFilmModel()) {
+        // v2412 ThermoSurfaceFilm on areaFilms: the velocityFilmShell
+        // walls of U (one supported).
+        for (label p = 0; p < static_cast<label>(ctx.patches().size()); ++p) {
+            if (!dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p))) continue;
+            if (areaFilmPatch_ >= 0)
+                io::refuse("surfaceFilmModel", app +
+                                                   ": thermoSurfaceFilm with more than one velocityFilmShell "
+                                                   "patch is not supported yet");
+            areaFilmPatch_ = p;
+        }
+        if (areaFilmPatch_ < 0)
+            io::refuse("surfaceFilmModel",
+                       app + ": thermoSurfaceFilm needs a surface film region or a velocityFilmShell wall");
+        if (lts_)
+            io::refuse("ddtSchemes",
+                       app + ": local time stepping (localEuler) with a surface film is not supported yet");
+        if (limestone_ && limestone_->surfaceFilmModel())
+            io::refuse("surfaceFilmModel", app + ": a second cloud with a surface film model is not supported yet");
+        cloud_->useAreaFilm();
+        cloud_->setV2412Injection();  // velocityFilmShell exists in v2412 only
+    }
     reportNotices(false);
     mem::synchronize();
 }
@@ -335,7 +359,9 @@ void ReactingParcelSolver::evolveCloud() {
             cloud_->setFilmEjection(std::move(fe));
         }
     }
+    if (areaFilmPatch_ >= 0) areaFilmBeforeEvolve();
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
+    if (areaFilmPatch_ >= 0) areaFilmAfterEvolve();
     if (filmCloud)
         for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
             film_->addSources(filmFaces[static_cast<std::size_t>(h.patchFace)], h.mass, h.momentum, h.pressure,
@@ -343,6 +369,63 @@ void ReactingParcelSolver::evolveCloud() {
     if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
     profileMark("cloud");
+}
+
+// SurfaceFilmModel::inject (v2412 areaFilms): the film thickness, the
+// carrier velocity and the film's separated mass on the patch faces; the
+// ejected parcels take the film's Uf, rho, Tf and Cp; their mass leaves the
+// film at once.
+void ReactingParcelSolver::areaFilmBeforeEvolve() {
+    auto& shell = dynamic_cast<fv::VelocityFilmShellPatchField&>(U_->patchField(areaFilmPatch_));
+    fa::KinematicThinFilm& film = shell.film();
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(areaFilmPatch_)];
+    const std::vector<label>& faces = shell.areaPatchFaces();
+    if (!filmAttached_) {
+        bool same = faces.size() == static_cast<std::size_t>(p.size);
+        for (std::size_t i = 0; same && i < faces.size(); ++i) same = faces[i] == static_cast<label>(i);
+        if (!same)
+            io::refuse("surfaceFilmModel", "thermoSurfaceFilm on a film that does not cover its patch " + p.name +
+                                               " face for face, in patch order");
+        cloud_->attachFilm({p.name});
+        filmAttached_ = true;
+    }
+    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    const label b0 = p.start - ctx_->nInternalFaces();
+    const std::size_t n = faces.size();
+    std::vector<scalar> delta(n);
+    std::vector<Vec3> Uw(n);
+    std::vector<lagrangian::KinematicCloud::FilmEject> fe(n);
+    const std::vector<double>& h = film.h();
+    const std::vector<fa::P3>& Uf = film.Uf();
+    const std::vector<double>& rho = film.rho();
+    const std::vector<double>& mass = film.cloudMassTrans();
+    const std::vector<double>& d = film.cloudDiameterTrans();
+    const std::vector<double> Tf = film.Tf(), Cp = film.Cp();
+    for (std::size_t i = 0; i < n; ++i) {
+        delta[i] = static_cast<scalar>(h[i]);
+        Uw[i] = Ub[static_cast<std::size_t>(b0) + i];
+        fe[i].mass = mass[i];
+        fe[i].d = d[i];
+        fe[i].rho = rho[i];
+        fe[i].T = Tf[i];
+        fe[i].Cp = Cp[i];
+        fe[i].U = Vec3{static_cast<scalar>(Uf[i][0]), static_cast<scalar>(Uf[i][1]), static_cast<scalar>(Uf[i][2])};
+    }
+    cloud_->setFilmState(delta, Uw);
+    cloud_->setFilmEjection(std::move(fe));
+    for (std::size_t i = 0; i < n; ++i)
+        if (d[i] > 0) film.addSources(i, -mass[i], fa::P3{0, 0, 0}, 0);
+}
+
+// ThermoSurfaceFilm::absorbInteraction on an areaFilm: mass, tangential
+// momentum and impingement pressure (the energy source is not used by
+// kinematicThinFilm).
+void ReactingParcelSolver::areaFilmAfterEvolve() {
+    auto& shell = dynamic_cast<fv::VelocityFilmShellPatchField&>(U_->patchField(areaFilmPatch_));
+    fa::KinematicThinFilm& film = shell.film();
+    for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
+        film.addSources(static_cast<std::size_t>(h.patchFace), h.mass,
+                        fa::P3{double(h.momentum.x), double(h.momentum.y), double(h.momentum.z)}, h.pressure);
 }
 
 void ReactingParcelSolver::updateDispersedRadiation() {

@@ -19,12 +19,18 @@
 #   bounce  parcels bounce off the film; separated film parcels start
 #           injectionOffset 1.5 x max(d, h) off the wall, those under
 #           minDiameter 2.4e-4 are dropped
+#   reacting  reactingParcelFoam (as the liquidFilmStepWithSprinklers
+#           tutorial): a reacting cloud whose thermoSurfaceFilm absorbs
+#           into the film (injectionOffset 5, minDiameter 1e-4), air as a
+#           const/hConst reactingMixture, and setTimeStepFaRegion keeping
+#           the film Courant number below regionFaMaxCo 0.02
 # 0.3 s; U, p, the film fields and the parcels (matched by origId) must
 # agree within 1e-8 of their largest reference value (they agree to ~1e-13).
 # This also covers v2412 coneInjection's injector order (shuffled with the
 # cloud's random numbers before each parcel).
-# Must-fail controls: absorb with limitHeight max 2.6e-4 and bounce with
-# injectionOffset 1.6 must FAIL against the references.
+# Must-fail controls: absorb with limitHeight max 2.6e-4, bounce with
+# injectionOffset 1.6 and reacting with regionFaMaxCo 0.021 must FAIL
+# against the references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -281,22 +287,111 @@ EOF
     } > "$c/0/finite-area/Uf_film"
 }
 
+# toReacting dir: the case as reactingParcelFoam (laminar, air as a
+# const/hConst reactingMixture, a reacting cloud with thermoSurfaceFilm).
+toReacting() {
+    local c=$1
+    sed -i 's/^application kinematicParcelFoam;/application reactingParcelFoam;/; s/regionFaMaxCo 1;/regionFaMaxCo 0.02;/' \
+        "$c/system/controlDict"
+    echo 'functions { faRegionCo { type setTimeStepFaRegion; } }' >> "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss upwind;
+    div(phi,K) Gauss upwind;
+    div(phi,h) Gauss upwind;
+    div(phi,Yi_h) Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "rho.*" { solver PCG; preconditioner DIC; tolerance 0; relTol 0; }
+    "(p_rgh|p_rghFinal)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 3000; }
+    "(U|h|Yi|air)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 3000; }
+}
+PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { ".*" 1; } }
+EOF
+    } > "$c/system/fvSolution"
+    rm -f "${c:?}/constant/transportProperties"
+    { header dictionary thermophysicalProperties
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture reactingMixture; transport const; thermo hConst;
+    energy sensibleEnthalpy; equationOfState perfectGas; specie specie;
+}
+chemistryReader foamChemistryReader;
+foamChemistryFile "<constant>/foam.inp";
+foamChemistryThermoFile "<constant>/foam.dat";
+inertSpecie air;
+liquids { H2O; }
+solids {}
+EOF
+    } > "$c/constant/thermophysicalProperties"
+    { header dictionary foam.inp; echo 'species ( air ); reactions {}'; } > "$c/constant/foam.inp"
+    { header dictionary foam.dat
+      echo 'air { specie { molWeight 28.9; } thermodynamics { Cp 1005; Hf 0; } transport { mu 1.82e-05; Pr 0.71; } }'
+    } > "$c/constant/foam.dat"
+    { header volScalarField T
+      echo 'dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField { ".*" { type fixedValue; value uniform 300; } }'
+    } > "$c/0/T"
+    { header volScalarField Ydefault
+      echo 'dimensions [0 0 0 0 0 0 0]; internalField uniform 1;'
+      echo 'boundaryField { top { type fixedValue; value uniform 1; } bottom { type inletOutlet; inletValue uniform 1; value uniform 1; } ".*" { type zeroGradient; } }'
+    } > "$c/0/Ydefault"
+    { header volScalarField p
+      echo 'dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5; boundaryField { ".*" { type calculated; value uniform 1e5; } }'
+    } > "$c/0/p"
+    { header volScalarField p_rgh
+      echo 'dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5;'
+      echo 'boundaryField { bottom { type totalPressure; p0 uniform 1e5; } ".*" { type fixedFluxPressure; } }'
+    } > "$c/0/p_rgh"
+    sed -e 's/^    active true; coupled yes;/    active true; coupled no;/' \
+        -e 's/^    sourceTerms .*/    sourceTerms { schemes { rho explicit 1; U explicit 1; Yi explicit 1; h explicit 1; radiation explicit 1; } }/' \
+        -e 's/^    interpolationSchemes .*/    interpolationSchemes { rho cell; U cellPoint; thermo:mu cell; T cell; Cp cell; kappa cell; p cell; }/' \
+        -e 's/^    integrationSchemes .*/    integrationSchemes { U Euler; T analytical; }/' \
+        -e 's/^constantProperties .*/constantProperties { rho0 1000; T0 300; Cp0 4187; constantVolume true; }/' \
+        -e 's/^    surfaceFilmModel kinematicSurfaceFilm;/    surfaceFilmModel thermoSurfaceFilm; radiation off; heatTransferModel none; compositionModel singleMixtureFraction; phaseChangeModel none; devolatilisationModel none; surfaceReactionModel none;\n    singleMixtureFractionCoeffs { phases ( gas {} liquid { H2O 1; } solid {} ); YGasTot0 0; YLiquidTot0 1; YSolidTot0 0; }/' \
+        -e 's/^    kinematicSurfaceFilmCoeffs .*/    thermoSurfaceFilmCoeffs { interactionType absorb; injectionOffset 5; minDiameter 1e-4; }/' \
+        "$c/constant/kinematicCloudProperties" > "$c/constant/reactingCloud1Properties"
+    rm -f "${c:?}/constant/kinematicCloudProperties"
+}
+
+# The case's cloud and application.
+cloudOf() { [ "$1" = reacting ] && echo reactingCloud1 || echo kinematicCloud; }
+appOf() { [ "$1" = reacting ] && echo reactingParcelFoam || echo kinematicParcelFoam; }
+
 GAS_FIELDS="U p"
 FILM_FIELDS="hf_film Uf_film pf_film phif_film phi2s_film"
 CLOUD_FILES="positions origId U d"
-CASES="absorb bounce"
+CASES="absorb bounce reacting"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for name in $CASES; do
         of=$WORK/${name}_of
         makeCase "$of" "$name"
+        [ "$name" = reacting ] && toReacting "$of"
         (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
-            kinematicParcelFoam > log.run 2>&1) || { echo "$name: OpenFOAM v2412 failed (see $of)"; exit 1; }
+            $(appOf "$name") > log.run 2>&1) || { echo "$name: OpenFOAM v2412 failed (see $of)"; exit 1; }
         rm -rf "${REF:?}/${name:?}"
-        mkdir -p "$REF/$name/finite-area" "$REF/$name/lagrangian/kinematicCloud"
+        mkdir -p "$REF/$name/finite-area" "$REF/$name/lagrangian/$(cloudOf "$name")"
         for f in $GAS_FIELDS; do cp "$of/$END/$f" "$REF/$name/"; done
         for f in $FILM_FIELDS; do cp "$of/$END/finite-area/$f" "$REF/$name/finite-area/"; done
-        for f in $CLOUD_FILES; do cp "$of/$END/lagrangian/kinematicCloud/$f" "$REF/$name/lagrangian/kinematicCloud/"; done
+        for f in $CLOUD_FILES; do
+            cp "$of/$END/lagrangian/$(cloudOf "$name")/$f" "$REF/$name/lagrangian/$(cloudOf "$name")/"
+        done
     done
     echo "references written to $REF"
     exit 0
@@ -318,14 +413,16 @@ compareCase() {  # label case-dir name
     python3 "$FIELDS" "$d/$END" "$REF/$name" "$TOL" $GAS_FIELDS || ok=1
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$d/$END/finite-area" "$REF/$name/finite-area" "$TOL" $FILM_FIELDS || ok=1
-    python3 "$CLOUD" "$REF/$name/lagrangian/kinematicCloud" "$d/$END/lagrangian/kinematicCloud" "$TOL" positions,U,d ||
-        ok=1
+    local cl
+    cl=$(cloudOf "$name")
+    python3 "$CLOUD" "$REF/$name/lagrangian/$cl" "$d/$END/lagrangian/$cl" "$TOL" positions,U,d || ok=1
     [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
 }
 
 fail=0
 for name in $CASES; do
     makeCase "$WORK/$name" "$name"
+    [ "$name" = reacting ] && toReacting "$WORK/$name"
     runCase "$WORK/$name" || { fail=1; continue; }
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
@@ -335,6 +432,7 @@ control() {
     local name=$1 file=$2 expr=$3 label=$4
     local ctl=$WORK/${name}_control
     makeCase "$ctl" "$name"
+    [ "$name" = reacting ] && toReacting "$ctl"
     cp "$ctl/$file" "$ctl/$file.orig"
     sed -i "$expr" "$ctl/$file"
     if cmp -s "$ctl/$file" "$ctl/$file.orig"; then
@@ -351,6 +449,7 @@ control() {
 control absorb system/faOptions 's/max 0.00025;/max 0.00026;/' "limitHeight max 2.5e-4 -> 2.6e-4"
 control bounce constant/kinematicCloudProperties 's/injectionOffset 1.5;/injectionOffset 1.6;/' \
     "injectionOffset 1.5 -> 1.6"
+control reacting system/controlDict 's/regionFaMaxCo 0.02;/regionFaMaxCo 0.021;/' "regionFaMaxCo 0.02 -> 0.021"
 
 [ $fail = 0 ] && echo "v2412 cloud-film coupling validation: PASS" ||
     { echo "v2412 cloud-film coupling validation: FAIL"; exit 1; }

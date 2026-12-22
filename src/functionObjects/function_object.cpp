@@ -672,6 +672,7 @@ std::vector<std::string> availableTypes() {
                                   "scalarTransport",
                                   "setFlow",
                                   "setTimeStep",
+                                  "setTimeStepFaRegion",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "solverInfo",
@@ -725,6 +726,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "setTimeStepFaRegion") return std::make_unique<SetTimeStepFaRegion>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
