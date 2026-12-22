@@ -19,6 +19,9 @@
 # velocities, and the surfaceFieldValue file of an areaAverage over
 # `names (inlet "out.*")`, each number within 1e-10 of the reference
 # (relative; absolute below 1e-14).
+# Also two cloudInfo objects with a v2412 `selection` (all/subset/subtract/
+# ignore on d and |U|; stride/use with an or-test on origId/invert), whose
+# totals are then summed over the chosen parcels.
 # v2412 facts: Re and We of every parcel use the carrier values the
 # evolve's trackingData holds at its end (those of the last parcel moved),
 # not the parcel's own.
@@ -109,7 +112,18 @@ put('system/controlDict', 'dictionary', 'controlDict',
     'functions\n{\n    avgEnds\n    {\n        type surfaceFieldValue;\n        libs (fieldFunctionObjects);\n'
     '        writeControl timeStep;\n        writeInterval 50;\n        log no;\n        writeFields off;\n'
     '        regionType patch;\n        names (inlet "out.*");\n        operation areaAverage;\n'
-    '        fields (U);\n    }\n}\n')
+    '        fields (U);\n    }\n'
+    '    ciSel\n    {\n        type cloudInfo;\n        libs (lagrangianFunctionObjects);\n'
+    '        clouds (kinematicCloud);\n        writeControl timeStep;\n        writeInterval 10;\n'
+    '        selection\n        {\n            all { action all; }\n'
+    '            dRange { action subset; source field; field d; accept (greater 4e-4) and (lessEq 6e-4); }\n'
+    '            slow { action subtract; source field; field U; accept (less 0.8); }\n'
+    '            ign { action ignore; }\n        }\n    }\n'
+    '    ciStride\n    {\n        type cloudInfo;\n        libs (lagrangianFunctionObjects);\n'
+    '        clouds (kinematicCloud);\n        writeControl timeStep;\n        writeInterval 10;\n'
+    '        selection\n        {\n            s { action add; source stride; stride 3; }\n'
+    '            o { action use; source field; field origId; accept (greater 4) or (less 2); }\n'
+    '            inv { action invert; }\n        }\n    }\n}\n')
 put('system/fvSchemes', 'dictionary', 'fvSchemes',
     'ddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\n'
     'laplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\n'
@@ -192,6 +206,9 @@ extract() {
         cp "$f" "$o/post_${t}_$(basename "$f")"
     done
     cp "$c/postProcessing/avgEnds/0/surfaceFieldValue.dat" "$o/surfaceFieldValue.dat"
+    for f in ciSel ciStride; do
+        cp "$c/postProcessing/$f/0/kinematicCloud.dat" "$o/cloudInfo_$f.dat"
+    done
     for f in "$c"/postProcessing/lagrangian/kinematicCloud/histogram1/*/*.dat; do
         [ -f "$f" ] || continue
         t=$(basename "$(dirname "$f")")
