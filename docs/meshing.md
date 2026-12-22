@@ -55,11 +55,14 @@ fixes and the GPU paths are still to come. What is implemented:
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 `searchableBox`), `domain { min max cellSize }` (cellSize h, or (hx hy hz)
 for box-shaped cells: meshed as cubes in coordinates stretched per axis and
-stretched back, no prism layers then), `locationInMesh`,
+stretched back; layer thicknesses are then relative to the cell's extent
+along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
+file <name>; regions { <region> { name <patch>; } } }` as in
+snappyHexMesh,
 `refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
-`layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
+`layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { layerMethod surface; expansionRatio 1.2;
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
@@ -93,11 +96,31 @@ level finer (surface level (6 7)) poly-hexcore gives 0.404 and
 snappyHexMesh 0.413: snappyHexMesh is mesh-converged at the tutorial's
 levels and poly-hexcore is not yet. The front fairing carries about 3 N
 more pressure drag than on snappyHexMesh's mesh at both levels, with or
-without the extension; that difference is not explained yet. A copy that is not exactly coincident
+without the extension; that difference is not explained yet. In practice,
+give poly-hexcore one surface level more than a snappyHexMesh mesh of the
+same body to reach the same accuracy (it meshes much faster: 140 s
+against 19 min at level (6 7) on motorBike). A copy that is not exactly coincident
 (even 1e-4 apart) is not a sheet and still vanishes.
 
-Known limits: thin or open parts of a surface that are not sheet pairs
-still give some inverted face pyramids and skewed wall faces; `cutCells
+Cells that still have an inverted face pyramid after the wall faces are
+split (cells wrapped around a part thinner than a cube) are dropped, as
+snappyHexMesh drops cells that fail its checks; their faces with kept cells
+become walls (22 cells on motorBike). A `locationInMesh` in a cube a
+surface crosses seeds the mesh from the nearest uncut cube that a straight
+segment reaches without crossing a surface.
+
+Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
+automatically: geometry, surface and box levels, locationInMesh, layers;
+features, zones and other geometry types left out): of 40 cases (the two
+foamyHexMesh ones need no snappy), 34 mesh and none has an inverted face
+pyramid; 13 pass every checkMesh test and the rest fail only on skewness
+(skewed small cut faces, up to 7-50 on the motorBike variants).
+Not meshed: annularCombustorTurbine and the iglooWithFridges pair (cylinder
+background, searchable collections), gap_detection (gap refinement),
+addLayersToFaceZone (castellatedMesh false). Layers do not grow on surfaces
+that end on the domain box (the 2-D aeroFoil and wingMotion wings).
+
+Known limits: skewed wall faces where a cut leaves a small face; `cutCells
 false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of

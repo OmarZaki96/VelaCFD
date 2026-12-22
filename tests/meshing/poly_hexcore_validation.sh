@@ -124,6 +124,11 @@ check cutCells_cellLayers "$WORK/cut3C" 1e-3 pass 0
 coverage cutCells_cellLayers_coverage "$WORK/cut3C" 55
 make_case "$WORK/inside" 3 3 true "(0.01 0.02 0.03)"
 check control_inside "$WORK/inside" 1e-3 fail 0
+# locationInMesh in a cube the sphere cuts (just outside the sphere): the
+# seed is the nearest uncut cube reached without crossing the surface, so
+# the same mesh as from far away.
+make_case "$WORK/seedCut" 3 3 true "(0.295 0.296 0.297)"
+check cutCells_seedInCutCube "$WORK/seedCut" 1e-3 pass 0
 
 # Thin sheets: a curved plate given as a surface and its reversed copy (a
 # zero-thickness part, as motorBike's fairing) is meshed with fluid on both
