@@ -589,7 +589,13 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   no collision model and no packing models; parcels write `UCorrect` as
   v2412's. A Newtonian viscosity only; refused in parallel, on a moving
   mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
-  parcels), also after a restart.
+  parcels), also after a restart. `PIMPLE` `solvePrimaryRegion no` evolves
+  only the cloud (the carrier keeps its initial fields). v2412's
+  `TomiyamaDrag` force (`sigma`, `contamination` pure, slight or full) and
+  `FreezeParticles` cloud function (every parcel made inactive before each
+  evolve's injection: it keeps its place while its velocity relaxes) are
+  supported for kinematic clouds; the particleDrag tutorial's bubble
+  matches v2412 bit for bit.
 
 - **adjointOptimisationFoam, v2412 cases** (an `optimisation/designVariables`
   dictionary, `sensitivityType surfacePoints|surface|shapeESI|shapeFI|multiple`):

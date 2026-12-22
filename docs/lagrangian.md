@@ -61,7 +61,8 @@ moves through it. Supported:
   `poissonsRatio` are only used by collision models);
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
-  carrier volume fraction `alphac` of DPMFoam), and `gravity`;
+  carrier volume fraction `alphac` of DPMFoam), `TomiyamaDrag` (v2412,
+  kinematic clouds), and `gravity`;
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and

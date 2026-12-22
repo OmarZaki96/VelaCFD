@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "particleDragV2412"
+title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/particle_drag_v2412_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"
