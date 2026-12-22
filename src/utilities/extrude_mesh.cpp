@@ -970,10 +970,12 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                              : of13 ? coeffs.get<double>("expansionRatio")
                                     : dict.getOrDefault<double>("expansionRatio", 1.0);
         if (nLayers < 1) io::refuse(kTool, "nLayers below 1");
-        const int infoPrec = [&] {
-            const int p = io::readControlDict(caseDir).writeOptions().precision;
-            return p > 0 ? p : 6;
-        }();
+        // Info follows the last Time read: the case's until the source
+        // case's Time is made (after the "Extruding ... on mesh" line), then
+        // the source case's (its writePrecision sets the stream precision).
+        io::WriteOptions caseWo = io::readControlDict(caseDir).writeOptions();
+        const int casePrec = caseWo.precision > 0 ? caseWo.precision : 6;
+        int infoPrec = casePrec;
         auto num = [&](double v) {
             std::ostringstream o;
             o.precision(infoPrec);
@@ -1002,9 +1004,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                         io::readDictionary((root / "system" / "controlDict").string(), po).findDict("DebugSwitches"))
                     if (ds->found("extrudeModel")) io::refuse(kTool, "DebugSwitches extrudeModel");
                 io::Dictionary shown = coeffs;
-                spaceDictEntries(shown, wo, false);
+                spaceDictEntries(shown, caseWo, false);
                 std::string t;
-                io::writeDictionary(t, shown, 4, wo);
+                io::writeDictionary(t, shown, 4, caseWo);
                 std::cout << "Selected extrudeModel for " << (model == "wedge" ? std::string("sector") : model)
                           << " using coeffs \n{\n"
                           << t << "}\n\nExtruding from " << (meshMode ? "mesh" : "patch") << " using model " << model
@@ -1246,6 +1248,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "Extruding patches " << sourcePatches.size() << " on mesh \"" << src << "\"\n";
         }
+        infoPrec = wo.precision > 0 ? wo.precision : 6;  // the source case's Time from here
         for (std::size_t i = 0; i < nP; ++i)
             for (label k = 1; k <= nLayers; ++k) outPts.push_back(layerPoint(outPts[i], normals[i], k));
         if (of13 || esi2412) {

@@ -14,6 +14,8 @@
 #   direction patch back, linearDirection, mergeTol 0
 #   wedge     patch front, wedge about an axis off the mesh
 #   mesh      constructFrom mesh on patch top (cellSet addedCells)
+#   source    patch front of a source case in a sub-directory whose
+#             writePrecision (12) the log follows
 #   surface   a legacy VTK surface (points, polygons, point normals,
 #             texture coordinates, cell scalars and a FIELD array)
 # Every file of the case (from its FoamFile line on) and the log from
@@ -38,7 +40,7 @@ REF="$HERE/data/extrudeMesh2412"
 EXTRUDE=("$BUILD/vela" extrudeMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && EXTRUDE=(extrudeMesh)
 
-STEPS="normal direction wedge mesh surface"
+STEPS="normal direction wedge mesh surface source"
 
 dictOf() {  # step -> extrudeMeshDict entries
     echo 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }'
@@ -54,6 +56,9 @@ extrudeModel wedge; sectorCoeffs { point (0 -0.5 0); axis (1 0 0); angle 5; }
 flipNormals false; mergeFaces false;' ;;
         mesh) echo 'constructFrom mesh; sourceCase "<case>"; sourcePatches (top);
 extrudeModel linearNormal; nLayers 2; expansionRatio 1; linearNormalCoeffs { thickness 0.3; }
+flipNormals false; mergeFaces false;' ;;
+        source) echo 'constructFrom patch; sourceCase "source"; sourcePatches (front); exposedPatchName back;
+extrudeModel linearNormal; nLayers 2; expansionRatio 1.3; linearNormalCoeffs { thickness 0.123456789123; }
 flipNormals false; mergeFaces false;' ;;
         surface) echo 'constructFrom surface; surface "<constant>/triSurface/plate.vtk";
 extrudeModel linearNormal; nLayers 2; expansionRatio 1.1; linearNormalCoeffs { thickness 0.25; }
@@ -117,6 +122,13 @@ EOF
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
     rm -f "$c"/log.*
     dictOf "$3" > "$c/system/extrudeMeshDict"
+    if [ "$3" = source ]; then
+        # The source case in a sub-directory, at writePrecision 12 (the
+        # log then follows it, the case's controlDict says 6).
+        cp -r "$c" "$c.src" && mv "$c.src" "$c/source"
+        sed -i 's/^writePrecision .*/writePrecision  12;/' "$c/source/system/controlDict"
+        rm -rf "$c/constant/polyMesh" "$c/source/system/extrudeMeshDict"
+    fi
     if [ "$3" = surface ]; then
         mkdir -p "$c/constant/triSurface"
         writeVtk "$c/constant/triSurface/plate.vtk"

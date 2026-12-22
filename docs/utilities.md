@@ -3101,7 +3101,10 @@ are not touched.
   point layers the zones of their point, faces the zones of their source
   face (side faces: the other face on the edge) with OpenFOAM's flips.
 - The mesh is written in the case's `writeFormat` at the source case's
-  `writePrecision` (points too).
+  `writePrecision` (points too). Log numbers follow the case's
+  `writePrecision` until the source case is opened (after the
+  "Extruding patches ... on mesh" line), then the source case's, as
+  OpenFOAM's stream precision does.
 
 Refused: `constructFrom mesh` and `surface`, `mergeFaces`, other models
 (sector, linearRadial, ...), wedges with points on the axis (OpenFOAM
@@ -3154,9 +3157,11 @@ cyclic (v2412 aborts), `sourceFaceZones`, VTK files of version 5 or later
 and other surface formats are refused. The `extrudeMesh2412` gate
 (`tests/utilities/extrude_mesh2412_validation.sh`) compares files and logs
 with stored v2412 output for linearNormal, linearDirection, wedge,
-`constructFrom mesh` and a VTK surface with point, cell and field data;
-all 7 extrudeMesh calls of the v2412 tutorials that run are identical, and
-so is sphere7's (commented out in its Allrun; `sourcePatches (".*")`, 600
+`constructFrom mesh`, a VTK surface with point, cell and field data, and
+a source case in a sub-directory with its own `writePrecision`; all 7
+extrudeMesh calls of the v2412 tutorials that run are identical, as are
+the wingMotion and obliqueAirJet precursor calls (run by hand: their
+Allrun works in sub-cases), and so is sphere7's (commented out in its Allrun; `sourcePatches (".*")`, 600
 added cells).
 
 ## extrudeToRegionMesh
