@@ -14,19 +14,24 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <regex>
 #include <set>
 #include <stdexcept>
 
+#include "vela/utilities/cloud_files.hpp"
 #include "decomposition.hpp"
 #include "field_files.hpp"
 #include "par_hooks.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
+#include "vela/lagrangian/tracking.hpp"
 #include "vela/utilities/decompose_par.hpp"
 
 namespace vela::utilities {
@@ -289,12 +294,31 @@ void copyDir(const fs::path& from, const fs::path& to) {
     if (ec) throw std::runtime_error("cannot copy " + from.string() + " to " + to.string() + ": " + ec.message());
 }
 
+// DimensionedFields of a time directory (class vol<Type>Field::Internal):
+// name -> class.
+std::map<std::string, std::string> internalFieldsIn(const fs::path& dir) {
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        std::string name = e.path().filename().string();
+        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+        const std::string cls = fieldClass((dir / name).string());
+        const std::string suffix = "::Internal";
+        if (cls.size() > suffix.size() && cls.rfind("vol", 0) == 0 &&
+            cls.compare(cls.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+            io::fieldComponents(cls.substr(0, cls.size() - suffix.size())) > 0)
+            out[name] = cls;
+    }
+    return out;
+}
+
 struct Args {
     std::string caseDir = ".";
     std::string dict;
     std::string time;
     bool latest = false, noZero = false, withZero = false, force = false, noSets = false, newTimes = false,
-         cellDist = false;
+         cellDist = false, copyUniform = false;
     std::vector<std::string> fields;
 };
 
@@ -321,6 +345,8 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.withZero = true;
         else if (s == "-cellDist" && decompose)
             a.cellDist = true;
+        else if (s == "-copyUniform" && decompose)
+            a.copyUniform = true;  // <time>/uniform is copied in any case
         else if (s == "-noSets" && decompose)
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
@@ -377,7 +403,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (dict.found(k)) io::refuse(tool, std::string(k) + " in decomposeParDict");
         }
         std::error_code ec;
-        if (fs::exists(root / "processor0", ec)) {
+        if (fs::exists(root / "processor0", ec) || io::fileHandler::hasCollated(a.caseDir)) {
             if (!a.force) {
                 throw std::runtime_error(
                     "Case is already decomposed with processor directories; use -force to "
@@ -835,10 +861,112 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     io::writeField((pdir / name).string(), out, t, opts);
                 }
             }
+            // DimensionedFields (vol<Type>Field::Internal): the cell values.
+            for (const auto& [name, cls] : internalFieldsIn(tdir)) {
+                const io::FieldData f = io::readField((tdir / name).string(), nullptr, nullptr, mesh.nCells);
+                const auto all = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                const int nc = f.nComponents;
+                for (int p = 0; p < nProcs; ++p) {
+                    io::FieldData out = f;
+                    out.internal.clear();
+                    out.internalUniform = false;
+                    for (label c : procs[p].cellAddr)
+                        for (int k = 0; k < nc; ++k) out.internal.push_back(all[c * nc + k]);
+                    const fs::path pdir = root / ("processor" + std::to_string(p)) / t;
+                    fs::create_directories(pdir, ec);
+                    io::writeField((pdir / name).string(), out, t, opts);
+                }
+            }
+            // Clouds (lagrangianFieldDecomposer): each processor takes the
+            // particles of its cells, in the order of its cells and, within
+            // a cell, of the cloud; the tet face becomes the processor's
+            // face and the tet point is reversed where the face's
+            // orientation relative to the cell differs (particle::procTetPt).
+            for (const auto& e : fs::directory_iterator(tdir / "lagrangian", ec)) {
+                if (!e.is_directory(ec)) continue;
+                const std::string cloudName = e.path().filename().string();
+                const fs::path cdir = e.path();
+                if (!io::fileExists((cdir / "coordinates").string())) {
+                    if (io::fileExists((cdir / "positions").string()))
+                        io::refuse(tool, (cdir / "positions").string() + " without coordinates (pre-v1712 clouds)");
+                    continue;
+                }
+                std::cout << "Identified lagrangian data set: " << cloudName << "\n";
+                const cloud::ListFile coords = cloud::readList((cdir / "coordinates").string());
+                const std::size_t np = coords.size();
+                std::vector<std::vector<std::size_t>> inCell(static_cast<std::size_t>(mesh.nCells));
+                for (std::size_t k = 0; k < np; ++k) {
+                    const long long c = coords.l[3 * k];
+                    if (c < 0 || c >= mesh.nCells)
+                        throw std::runtime_error((cdir / "coordinates").string() + ": illegal cell number " +
+                                                 std::to_string(c) + " for particle " + std::to_string(k));
+                    inCell[static_cast<std::size_t>(c)].push_back(k);
+                }
+                std::vector<std::pair<std::string, cloud::ListFile>> others;
+                {
+                    std::vector<fs::path> files;
+                    for (const auto& fe : fs::directory_iterator(cdir, ec))
+                        if (fe.is_regular_file(ec)) files.push_back(fe.path());
+                    std::sort(files.begin(), files.end());
+                    for (const fs::path& f : files) {
+                        const std::string n = f.filename().string();
+                        if (n == "coordinates") continue;
+                        if (n == "positions") continue;  // v1912 writes coordinates only
+                        const std::string cls = fieldClass(f.string());
+                        if (!cloud::supported(cls, n)) io::refuse(tool, f.string() + ": cloud file of class " + cls);
+                        others.emplace_back(n, cloud::readList(f.string()));
+                        if (others.back().second.size() != np)
+                            throw std::runtime_error(f.string() + ": " + std::to_string(others.back().second.size()) +
+                                                     " values for " + std::to_string(np) + " particles");
+                    }
+                }
+                for (int p = 0; p < nProcs; ++p) {
+                    const ProcMesh& pm = procs[p];
+                    // global face -> processor face (the first holding it)
+                    std::map<label, label> faceOf;
+                    for (std::size_t pf = 0; pf < pm.faces.size(); ++pf) faceOf.emplace(pm.faces[pf].orig, static_cast<label>(pf));
+                    std::vector<std::size_t> order;
+                    cloud::ListFile pc = cloud::emptyLike(coords);
+                    for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell) {
+                        for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pcell])]) {
+                            order.push_back(k);
+                            const label gc = static_cast<label>(coords.l[3 * k]);
+                            const label gf = static_cast<label>(coords.l[3 * k + 1]);
+                            const label pt = static_cast<label>(coords.l[3 * k + 2]);
+                            const auto it = faceOf.find(gf);
+                            if (it == faceOf.end()) throw std::runtime_error("cloud " + cloudName + ": face lookup failure");
+                            const label pf = it->second;
+                            const bool sameSide =
+                                (mesh.owner[gf] == gc) == (pm.mesh.owner[pf] == static_cast<label>(pcell));
+                            for (int q = 0; q < 4; ++q) pc.s.push_back(coords.s[4 * k + q]);
+                            pc.l.push_back(static_cast<long long>(pcell));
+                            pc.l.push_back(pf);
+                            pc.l.push_back(sameSide ? pt : pm.mesh.faceSize(pf) - 1 - pt);
+                        }
+                    }
+                    if (order.empty()) continue;  // no particles: no cloud directory
+                    const fs::path pdir = root / ("processor" + std::to_string(p)) / t / "lagrangian" / cloudName;
+                    fs::create_directories(pdir, ec);
+                    const std::string loc = t + "/lagrangian/" + cloudName;
+                    cloud::writeList((pdir / "coordinates").string(), pc, loc, opts);
+                    for (const auto& [n, lf] : others) {
+                        cloud::ListFile part = cloud::emptyLike(lf);
+                        for (std::size_t k : order) cloud::appendElement(part, lf, k);
+                        cloud::writeList((pdir / n).string(), part, loc, opts);
+                    }
+                }
+            }
             if (fs::is_directory(tdir / "uniform", ec))
                 for (int p = 0; p < nProcs; ++p)
                     copyDir(tdir / "uniform", root / ("processor" + std::to_string(p)) / t / "uniform");
             for (int p = 0; p < nProcs; ++p) std::cout << "Processor " << p << ": field transfer\n";
+        }
+        if (io::fileHandler::settings().kind == io::fileHandler::Kind::collated) {
+            // -fileHandler collated: processors<n>/ (one file per object)
+            // instead of the processor<N>/ directories.
+            auto procDir = [&](int p) { return (root / ("processor" + std::to_string(p))).string(); };
+            io::fileHandler::collateSerial(a.caseDir, nProcs, procDir);
+            for (int p = 0; p < nProcs; ++p) fs::remove_all(procDir(p), ec);
         }
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
@@ -859,9 +987,21 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         if (!parseArgs(argv, a, "reconstructPar", false)) return 0;
         const fs::path root(a.caseDir);
         std::error_code ec;
+        // Collated processors<n>[_a-b] directories (any -fileHandler, as
+        // OpenFOAM reads either): every processor's files staged in a
+        // processor directory first.
+        struct Stage {
+            ~Stage() { io::fileHandler::endStage(); }
+        } stage;
         int nProcs = 0;
-        while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
+        if (io::fileHandler::hasCollated(a.caseDir)) {
+            nProcs = io::fileHandler::nProcessors(a.caseDir);
+            io::fileHandler::beginStage(a.caseDir, nProcs);
+        } else {
+            while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
+        }
         if (nProcs == 0) throw std::runtime_error("No processor* directories found in " + a.caseDir);
+        auto procDir = [&](int p) { return fs::path(io::fileHandler::processorDir(a.caseDir, p)); };
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir), &extras);
         struct Proc {
@@ -871,7 +1011,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         };
         std::vector<Proc> procs(static_cast<std::size_t>(nProcs));
         for (int p = 0; p < nProcs; ++p) {
-            const std::string d = (root / ("processor" + std::to_string(p)) / "constant/polyMesh").string();
+            const std::string d = (procDir(p) / "constant/polyMesh").string();
             procs[p].mesh = io::readPolyMesh(d, &procs[p].extras, false);
             procs[p].cellAddr = io::readSetLabels(d + "/cellProcAddressing");
             procs[p].faceAddr = io::readSetLabels(d + "/faceProcAddressing");
@@ -882,7 +1022,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         const io::ControlDict control = io::readControlDict(a.caseDir);
         const io::WriteOptions opts = control.writeOptions();
         // Times: those of processor0.
-        const fs::path p0 = root / "processor0";
+        const fs::path p0 = procDir(0);
         std::vector<std::string> times;
         {
             const auto all = io::listTimes(p0.string());
@@ -898,6 +1038,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
         }
         if (times.empty()) std::cout << "No times selected\n";
+        // The whole mesh's tets, for the reconstructed clouds' positions.
+        std::unique_ptr<MeshGeometry> trackGeo;
+        std::unique_ptr<lagrangian::TrackMesh> track;
         for (const std::string& t : times) {
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
             std::cout << "\nTime = " << t << "\n\n";
@@ -932,7 +1075,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     const Proc& pr = procs[p];
                     std::vector<label> sizes;
                     for (const auto& patch : pr.mesh.patches) sizes.push_back(patch.size);
-                    const std::string path = (root / ("processor" + std::to_string(p)) / t / name).string();
+                    const std::string path = (procDir(p) / t / name).string();
                     if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                     const long long nv = kind == FieldKind::vol       ? pr.mesh.nCells
                                          : kind == FieldKind::surface ? pr.mesh.nInternalFaces()
@@ -1055,6 +1198,125 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
                 std::cout << "    Reconstructing " << cls << " " << name << "\n";
                 io::writeField((tdir / name).string(), out, t, opts);
+            }
+            // DimensionedFields (vol<Type>Field::Internal): the cell values.
+            for (const auto& [name, cls] : internalFieldsIn(p0 / t)) {
+                if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end()) continue;
+                io::FieldData out;
+                for (int p = 0; p < nProcs; ++p) {
+                    const Proc& pr = procs[p];
+                    const std::string path = (procDir(p) / t / name).string();
+                    if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
+                    const io::FieldData f = io::readField(path, nullptr, nullptr, pr.mesh.nCells);
+                    const int nc = f.nComponents;
+                    if (p == 0) {
+                        out = f;
+                        out.internal.assign(static_cast<std::size_t>(mesh.nCells) * nc, 0.0);
+                        out.internalUniform = false;
+                    }
+                    const auto in = f.internalValues(static_cast<std::size_t>(pr.mesh.nCells));
+                    for (std::size_t i = 0; i < pr.cellAddr.size(); ++i)
+                        for (int k = 0; k < nc; ++k) out.internal[pr.cellAddr[i] * nc + k] = in[i * nc + k];
+                }
+                std::cout << "    Reconstructing " << cls << " " << name << "\n";
+                io::writeField((tdir / name).string(), out, t, opts);
+            }
+            // Clouds (lagrangianReconstructor): the particles of processor
+            // 0, 1, ... in turn; cell and tet face mapped to the whole mesh,
+            // the tet point reversed where the face's orientation relative
+            // to the cell differs (particle::procTetPt); the barycentric
+            // coordinates kept. positions is recomputed on the whole mesh.
+            std::set<std::string> clouds;
+            for (int p = 0; p < nProcs; ++p)
+                for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
+                    if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
+            for (const std::string& cloudName : clouds) {
+                bool any = false;
+                for (int p = 0; p < nProcs && !any; ++p)
+                    any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / "coordinates").string());
+                if (!any) continue;
+                std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
+                const std::string loc = t + "/lagrangian/" + cloudName;
+                const fs::path outDir = tdir / "lagrangian" / cloudName;
+                fs::create_directories(outDir, ec);
+                cloud::ListFile coords;
+                bool haveCoords = false;
+                std::vector<std::string> names;  // other files, in order of first appearance
+                std::map<std::string, cloud::ListFile> joined;
+                for (int p = 0; p < nProcs; ++p) {
+                    const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
+                    const std::string cpath = (cdir / "coordinates").string();
+                    if (io::fileExists(cpath)) {
+                        cloud::ListFile c = cloud::readList(cpath);
+                        if (!haveCoords) {
+                            coords = cloud::emptyLike(c);
+                            haveCoords = true;
+                        }
+                        const Proc& pr = procs[p];
+                        for (std::size_t k = 0; k < c.size(); ++k) {
+                            const label pc = static_cast<label>(c.l[3 * k]), pf = static_cast<label>(c.l[3 * k + 1]);
+                            const label pt = static_cast<label>(c.l[3 * k + 2]);
+                            const label gc = pr.cellAddr[pc];
+                            const label gf = std::abs(pr.faceAddr[pf]) - 1;
+                            const bool sameSide = (mesh.owner[gf] == gc) == (pr.mesh.owner[pf] == pc);
+                            for (int q = 0; q < 4; ++q) coords.s.push_back(c.s[4 * k + q]);
+                            coords.l.push_back(gc);
+                            coords.l.push_back(gf);
+                            coords.l.push_back(sameSide ? pt : mesh.faceSize(gf) - 1 - pt);
+                        }
+                    }
+                    std::vector<fs::path> files;
+                    for (const auto& e : fs::directory_iterator(cdir, ec))
+                        if (e.is_regular_file(ec)) files.push_back(e.path());
+                    std::sort(files.begin(), files.end());
+                    for (const fs::path& f : files) {
+                        std::string n = f.filename().string();
+                        if (n == "coordinates" || n == "positions") continue;
+                        const std::string cls = fieldClass(f.string());
+                        if (!cloud::supported(cls, n)) {
+                            io::refuse(tool, f.string() + ": cloud file of class " + cls);
+                        }
+                        cloud::ListFile part = cloud::readList(f.string());
+                        auto it = joined.find(n);
+                        if (it == joined.end()) {
+                            names.push_back(n);
+                            it = joined.emplace(n, cloud::emptyLike(part)).first;
+                        }
+                        for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
+                    }
+                }
+                cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
+                // positions: the points on the whole mesh, with the cell
+                {
+                    if (!track) {
+                        trackGeo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                        track = std::make_unique<lagrangian::TrackMesh>(mesh, *trackGeo);
+                    }
+                    const lagrangian::TrackMeshView view = track->hostView();
+                    cloud::ListFile pos;
+                    pos.kind = cloud::ListFile::Kind::positions;
+                    pos.cls = coords.cls;
+                    pos.object = "positions";
+                    pos.nScalar = 3;
+                    pos.nLabel = 1;
+                    for (std::size_t k = 0; k < coords.size(); ++k) {
+                        lagrangian::TrackState st;
+                        st.y = {coords.s[4 * k], coords.s[4 * k + 1], coords.s[4 * k + 2], coords.s[4 * k + 3]};
+                        st.cell = static_cast<label>(coords.l[3 * k]);
+                        st.tetFace = static_cast<label>(coords.l[3 * k + 1]);
+                        st.tetPt = static_cast<label>(coords.l[3 * k + 2]);
+                        const Vec3 x = lagrangian::position(view, st);
+                        pos.s.push_back(x.x);
+                        pos.s.push_back(x.y);
+                        pos.s.push_back(x.z);
+                        pos.l.push_back(st.cell);
+                    }
+                    cloud::writeList((outDir / "positions").string(), pos, loc, opts);
+                }
+                for (const std::string& n : names) {
+                    std::cout << "    reconstructing " << joined[n].cls << " " << n << "\n";
+                    cloud::writeList((outDir / n).string(), joined[n], loc, opts);
+                }
             }
             if (fs::is_directory(p0 / t / "uniform", ec)) copyDir(p0 / t / "uniform", tdir / "uniform");
         }

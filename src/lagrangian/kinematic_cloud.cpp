@@ -28,6 +28,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -35,6 +36,7 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/utilities/cloud_files.hpp"
 
 namespace vela::lagrangian {
 
@@ -48,11 +50,7 @@ constexpr scalar kPi = scalar(3.14159265358979323846);
 // Tokens of an OpenFOAM list file after its FoamFile header: numbers,
 // words and the characters ( ) { }.
 std::vector<std::string> listTokens(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("cannot read " + path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string t = ss.str();
+    std::string t = cloudFileText(path);
     std::string clean;
     for (std::size_t i = 0; i < t.size(); ++i) {
         if (t.compare(i, 2, "//") == 0) {
@@ -7258,18 +7256,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
-        const label nSub = collision_->nSubCycles(parcels_, deltaT);
-        if (parallel::active()) {
-            // v1912 sub-cycles each processor by its own parcels (no
-            // reduction); processors that disagree cannot exchange their
-            // referred parcels.
-            const auto all = parallel::allGather(static_cast<long long>(nSub));
-            if (std::any_of(all.begin(), all.end(), [&](long long x) { return x != all[0]; }))
-                refuse("parallel", "cloud " + name_ +
-                                       ": the processors need different numbers of move-collide sub-cycles "
-                                       "(OpenFOAM v1912 sub-cycles each processor on its own and then pairs up "
-                                       "exchanges of different sub-cycles); a smaller deltaT avoids it");
-        }
+        // PairCollision::nSubCycles: the pair and wall models' counts are
+        // each reduced with max over the processors (a processor without
+        // parcels counts 1).
+        label nSub = collision_->nSubCycles(parcels_, deltaT);
+        if (parallel::active()) nSub = static_cast<label>(parallel::max(static_cast<scalar>(nSub)));
         if (nSub > 1) log_ << "    " << nSub << " move-collide subCycles\n";
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
         // On a moving mesh each sub-cycle tracks through its part of the
@@ -9288,6 +9279,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
     const std::string out = dir + "/lagrangian/" + name_;
     std::filesystem::create_directories(out);
+    // writeFormat binary: the parcel files are written as text with every
+    // digit, then rewritten in binary (below).
+    const bool binary = case_.control().writeFormat == "binary";
+    const int listPrec = binary ? 17 : prec;
     const auto st = parcels_.state.toHost();
     const auto U = parcels_.U.toHost();
     const auto d = parcels_.d.toHost();
@@ -9299,10 +9294,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const auto tid = parcels_.typeId.toHost();
     const auto act = parcels_.active.toHost();
     const std::string cls = "Cloud<basicKinematicCollidingParcel>";
-    auto vec = [prec](const Vec3& v) {
-        return "(" + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + ")";
+    auto vec = [listPrec](const Vec3& v) {
+        return "(" + fmt(v.x, listPrec) + " " + fmt(v.y, listPrec) + " " + fmt(v.z, listPrec) + ")";
     };
-    auto sc = [prec](scalar x) { return fmt(x, prec); };
+    auto sc = [listPrec](scalar x) { return fmt(x, listPrec); };
     auto lb = [](label x) { return std::to_string(x); };
     // positions (Cartesian, with the cell) and coordinates (barycentric).
     {
@@ -9313,8 +9308,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/positions", cls, loc, "positions", pos, [](const std::string& x) { return x; });
         std::vector<std::string> co;
         for (const TrackState& s : st)
-            co.push_back("(" + fmt(s.y.a, prec) + " " + fmt(s.y.b, prec) + " " + fmt(s.y.c, prec) + " " +
-                         fmt(s.y.d, prec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
+            co.push_back("(" + fmt(s.y.a, listPrec) + " " + fmt(s.y.b, listPrec) + " " + fmt(s.y.c, listPrec) + " " +
+                         fmt(s.y.d, listPrec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
                          std::to_string(s.tetPt));
         writeList(out + "/coordinates", cls, loc, "coordinates", co, [](const std::string& x) { return x; });
     }
@@ -9468,7 +9463,29 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             [&](std::size_t a, std::size_t b) { return sameValue(h.wallData[a], h.wallData[b]); });
     }
 
-    if (parcels_.size() == 0) {
+    // The collated file handler writes a block for every processor, so a
+    // processor without parcels writes empty lists.
+    const bool collated =
+        parallel::active() && io::fileHandler::settings().kind == io::fileHandler::Kind::collated;
+    if (binary) binaryCloudFiles(out, loc);
+    if (collision_ && collated) {
+        // PairCollision's InteractionLists hold the referred parcels in a
+        // cloud "referredParticleCloud" (emptied after each collision step):
+        // empty lists of the parcel's files.
+        const std::string rname = "referredParticleCloud";
+        const std::string rout = dir + "/lagrangian/" + rname;
+        std::filesystem::create_directories(rout);
+        io::WriteOptions o;
+        o.binary = binary;
+        for (const auto& e : std::filesystem::directory_iterator(out)) {
+            const std::string obj = e.path().filename().string();
+            if (!utilities::cloud::supported(utilities::cloud::fileClass(e.path().string()), obj)) continue;
+            const auto l = utilities::cloud::readList(e.path().string());
+            utilities::cloud::writeList(rout + "/" + obj, utilities::cloud::emptyLike(l),
+                                        dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + rname, o);
+        }
+    }
+    if (parcels_.size() == 0 && !collated) {
         // Cloud::writeObject writes no parcel files for an empty cloud (on
         // this processor); the uniform properties below still are.
         std::error_code ec;
@@ -9484,6 +9501,19 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         std::ofstream os(udir + "/cloudProperties");
         header(os, "dictionary", uloc, "cloudProperties");
+        os << "geometry        coordinates;\n\n"
+           << particleCountEntries()
+           << "\n// ************************************************************************* //\n";
+    }
+    if (collision_) {
+        // The referred-parcel cloud's uniform properties: the same
+        // particle counts (particle::particleCount_ is one counter for all
+        // clouds of a processor).
+        const std::string rloc = time + "/uniform/lagrangian/referredParticleCloud";
+        const std::string rdir = dir + "/uniform/lagrangian/referredParticleCloud";
+        std::filesystem::create_directories(rdir);
+        std::ofstream os(rdir + "/cloudProperties");
+        header(os, "dictionary", rloc, "cloudProperties");
         os << "geometry        coordinates;\n\n"
            << particleCountEntries()
            << "\n// ************************************************************************* //\n";
@@ -9677,8 +9707,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         filmSplashed_ = 0;
         filmInjected_ = 0;
     }
-    // OpenFOAM writes no parcel files for an empty cloud.
-    if (parcels_.size() == 0) {
+    // OpenFOAM writes no parcel files for an empty cloud (but the collated
+    // handler writes empty lists).
+    if (parcels_.size() == 0 && !collated) {
         std::filesystem::remove_all(out);
         std::error_code ec;
         std::filesystem::remove(dir + "/lagrangian", ec);  // only if now empty

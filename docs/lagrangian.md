@@ -107,7 +107,12 @@ moves through it. Supported:
   injection and patch-interaction state) is read back, and VelaCFD writes
   the same files OpenFOAM does (the collision fields `f`, `torque`,
   `angularMomentum` and the collision records included), so either code
-  can continue the other's run.
+  can continue the other's run. With `writeFormat binary` the parcel files
+  are binary as in OpenFOAM (collision records as compact offset-and-value
+  lists, `<type>FieldCompactField`; in ASCII as lists of lists), and
+  binary clouds are read back. With `pairCollision` the
+  `uniform/lagrangian/referredParticleCloud/cloudProperties` of v1912's
+  referred-parcel cloud is written too.
 
 cellPoint interpolation of a vector carrier field applies volPointInterpolation's
 point constraints: on symmetry and symmetryPlane patches a point value is
@@ -316,9 +321,12 @@ velocity of the kept faces; a referred parcel is located in the first tet
 of the first nearby cell as v1912 does (its position goes through that
 tet's barycentric coordinates), and its contacts with real parcels follow
 their real-real contacts. Collision records hold the other parcel's
-`origProc` and `origId`. As in v1912 each processor counts its own
-sub-cycles; a run whose processors need different counts is refused
-(v1912 then pairs up exchanges of different sub-cycles).
+`origProc` and `origId`. The number of move-collide sub-cycles is the
+largest any processor needs (v1912 reduces the pair and wall models'
+counts with max). The cells near each cell are listed in the order v1912's
+octree search returns them (a hash table sized for a hundredth of the
+cells), so parcels meet their partners, and the collision records come out,
+in v1912's order on every processor.
 
 Refused: other pair and wall models, cohesion between parcels, a `U`
 field name other than the solver's carrier velocity (`U`, or `U.air` in

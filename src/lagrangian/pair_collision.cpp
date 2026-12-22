@@ -19,6 +19,8 @@
 
 namespace vela::lagrangian {
 
+namespace oct = utilities::octree;
+
 namespace {
 
 constexpr scalar kVSmall = scalar(1e-300);
@@ -197,8 +199,8 @@ VELA_HD inline void nearestOnFace(const TrackMeshView& m, label f, const Vec3& c
 }
 
 // HashTable<label> iteration (toc) of the keys inserted in this order into
-// a table first sized for `sizeHint` entries: its first key.
-[[maybe_unused]] label hashTocFirst(const std::vector<label>& keys, label sizeHint) {
+// a table first sized for `sizeHint` entries.
+std::vector<label> hashToc(const std::vector<label>& keys, label sizeHint) {
     auto canonical = [](label n) -> label {
         if (n < 1) return 0;
         label p = 8;
@@ -223,9 +225,46 @@ VELA_HD inline void nearestOnFace(const TrackMeshView& m, label f, const Vec3& c
         ++size;
         if (static_cast<double>(size) / static_cast<double>(cap) > 0.8) resize(2 * cap);
     }
+    std::vector<label> out;
+    out.reserve(keys.size());
     for (const auto& chain : b)
-        if (!chain.empty()) return chain.back();
-    return -1;
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) out.push_back(*it);
+    return out;
+}
+
+// Its first key.
+[[maybe_unused]] label hashTocFirst(const std::vector<label>& keys, label sizeHint) {
+    const std::vector<label> t = hashToc(keys, sizeHint);
+    return t.empty() ? -1 : t.front();
+}
+
+// InteractionLists' procBbRndExt: treeBoundBox(points) extended by
+// Random(419715) (treeBoundBox::extend(rndGen, 1e-4)).
+oct::Box procBoxRndExt(const PolyMesh& pm) {
+    Vec3 lo{scalar(1e300), scalar(1e300), scalar(1e300)}, hi{scalar(-1e300), scalar(-1e300), scalar(-1e300)};
+    for (const Vec3& p : pm.points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    oct::Box root{lo, hi};
+    CloudRandom rnd(419715);
+    const double s = 1e-4;
+    Vec3 span = root.max - root.min;
+    const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+    span = Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)), std::max(span.z, scalar(minSpan))};
+    Vec3 r1;
+    r1.x = rnd.sample01();
+    r1.y = rnd.sample01();
+    r1.z = rnd.sample01();
+    r1 = scalar(s) * r1;
+    root.min = root.min - Vec3{r1.x * span.x, r1.y * span.y, r1.z * span.z};
+    Vec3 r2;
+    r2.x = rnd.sample01();
+    r2.y = rnd.sample01();
+    r2.z = rnd.sample01();
+    r2 = scalar(s) * r2;
+    root.max = root.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
+    return root;
 }
 
 // Byte buffers to and from the given ranks (sizes first).
@@ -479,23 +518,26 @@ void PairCollision::buildInteractionLists() {
                       binOf((b.lo.z + b.hi.z) / 2, 2))]
             .push_back(c);
     }
+    // The direct interaction list of a cell: the higher cells whose boxes
+    // overlap its extended box, in the order v1912 finds them
+    // (indexedOctree<treeDataCell> over all cells, findBox: a labelHashSet
+    // sized for nCells/100, listed in hash-table order). The pairs, and so
+    // the order of the collision records, follow it.
+    const oct::Box root = procBoxRndExt(pm);
+    auto cellOverlaps = [&](label shape, const oct::Box& box) {
+        const BBox& b = bb[static_cast<sz>(shape)];
+        return box.overlaps(oct::Box{b.lo, b.hi});
+    };
+    oct::Tree tree;
+    tree.build(root, nc, cellOverlaps, 8, 10, 100.0);
     std::vector<label> dOff(static_cast<sz>(nc) + 1, 0), dl;
     std::vector<std::vector<label>> rd(static_cast<sz>(nc));
+    std::vector<label> found;
     for (label c = 0; c < nc; ++c) {
         const BBox& b = bb[static_cast<sz>(c)];
-        const BBox e{b.lo - ext, b.hi + ext};
-        // Candidate centres lie within half the largest box of e.
-        const int i0 = binOf(e.lo.x - ms[0] / 2, 0), i1 = binOf(e.hi.x + ms[0] / 2, 0);
-        const int j0 = binOf(e.lo.y - ms[1] / 2, 1), j1 = binOf(e.hi.y + ms[1] / 2, 1);
-        const int k0 = binOf(e.lo.z - ms[2] / 2, 2), k1 = binOf(e.hi.z + ms[2] / 2, 2);
-        std::vector<label> found;
-        for (int k = k0; k <= k1; ++k)
-            for (int j = j0; j <= j1; ++j)
-                for (int i = i0; i <= i1; ++i)
-                    for (label o : bins[binIndex(i, j, k)])
-                        if (o > c && overlaps(e, bb[static_cast<sz>(o)])) found.push_back(o);
-        std::sort(found.begin(), found.end());
-        for (label o : found) {
+        tree.findBox(oct::Box{b.lo - ext, b.hi + ext}, cellOverlaps, found);
+        for (label o : hashToc(found, nc / 100)) {
+            if (o <= c) continue;
             dl.push_back(o);
             rd[static_cast<sz>(o)].push_back(c);
         }
@@ -577,7 +619,6 @@ void PairCollision::buildReferredLists() {
     // distance is offered to it; that processor keeps the ones whose
     // extended box overlaps one of its cells, and tells the sender.
     using sz = std::size_t;
-    namespace oct = utilities::octree;
     const PolyMesh& pm = mesh_.mesh();
     const label nc = pm.nCells;
     const int nr = parallel::nRanks(), me = parallel::myRank();
@@ -623,27 +664,7 @@ void PairCollision::buildReferredLists() {
         if (inRangeCell[static_cast<sz>(c)]) rangeCells.push_back(c);
     // indexedOctree<treeDataCell> over them, in treeBoundBox(points)
     // extended by Random(419715) (InteractionLists' procBbRndExt).
-    oct::Box root{procBb.lo, procBb.hi};
-    {
-        CloudRandom rnd(419715);
-        const double s = 1e-4;
-        Vec3 span = root.max - root.min;
-        const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
-        span = Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)),
-                    std::max(span.z, scalar(minSpan))};
-        Vec3 r1;
-        r1.x = rnd.sample01();
-        r1.y = rnd.sample01();
-        r1.z = rnd.sample01();
-        r1 = scalar(s) * r1;
-        root.min = root.min - Vec3{r1.x * span.x, r1.y * span.y, r1.z * span.z};
-        Vec3 r2;
-        r2.x = rnd.sample01();
-        r2.y = rnd.sample01();
-        r2.z = rnd.sample01();
-        r2 = scalar(s) * r2;
-        root.max = root.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
-    }
+    const oct::Box root = procBoxRndExt(pm);
     auto shapeOverlaps = [&](label shape, const oct::Box& box) {
         const BBox& b = bb[static_cast<sz>(rangeCells[static_cast<sz>(shape)])];
         return box.overlaps(oct::Box{b.lo, b.hi});

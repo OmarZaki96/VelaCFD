@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/notices.hpp"
 
+#include "vela/io/file_handler.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -457,8 +459,14 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     const bool hasProcessors = fs::exists(c / "processor0");
     if (parallel::active()) {
         // Decomposed run: one rank per processor directory.
-        int nProc = 0;
-        while (fs::exists(c / ("processor" + std::to_string(nProc)))) ++nProc;
+        // (processor<N>, collated processors<n>[_a-b], or each rank's own
+        // directory under its -roots root.)
+        int nProc = fileHandler::nProcessors(c.string());
+        if (!fileHandler::settings().roots.empty() || fileHandler::staging()) {
+            const bool missing =
+                !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
+            nProc = parallel::any(missing) ? 0 : parallel::nRanks();
+        }
         if (nProc == 0)
             refuse("parallel",
                    "-parallel was given but the case has no processor* directories; run decomposePar first");

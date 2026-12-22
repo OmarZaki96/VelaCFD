@@ -17,22 +17,30 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "vela/utilities/cloud_files.hpp"
 #include "field_files.hpp"
 #include "time_selector.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_hash.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
+#include "vela/lagrangian/tracking.hpp"
+#include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
 
@@ -353,7 +361,7 @@ std::string restoreDirectives(const std::string& written, const std::vector<std:
 int runFoamFormatConvert(const std::vector<std::string>& argv) {
     try {
         std::string caseDir = ".", region;
-        bool noConstant = false, enableEntries = false;
+        bool noConstant = false, enableEntries = false, parallelRun = false;
         TimeOptions timeOpts;
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -369,6 +377,8 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                 noConstant = true;
             } else if (s == "-enableFunctionEntries") {
                 enableEntries = true;
+            } else if (s == "-parallel") {
+                parallelRun = true;
             } else if (s == "-time") {
                 timeOpts.ranges = value();
                 timeOpts.time = true;
@@ -389,9 +399,31 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
             }
         }
         if (enableEntries) io::refuse(kTool, "-enableFunctionEntries");
+        // -parallel (mpirun -np <n>): each process converts its processor
+        // directory, written uncollated (filled first from collated
+        // processors<n> directories, which OpenFOAM reads as well).
+        const std::string controlCase = caseDir;
+        int rank = 0;
+        if (parallelRun) {
+            int argc0 = 0;
+            char** argv0 = nullptr;
+            if (!parallel::init(argc0, argv0, true))
+                throw std::runtime_error("-parallel: this VelaCFD was built without MPI (VELA_ENABLE_MPI)");
+            if (io::fileHandler::settings().kind == io::fileHandler::Kind::collated)
+                io::refuse(kTool, "-parallel -fileHandler collated (converts to uncollated processor directories only)");
+            rank = parallel::myRank();
+            const int n = parallel::nRanks();
+            caseDir = io::fileHandler::processorDir(controlCase, rank);
+            if (io::fileHandler::hasCollated(controlCase)) io::fileHandler::explode(controlCase, n, rank, caseDir);
+            if (!fs::is_directory(caseDir)) throw std::runtime_error("no " + caseDir);
+            if (rank != 0) {
+                static std::ostream* null = new std::ostream(nullptr);
+                std::cout.rdbuf(null->rdbuf());
+            }
+        }
         if (noConstant) std::cout << "Excluding the constant directory.\n\n";
         std::cout << "Create time\n\n";
-        const io::ControlDict control = io::readControlDict(caseDir);
+        const io::ControlDict control = io::readControlDict(controlCase);
         printOptimisationSwitches(control, kTool);
         Format fmt;
         fmt.binary = control.writeFormat == "binary";
@@ -411,6 +443,10 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
             times.insert(times.begin(), io::TimeDir{0, "constant"});
         if (times.empty()) io::refuse(kTool, "no time selected (OpenFOAM falls back to 'constant')");
 
+        // The mesh's tets, for the clouds' positions (made when needed).
+        std::unique_ptr<PolyMesh> trackMesh;
+        std::unique_ptr<MeshGeometry> trackGeo;
+        std::unique_ptr<lagrangian::TrackMesh> track;
         for (const bool pass : {false, true}) {
             gWrite = pass;
             bool meshCreated = false;
@@ -418,8 +454,74 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                 out() << "Time = " << t.name << "\n";
                 const std::string dir =
                     regionPrefix.empty() ? caseDir + "/" + t.name : caseDir + "/" + t.name + "/" + regionPrefix;
-                if (fs::is_directory(fs::path(dir) / "lagrangian", ec))
-                    io::refuse(kTool, "Lagrangian clouds (" + dir + "/lagrangian)");
+                // Clouds (Cloud<passiveParticle> read and written again):
+                // coordinates and positions as read, origId -1 and
+                // origProcId this process's rank (v1912 constructs the
+                // passive particles afresh), the other IOFields rewritten.
+                if (gWrite && fs::is_directory(fs::path(dir) / "lagrangian", ec)) {
+                    io::WriteOptions wo;
+                    wo.binary = fmt.binary;
+                    wo.precision = fmt.precision;
+                    wo.compress = fmt.compress;
+                    for (const auto& e : fs::directory_iterator(fs::path(dir) / "lagrangian", ec)) {
+                        if (!e.is_directory(ec)) continue;
+                        const fs::path cdir = e.path();
+                        const std::string loc = t.name + "/lagrangian/" + cdir.filename().string();
+                        const std::string cpath = (cdir / "coordinates").string();
+                        if (!exists(cpath)) continue;
+                        const utilities::cloud::ListFile co = utilities::cloud::readList(cpath);
+                        const std::size_t np = co.size();
+                        utilities::cloud::writeList(cpath, co, loc, wo);
+                        {
+                            // positions (writeLagrangianPositions): the points of the
+                            // coordinates on this mesh, with the cell.
+                            if (!track) {
+                                trackMesh = std::make_unique<PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir)));
+                                trackGeo = std::make_unique<MeshGeometry>(computeGeometry(*trackMesh));
+                                track = std::make_unique<lagrangian::TrackMesh>(*trackMesh, *trackGeo);
+                            }
+                            const lagrangian::TrackMeshView view = track->hostView();
+                            utilities::cloud::ListFile pos;
+                            pos.kind = utilities::cloud::ListFile::Kind::positions;
+                            pos.cls = co.cls;
+                            pos.object = "positions";
+                            pos.nScalar = 3;
+                            pos.nLabel = 1;
+                            for (std::size_t k = 0; k < np; ++k) {
+                                lagrangian::TrackState st;
+                                st.y = {co.s[4 * k], co.s[4 * k + 1], co.s[4 * k + 2], co.s[4 * k + 3]};
+                                st.cell = static_cast<label>(co.l[3 * k]);
+                                st.tetFace = static_cast<label>(co.l[3 * k + 1]);
+                                st.tetPt = static_cast<label>(co.l[3 * k + 2]);
+                                const Vec3 x = lagrangian::position(view, st);
+                                pos.s.insert(pos.s.end(), {x.x, x.y, x.z});
+                                pos.l.push_back(st.cell);
+                            }
+                            utilities::cloud::writeList((cdir / "positions").string(), pos, loc, wo);
+                        }
+                        utilities::cloud::ListFile ids;
+                        ids.cls = "labelField";
+                        ids.nLabel = 1;
+                        ids.object = "origId";
+                        ids.l.assign(np, -1);
+                        utilities::cloud::writeList((cdir / "origId").string(), ids, loc, wo);
+                        ids.object = "origProcId";
+                        ids.l.assign(np, rank);
+                        utilities::cloud::writeList((cdir / "origProcId").string(), ids, loc, wo);
+                        std::vector<fs::path> files;
+                        for (const auto& fe : fs::directory_iterator(cdir, ec))
+                            if (fe.is_regular_file(ec)) files.push_back(fe.path());
+                        std::sort(files.begin(), files.end());
+                        for (const fs::path& f : files) {
+                            const std::string n = f.filename().string();
+                            if (n == "coordinates" || n == "positions" || n == "origId" || n == "origProcId") continue;
+                            io::FileHeader fh;
+                            const std::string cls = headerClass(f.string(), &fh);
+                            if (!utilities::cloud::supported(cls, n)) continue;
+                            utilities::cloud::writeList(f.string(), utilities::cloud::readList(f.string()), loc, wo);
+                        }
+                    }
+                }
                 const std::string meshDir = (fs::path(caseDir) / t.name / meshLocal).string();
                 const std::string meshLocation = t.name + "/" + meshLocal;
 
