@@ -1,0 +1,1 @@
+- `vela delaunayMesh`: Vela's own tetrahedral mesher. It fills the space inside an odd number of closed surfaces (a domain box around a body, a pipe, ...) with tetrahedra by conforming Delaunay tetrahedralisation (exact predicates), with surface regions as patches and sliver removal (docs/delaunay-mesh.md).

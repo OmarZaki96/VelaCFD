@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "tri_query.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -35,16 +36,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-using D3 = std::array<double, 3>;
-
-D3 sub(const D3& a, const D3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-D3 add(const D3& a, const D3& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
-D3 mul(double s, const D3& a) { return {s * a[0], s * a[1], s * a[2]}; }
-double dot(const D3& a, const D3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-D3 cross(const D3& a, const D3& b) {
-    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-}
-double mag(const D3& a) { return std::sqrt(dot(a, a)); }
+using namespace triquery;
 
 D3 getPoint(const io::Dictionary& d, const std::string& key) {
     const std::vector<double> v = d.get<std::vector<double>>(key);
@@ -77,28 +69,6 @@ bool triCubeOverlap(const D3& o, double hs, const D3& a, const D3& b, const D3& 
     return true;
 }
 
-// The point of triangle (a, b, c) closest to p (Voronoi regions of the
-// vertices, edges and face).
-D3 closestOnTriangle(const D3& p, const D3& a, const D3& b, const D3& c) {
-    const D3 ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
-    const double d1 = dot(ab, ap), d2 = dot(ac, ap);
-    if (d1 <= 0 && d2 <= 0) return a;
-    const D3 bp = sub(p, b);
-    const double d3 = dot(ab, bp), d4 = dot(ac, bp);
-    if (d3 >= 0 && d4 <= d3) return b;
-    const double vc = d1 * d4 - d3 * d2;
-    if (vc <= 0 && d1 >= 0 && d3 <= 0) return add(a, mul(d1 / (d1 - d3), ab));
-    const D3 cp = sub(p, c);
-    const double d5 = dot(ab, cp), d6 = dot(ac, cp);
-    if (d6 >= 0 && d5 <= d6) return c;
-    const double vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) return add(a, mul(d2 / (d2 - d6), ac));
-    const double va = d3 * d6 - d5 * d4;
-    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return add(b, mul((d4 - d3) / ((d4 - d3) + (d5 - d6)), sub(c, b)));
-    const double s = 1 / (va + vb + vc);
-    return add(a, add(mul(vb * s, ab), mul(vc * s, ac)));
-}
-
 // Whether segment pq crosses triangle (a, b, c) strictly inside both.
 bool segmentCrossesTriangle(const D3& p, const D3& q, const D3& a, const D3& b, const D3& c) {
     const D3 d = sub(q, p), e1 = sub(b, a), e2 = sub(c, a);
@@ -116,119 +86,6 @@ bool segmentCrossesTriangle(const D3& p, const D3& q, const D3& a, const D3& b, 
     const double t = f * dot(e2, qq);
     return t > 1e-9 && t < 1 - 1e-9;
 }
-
-// Spatial bins of the input triangles for closest-point queries.
-class TriangleBins {
-public:
-    TriangleBins(const std::vector<D3>& pts, const std::vector<std::array<int, 3>>& tris, double bin)
-        : pts_(pts), tris_(tris), bin_(bin), centre_(tris.size()), radius_(tris.size()) {
-        for (std::size_t t = 0; t < tris.size(); ++t) {
-            const D3 &a = pts[static_cast<std::size_t>(tris[t][0])], &b = pts[static_cast<std::size_t>(tris[t][1])],
-                     &c = pts[static_cast<std::size_t>(tris[t][2])];
-            centre_[t] = mul(1.0 / 3, add(a, add(b, c)));
-            radius_[t] = std::max({mag(sub(a, centre_[t])), mag(sub(b, centre_[t])), mag(sub(c, centre_[t]))});
-            D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
-            for (int v : tris[t])
-                for (int k = 0; k < 3; ++k) {
-                    lo[k] = std::min(lo[k], pts[static_cast<std::size_t>(v)][k]);
-                    hi[k] = std::max(hi[k], pts[static_cast<std::size_t>(v)][k]);
-                }
-            const auto ca = cellOf(lo), cb = cellOf(hi);
-            for (std::int64_t i = ca[0]; i <= cb[0]; ++i)
-                for (std::int64_t j = ca[1]; j <= cb[1]; ++j)
-                    for (std::int64_t k = ca[2]; k <= cb[2]; ++k) bins_[key({i, j, k})].push_back(static_cast<int>(t));
-        }
-    }
-    // The triangle closest to p within r (-1 if none) and the point on it:
-    // bins in rings of growing distance, until the next ring is farther
-    // than the best found; triangles whose bounding sphere is farther are
-    // skipped.
-    int closest(const D3& p, double r, D3& at) const {
-        const auto c = cellOf(p);
-        const auto nRing = static_cast<std::int64_t>(std::ceil(r / bin_));
-        double best = r * r;
-        int bt = -1;
-        for (std::int64_t ring = 0; ring <= nRing; ++ring) {
-            const double reach = static_cast<double>(ring - 1) * bin_;
-            if (ring > 0 && reach > 0 && reach * reach > best) break;
-            for (std::int64_t i = -ring; i <= ring; ++i)
-                for (std::int64_t j = -ring; j <= ring; ++j)
-                    for (std::int64_t k = -ring; k <= ring; ++k) {
-                        if (std::max({std::abs(i), std::abs(j), std::abs(k)}) != ring) continue;
-                        const auto it = bins_.find(key({c[0] + i, c[1] + j, c[2] + k}));
-                        if (it == bins_.end()) continue;
-                        for (int t : it->second) {
-                            const auto tx = static_cast<std::size_t>(t);
-                            const double dc = mag(sub(p, centre_[tx])) - radius_[tx];
-                            if (dc > 0 && dc * dc > best) continue;
-                            const auto& f = tris_[tx];
-                            const D3 x = closestOnTriangle(p, pts_[static_cast<std::size_t>(f[0])],
-                                                           pts_[static_cast<std::size_t>(f[1])],
-                                                           pts_[static_cast<std::size_t>(f[2])]);
-                            const D3 d = sub(x, p);
-                            const double dd = dot(d, d);
-                            if (dd < best || (dd == best && bt >= 0 && t < bt)) {
-                                best = dd;
-                                bt = t;
-                                at = x;
-                            }
-                        }
-                    }
-        }
-        return bt;
-    }
-
-private:
-    std::array<std::int64_t, 3> cellOf(const D3& x) const {
-        return {static_cast<std::int64_t>(std::floor(x[0] / bin_)), static_cast<std::int64_t>(std::floor(x[1] / bin_)),
-                static_cast<std::int64_t>(std::floor(x[2] / bin_))};
-    }
-    static std::uint64_t key(const std::array<std::int64_t, 3>& c) {
-        const auto u = [](std::int64_t x) { return static_cast<std::uint64_t>(x + (1 << 20)) & 0x1FFFFFu; };
-        return u(c[0]) | (u(c[1]) << 21) | (u(c[2]) << 42);
-    }
-    const std::vector<D3>& pts_;
-    const std::vector<std::array<int, 3>>& tris_;
-    double bin_;
-    std::vector<D3> centre_;
-    std::vector<double> radius_;
-    std::unordered_map<std::uint64_t, std::vector<int>> bins_;
-};
-
-// Bins of points (wrap vertices) for nearest-point queries.
-class PointBins {
-public:
-    PointBins(const std::vector<D3>& pts, double bin) : pts_(pts), bin_(bin) {
-        for (std::size_t i = 0; i < pts.size(); ++i) bins_[key(cellOf(pts[i]))].push_back(static_cast<int>(i));
-    }
-    template <class F>
-    void forNear(const D3& p, double r, F&& f) const {
-        const auto a = cellOf(sub(p, {r, r, r})), b = cellOf(add(p, {r, r, r}));
-        for (std::int64_t i = a[0]; i <= b[0]; ++i)
-            for (std::int64_t j = a[1]; j <= b[1]; ++j)
-                for (std::int64_t k = a[2]; k <= b[2]; ++k) {
-                    const auto it = bins_.find(key({i, j, k}));
-                    if (it == bins_.end()) continue;
-                    for (int v : it->second) {
-                        const D3 d = sub(pts_[static_cast<std::size_t>(v)], p);
-                        if (dot(d, d) <= r * r) f(v);
-                    }
-                }
-    }
-
-private:
-    std::array<std::int64_t, 3> cellOf(const D3& x) const {
-        return {static_cast<std::int64_t>(std::floor(x[0] / bin_)), static_cast<std::int64_t>(std::floor(x[1] / bin_)),
-                static_cast<std::int64_t>(std::floor(x[2] / bin_))};
-    }
-    static std::uint64_t key(const std::array<std::int64_t, 3>& c) {
-        const auto u = [](std::int64_t x) { return static_cast<std::uint64_t>(x + (1 << 20)) & 0x1FFFFFu; };
-        return u(c[0]) | (u(c[1]) << 21) | (u(c[2]) << 42);
-    }
-    const std::vector<D3>& pts_;
-    double bin_;
-    std::unordered_map<std::uint64_t, std::vector<int>> bins_;
-};
 
 // For each 2x2x2 block of cubes (bit x + 2y + 4z set when fluid): whether
 // the wrap around the block's middle point is one disc, i.e. the fluid
@@ -746,22 +603,32 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
                     }
                 }
             }
-            // Neighbours whose targets nearly coincide (both near the same
-            // edge or corner of the input) would fold or collapse the wrap:
-            // the one farther from its target (a feature point before a
-            // surface point) is smoothed instead.
+            // Points whose targets nearly coincide (near the same edge or
+            // corner of the input) would fold or collapse the wrap: only
+            // the one nearest its target (a feature point before a surface
+            // point) goes there, the others are smoothed instead. Points
+            // facing opposite ways (two sides of a sheet) do not compete.
             {
+                const std::vector<D3> nn = pointNormals();
+                std::vector<D3> tg;
+                std::vector<int> tv;
+                for (std::size_t v = 0; v < nP; ++v)
+                    if (kind[v]) {
+                        tg.push_back(target[v]);
+                        tv.push_back(static_cast<int>(v));
+                    }
+                const PointBins tb(tg, h);
                 std::vector<char> lose(nP, 0);
-                for (std::size_t v = 0; v < nP; ++v) {
-                    if (kind[v] == 0) continue;
+                for (std::size_t i = 0; i < tg.size(); ++i) {
+                    const auto v = static_cast<std::size_t>(tv[i]);
                     const double dv = mag(sub(target[v], P[v]));
-                    for (int u : nbr[v]) {
-                        const auto ux = static_cast<std::size_t>(u);
-                        if (kind[ux] == 0 || mag(sub(target[ux], target[v])) >= 0.3 * h) continue;
+                    tb.forNear(tg[i], 0.3 * h, [&](int j) {
+                        const auto ux = static_cast<std::size_t>(tv[static_cast<std::size_t>(j)]);
+                        if (ux == v || dot(nn[v], nn[ux]) < -0.5) return;
                         const double du = mag(sub(target[ux], P[ux]));
                         if (kind[ux] > kind[v] || (kind[ux] == kind[v] && (du < dv || (du == dv && ux < v))))
                             lose[v] = 1;
-                    }
+                    });
                 }
                 for (std::size_t v = 0; v < nP; ++v)
                     if (lose[v]) kind[v] = 0;

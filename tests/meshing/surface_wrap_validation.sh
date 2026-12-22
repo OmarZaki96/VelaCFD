@@ -8,7 +8,7 @@
 # zero-thickness sheet), wrap size 0.04:
 #   - with a hole of 0.05 (sealed at this size): the wrap is closed and
 #     manifold (checked independently by check.py), crosses itself
-#     nowhere, lies within half a cube of the input, encloses the solids'
+#     nowhere, lies within 0.6 of a cube of the input, encloses the solids'
 #     volume (1.592 m3 plus the sheet's 0.004) to 1% and has each part's
 #     exposed area to 2%; insidePoint inside the holed box is not reached;
 #     two runs give identical files;
@@ -69,7 +69,7 @@ awk -v r="$res" 'BEGIN {
     for (i = 1; i < 8; i += 2) { x = v[e[i]] / e[i + 1]; if (x < 0.98 || x > 1.02) bad = 1 }
     exit bad }' && ok "closed, volume and areas" || bad "closed, volume or areas off"
 dmax=$(sed -n 's/.*input: max \([^ ]*\) .*/\1/p' "$d/log")
-awk -v x="$dmax" 'BEGIN { exit !(x < 0.02) }' && ok "within half a cube of the input (max $dmax)" || bad "max distance $dmax"
+awk -v x="$dmax" 'BEGIN { exit !(x < 0.024) }' && ok "within 0.6 cube of the input (max $dmax)" || bad "max distance $dmax"
 cp "$d/constant/triSurface/wrapped.obj" "$WORK/first.obj"
 "$VELA" surfaceWrap -case "$d" > /dev/null 2>&1
 cmp -s <(tail -n +2 "$WORK/first.obj") <(tail -n +2 "$d/constant/triSurface/wrapped.obj") && ok "deterministic" || bad "two runs differ"

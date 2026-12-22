@@ -1,0 +1,1 @@
+- `vela surfaceWrap`: wrap points that are not neighbours no longer land on the same stretch of a CAD edge, which left overlapping wrap edges there.

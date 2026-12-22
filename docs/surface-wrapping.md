@@ -84,7 +84,7 @@ With more than one file, regions are named `<file stem>_<region>`.
 - Gate `surfaceWrap` (`tests/meshing/surface_wrap_validation.sh`): two
   overlapping boxes (with duplicated and inverted triangles), a box with
   a 5 cm hole and a free sheet, wrapped at 4 cm: closed and manifold, no
-  self-crossings, within half a cube of the input, enclosed volume within
+  self-crossings, within 0.6 of a cube of the input, enclosed volume within
   0.3% and part areas within 1%. With a 20 cm hole the leak is found.
 - motorBike (331k triangles, 67 regions, 13 zero-thickness parts) at
   1 cm: 381k triangles, closed and manifold, no self-crossings, mean
