@@ -21,6 +21,7 @@
 
 #include <memory>
 #include <string>
+#include <limits>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -97,6 +98,9 @@ struct ReactionData {
     scalar Y = 0, W = 0, Tcommon = 0;
     scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
     scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+    // OpenFOAM 13: the rates are evaluated at the temperature clipped to
+    // [TlowR, ThighR] (the reaction's Tlow/Thigh, else the reactions file's).
+    scalar TlowR = 0, ThighR = scalar(1) / std::numeric_limits<scalar>::epsilon();
 };
 
 // The parsed mechanism: the reactions and the third-body efficiencies.
@@ -176,7 +180,7 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
-                        const std::vector<ThermoProperties>& thermo);
+                        const std::vector<ThermoProperties>& thermo, bool of13 = false);
 
 namespace isat {
 class Table;
