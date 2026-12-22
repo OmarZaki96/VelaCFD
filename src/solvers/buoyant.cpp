@@ -658,7 +658,10 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         // OpenFOAM 13 isothermalFluid::correctBuoyantPressure: correctRho,
         // rhoEqn (rho kept until the step's end), then p from p_rgh with
         // that density; no closed-volume level correction in transient runs.
-        const bool constrained = limitPressure();
+        // fvConstraints().constrain(p) is true only when limitPressure
+        // clipped p.
+        bool constrained = false;
+        limitPressure(&constrained);
         correctThermoRho(*psip0);
         if (constrained) rhoFromThermo();
         solveContinuity();

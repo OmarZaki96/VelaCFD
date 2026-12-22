@@ -531,6 +531,20 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
 
 template <class T>
 std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
+    // OpenFOAM Foundation writes the coefficients as `List<scalar> N(...)`
+    // (one compound token): the coefficients of x^0, x^1, ...
+    if (!ts.eof() && ts.peek().isCompound()) {
+        const io::CompoundList& l = *ts.next().compound;
+        const int nc = FieldTraits<T>::nComponents;
+        if (l.isLabel || l.nComponents != nc) throw std::runtime_error("polynomial: " + l.typeName + " coefficients");
+        std::vector<std::pair<T, T>> out;
+        for (std::size_t i = 0; i < l.size(); ++i) {
+            T c{};
+            for (int d = 0; d < nc; ++d) FieldTraits<T>::setCmpt(c, d, static_cast<scalar>(l.data[i * nc + d]));
+            out.emplace_back(c, FieldTraits<T>::uniform(static_cast<scalar>(i)));
+        }
+        return out;
+    }
     if (!ts.eof() && ts.peek().isLabel()) ts.next();
     ts.expectPunct('(');
     std::vector<std::pair<T, T>> out;

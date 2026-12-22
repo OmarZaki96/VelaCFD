@@ -784,6 +784,14 @@ void Case::reloadSystem() {
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
         }
+        // ... and for v1912's SIMPLErho.
+        if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {
+            const Entry* sr = a->findEntry("simpleRho");
+            if (sr && sr->isStream() && !a->found("SIMPLErho")) {
+                sr->markUsed();
+                a->set("SIMPLErho", sr->stream());
+            }
+        }
         // compressibleVoF reads the Foundation alpha controls and
         // interfaceCompression scheme itself (its own MULES and compression).
         if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")

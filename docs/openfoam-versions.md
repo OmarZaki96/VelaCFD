@@ -217,6 +217,16 @@ Foundation files that are read:
   `regionType`.
 - `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,
   also valid in v1912) is refused: give the coefficient as a number.
+- PIMPLE controls as OpenFOAM 13: `outerCorrectorResidualControl` (per
+  field `tolerance` and `relTol` on the first solve of each outer iteration)
+  ends the outer loop after one more, final, iteration; `simpleRho` is
+  v1912's `SIMPLErho`; on the final iteration a relaxation factor without a
+  `<name>Final` entry (or a `default`) keeps `<name>`'s value (v1912 does not
+  relax). The compressible `fluid` corrector starts from the relaxed
+  thermodynamic density and takes it again after the pressure solution only
+  with `simpleRho` or when `limitPressure` clipped the pressure.
+- `fanPressureJump` (a `fanCurve` of the volumetric flow rate, or a
+  `jumpTable` of the face velocity; `reverse`).
 
 The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its

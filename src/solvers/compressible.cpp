@@ -1503,7 +1503,8 @@ bool CompressibleSolver::adjustMassFlux(fv::surfaceScalarField& phiHbyA) {
     return true;
 }
 
-bool CompressibleSolver::limitPressure() {
+bool CompressibleSolver::limitPressure(bool* clipped) {
+    if (clipped) *clipped = false;
     if (!limitMaxP_ && !limitMinP_) return false;
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     scalar* pc = pt_->internal().data();
@@ -1516,6 +1517,7 @@ bool CompressibleSolver::limitPressure() {
         const scalar pMax = parallel::max(maxS(mc, mb));
         if (pMax > pMax_) {
             log_ << "pressureControl: p max " << num(pMax) << "\n";
+            if (clipped) *clipped = true;
             const scalar lim = pMax_;
             parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = minS(pc[c], lim); });
             parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = minS(pb[b], lim); });
@@ -1528,6 +1530,7 @@ bool CompressibleSolver::limitPressure() {
         const scalar pMin = parallel::min(minS(mc, mb));
         if (pMin < pMin_) {
             log_ << "pressureControl: p min " << num(pMin) << "\n";
+            if (clipped) *clipped = true;
             const scalar lim = pMin_;
             parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = maxS(pc[c], lim); });
             parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], lim); });
@@ -1554,7 +1557,23 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     // rhoSimpleFoam pcEqn.H and rhoPimpleFoam (unless SIMPLErho) start
     // from the thermodynamic density.
-    if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) rhoFromThermo();
+    // OpenFOAM 13 isothermalFluid::correctPressure starts from the relaxed
+    // thermodynamic density whatever simpleRho says.
+    const auto relaxRho = [&]() {
+        double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), transient_ && o.finalOuter);
+        // OpenFOAM 13: a missing <name>Final factor falls back to <name>.
+        if (a < 0 && transient_ && o.finalOuter)
+            a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+        if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    };
+    const bool foundationCorrector = transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_;
+    if (foundationCorrector) {
+        rhoFromThermo();
+        relaxRho();
+    } else if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) {
+        rhoFromThermo();
+    }
     // sprayFoam: rho = max(min(thermo.rho(), rhoMax), rhoMin), rho.relax().
     const auto sprayRho = [&]() {
         scalar* rc = rho_->internal().data();
@@ -2033,6 +2052,26 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         // XiDyMFoam: rhoUf from the rho of the continuity equation.
         if (meshDynamic()) correctRhoUf();
         updateDpdt();
+    } else if (foundationCorrector) {
+        // OpenFOAM 13 isothermalFluid: thermo.correctRho, then rho from
+        // the continuity equation (correctDensity), kept (not reset to
+        // thermo.rho, unless simpleRho) until the next corrector; then
+        // p.relax, U, K, dpdt. fvConstraints().constrain(p) is true only
+        // when limitPressure clipped p.
+        bool clipped = false;
+        if (limitPressure(&clipped)) p.correctBoundaryConditions();
+        correctThermoRho(psip0);
+        if (clipped) rhoFromThermo();
+        solveContinuity();
+        continuityErrors(true);
+        relaxP();
+        correctVelocity();
+        updateK();
+        if (simpleRho) {
+            rhoFromThermo();
+            relaxRho();
+        }
+        updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
         continuityErrors(true);
@@ -2043,20 +2082,6 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         correctThermoRho(psip0);
         rhoFromThermo();
         if (meshDynamic()) correctRhoUf();
-        updateDpdt();
-    } else if (foundationPressureWork_ && !meshDynamic()) {
-        // OpenFOAM 13 isothermalFluid: thermo.correctRho, then rho from
-        // the continuity equation (correctDensity), kept (not reset to
-        // thermo.rho) until the next corrector; then p.relax, U, K, dpdt.
-        const bool limited = limitPressure();
-        if (limited) p.correctBoundaryConditions();
-        correctThermoRho(psip0);
-        if (limited) rhoFromThermo();
-        solveContinuity();
-        continuityErrors(true);
-        relaxP();
-        correctVelocity();
-        updateK();
         updateDpdt();
     } else {
         relaxP();
@@ -3305,8 +3330,11 @@ void RhoPimpleSolver::step() {
     const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
-    // pimpleControl::loop (v1912), with the PIMPLE residualControl.
+    // pimpleControl::loop (v1912), with the PIMPLE residualControl; OpenFOAM
+    // Foundation cases: the outerCorrectorResidualControl.
     PimpleResidualControl rc(d, nOuter);
+    const io::Dictionary* outerControl = io::foundationDialect() ? d.findDict("outerCorrectorResidualControl") : nullptr;
+    std::map<std::string, std::size_t> solveIndex;
     bool converged = false;
     for (label outer = 1;; ++outer) {
         if (outer == nOuter + 1) {
@@ -3318,6 +3346,7 @@ void RhoPimpleSolver::step() {
             break;
         }
         converged = rc.satisfied(outer, solverPerformance());
+        if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = converged || outer == nOuter;
