@@ -459,6 +459,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_box_turb.cpp
   src/utilities/snappy_hex_mesh.cpp
   src/utilities/mesh_quality.cpp
+  src/utilities/ami_log.cpp
   src/utilities/mesh_cutter.cpp
   src/utilities/hex_refinement_faces.cpp
   src/utilities/pdr_set_fields.cpp

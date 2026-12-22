@@ -174,6 +174,23 @@ a stitched mesh.
 Every utility on an OpenFOAM 13 case reads non-conformal couples as they
 are; only the solvers read them as cyclicAMI pairs.
 
+### OpenFOAM v2412 form
+
+On an OpenFOAM v2412 case (controlDict banner) setFields follows v2412:
+`-region <name>` (dictionary in `system/<name>/setFieldsDict`), v2412's
+log ("- set internal values of volScalarField: alpha.water = 1", the
+sources' v2412 wording, "Selected n/N cells"), coupled patches evaluated
+after each field is set (cyclicAMI values from the AMI weights, overset
+patches from their cells, each cyclicAMI couple's creation logged once),
+`fixedFluxPressure` written with its gradient, patch types setFields does
+not load written as v2412's generic patch fields (tokens space-separated),
+and no top-level entries other than the field's own (an `#include`d
+`inletFlowRate` is not written back). Refused: finite-area fields
+(`areaScalarFieldValue`), face sources that select internal faces, fields
+that are not there, and cyclicAMI couples on curved 3-D patches (v2412's
+face intersections differ from v1912's there). Of the 130 v2412 tutorials
+with a setFields call, every one that runs gives the same log and files.
+
 ### Boundary values
 
 OpenFOAM's setFields also changes some boundary values; VelaCFD follows the

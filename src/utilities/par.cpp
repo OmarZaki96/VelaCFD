@@ -418,29 +418,6 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
     return true;
 }
 
-// primitiveEntry::write: a generic patch field's entries other than type,
-// value and nonuniform fields, every token separated by a space.
-// Sub-dictionaries write their entries the same way (all of them).
-void spaceDictEntries(io::Dictionary& d, const io::WriteOptions& opts, bool top) {
-    std::vector<std::string> keys;
-    for (const io::Entry* ce : d.entries()) keys.push_back(ce->keyword());
-    for (const std::string& k : keys) {
-        io::Entry* e = d.findEntry(k, false, false);
-        if (!e) continue;
-        if (e->isDict()) {
-            spaceDictEntries(e->dict(), opts, false);
-            continue;
-        }
-        if (top && (k == "type" || k == "value")) continue;
-        if (e->stream().empty() || e->stream()[0].isWord("nonuniform")) continue;
-        e->stream() = primitiveEntryText(e->stream(), opts);
-    }
-}
-
-void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
-    spaceDictEntries(pd.dict, opts, true);
-}
-
 // A v2412 processor field's table Function1s ("<key> table;" and its
 // <key>Coeffs values) written again in v2412's form (the list layout is
 // lost on reading): the values' component count from the first row.

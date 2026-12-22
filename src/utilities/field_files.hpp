@@ -153,6 +153,11 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 // by one of those libraries, generic, or unknown (an unlisted library).
 // primitiveEntry::write (v2412): tokens separated by single spaces, as one word.
 io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions& wo);
+// primitiveEntry::write of a generic patch field's entries (v2412): every
+// entry but type, value and nonuniform lists as one space-separated word,
+// sub-dictionaries likewise.
+void spaceDictEntries(io::Dictionary& d, const io::WriteOptions& opts, bool top);
+void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts);
 
 enum class LibraryPatchType { builtIn, library, generic, unknown };
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,

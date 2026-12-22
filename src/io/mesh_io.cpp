@@ -162,6 +162,7 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
     }
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
+    d.readIfPresent("sampleWorld", m.sampleWorld);
     d.readIfPresent("samplePatch", m.samplePatch);
     d.readIfPresent("offset", m.offset);
     d.readIfPresent("distance", m.distance);

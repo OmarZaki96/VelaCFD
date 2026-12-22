@@ -1593,6 +1593,29 @@ io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions&
     return io::TokenList{io::Token::makeWord(text)};
 }
 
+// primitiveEntry::write: a generic patch field's entries other than type,
+// value and nonuniform fields, every token separated by a space.
+// Sub-dictionaries write their entries the same way (all of them).
+void spaceDictEntries(io::Dictionary& d, const io::WriteOptions& opts, bool top) {
+    std::vector<std::string> keys;
+    for (const io::Entry* ce : d.entries()) keys.push_back(ce->keyword());
+    for (const std::string& k : keys) {
+        io::Entry* e = d.findEntry(k, false, false);
+        if (!e) continue;
+        if (e->isDict()) {
+            spaceDictEntries(e->dict(), opts, false);
+            continue;
+        }
+        if (top && (k == "type" || k == "value")) continue;
+        if (e->stream().empty() || e->stream()[0].isWord("nonuniform")) continue;
+        e->stream() = primitiveEntryText(e->stream(), opts);
+    }
+}
+
+void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
+    spaceDictEntries(pd.dict, opts, true);
+}
+
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,

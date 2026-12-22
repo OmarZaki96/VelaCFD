@@ -25,23 +25,30 @@
 #include "vela/utilities/set_fields.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <iostream>
+#include <memory>
 #include <regex>
 #include <set>
 #include <stdexcept>
 
+#include "ami_log.hpp"
 #include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace vela::utilities {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -195,7 +202,9 @@ std::vector<FieldValue> readFieldValues(const io::Dictionary& parent, const std:
 class SetFields {
 public:
     SetFields(io::Case& c, const MeshGeometry& geo, std::string timeName)
-        : case_(c), mesh_(c.readMesh()), geo_(geo), time_(std::move(timeName)) {}
+        : case_(c), mesh_(c.readMesh()), geo_(geo), time_(std::move(timeName)) {
+        precision_ = c.control().writePrecision;
+    }
 
     // Apply one fieldValues entry: cells (all if `cells` is null) or faces.
     void apply(const FieldValue& fv, const std::vector<char>* cells, const std::vector<char>* faces) {
@@ -203,7 +212,8 @@ public:
         // for in constant/ (e.g. shallowWaterFoam's h0) and written back there.
         std::string where = time_;
         if (!case_.hasField(fv.name, where) && case_.hasField(fv.name, "constant")) where = "constant";
-        const std::string path = case_.dataDir() + "/" + where + "/" + fv.name;
+        const std::string rdir = case_.region().empty() ? where : where + "/" + case_.region();
+        const std::string path = case_.dataDir() + "/" + rdir + "/" + fv.name;
         io::FieldData f;
         bool found = case_.hasField(fv.name, where);
         if (found) {
@@ -220,6 +230,9 @@ public:
                                 "const Foam::labelList&, const Foam::PtrDictionary<Foam::List<Foam::wordRe> >&)\n"
                                 "    in file setVolFields.C at line 269\n")
                     << "    Field " << fv.name << " not found\n";
+            } else if (esi2412_) {
+                io::refuse("setFields", "field " + fv.name + " not found as a " + fv.className +
+                                            " (OpenFOAM v2412's warning is not matched yet)");
             } else {
                 std::cerr << "--> VelaCFD Warning: Field " << fv.name << " not found (as a " << fv.className << ")\n";
             }
@@ -243,7 +256,10 @@ public:
         for (std::size_t p = 0; p < f.patches.size(); ++p) onRead(f, p);
 
         if (!faces) {
-            if (setVolFields_)
+            if (esi2412_)
+                std::cout << "    - set internal values of " << fv.className << ": " << fv.name << " = "
+                          << valueText(fv) << "\n";
+            else if (setVolFields_)
                 std::cout << "    Setting " << fv.className << "::Internal " << fv.name << "\n";
             else
                 std::cout << "    Setting internal values of " << fv.className << " " << fv.name << "\n";
@@ -262,13 +278,20 @@ public:
                 }
             }
         } else {
-            if (setVolFields_)
+            if (esi2412_)
+                std::cout << "    - set boundary values of " << fv.className << ": " << fv.name << " = "
+                          << valueText(fv) << "\n";
+            else if (setVolFields_)
                 std::cout << "    Setting " << fv.className << "::Boundary " << fv.name << "\n";
             else
                 std::cout << "    Setting patchField values of " << fv.className << " " << fv.name << "\n";
             printDefaults();
             for (label face = 0; face < mesh_.nInternalFaces(); ++face) {
                 if (!(*faces)[face]) continue;
+                if (esi2412_)
+                    io::refuse("setFields",
+                               "a face source selecting internal faces (OpenFOAM v2412's warning "
+                               "is not matched yet)");
                 if (setVolFields_) {
                     // OpenFOAM 13's warning, in its place in the log.
                     const std::string type = nc == 1   ? "double"
@@ -305,7 +328,52 @@ public:
             }
         }
         for (auto& pd : f.patches) pd.valueUniform = false;
-        io::writeField(path, f, where, case_.control().writeOptions());
+        // v2412 evaluates the coupled patches, which builds each cyclicAMI
+        // couple's weights (logged) on the first field, and writes the
+        // values of the coupled patches (cyclicAMI, overset).
+        if (esi2412_) {
+            if (!amiLogged_) {
+                amiLogged_ = true;
+                logAllAmiCreation(mesh_, geo_, "setFields");
+            }
+            evaluateCoupled2412(f);
+        }
+        // OpenFOAM v2412's fixedFluxPressure writes its gradient (0 when
+        // not given), ahead of the value.
+        if (esi2412_)
+            for (auto& pd : f.patches)
+                if (pd.type == "fixedFluxPressure" && !pd.dict.found("gradient")) {
+                    io::Dictionary d;
+                    for (const io::Entry* e : pd.dict.entries()) {
+                        if (e->keyword() == "value") d.set("gradient", io::tokenize("uniform 0"));
+                        if (e->isDict())
+                            d.set(e->keyword(), e->dict());
+                        else
+                            d.set(e->keyword(), e->stream());
+                    }
+                    if (!d.found("gradient")) d.set("gradient", io::tokenize("uniform 0"));
+                    pd.dict = d;
+                }
+        // genericPatchField (v2412) writes its other entries as
+        // primitiveEntry does: every token separated by a space.
+        if (esi2412_) {
+            if (!libNamesRead_) {
+                libNamesRead_ = true;
+                const fs::path root(case_.dir());
+                if (controlDictLibs(root, case_.dir())) libNames_ = controlDictLibNames(root, case_.dir());
+            }
+            for (io::PatchFieldData& pd : f.patches)
+                if (libraryPatchType(fv.className, pd.type, libNames_) == LibraryPatchType::generic)
+                    spaceGenericEntries(pd, case_.control().writeOptions());
+        }
+        // The field is written as OpenFOAM writes a GeometricField: other
+        // top-level entries (e.g. from an #include) are not kept.
+        {
+            io::Dictionary keep;
+            if (const io::Entry* e = f.extra.findEntry("oriented")) keep.set("oriented", e->stream());
+            f.extra = keep;
+        }
+        io::writeField(path, f, rdir, case_.control().writeOptions());
     }
 
     // OpenFOAM 13's extrapolatePatches { <patch or regex> (<field names
@@ -331,7 +399,72 @@ public:
 
 private:
     bool setVolFields_ = false, optionalEntries_ = false;
+    bool esi2412_ = !io::foundationDialect() && io::esiVersion() >= 2412;
+    int precision_ = 6;
+
+    // The value as OpenFOAM's Info prints it: "1", "(1 0 0)".
+    std::string valueText(const FieldValue& fv) const {
+        auto g = [&](double x) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.*g", precision_, x);
+            return std::string(buf);
+        };
+        if (fv.value.size() == 1) return g(fv.value[0]);
+        std::string s = "(";
+        for (std::size_t i = 0; i < fv.value.size(); ++i) s += (i ? " " : "") + g(fv.value[i]);
+        return s + ")";
+    }
     std::vector<std::vector<io::Token>> extrapolate_;
+    bool amiLogged_ = false;
+    bool libNamesRead_ = false;
+    std::vector<std::string> libNames_;
+    std::unique_ptr<Couplings> couplings_;
+
+    // coupledFvPatchField::evaluate of v2412: overset patches take the
+    // cells next to them; cyclicAMI faces w*own + (1-w)*neighbour, the
+    // neighbour value interpolated with the AMI weights, then rotated.
+    void evaluateCoupled2412(io::FieldData& f) {
+        const int nc = f.nComponents;
+        for (std::size_t p = 0; p < f.patches.size(); ++p) {
+            auto& pd = f.patches[p];
+            const Patch& patch = mesh_.patches[p];
+            if (pd.type == "overset") {
+                pd.hasValue = true;
+                pd.value.assign(static_cast<std::size_t>(patch.size) * nc, 0.0);
+                for (label i = 0; i < patch.size; ++i) {
+                    const label o = mesh_.owner[patch.start + i];
+                    for (int k = 0; k < nc; ++k) pd.value[i * nc + k] = f.internal[o * nc + k];
+                }
+            }
+            if (pd.type != "cyclicAMI" || patch.type != "cyclicAMI") continue;
+            if (!couplings_) couplings_ = std::make_unique<Couplings>(buildCouplings(mesh_, geo_));
+            const Couplings& cp = *couplings_;
+            const label g0 = cp.patchGhostStart[p];
+            if (g0 < 0) io::refuse("setFields", "cyclicAMI patch " + patch.name + " without a coupling");
+            pd.hasValue = true;
+            pd.value.assign(static_cast<std::size_t>(patch.size) * nc, 0.0);
+            for (label i = 0; i < patch.size; ++i) {
+                const label g = g0 + i;
+                const label o = mesh_.owner[patch.start + i];
+                double nbr[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+                for (label d = cp.donorOffsets[g]; d < cp.donorOffsets[g + 1]; ++d)
+                    for (int k = 0; k < nc; ++k) nbr[k] += cp.donorWeights[d] * f.internal[cp.donorCells[d] * nc + k];
+                if (cp.ghostTransform[g] >= 0) {
+                    const Tensor& R = cp.transforms[static_cast<std::size_t>(cp.ghostTransform[g])];
+                    if (nc == 3) {
+                        const Vec3 v = transform(R, Vec3{nbr[0], nbr[1], nbr[2]});
+                        nbr[0] = v.x;
+                        nbr[1] = v.y;
+                        nbr[2] = v.z;
+                    } else if (nc != 1) {
+                        io::refuse("setFields", "rotated cyclicAMI patch " + patch.name + " with a " + f.className);
+                    }
+                }
+                const double w = cp.weight[g];
+                for (int k = 0; k < nc; ++k) pd.value[i * nc + k] = w * f.internal[o * nc + k] + (1.0 - w) * nbr[k];
+            }
+        }
+    }
 
     // wordReListMatcher: a word matches literally, a quoted string as a
     // regular expression.
@@ -414,7 +547,7 @@ private:
 };
 
 void printUsage() {
-    std::cout << "Usage: vela setFields [-case <dir>] [-dict <file>]\n"
+    std::cout << "Usage: vela setFields [-case <dir>] [-region <name>] [-dict <file>]\n"
                  "Set field values from system/setFieldsDict (defaultFieldValues, then each region's\n"
                  "fieldValues), as OpenFOAM's setFields does. Supported region sources:\n   ";
     for (const auto& s : supportedTopoSources()) std::cout << " " << s;
@@ -467,11 +600,13 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
 }
 
 int runSetFields(const std::vector<std::string>& args) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, region;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
             (a == "-case" ? caseDir : dictPath) = args[++i];
+        } else if (a == "-region" && i + 1 < args.size()) {
+            region = args[++i];
         } else if (a == "-help" || a == "--help" || a == "-h") {
             printUsage();
             return 0;
@@ -482,11 +617,14 @@ int runSetFields(const std::vector<std::string>& args) {
         }
     }
     try {
-        io::Case c(caseDir);
+        io::Case c(caseDir, region);
+        if (!region.empty() && io::foundationDialect()) io::refuse("setFields", "-region on an OpenFOAM 13 case");
         const io::TimeDir start = io::startTimeDir(caseDir, c.control());
         std::cout << "Create time\n\n";
         printTimeDefaults(caseDir);
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
+        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (esi2412) printOptimisationSwitches(c.control(), "setFields");
+        std::cout << "Create mesh" << (region.empty() ? "" : " " + region) << " for time = " << start.name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
         // OpenFOAM 13 stitches non-conformal couples while loading the mesh.
         // (Its patch-group lookups warn about a patch named like a group first.)
@@ -497,7 +635,8 @@ int runSetFields(const std::vector<std::string>& args) {
             std::cout << stitch;
         }
         const MeshGeometry geo = computeGeometry(mesh);
-        if (dictPath.empty()) dictPath = c.dir() + "/system/setFieldsDict";
+        if (dictPath.empty())
+            dictPath = c.dir() + (region.empty() ? "/system/setFieldsDict" : "/system/" + region + "/setFieldsDict");
         const bool of13 = io::foundationDialect();
         std::cout << (of13 ? "Reading \"setFieldsDict\"\n\n" : "Reading setFieldsDict\n\n");
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
@@ -508,21 +647,35 @@ int runSetFields(const std::vector<std::string>& args) {
             std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
             return 0;
         }
-        std::cout << "Setting field default values\n";
-        // OpenFOAM 13 still reads the v1912 entries, with a note each.
-        if (of13 && dict.found("defaultFieldValues"))
-            std::cout << "    The 'defaultFieldValues' entry is deprecated, please use 'default'\n";
-        if (dict.found("defaultFieldValues"))
-            for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
-        std::cout << "\nSetting field region values\n";
-        if (of13 && dict.found("regions")) std::cout << "    The 'regions' entry is deprecated, please use 'zones'\n";
+        if (esi2412) {
+            // v2412: the defaults block only when given; a finite-area mesh
+            // would set area fields too.
+            if (fs::exists(fs::path(c.constantDir()) / "faMesh"))
+                io::refuse("setFields", "a case with a finite-area mesh (constant/faMesh)");
+            if (dict.found("defaultFieldValues")) {
+                std::cout << "Setting volume field default values\n";
+                for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
+                std::cout << "\n";
+            }
+            std::cout << "Setting field region values\n\n";
+        } else {
+            std::cout << "Setting field default values\n";
+            // OpenFOAM 13 still reads the v1912 entries, with a note each.
+            if (of13 && dict.found("defaultFieldValues"))
+                std::cout << "    The 'defaultFieldValues' entry is deprecated, please use 'default'\n";
+            if (dict.found("defaultFieldValues"))
+                for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
+            std::cout << "\nSetting field region values\n";
+            if (of13 && dict.found("regions"))
+                std::cout << "    The 'regions' entry is deprecated, please use 'zones'\n";
+        }
 
         TopoContext ctx;
         ctx.mesh = &mesh;
         ctx.extras = &c.meshExtras();
         ctx.geometry = &geo;
-        ctx.polyMeshDir = io::polyMeshDir(c.dataDir());
-        ctx.timeDir = c.dataDir() + "/" + start.name;
+        ctx.polyMeshDir = io::polyMeshDir(c.dataDir(), region);
+        ctx.timeDir = c.dataDir() + "/" + start.name + (region.empty() ? "" : "/" + region);
         // regions ( <source> { ... } <source> { ... } ): a list, not a
         // dictionary (the same source may appear twice), kept as tokens.
         const io::TokenList& regions = dict.lookupStream("regions");
@@ -555,9 +708,18 @@ int runSetFields(const std::vector<std::string>& args) {
             const SetKind kind = topoSourceKind(type);
             if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
+            if (esi2412) line = esi2412Message(line);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;
             std::cout << "    " << line << "\n";
+            if (esi2412) {
+                std::size_t n = 0;
+                for (char s : selected) n += s ? 1 : 0;
+                if (kind == SetKind::cell)
+                    std::cout << "    Selected " << n << "/" << mesh.nCells << " cells\n";
+                else
+                    std::cout << "    Selected " << n << " faces\n";
+            }
             for (const auto& fv : readFieldValues(rd, "fieldValues")) {
                 if (kind == SetKind::cell)
                     sf.apply(fv, &selected, nullptr);
@@ -565,7 +727,7 @@ int runSetFields(const std::vector<std::string>& args) {
                     sf.apply(fv, nullptr, &selected);
             }
         }
-        std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
+        std::cout << (of13 || esi2412 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela setFields):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
