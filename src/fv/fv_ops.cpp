@@ -1266,7 +1266,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const std::string name = "grad(" + vf.name() + ")";
     if (!reg.cached(name)) return gradUncached(vf, s);
     auto& cache = reg.gradCache();
-    if (ctx.mesh().moving()) {
+    if (ctx.mesh().moving() && !reg.gradCacheAcrossMotion()) {
         cache.erase(name);
         return gradUncached(vf, s);
     }

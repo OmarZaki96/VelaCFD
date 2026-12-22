@@ -157,6 +157,7 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    void updateNearWallDistance() override;
     // Keeps the mapped nut (cells and patches) over validate().
     void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
@@ -286,6 +287,7 @@ public:
     const std::vector<label>& nutUSpaldingPatches() const { return nutUSpaldingPatches_; }
 
 protected:
+    bool nearWallStale_ = false;
     io::FieldData nutData_;
     fv::volScalarField nut_;
     // nut was mapped onto a refined mesh (validateMapped) and is not yet

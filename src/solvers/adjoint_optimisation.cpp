@@ -232,21 +232,34 @@ private:
 
 // ---- dictionary helpers ------------------------------------------------------
 
+// OpenFOAM's polyBoundaryMesh::patchSet with groups: each name (a word or a
+// regular expression) selects the patches it matches; when it matches none,
+// the groups (inGroups) it matches select their patches.
 std::vector<label> selectPatches(const fv::FvContext& ctx, const std::vector<std::string>& names,
-                                 const std::string& what) {
+                                 const std::string& what, const std::vector<io::PatchInfo>* info = nullptr) {
     std::vector<label> out;
     std::vector<bool> taken(ctx.patches().size(), false);
     for (const std::string& n : names) {
         const bool pattern = n.find_first_of(".*+?[]()|^$\\") != std::string::npos;
+        const auto matches = [&](const std::string& s) { return pattern ? std::regex_match(s, std::regex(n)) : s == n; };
         bool found = false;
         for (std::size_t i = 0; i < ctx.patches().size(); ++i) {
-            const std::string& pn = ctx.patches()[i].name;
-            if (pattern ? std::regex_match(pn, std::regex(n)) : pn == n) {
+            if (matches(ctx.patches()[i].name)) {
                 found = true;
                 taken[i] = true;
             }
         }
-        if (!found && !pattern) throw std::runtime_error(what + ": no patch named '" + n + "'");
+        if (!found && info) {
+            for (std::size_t i = 0; i < ctx.patches().size() && i < info->size(); ++i) {
+                for (const std::string& g : (*info)[i].groups) {
+                    if (matches(g)) {
+                        found = true;
+                        taken[i] = true;
+                    }
+                }
+            }
+        }
+        if (!found && !pattern) throw std::runtime_error(what + ": no patch or patch group named '" + n + "'");
     }
     // OpenFOAM's patchSet (a labelHashSet): sorted patch indices.
     for (std::size_t i = 0; i < taken.size(); ++i)
@@ -664,11 +677,21 @@ void AdjointOptimisationSolver::readOptimisationDict() {
         suffixes.push_back(own ? pn : std::string());
     }
     if (renamed) setupPrimalSolvers(pk, suffixes);
+    ctx_->registry().setGradCacheAcrossMotion(true);
+    {
+        const io::Dictionary& simple = SimpleSolver::dict();
+        (void)simple.getOrDefault<bool>("momentumPredictor", true);
+        (void)simple.getOrDefault<bool>("consistent", false);
+        (void)simple.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    }
     for (label k = 0; k < static_cast<label>(pk.size()); ++k) {
         if (renamed) activatePrimal(k);
         primalName_ = pk[k];
         const io::Dictionary& pc = primals.subDict(primalName_).subDict("solutionControls");
         primalIters_ = pc.get<label>("nIters");
+        (void)pc.getOrDefault<bool>("momentumPredictor", true);
+        (void)pc.getOrDefault<bool>("consistent", false);
+        (void)pc.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
         // SIMPLEControlOpt: the first optimisation cycle may iterate longer.
         primalInitialIters_ = steadyOpt_ ? pc.getOrDefault<label>("nInitialIters", primalIters_) : primalIters_;
         primalResidualControl_ = pc.findDict("residualControl");
@@ -677,6 +700,14 @@ void AdjointOptimisationSolver::readOptimisationDict() {
         if (const io::Dictionary* av = pc.findDict("averaging")) {
             mean_.average = av->getOrDefault<bool>("average", false);
             mean_.startIter = av->getOrDefault<label>("startIter", -1);
+        }
+        // SIMPLEControl::read: a start past nIters (not nInitialIters)
+        // turns the averaging off.
+        if (mean_.average && mean_.startIter > primalIters_) {
+            log_ << "--> FOAM Warning : \n    From function virtual bool Foam::SIMPLEControl::read()\n"
+                 << "    Average start iteration is larger than nIter in solver " << primalName_
+                 << "\n\tDisabling averaging ...\n\n";
+            mean_.average = false;
         }
         mean_.averageIter = primals.subDict(primalName_).getOrDefault<label>("averageIter", 0);
         if (mean_.average && renamed)
@@ -795,7 +826,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
                 if (obj.type == "PtLosses") {
                     if (o.findEntry("patches")) {
-                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses");
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses", &case_.meshExtras().patches);
                     } else {
                         // The patches with a mass flow (non-coupled patches whose
                         // initial flux sums to more than SMALL).
@@ -815,7 +846,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     log_ << "Minimizing " << obj.type << " in patches:\n";
                     for (label p : obj.patches) log_ << "\t " << ctx_->patches()[p].name << "\n";
                 } else if (obj.type == "force" || obj.type == "moment") {
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
                     if (obj.patches.empty())
                         throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
                     obj.direction = o.get<Vec3>("direction");
@@ -838,7 +869,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 } else if (obj.type == "partialVolume") {
                     // objectivePartialVolume: (V - V0)/V0 with V = -1/3 sum Sf.Cf
                     // over the patches; V0 given or the initial volume.
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
                     std::sort(obj.patches.begin(), obj.patches.end());
                     if (o.findEntry("initialVolume")) {
                         obj.initVol = o.get<scalar>("initialVolume");
@@ -850,7 +881,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     // objectiveFlowRate / objectiveUniformityPatch: patches in
                     // patch order (patchSet sortedToc).
                     if (o.findEntry("patches")) {
-                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
                         std::sort(obj.patches.begin(), obj.patches.end());
                     } else if (obj.type == "uniformityPatch") {
                         log_ << "\n--> FOAM Warning : No patches provided to uniformityPatch. Choosing them according "
@@ -872,9 +903,9 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     obj.zoneUVar.assign(obj.patches.size(), 0);
                     obj.patchValues.assign(obj.patches.size(), 0);
                 } else if (obj.type == "flowRatePartition" && v2412Layout_) {
-                    obj.inletPatches = selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type);
+                    obj.inletPatches = selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type, &case_.meshExtras().patches);
                     std::sort(obj.inletPatches.begin(), obj.inletPatches.end());
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type, &case_.meshExtras().patches);
                     std::sort(obj.patches.begin(), obj.patches.end());
                     const char* key = o.findEntry("targetFractions") ? "targetFractions" : "targetPercentages";
                     if (o.findEntry(key))
@@ -1168,7 +1199,7 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     s.type = d.get<std::string>("type");
     const std::vector<std::string> patchNames =
         d.found("patches") ? d.get<std::vector<std::string>>("patches") : parentPatches;
-    s.patches = selectPatches(*ctx_, patchNames, "sensitivities");
+    s.patches = selectPatches(*ctx_, patchNames, "sensitivities", &case_.meshExtras().patches);
     // The surface part: the dictionary itself (surfacePoints) or its
     // surfaceSensitivities (volumetricBSplines).
     const bool bezier = s.type == "Bezier" || s.type == "BezierFI";
@@ -1184,7 +1215,7 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
         if (const io::Dictionary* sub = d.findDict("surfaceSensitivities")) sd = sub;
     }
     s.surfacePatches = sd != &d && sd->found("patches")
-                           ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities")
+                           ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities", &case_.meshExtras().patches)
                            : s.patches;
     s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si || s.type == "surface");
     if (s.type == "surface" && d.getOrDefault<bool>("writeGeometricInfo", false))
@@ -2700,6 +2731,23 @@ void AdjointOptimisationSolver::swapMean(bool toMean) {
     if (toMean == mean_.swapped) return;
     if (toMean && !useMean()) return;
     mem::synchronize();
+    {
+        // fvSolution's cache holds the instantaneous fields' gradients only.
+        auto& cache = ctx_->registry().gradCache();
+        for (const std::string& n : {U_->name(), p_->name(), std::string("nuTilda"), std::string("nut")}) {
+            const std::string key = "grad(" + n + ")";
+            const auto it = cache.find(key);
+            if (toMean) {
+                if (it != cache.end()) instGradCache_[key] = it->second;
+            }
+            if (it != cache.end()) cache.erase(it);
+            if (!toMean) {
+                const auto st = instGradCache_.find(key);
+                if (st != instGradCache_.end()) cache[key] = st->second;
+            }
+        }
+        if (!toMean) instGradCache_.clear();
+    }
     const auto swapIn = [&](auto& meanv, auto& stash, auto* in, auto* bn, std::size_t ni) {
         if (meanv.empty()) return;
         if (toMean) {
@@ -3145,8 +3193,12 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
     const double dts = dtc / static_cast<double>(n);
     double t = T - dtc;
     log_ << "Solving equations for solver " << name << "\n\n";
-    if (!adjoint && !primalStates_.empty()) turbulence_->validate();  // simple::solve
-    if (!adjoint) resetMean();
+    // simple::solve validates the model first: a solve after the first one
+    // (the solver's setup did that one) recomputes nut and its wall
+    // functions, whose Spalding iteration starts from the current nut.
+    if (!adjoint) resetMean();  // incoVars_.resetMeanFields(), before validate()
+    if (!adjoint && (!primalStates_.empty() || primalSolveCount_ > 0)) turbulence_->validate();
+    if (!adjoint) ++primalSolveCount_;
     for (label k = 1;; ++k) {
         if (k > 1 && criteriaSatisfied(rc)) {
             log_ << "\n" << name << " solution converged in " << k << " iterations\n\n";
@@ -3919,9 +3971,19 @@ void AdjointOptimisationSolver::moveMesh(const std::vector<Vec3>& cpMovement) {
     log_ << "Max mesh movement magnitude " << num(parallel::max(maxMove)) << "\n";
     pm.points = std::move(newPoints);
     moveDecomposable(pm, oldPoints);
-    if (turbulence_) turbulence_->meshMoved();
-    for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k)
-        if (k != activePrimal_ && primalStates_[k].turbulence) primalStates_[k].turbulence->meshMoved();
+    // The wall functions keep their near-wall distances (v1912 recomputes
+    // them only in a turbulence correct() while the mesh is changing, which
+    // the design update does not flag); the models' wall distance follows.
+    if (turbulence_) {
+        turbulence_->deferNearWallDistance(true);
+        turbulence_->meshMoved();
+    }
+    for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k) {
+        if (k != activePrimal_ && primalStates_[k].turbulence) {
+            primalStates_[k].turbulence->deferNearWallDistance(true);
+            primalStates_[k].turbulence->meshMoved();
+        }
+    }
     log_ << "Mesh movement took " << num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count())
          << " seconds\n";
 }
@@ -4245,7 +4307,10 @@ void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction)
             const std::vector<Vec3> movedPoints = pm.points;
             pm.points = pointsInit;
             moveDecomposable(pm, movedPoints);
-            if (turbulence_) turbulence_->meshMoved();
+            if (turbulence_) {
+                turbulence_->deferNearWallDistance(true);
+                turbulence_->meshMoved();
+            }
         }
         for (std::size_t b = 0; b < boxes_.size(); ++b) boxes_[b].setControlPoints(cpsInit[b]);
         // ArmijoConditions::updateStep.

@@ -129,6 +129,14 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // v1912's turbulenceModel keeps its nearWallDist (the wall functions'
+    // y) until a correct() while the mesh is changing recomputes it. The
+    // design updates of adjointOptimisationFoam move the mesh without that,
+    // so its wall functions keep the start mesh's distances: with
+    // deferNearWallDistance, meshMoved leaves them to an explicit
+    // updateNearWallDistance().
+    void deferNearWallDistance(bool d) { deferNearWall_ = d; }
+    virtual void updateNearWallDistance() {}
     // The mass leaving a surface film into the gas in its last step, per
     // boundary face (device, boundary-face numbering; null: none), for the
     // nutkFilmWallFunction patches.
@@ -190,6 +198,7 @@ private:
     bool frozen_ = false;
 
 protected:
+    bool deferNearWall_ = false;
     fv::volVectorField& U_;
     const fv::surfaceScalarField& phi_;
     scalar nu_;

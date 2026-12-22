@@ -580,11 +580,18 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
-    const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
-    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
+    nearWallStale_ = true;
+    if (!deferNearWall_) updateNearWallDistance();
     // cyclicACMI: the overlap of the moved patches, so the weights of the
     // nonOverlapPatch wall functions and the cells they constrain.
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
+}
+
+void EddyViscosity::updateNearWallDistance() {
+    if (!nearWallStale_) return;
+    nearWallStale_ = false;
+    const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
+    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
 }
 
 void EddyViscosity::validateMapped() {
