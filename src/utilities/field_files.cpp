@@ -2371,9 +2371,10 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 continue;
             }
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
-            // meshTools, which blockMesh links.
+            // meshTools, which blockMesh and topoSet link.
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
-                               (e->keyword() == "drivenLinearMotion" && std::string(tool) == "blockMesh");
+                               (e->keyword() == "drivenLinearMotion" &&
+                                (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
             if (e->isDict() || !known)
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");

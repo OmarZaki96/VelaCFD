@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "mesh_quality.hpp"
 #include "vela/lagrangian/random.hpp"
 #ifndef VELA_SINGLE_PRECISION
@@ -1063,8 +1064,8 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         }
         const auto pts = dict.get<std::vector<Vec3>>("insidePoints");
         std::vector<char> roots(static_cast<std::size_t>(nCells), 0);
-        if (io::esiVersion() >= 2412 && type == "regionsToCell") {
-            // v2412 regionsToCell: the first cell of the subset holding the
+        if (type == "regionsToCell") {
+            // regionsToCell: the first cell of the subset holding the
             // point (tet decomposition); regions from regionSplit with the
             // faces between subset and non-subset cells blocked.
             for (const Patch& pt : mesh.patches)
@@ -1139,8 +1140,8 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         std::string s = "Adding all cells of connected region containing points " + std::to_string(pts.size()) + "(";
         for (std::size_t i = 0; i < pts.size(); ++i) s += (i ? " " : "") + formatVector(pts[i]);
         s += ")";
-        if (io::esiVersion() >= 2412 && type == "regionToCell") {
-            // v2412 also reports the regions (regionSplit: cells joined
+        if (type == "regionToCell") {
+            // OpenFOAM also reports the regions (regionSplit: cells joined
             // across faces whose two cells are both in or both out of the
             // set, numbered in order of their first cell).
             std::vector<label> rp(static_cast<std::size_t>(nCells));
@@ -1164,7 +1165,9 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                 if (number[r] < 0) number[r] = nRegions++;
             }
             s += " ...";
-            if (!setName.empty()) s += "\nLoading cellSet " + setName + " to delimit search region.";
+            if (!setName.empty())
+                s += std::string(io::esiVersion() >= 2412 ? "\nLoading cellSet " : "\nLoading subset ") + setName +
+                     " to delimit search region.";
             for (std::size_t k = 0; k < pts.size(); ++k) {
                 const Vec3& p = pts[k];
                 const label best = found[k];
@@ -1320,8 +1323,10 @@ std::string applyZoneSource(const std::string& type, const io::Dictionary& dict,
         std::vector<char> cells(static_cast<std::size_t>(mesh.nCells), 0);
         markLabels(readSet(ctx, cellSet), cells, "cell");
         std::vector<label> faces = readSet(ctx, faceSet);
-        std::sort(faces.begin(), faces.end());
-        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+        // The faceSet as read (a labelHashSet sized 2N, filled in file
+        // order), walked in hash order: the order of the orientation
+        // warnings.
+        faces = labelHashSetOrder(faces, static_cast<label>(2 * faces.size()));
         for (label f : faces) {
             if (f < 0 || static_cast<std::size_t>(f) >= n)
                 throw std::runtime_error("face label " + std::to_string(f) + " out of range");

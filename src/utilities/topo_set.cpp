@@ -21,6 +21,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -175,6 +176,7 @@ static void haloToCell(const PolyMesh& mesh, const io::Dictionary& dict, const s
 
 int runTopoSet(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
+    bool constantTime = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -184,7 +186,9 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 dictPath = argv[++i];
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
-            } else if (s == "-constant" || s == "-noZero") {
+            } else if (s == "-constant") {
+                constantTime = true;
+            } else if (s == "-noZero") {
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela topoSet [-case <dir>] [-dict <file>] [-region <name>]\n"
                              "Apply the actions of system/topoSetDict to cell, face and point sets and zones,\n"
@@ -207,8 +211,18 @@ int runTopoSet(const std::vector<std::string>& argv) {
             dictPath = (d.parent_path() / region / d.filename()).string();
         }
         const io::ControlDict control = io::readControlDict(caseDir);
+        const bool esiLog = !io::foundationDialect();
         std::string timeName = "constant";
-        if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
+        if (esiLog) {
+            // timeSelector::selectIfPresent: the run time (the start time,
+            // with or without its directory); -constant selects constant
+            // and every time, the actions repeated per time.
+            if (constantTime && !io::listTimes(caseDir).empty())
+                io::refuse("topoSet", "-constant on a case with time directories (the actions repeat per time)");
+            if (!constantTime) timeName = startTimeOf(control, caseDir).name;
+        } else if (!io::listTimes(caseDir).empty()) {
+            timeName = io::startTimeDir(caseDir, control).name;
+        }
         const io::WriteOptions wo = control.writeOptions();
         // Info numbers print at the controlDict writePrecision.
         setFormatNumberPrecision(wo.precision > 0 ? wo.precision : 6);
@@ -229,6 +243,22 @@ int runTopoSet(const std::vector<std::string>& argv) {
         ctx.timeDir = (fs::path(caseDir) / timeName / region).string();
         const fs::path setsDir = fs::path(pmDir) / "sets";
 
+        if (esiLog && io::esiVersion() >= 2412)
+            for (const Patch& p : mesh.patches)
+                if (p.type == "cyclicACMI" && p.size > 0)
+                    io::refuse("topoSet",
+                               "cyclicACMI patch " + p.name + " (v2412 logs the ACMI coverage when it reads the mesh)");
+        if (esiLog) {
+            std::cout << "Create time\n\n";
+            printOptimisationSwitches(control, "topoSet");
+            std::cout << "Create polyMesh " << (region.empty() ? std::string() : region + " ")
+                      << "for time = " << timeName << "\n\n";
+            // v1912 names the dictionary topoSetDict whatever -dict says.
+            std::cout << "Reading "
+                      << (io::esiVersion() >= 2412 ? fs::path(dictPath).filename().string()
+                                                   : std::string("topoSetDict"))
+                      << "\n\n";
+        }
         std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
         const io::TokenList& toks = dict.lookupStream("actions");
         // The actions: a list of dictionaries.
@@ -408,7 +438,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                pmLocation);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela topoSet):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

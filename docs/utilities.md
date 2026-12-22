@@ -878,7 +878,13 @@ read either), gzipped with writeCompression on. regionToCell finds its
 points as OpenFOAM's polyMesh::findCell does (the cell octree with its
 random bounds), and log numbers use the controlDict writePrecision. Not supported yet (stop with `unsupported`): other sources
 (surfaceToCell, searchableSurfaceToFace, ...), regionToCell `nErode`,
-`-time` and decomposed cases.
+`-time`, `-constant` on a case with time directories, OpenFOAM v2412
+meshes with cyclicACMI patches (reading them logs the ACMI coverage) and
+decomposed cases.
+
+The log is OpenFOAM's from `Create time` on (the `Create polyMesh` and
+`Reading <dictionary>` lines; the start time's name when the case has no
+time directory, as OpenFOAM's time selection gives it).
 
 ### Validation
 
