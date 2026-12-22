@@ -325,7 +325,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     if (!nonConformal.empty() && !stitchable)
         notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
                                "OpenFOAM 13 non-conformal couples on moving meshes (other than in "
-                               "incompressibleFluid / pimpleFoam) or across processors run as cyclicAMI pairs of their original patches (AMI weights, not "
+                               "incompressibleFluid / pimpleFoam) or across processors run as cyclicAMI pairs of their "
+                               "original patches (AMI weights, not "
                                "OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
     if (stitchable) nonConformal.clear();
     for (auto& [name, d] : entries) {

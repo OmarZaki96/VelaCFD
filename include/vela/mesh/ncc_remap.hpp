@@ -21,15 +21,18 @@
 // nonConformalError patch, two per original face (vela/mesh/fv_mesh.hpp).
 #pragma once
 
+#include <functional>
 #include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
 #include "vela/core/vector.hpp"
+#include "vela/linalg/solver.hpp"
 
 namespace vela {
 
 class FvMesh;
+struct PolyMesh;
 
 // The stitched faces of a mesh's moving nonConformalCyclic patches.
 struct NonConformalStitchLayout {
@@ -75,8 +78,31 @@ void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConf
 // the whole faces) is unconformed on `after`; an old level (before ==
 // nullptr for the new one) is conformed on `before` first. The mismatch the
 // averaging of the two sides makes goes to the error faces.
+// With `correct` the new mesh flux is corrected first as OpenFOAM 13's
+// `correctMeshPhi yes` does (below).
+struct NonConformalMeshPhiCorrection;
 void remapNonConformalMeshFlux(const NonConformalStitchLayout* before, const NonConformalStitchLayout& after,
-                               Array<scalar>& meshFlux);
+                               Array<scalar>& meshFlux, const NonConformalMeshPhiCorrection* correct = nullptr);
+
+// OpenFOAM 13 moving_fvMeshStitcher::unconformInternalFaceCorrectMeshPhi
+// (PIMPLE `correctMeshPhi yes`): the owner side of every stitched face takes
+// the neighbour side's flux (offset so that each connected region keeps its
+// total), and the volume conservation error this leaves in the owner side's
+// cells next to the couples (the cells around the edges between two coupled
+// original faces) is corrected by a Laplace solve for a flux potential
+// (`MeshPhi` in fvSolution) on that layer of cells, whose remaining error is
+// then swept back to the couples by layers. Host, serial; on OpenFOAM 13's
+// sub-mesh numbering (fvMeshSubset), so that round-off follows it.
+struct NonConformalMeshPhiCorrection {
+    const PolyMesh* poly = nullptr;  // the moved mesh
+    const FvMesh* mesh = nullptr;    // its V and V0
+    double deltaT = 0;
+    linalg::SolverControls controls;  // fvSolution MeshPhi
+    std::function<void(const linalg::SolverPerformance&)> report;
+};
+void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& c, const NonConformalStitchLayout& layout,
+                                std::vector<std::vector<scalar>>& side, std::vector<std::vector<scalar>>& orig,
+                                std::vector<std::vector<scalar>>& error, Array<scalar>& meshFlux);
 
 // The areas of the error faces (FvMesh face, area) for the new mesh flux:
 // enough that the flux over the area is the original face's mesh velocity

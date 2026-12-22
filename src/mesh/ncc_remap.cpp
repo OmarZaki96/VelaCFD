@@ -292,7 +292,7 @@ void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConf
 }
 
 void remapNonConformalMeshFlux(const NonConformalStitchLayout* before, const NonConformalStitchLayout& after,
-                               Array<scalar>& meshFlux) {
+                               Array<scalar>& meshFlux, const NonConformalMeshPhiCorrection* correct) {
     if (after.empty()) return;
     Lists orig;
     if (before) {
@@ -322,6 +322,7 @@ void remapNonConformalMeshFlux(const NonConformalStitchLayout* before, const Non
     const Lists nc = orig;
     f.orig = std::move(orig);
     unconformFlux(after, nc, f);
+    if (correct && !before) correctNonConformalMeshPhi(*correct, after, f.side, f.orig, f.error, meshFlux);
     const Lists unsynced = f.side;
     synchronise(after, f.side, true);
     for (std::size_t i = 0; i < after.sides.size(); ++i) {

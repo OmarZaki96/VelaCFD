@@ -38,6 +38,15 @@
 # edge parts, point normals and original-face counts at the original
 # patches' edges are synced across the cyclics). The inner ring rotates as
 # in the rotor case. Must-fail control: omega 1 -> 1.001.
+# Fifth case (meshPhi): the rotor case with the rotor's outer arcs bowed in
+# (middle radius 0.97, so its interface faces sweep volume as they turn) and
+# PIMPLE `correctMeshPhi yes`
+# (OpenFOAM 13 makes the mesh flux of the cells next to the couple conserve
+# their volumes: the owner side takes the neighbour side's flux, a Laplace
+# solve for MeshPhi on the cells at the couple, loose as in the tutorials
+# (smoothSolver, symGaussSeidel, tolerance 1e-2), then the rest of the
+# volume error swept back to the couple). Must-fail control: correctMeshPhi
+# no.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -246,10 +255,13 @@ PY
 }
 
 # 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
-# not matching at r = 1 (nonCouple1 / nonCouple2).
-rotorBlockMesh() {
-    python3 - <<'PY'
-import math
+# not matching at r = 1 (nonCouple1 / nonCouple2). Optional argument: the
+# radius at the middle of the rotor's outer arcs (1 by default), below 1 the
+# rotor's interface is not concentric with the stator's, so that its faces
+# sweep volume as they turn.
+rotorBlockMesh() {  # [rotor-arc-middle-radius]
+    python3 - "${1:-1}" <<'PY'
+import math, sys
 nr, nth_r, nth_s = 4, 6, 8
 R = [0.5, 1.0, 1.0, 1.5]  # rotor inner, rotor outer, stator inner, stator outer
 z = [0.0, 0.1]
@@ -271,8 +283,9 @@ for zi in range(2):
     for ri in range(4):
         for k in range(4):
             a = (k + 0.5) * math.pi / 2
+            r = float(sys.argv[1]) if ri == 1 else R[ri]
             out.append("    arc %d %d (%.17g %.17g %.17g)" % (vid(ri, k, zi), vid(ri, k + 1, zi),
-                                                         R[ri] * math.cos(a), R[ri] * math.sin(a), z[zi]))
+                                                         r * math.cos(a), r * math.sin(a), z[zi]))
 out += [");", "boundary", "("]
 def faces(ri, outward):
     f = []
@@ -346,7 +359,7 @@ PY
 
 # Moving-mesh variant: the inner ring rotates at omega (rad/s); sector: the
 # quarter annulus with its 0, 90 and -90 degree couples.
-rotorCase() {  # dir omega [sector]
+rotorCase() {  # dir omega [sector|meshphi|nomeshphi]
     local c=$1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "${3:-}" = sector ]; then
@@ -366,7 +379,9 @@ nonConformalCouples
 EOF
         } > "$c/system/createNonConformalCouplesDict"
     else
-        { header dictionary blockMeshDict; rotorBlockMesh; } > "$c/system/blockMeshDict"
+        local arc=1
+        case "${3:-}" in meshphi|nomeshphi) arc=0.97 ;; esac
+        { header dictionary blockMeshDict; rotorBlockMesh "$arc"; } > "$c/system/blockMeshDict"
     fi
     { header dictionary controlDict
       cat <<EOF
@@ -393,6 +408,7 @@ solvers
 {
     "(pcorr|p).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    MeshPhi { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-2; relTol 0; }
 }
 PIMPLE
 {
@@ -404,6 +420,7 @@ EOF
     { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 0.01;'; } \
         > "$c/constant/physicalProperties"
     { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    if [ "${3:-}" = meshphi ]; then sed -i 's/correctMeshPhi no;/correctMeshPhi yes;/' "$c/system/fvSolution"; fi
     { header dictionary dynamicMeshDict
       cat <<EOF
 mover
@@ -508,14 +525,15 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
+    rotorCase "$WORK/refmeshphi" 1 meshphi
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor; do
+    for c in ref reffan refrotor refmeshphi; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
@@ -523,6 +541,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -539,6 +558,9 @@ for f in $ROTFIELDS; do gunzip -c "$REF/rotor/$f.gz" > "$rr/$f"; done
 rs="$WORK/reference/sector/$ROTEND"
 mkdir -p "$rs"
 for f in $ROTFIELDS; do gunzip -c "$REF/sector/$f.gz" > "$rs/$f"; done
+rm="$WORK/reference/meshPhi/$ROTEND"
+mkdir -p "$rm"
+for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -658,6 +680,25 @@ if python3 "$FIELDS" "$WORK/sectorcontrol/$ROTEND" "$rs" "$ROTTOL" $ROTFIELDS > 
     echo "must-fail control PASSED: the comparison cannot see the sector's rotation"; fail=1
 else
     echo "PASS must-fail control (sector omega 1 -> 1.001)"
+fi
+
+rotorCase "$WORK/meshphi" 1 meshphi
+runVela "$WORK/meshphi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/meshphi/$ROTEND" "$rm" "$ROTTOL" $ROTFIELDS; then
+    echo "PASS correctMeshPhi on a rotating non-conformal couple"
+else
+    echo "FAIL correctMeshPhi on a rotating non-conformal couple"; fail=1
+fi
+
+rotorCase "$WORK/meshphicontrol" 1 nomeshphi
+runVela "$WORK/meshphicontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/meshphicontrol/$ROTEND" "$rm" "$ROTTOL" $ROTFIELDS > "$WORK/meshphicontrol/compare.log" 2>&1; then
+    cat "$WORK/meshphicontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see correctMeshPhi"; fail=1
+else
+    echo "PASS must-fail control (correctMeshPhi yes -> no)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

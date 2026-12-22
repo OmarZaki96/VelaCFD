@@ -533,8 +533,17 @@ rotational cyclics. The moving impeller tutorial (cellLimited gradients)
 cannot be compared beyond round-off: OpenFOAM 13 against itself with the
 rotation speed changed by 1e-12 differs by 4e-3 after one step, because the
 mesh flux of the error faces is round-off and its sign sets their wall
-velocity. Not yet supported there (refused): a ddt(U) scheme other
-than Euler, `correctMeshPhi yes`, `moveMeshOuterCorrectors`, MRF zones,
+velocity. PIMPLE `correctMeshPhi yes` corrects the mesh flux of the cells
+at the couples after each stitch so that it matches their volume change,
+as OpenFOAM 13 does: the owner side of each coupled face takes the
+neighbour side's flux, the `MeshPhi` equation (a Laplace equation on the
+cells next to the couples, with the solver set in fvSolution; serial runs
+only) takes up the rest, and what that solve leaves is swept back onto the
+coupled faces. A rotating ring with a rotor interface that is not
+concentric with the stator's matches OpenFOAM 13 to round-off, and so
+does the first step of the incompressibleFluid propeller tutorial (about
+1e-11). Not yet supported there (refused): a ddt(U) scheme other
+than Euler, `moveMeshOuterCorrectors`, MRF zones,
 jump conditions on the couple, and turbulence models with a wall original
 patch. The error patches must be the last patches of the mesh (as
 `createNonConformalCouples` writes them). The other solvers' moving

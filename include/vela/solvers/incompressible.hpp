@@ -512,6 +512,10 @@ public:
     void moveMesh(bool correctPhi, bool finalIter);
     void stitchedFaceVelocity(const NonConformalStitchLayout& layout, bool newStep);
     void checkMovingNonConformalCouples() const;
+    // PIMPLE correctMeshPhi on moving non-conformal couples: the corrector
+    // (null when off) and the corrected new mesh flux of the last move.
+    std::unique_ptr<NonConformalMeshPhiCorrection> meshPhiCorrection(double deltaT);
+    Array<scalar> correctedMeshPhi_;
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian

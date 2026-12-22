@@ -25,6 +25,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -468,6 +469,12 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // Non-conformal couples: the swept volumes of the whole original
         // faces shared out to their stitched faces by area.
         if (!stitchMeshPhi.empty()) remapNonConformalMeshFlux(nullptr, stitchMeshPhi, meshPhi_);
+        // correctMeshPhi: the corrected mesh flux of the stitch (the
+        // internal faces next to the couples changed too).
+        if (!stitchMeshPhi.empty() && correctedMeshPhi_.size() == v.m.nFaces) {
+            const scalar* cm = correctedMeshPhi_.data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? cm[f] : scalar(0); });
+        }
         // fvc::meshPhi(U): the backward scheme combines this step's and the
         // previous step's swept volumes (the written meshPhi stays the
         // swept volume / deltaT).
@@ -751,6 +758,24 @@ void IncompressibleSolver::writeMovedPoints() const {
     writeBodyState();
 }
 
+// PIMPLE correctMeshPhi (OpenFOAM 13 moving_fvMeshStitcher): the
+// corrector of the new mesh flux, solving for MeshPhi (fvSolution).
+std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorrection(double deltaT) {
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    if (!d || !d->getOrDefault<bool>("correctMeshPhi", false)) return nullptr;
+    if (parallel::nRanks() > 1)
+        io::refuse("nonConformalCyclic",
+                   "OpenFOAM 13 non-conformal couples on a moving mesh: correctMeshPhi yes in a decomposed run is "
+                   "not supported yet");
+    auto c = std::make_unique<NonConformalMeshPhiCorrection>();
+    c->poly = movedMesh_.get();
+    c->mesh = mesh_.get();
+    c->deltaT = deltaT;
+    c->controls = fv::solverControls(io::solverDict(case_.fvSolution(), "MeshPhi"));
+    c->report = [this](const linalg::SolverPerformance& p) { log_ << p.str(logPrecision()) << "\n"; };
+    return c;
+}
+
 // The face fields across a new stitch of OpenFOAM 13 non-conformal couples
 // (fvMeshStitcher::disconnect / connect around fvMesh::movePoints), in
 // OpenFOAM 13's order: the mesh flux of the previous step (its old time);
@@ -771,8 +796,10 @@ void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayou
         const scalar* sv = mesh_->sweptVolumes().data();
         scalar* mp = m.data();
         parallel_for(nf, VELA_LAMBDA(label f) { mp[f] = sv[f] * rDt; });
-        remapNonConformalMeshFlux(nullptr, after, m);
+        const auto correction = meshPhiCorrection(deltaT);
+        remapNonConformalMeshFlux(nullptr, after, m, correction.get());
         mesh_->setFaceAreas(nonConformalErrorAreas(before, after, m, deltaT));
+        correctedMeshPhi_ = correction ? std::move(m) : Array<scalar>();
     }
     const NonConformalStitchLayout final = nonConformalStitchLayout(*mesh_);
     for (Array<Vec3>* a : {&Uf_, &UfOld_, &UfOldOld_})
@@ -793,7 +820,6 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
         io::refuse(what, "OpenFOAM 13 non-conformal couples on a moving mesh: " + why + " is not supported yet");
     };
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
-        if (d->getOrDefault<bool>("correctMeshPhi", false)) refuse("correctMeshPhi yes");
         if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false)) refuse("moveMeshOuterCorrectors");
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
