@@ -21,6 +21,7 @@
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "delaunay_3d.hpp"
@@ -463,7 +464,8 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
         } else if (a == "-help" || a == "-h" || a == "--help") {
             std::cout << "Usage: vela delaunayMesh [-case <dir>]\n"
                          "Tetrahedral mesh of the space inside an odd number of the closed surfaces in "
-                         "constant/triSurface, from system/delaunayMeshDict (geometry, cellSize, minDihedral). "
+                         "constant/triSurface, from system/delaunayMeshDict (geometry, cellSize, minDihedral, grading, "
+                         "refinementRegions). "
                          "See docs/delaunay-mesh.md.\n";
             return 0;
         } else {
@@ -480,7 +482,8 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
         const io::Dictionary d = io::readDictionary((root / "system" / "delaunayMeshDict").string(), po);
         for (const io::Entry* e : d.entries()) {
             const std::string& k = e->keyword();
-            if (k != "FoamFile" && k != "geometry" && k != "cellSize" && k != "minDihedral" && k != "grading")
+            if (k != "FoamFile" && k != "geometry" && k != "cellSize" && k != "minDihedral" && k != "grading" &&
+                k != "refinementRegions")
                 io::refuse(kTool, "delaunayMeshDict entry " + k);
         }
         const double h = d.get<double>("cellSize");
@@ -488,6 +491,70 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
         const double minDihedralLimit = d.getOrDefault<double>("minDihedral", 10.0);
         const double grading = d.getOrDefault<double>("grading", 1.3);
         if (!(grading > 1)) throw std::runtime_error("delaunayMeshDict: grading must be more than 1");
+        // Refinement regions: boxes and spheres with a smaller cell size
+        // inside; the size grows by `grading` - 1 times the distance away
+        // from them, up to cellSize.
+        struct Region {
+            bool sphere = false;
+            D3 lo{}, hi{};
+            double radius = 0, size = 0;
+        };
+        std::vector<Region> regions;
+        if (const io::Dictionary* rd = d.findDict("refinementRegions")) {
+            auto point = [&](const io::Dictionary& g, const std::string& key) {
+                const std::vector<double> v = g.get<std::vector<double>>(key);
+                if (v.size() != 3) throw std::runtime_error("refinementRegions: " + key + ": expected (x y z)");
+                return D3{v[0], v[1], v[2]};
+            };
+            for (const io::Entry* e : rd->entries()) {
+                if (!e->isDict())
+                    throw std::runtime_error("refinementRegions: " + e->keyword() + " is not a dictionary");
+                const io::Dictionary& g = e->dict();
+                for (const io::Entry* ge : g.entries()) {
+                    const std::string& k = ge->keyword();
+                    if (k != "type" && k != "min" && k != "max" && k != "centre" && k != "radius" && k != "cellSize")
+                        io::refuse(kTool, "refinementRegions " + e->keyword() + " entry " + k);
+                }
+                Region r;
+                const std::string type = g.get<std::string>("type");
+                if (type == "box") {
+                    r.lo = point(g, "min");
+                    r.hi = point(g, "max");
+                } else if (type == "sphere") {
+                    r.sphere = true;
+                    r.lo = point(g, "centre");
+                    r.radius = g.get<double>("radius");
+                } else {
+                    io::refuse(kTool, "refinementRegions type " + type + " (box and sphere are supported)");
+                }
+                r.size = g.get<double>("cellSize");
+                if (!(r.size > 0) || r.size > h)
+                    throw std::runtime_error("refinementRegions " + e->keyword() +
+                                             ": cellSize must be positive and not above the cellSize");
+                regions.push_back(r);
+            }
+        }
+        // The cell size wanted at a point.
+        auto sizeAt = [&](const D3& p) {
+            double s = h;
+            for (const Region& r : regions) {
+                double dd = 0;
+                if (r.sphere) {
+                    dd = std::max(0.0, mag(sub(p, r.lo)) - r.radius);
+                } else {
+                    double q = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        const double e = std::max({r.lo[k] - p[k], 0.0, p[k] - r.hi[k]});
+                        q += e * e;
+                    }
+                    dd = std::sqrt(q);
+                }
+                s = std::min(s, r.size + (grading - 1) * dd);
+            }
+            return s;
+        };
+        double hMin = h;
+        for (const Region& r : regions) hMin = std::min(hMin, r.size);
         const std::vector<std::string> files = d.get<std::vector<std::string>>("geometry");
         if (files.empty()) throw std::runtime_error("delaunayMeshDict: geometry lists no surface");
         const fs::path triDir = root / "constant" / "triSurface";
@@ -543,8 +610,10 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                             if (len(t[static_cast<std::size_t>(j)], t[static_cast<std::size_t>((j + 1) % 3)]) >
                                 len(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]))
                                 k = j;
-                        if (len(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]) >
-                            h * (1 + 1e-9))
+                        const int ka = t[static_cast<std::size_t>(k)], kb = t[static_cast<std::size_t>((k + 1) % 3)];
+                        if (len(ka, kb) >
+                            sizeAt(mul(0.5, add(sp[static_cast<std::size_t>(ka)], sp[static_cast<std::size_t>(kb)]))) *
+                                (1 + 1e-9))
                             midpointOf(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]);
                     }
                 std::vector<std::array<int, 3>> nt;
@@ -643,7 +712,7 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
             std::vector<char> active(sp.size(), 0);
             for (std::size_t v = 0; v < sp.size(); ++v) {
                 if (mag(normal[v]) <= 0 || edgeCount[v] == 0) continue;
-                sz[v] = std::min(h, edgeSum[v] / edgeCount[v]);
+                sz[v] = std::min(sizeAt(sp[v]), edgeSum[v] / edgeCount[v]);
                 dist[v] = 0.8 * sz[v];
                 active[v] = 1;
             }
@@ -665,33 +734,89 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                         active[v] = 0;
                         continue;
                     }
-                    const double next = std::min(h, sz[v] * grading);
+                    const D3 at = add(sp[v], mul(dist[v] / mag(normal[v]), normal[v]));
+                    const double target = sizeAt(at);
+                    const double next = std::min(target, sz[v] * grading);
                     dist[v] += 0.85 * next;
-                    if (next >= h) last[v] = 1;
+                    if (next >= target) last[v] = 1;
                     sz[v] = next;
                 }
                 if (!any) break;
             }
             const std::size_t nOffset = ip.size();
             std::cout << "Points in layers off the surfaces: " << nOffset << "\n";
-            std::array<std::int64_t, 3> n{};
-            for (int k = 0; k < 3; ++k)
-                n[static_cast<std::size_t>(k)] = static_cast<std::int64_t>(std::ceil((hi[k] - lo[k]) / h));
-            if (static_cast<double>(n[0]) * static_cast<double>(n[1]) * static_cast<double>(n[2]) > 2e8)
-                throw std::runtime_error("delaunayMesh: more than 4e8 lattice points; use a larger cellSize");
-            for (int sub2 = 0; sub2 < 2; ++sub2)
-                for (std::int64_t k = 0; k <= n[2]; ++k)
-                    for (std::int64_t j = 0; j <= n[1]; ++j)
-                        for (std::int64_t i = 0; i <= n[0]; ++i) {
-                            const double o = sub2 ? 0.5 : 0.0;
-                            const D3 p{lo[0] + (static_cast<double>(i) + o) * h,
-                                       lo[1] + (static_cast<double>(j) + o) * h,
-                                       lo[2] + (static_cast<double>(k) + o) * h};
-                            if (p[0] > hi[0] || p[1] > hi[1] || p[2] > hi[2]) continue;
-                            D3 at;
-                            if (bins.closest(p, h, at) >= 0 || nearOffset(p, 0.7 * h)) continue;
-                            ip.push_back(p);
+            // Body-centred cubic lattices of spacing cellSize / 2^L, finest
+            // first; a lattice point is kept where the wanted size is
+            // nearest its level's spacing, away from the surfaces (one
+            // local size) and from points already kept (0.7 of it).
+            int nLevels = 0;
+            while (h / std::pow(2.0, nLevels + 1) >= hMin * 0.99) ++nLevels;
+            for (int level = nLevels; level >= 0; --level) {
+                const double hl = h / std::pow(2.0, level);
+                // Where this level can apply: the regions grown by the
+                // distance at which the size reaches 1.5 hl (everywhere
+                // for the coarsest level).
+                std::vector<std::array<D3, 2>> boxes;
+                if (level == 0) {
+                    boxes.push_back({lo, hi});
+                } else {
+                    for (const Region& r : regions) {
+                        if (r.size > 1.5 * hl) continue;
+                        const double grow = (1.5 * hl - r.size) / (grading - 1);
+                        D3 a = r.lo, b = r.sphere ? r.lo : r.hi;
+                        const double ext = grow + (r.sphere ? r.radius : 0.0);
+                        for (int k = 0; k < 3; ++k) {
+                            a[k] = std::max(lo[k], a[k] - ext);
+                            b[k] = std::min(hi[k], b[k] + ext);
                         }
+                        if (a[0] <= b[0] && a[1] <= b[1] && a[2] <= b[2]) boxes.push_back({a, b});
+                    }
+                }
+                std::unordered_set<std::uint64_t> seen;
+                for (const auto& box : boxes) {
+                    std::array<std::int64_t, 3> i0{}, i1{};
+                    double count = 1;
+                    for (int k = 0; k < 3; ++k) {
+                        i0[static_cast<std::size_t>(k)] =
+                            static_cast<std::int64_t>(std::floor((box[0][k] - lo[k]) / hl));
+                        i1[static_cast<std::size_t>(k)] =
+                            static_cast<std::int64_t>(std::ceil((box[1][k] - lo[k]) / hl));
+                        count *=
+                            static_cast<double>(i1[static_cast<std::size_t>(k)] - i0[static_cast<std::size_t>(k)] + 1);
+                    }
+                    if (count > 2e8)
+                        throw std::runtime_error("delaunayMesh: more than 4e8 lattice points; use larger cell sizes");
+                    for (int sub2 = 0; sub2 < 2; ++sub2)
+                        for (std::int64_t k = i0[2]; k <= i1[2]; ++k)
+                            for (std::int64_t j = i0[1]; j <= i1[1]; ++j)
+                                for (std::int64_t i = i0[0]; i <= i1[0]; ++i) {
+                                    if (level > 0) {
+                                        const std::uint64_t key =
+                                            (static_cast<std::uint64_t>(i + (1 << 20)) & 0xFFFFFu) |
+                                            ((static_cast<std::uint64_t>(j + (1 << 20)) & 0xFFFFFu) << 20) |
+                                            ((static_cast<std::uint64_t>(k + (1 << 20)) & 0xFFFFFu) << 40) |
+                                            (static_cast<std::uint64_t>(sub2) << 63);
+                                        if (!seen.insert(key).second) continue;
+                                    }
+                                    const double o = sub2 ? 0.5 : 0.0;
+                                    const D3 p{lo[0] + (static_cast<double>(i) + o) * hl,
+                                               lo[1] + (static_cast<double>(j) + o) * hl,
+                                               lo[2] + (static_cast<double>(k) + o) * hl};
+                                    if (p[0] < lo[0] || p[1] < lo[1] || p[2] < lo[2] || p[0] > hi[0] || p[1] > hi[1] ||
+                                        p[2] > hi[2])
+                                        continue;
+                                    const double sz0 = sizeAt(p);
+                                    // This level: spacing within a factor sqrt(2) of the size.
+                                    if (level < nLevels && sz0 < hl / std::sqrt(2.0)) continue;
+                                    if (level > 0 && sz0 >= hl * std::sqrt(2.0)) continue;
+                                    D3 at;
+                                    if (bins.closest(p, sz0, at) >= 0 || nearOffset(p, 0.7 * sz0)) continue;
+                                    if (level < nLevels || !regions.empty())
+                                        grid[cellKey(p)].push_back(static_cast<int>(ip.size()));
+                                    ip.push_back(p);
+                                }
+                }
+            }
         }
         std::cout << "Interior points: " << ip.size() << " (" << elapsed() << " s)\n";
 

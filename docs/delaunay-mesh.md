@@ -9,20 +9,26 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
 
 ## Design
 
+0. **Cell size.** The wanted size is `cellSize`, smaller inside
+   refinement regions (boxes and spheres with their own `cellSize`), and
+   grows from each region by `grading` - 1 times the distance from it
+   (0.3 by default) up to `cellSize`.
 1. **Surfaces.** Each geometry file is read, checked to be closed (every
    edge in exactly two triangles) and refined by splitting its longest
-   edges until none is longer than `cellSize` (longest-edge bisection
-   keeps triangle shapes bounded). Surface regions become patches.
+   edges until none is longer than the wanted size at its middle
+   (longest-edge bisection keeps triangle shapes bounded). Surface
+   regions become patches.
 2. **Interior points.** Layers of points off every surface point, on
    both sides along its normal: the first at 0.8 of the local edge
    length, each next one spaced `grading` (default 1.3) times wider, up
-   to the cell size, so cells grow smoothly from the surface triangles'
-   size to `cellSize`. A point is left out within 0.6 of its distance of
+   to the wanted size there, so cells grow smoothly from the surface
+   triangles' size. A point is left out within 0.6 of its distance of
    a surface or within 0.7 of its spacing of an earlier point. Then a
-   body-centred cubic lattice of spacing `cellSize` (its Delaunay
-   tetrahedra are all alike and well shaped) fills the surfaces' bounding
-   box, except within one `cellSize` of a surface or 0.7 of a layer
-   point.
+   body-centred cubic lattice (its Delaunay tetrahedra are all alike and
+   well shaped) fills the surfaces' bounding box: of spacing `cellSize`,
+   and of half, a quarter, ... of it where the wanted size is nearer
+   that (finest first), except within one wanted size of a surface or
+   0.7 of it of a point already placed.
 3. **Conforming Delaunay.** The surface and interior points are
    tetrahedralised. Each surface triangle must be a face of the
    tetrahedralisation. Where one is missing, interior points inside the
@@ -68,7 +74,12 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
 geometry (domain.stl wrapped.obj);   // in constant/triSurface
 cellSize 0.05;
 minDihedral 10;                      // degrees (default 10)
-grading 1.3;                         // growth of the point layers (default 1.3)
+grading 1.3;                         // size growth away from surfaces and regions (default 1.3)
+refinementRegions                    // optional
+{
+    near { type sphere; centre (0 0 0); radius 0.8; cellSize 0.03; }
+    wake { type box; min (0.5 -0.4 -0.4); max (2.5 0.4 0.4); cellSize 0.05; }
+}
 ```
 
 With more than one file, patches are named `<file stem>_<region>`.
@@ -83,6 +94,11 @@ With more than one file, patches are named `<file stem>_<region>`.
   tetrahedra in 60 s on one core, checkMesh passes (most 69 degrees
   non-orthogonality, skewness 3.4), volume exact, smallest dihedral angle
   8.2 degrees (52 tetrahedra below 5 degrees before flips and smoothing).
+- The same with that sphere (radius 0.8, 0.03) and wake box (0.05)
+  above: 1.09M tetrahedra in 98 s, checkMesh passes, smallest dihedral
+  angle 8.2 degrees; median tetrahedron edge 0.024 near the sphere,
+  0.045 in the wake and 0.085 far away. The gate checks a refined case
+  too.
 - The `surfaceWrap` gate's messy parts, wrapped at 4 cm, in a 3.8 x 3.5 x
   2 m box, cell size 8 cm: 806k tetrahedra in 185 s, checkMesh passes
   (most 78 degrees non-orthogonality, skewness 3.25), volume equal to the
@@ -91,8 +107,8 @@ With more than one file, patches are named `<file stem>_<region>`.
 
 ## First version limits
 
-One cell size away from the surfaces (no refinement regions yet);
-surfaces finer than `cellSize` are kept as they are,
+Refinement regions are boxes and spheres only (no sizes per surface
+yet); surfaces finer than `cellSize` are kept as they are,
 so very fine surfaces give small cells near them; no prism layers.
 Surfaces that come closer than about a cell to each other (or to
 themselves) need cells that small, and the mesher refuses rather than
