@@ -10,6 +10,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/io/case.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -228,12 +229,17 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     if (dec_) {
         distributedStencil(mesh);
     } else {
-        const std::vector<label> previous = updated_ ? stencil_.cellTypes : std::vector<label>{};
+        // v2412 builds no stencil at start-up (its cellCellStencil is made
+        // with doUpdate false), so the first mesh-motion update sees every
+        // cell as calculated before (no hole->calculated conversions).
+        const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+        const std::vector<label> previous = fresh ? std::vector<label>{} : stencil_.cellTypes;
         stencil_ = settings_.method == "cellVolumeWeight"
                        ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
                        : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
     }
     updated_ = true;
+    ++nUpdates_;
     const label n = ctx_.nCells();
     std::vector<scalar> factor(static_cast<std::size_t>(n), scalar(0));
     for (label c : stencil_.interpolationCells) factor[c] = stencil_.interpolationWeight[c];

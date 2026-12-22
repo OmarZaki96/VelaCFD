@@ -192,6 +192,7 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
     }
     overset::InverseDistanceSettings s;
     s.method = method;
+    s.tracking = tracking;
     s.layerRelax = d->getOrDefault<scalar>("layerRelax", 1);
     if (method == "cellVolumeWeight") return s;
     s.tolerance = d->getOrDefault<scalar>("tolerance", 1e-10);

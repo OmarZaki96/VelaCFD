@@ -162,23 +162,29 @@ using Divs = std::array<label, 3>;
 
 label voxelIndex(const Divs& n, label i, label j, label k) { return (i * n[1] + j) * n[2] + k; }
 
-std::array<label, 3> index3(const Box& bb, const Divs& n, const Vec3& pt) {
+// Voxel of pt. inverseDistance: floor(rel/span*n); trackingInverseDistance
+// (voxelMeshSearch): floor(rel/(span/n)), which rounds differently at
+// voxel faces.
+std::array<label, 3> index3(const Box& bb, const Divs& n, const Vec3& pt, bool tracking) {
     const Vec3 d = bb.span();
     const Vec3 rel = pt - bb.min;
     std::array<label, 3> ijk{};
     for (int c = 0; c < 3; ++c) {
-        ijk[c] = static_cast<label>(std::floor(cmpt(rel, c) / cmpt(d, c) * static_cast<scalar>(n[c])));
+        const scalar nc = static_cast<scalar>(n[c]);
+        ijk[c] = static_cast<label>(tracking ? std::floor(cmpt(rel, c) / (cmpt(d, c) / nc))
+                                             : std::floor(cmpt(rel, c) / cmpt(d, c) * nc));
     }
     return ijk;
 }
 
-// Voxel range of subBb inside bb; false if it misses (OpenFOAM's test,
-// including its "> nDivs" bound).
-bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label, 3>& lo, std::array<label, 3>& hi) {
-    lo = index3(bb, n, subBb.min);
-    hi = index3(bb, n, subBb.max);
+// Voxel range of subBb inside bb; false if it misses (inverseDistance
+// rejects lo > nDivs, voxelMeshSearch lo >= nDivs).
+bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label, 3>& lo, std::array<label, 3>& hi,
+                bool tracking) {
+    lo = index3(bb, n, subBb.min, tracking);
+    hi = index3(bb, n, subBb.max, tracking);
     for (int c = 0; c < 3; ++c) {
-        if (hi[c] < 0 || lo[c] > n[c]) return false;
+        if (hi[c] < 0 || (tracking ? lo[c] >= n[c] : lo[c] > n[c])) return false;
     }
     for (int c = 0; c < 3; ++c) {
         lo[c] = std::max<label>(0, lo[c]);
@@ -187,17 +193,19 @@ bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label
     return true;
 }
 
-void fillVoxels(std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb, unsigned char val) {
+void fillVoxels(std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb, unsigned char val,
+                bool tracking) {
     std::array<label, 3> lo{}, hi{};
-    if (!voxelRange(bb, n, subBb, lo, hi)) return;
+    if (!voxelRange(bb, n, subBb, lo, hi, tracking)) return;
     for (label i = lo[0]; i <= hi[0]; ++i)
         for (label j = lo[1]; j <= hi[1]; ++j)
             for (label k = lo[2]; k <= hi[2]; ++k) v[static_cast<std::size_t>(voxelIndex(n, i, j, k))] = val;
 }
 
-bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb) {
+bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb,
+                        bool tracking) {
     std::array<label, 3> lo{}, hi{};
-    if (!voxelRange(bb, n, subBb, lo, hi)) return false;
+    if (!voxelRange(bb, n, subBb, lo, hi, tracking)) return false;
     for (label i = lo[0]; i <= hi[0]; ++i)
         for (label j = lo[1]; j <= hi[1]; ++j)
             for (label k = lo[2]; k <= hi[2]; ++k)
@@ -561,7 +569,9 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
 
     Box allBb;
     for (const Vec3& p : m.points) allBb.add(p);
-    const Vec3 smallVec = s.tolerance * allBb.span();
+    // trackingInverseDistance never sets inverseDistance's smallVec_ (it is
+    // set in inverseDistance::update(), which tracking overrides): zero.
+    const Vec3 smallVec = s.tracking ? Vec3{} : s.tolerance * allBb.span();
 
     CellCellStencil out;
     label nZones = 0;
@@ -646,7 +656,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
                     Box fb = faceBox(m, f);
                     fb.min = fb.min - smallVec;
                     fb.max = fb.max + smallVec;
-                    if (patchBb[z].overlaps(fb)) fillVoxels(vox, patchBb[z], divs, fb, val);
+                    if (patchBb[z].overlaps(fb)) fillVoxels(vox, patchBb[z], divs, fb, val, s.tracking);
                 }
             }
         }
@@ -660,7 +670,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             Box cb = cellBox(m, t, c);
             cb.min = cb.min - smallVec;
             cb.max = cb.max + smallVec;
-            if (overlapsPatchVoxel(patchParts[srcI], patchBb[srcI], divs, cb)) cellTypes[c] = hole;
+            if (overlapsPatchVoxel(patchParts[srcI], patchBb[srcI], divs, cb, s.tracking)) cellTypes[c] = hole;
         }
     };
     for (label a = 0; a < nZones - 1; ++a) {

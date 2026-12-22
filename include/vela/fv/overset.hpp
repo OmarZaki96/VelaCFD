@@ -141,6 +141,7 @@ private:
     std::set<std::string> suppressed_;
     overset::CellCellStencil stencil_;
     bool updated_ = false;
+    label nUpdates_ = 0;
     mutable bool solving_ = false;
     Array<label> cellTypesD_, cellTypesExtD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
     Array<scalar> factorD_, weightsD_;

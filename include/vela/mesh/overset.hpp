@@ -45,6 +45,8 @@ struct InverseDistanceSettings {
     // POROUS: no stencil, solved like a calculated cell.
     bool porousDonors{false};
     bool allowInterpolatedDonors{true};
+    // trackingInverseDistance: voxelMeshSearch's voxel indexing.
+    bool tracking{false};
 };
 
 // The result of a stencil update.
