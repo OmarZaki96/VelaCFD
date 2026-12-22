@@ -1061,8 +1061,8 @@ lagrangian types are listed as unregistered. Refused on v2412
 cases: cyclicACMI patches in blockMesh (v2412 logs their AMI), a
 `coupleGroup` without `neighbourPatch`, and cyclicPeriodicAMI written forms.
 Of the 438 v2412 tutorial blockMeshDicts, the ones that run give the same
-mesh and log, but for 4 meshes whose graded points differ in the last bit
-and those that need `#codeStream` compiled by OpenFOAM. A must-fail
+mesh and log (to the last bit in binary meshes), but for the log lines
+OpenFOAM prints while compiling `#codeStream` code. A must-fail
 control moves one vertex by about 2e-5.
 
 ## subsetMesh

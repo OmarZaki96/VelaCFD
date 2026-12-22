@@ -171,6 +171,13 @@ std::vector<double> divisions(int n, const Grading& g) {
         sumL += s.length;
         sumC += s.cells;
     }
+    // lineDivide: with fewer cells than segments the edge is divided
+    // uniformly.
+    if (n < static_cast<int>(g.size())) {
+        for (int i = 1; i < n; ++i) lam[static_cast<std::size_t>(i)] = static_cast<double>(i) / n;
+        lam[static_cast<std::size_t>(n)] = 1.0;
+        return lam;
+    }
     std::vector<int> nd(g.size());
     int total = 0;
     std::size_t largest = 0;
@@ -180,6 +187,8 @@ std::vector<double> divisions(int n, const Grading& g) {
         if (g[s].cells > g[largest].cells) largest = s;
     }
     nd[largest] += n - total;
+    // Each segment starts at the previous segment's last division, and
+    // the arithmetic follows lineDivide's: (L*(1 - q^k))/(1 - q^m).
     std::size_t p = 0;
     double start = 0;
     for (std::size_t s = 0; s < g.size(); ++s) {
@@ -187,18 +196,16 @@ std::vector<double> divisions(int n, const Grading& g) {
         const double L = g[s].length / sumL;
         const double r = g[s].ratio;
         for (int k = 1; k <= m; ++k) {
-            double f;
-            if (m == 1 || r == 1.0) {
-                f = static_cast<double>(k) / m;
+            if (std::abs(r - 1.0) <= 1e-300) {
+                lam[++p] = start + L * static_cast<double>(k) / m;
             } else {
-                const double q = std::pow(r, 1.0 / (m - 1));
-                f = (1 - std::pow(q, k)) / (1 - std::pow(q, m));
+                const double q = m > 1 ? std::pow(r, 1.0 / (m - 1)) : 0.0;
+                lam[++p] = start + L * (1.0 - std::pow(q, k)) / (1.0 - std::pow(q, m));
             }
-            lam[++p] = start + L * f;
         }
-        start += L;
+        if (m > 0) start = lam[p];
     }
-    lam[static_cast<std::size_t>(n)] = 1.0;
+    // (The last segment's own end replaces the 1 lineDivide set first.)
     return lam;
 }
 
@@ -269,22 +276,36 @@ struct Curve {
                     static_cast<scalar>(e1.y * lx + e2.y * ly + axis.y * lz + centre.y),
                     static_cast<scalar>(e1.z * lx + e2.z * ly + axis.z * lz + centre.z)};
         }
+        if (kind != Kind::arc) {
+            // polyLine/CatmullRomSpline::position: ends within SMALL, the
+            // segment whose upper knot is not below t, the local parameter
+            // and the Catmull-Rom polynomial in OpenFOAM's Horner order.
+            constexpr double kSmall = 1e-15;
+            if (t < kSmall) return pts.front();
+            if (t > 1 - kSmall) return pts.back();
+            std::size_t k = 1;
+            while (knots[k] < t) ++k;
+            --k;
+            const double u = (t - knots[k]) / (knots[k + 1] - knots[k]);
+            const Vec3& p0 = pts[k];
+            const Vec3& p1 = pts[k + 1];
+            if (u <= 0) return p0;
+            if (u >= 1) return p1;
+            if (kind == Kind::polyLine) return p0 + u * (p1 - p0);
+            const Vec3 e0 = k > 0 ? pts[k - 1] : 2.0 * p0 - p1;
+            const Vec3 e1 = k + 2 < pts.size() ? pts[k + 2] : 2.0 * p1 - p0;
+            const Vec3 a = (-1.0 * e0 + 3.0 * p0 - 3.0 * p1) + e1;
+            const Vec3 b = (2.0 * e0 - 5.0 * p0 + 4.0 * p1) - e1;
+            const Vec3 c = -1.0 * e0 + p1;
+            return 0.5 * (2.0 * p0 + u * (c + u * (b + u * a)));
+        }
         if (t <= 0) return pts.front();
         if (t >= 1) return pts.back();
         if (kind == Kind::arc) {
             const double a = t * angle;
             return centre + radius * (std::cos(a) * e1 + std::sin(a) * e2);
         }
-        std::size_t k = static_cast<std::size_t>(std::upper_bound(knots.begin(), knots.end(), t) - knots.begin());
-        k = std::min(std::max<std::size_t>(k, 1), pts.size() - 1) - 1;
-        const double u = (t - knots[k]) / (knots[k + 1] - knots[k]);
-        if (kind == Kind::polyLine) return pts[k] + u * (pts[k + 1] - pts[k]);
-        const Vec3& p1 = pts[k];
-        const Vec3& p2 = pts[k + 1];
-        const Vec3 p0 = k > 0 ? pts[k - 1] : 2.0 * pts[0] - pts[1];
-        const Vec3 p3 = k + 2 < pts.size() ? pts[k + 2] : 2.0 * pts.back() - pts[pts.size() - 2];
-        return 0.5 * (2.0 * p1 + u * (p2 - p0) + u * u * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) +
-                      u * u * u * (3.0 * p1 - p0 - 3.0 * p2 + p3));
+        return pts.front();  // (not reached)
     }
 };
 
