@@ -15,6 +15,7 @@
 #include "vela/utilities/extrude_mesh.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -88,8 +89,8 @@ std::vector<D3> readObjEdgePoints(const std::string& text) {
         if (cmd == "v") {
             std::string a, b, c;
             ls >> a >> b >> c;
-            points.push_back({std::strtod(a.c_str(), nullptr), std::strtod(b.c_str(), nullptr),
-                              std::strtod(c.c_str(), nullptr)});
+            points.push_back(
+                {std::strtod(a.c_str(), nullptr), std::strtod(b.c_str(), nullptr), std::strtod(c.c_str(), nullptr)});
             used.push_back(false);
         } else if (cmd == "l" || cmd == "f") {
             std::vector<long> verts;
@@ -168,7 +169,166 @@ Vd faceAreaNormal(const std::vector<int>& f, const std::vector<Vd>& p) {
     return sum;
 }
 
+// OpenFOAM v2412's vtkUnstructuredReader debug log (its debug switch is on
+// by default) for a legacy ASCII file: one "line:N tag:T" per tag, the
+// tag's own lines, the counts and the fields read, by type and name.
+// Tags or versions the emulation does not cover are refused.
+std::string vtkReaderLog2412(const std::string& text) {
+    std::size_t pos = 0;
+    int line = 1;
+    auto getLine = [&]() {
+        std::string r;
+        while (pos < text.size() && text[pos] != '\n') r += text[pos++];
+        if (pos < text.size()) {
+            ++pos;
+            ++line;
+        }
+        if (!r.empty() && r.back() == '\r') r.pop_back();
+        return r;
+    };
+    auto word = [&]() {
+        while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) {
+            if (text[pos] == '\n') ++line;
+            ++pos;
+        }
+        std::string r;
+        while (pos < text.size() && !std::isspace(static_cast<unsigned char>(text[pos]))) r += text[pos++];
+        return r;
+    };
+    auto label = [&]() {
+        const std::string w = word();
+        try {
+            return std::stol(w);
+        } catch (const std::exception&) {
+            io::refuse(kTool, "a VTK file this reader emulation does not follow (\"" + w + "\")");
+        }
+    };
+    auto skip = [&](long n) {
+        for (long i = 0; i < n; ++i) word();
+    };
+    auto quoted = [](const std::string& x) { return "\"" + x + "\""; };
+    std::ostringstream os;
+    const std::string header = getLine();
+    os << "Header   : " << quoted(header) << "\n";
+    double version = 2.0;
+    {
+        std::istringstream hs(header);
+        std::vector<std::string> sp;
+        for (std::string w; hs >> w;) sp.push_back(w);
+        if (sp.size() >= 4 && sp[sp.size() - 2] == "Version") {
+            try {
+                version = std::stod(sp.back());
+                os << "Version  : " << version << "\n";
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    os << "Title    : " << quoted(getLine()) << "\n";
+    const std::string dataType = getLine();
+    os << "dataType : " << quoted(dataType) << "\n";
+    if (dataType != "ASCII") io::refuse(kTool, "a VTK file that is not ASCII");
+    if (version >= 5.0) io::refuse(kTool, "a VTK file of version 5 or later");
+    enum Mode { None, Points, Cells, Other };
+    Mode mode = None;
+    long wanted = -1, nPoints = 0, nFaces = 0, nLines = 0;
+    // (registry, type) -> name -> size
+    std::map<int, std::map<std::string, std::map<std::string, long>>> fields;
+    auto reg = [&]() { return mode == Points ? 1 : mode == Cells ? 0 : 2; };
+    auto fieldType = [&](const std::string& t) -> std::string {
+        if (t == "float" || t == "double") return "scalarField";
+        if (t == "int" || t == "vtkIdType" || t == "unsigned_int" || t == "long" || t == "unsigned_long" ||
+            t == "int64")
+            return "labelField";
+        io::refuse(kTool, "VTK data of type " + t);
+    };
+    for (;;) {
+        const std::string tag = word();
+        if (tag.empty()) break;
+        if (!std::isalpha(static_cast<unsigned char>(tag[0]))) break;
+        os << "line:" << line << " tag:" << tag << "\n";
+        if (tag == "DATASET") {
+            const std::string g = word();
+            os << "geomType : " << g << "\n";
+            if (g != "POLYDATA") io::refuse(kTool, "a VTK DATASET " + g);
+            mode = Other;
+            wanted = -1;
+        } else if (tag == "POINTS") {
+            nPoints = label();
+            os << "Reading " << nPoints << " coordinates\n";
+            word();
+            skip(3 * nPoints);
+        } else if (tag == "POLYGONS" || tag == "LINES") {
+            const long n = label(), nNumbers = label();
+            os << "Reading " << n << (tag == "LINES" ? " lines" : " faces") << " (single block)\n";
+            skip(nNumbers);
+            (tag == "LINES" ? nLines : nFaces) += n;
+        } else if (tag == "POINT_DATA" || tag == "CELL_DATA") {
+            const bool pts = tag == "POINT_DATA";
+            mode = pts ? Points : Cells;
+            wanted = pts ? nPoints : nFaces + nLines;
+            if (label() != wanted) io::refuse(kTool, "a VTK " + tag + " of the wrong size");
+        } else if (tag == "SCALARS") {
+            std::istringstream ls(getLine());
+            std::string name, type;
+            ls >> name >> type;
+            os << "Reading scalar " << name << " of type " << type << " from lookup table\n";
+            if (word() != "LOOKUP_TABLE") io::refuse(kTool, "a VTK SCALARS entry without LOOKUP_TABLE");
+            word();
+            skip(wanted);
+            fields[reg()][fieldType(type)][name] = wanted;
+        } else if (tag == "VECTORS" || tag == "NORMALS") {
+            std::istringstream ls(getLine());
+            std::string name, type;
+            ls >> name >> type;
+            os << "Reading vector " << name << " of type " << type << "\n";
+            skip(3 * wanted);
+            const std::string ft = fieldType(type);
+            if (ft == "scalarField")
+                fields[reg()]["vectorField"][name] = wanted;
+            else
+                fields[reg()][ft][name] = 3 * wanted;
+        } else if (tag == "TEXTURE_COORDINATES") {
+            std::istringstream ls(getLine());
+            std::string name, type;
+            long dim = 0;
+            ls >> name >> dim >> type;
+            os << "Reading texture coords " << name << " dimension " << dim << " of type " << type << "\n";
+            skip(dim * nPoints);
+        } else if (tag == "FIELD") {
+            os << "dataName:" << word() << "\n";
+            const long nArrays = label();
+            os << "numArrays:" << nArrays << "\n";
+            for (long i = 0; i < nArrays; ++i) {
+                const std::string name = word();
+                const long nComp = label(), nTuples = label();
+                const std::string type = word();
+                os << "Reading field " << name << " of " << nTuples << " tuples of rank " << nComp << "\n";
+                if (wanted != -1 && nTuples != wanted) io::refuse(kTool, "a VTK FIELD array of the wrong size");
+                skip(nTuples * nComp);
+                fields[reg()][fieldType(type)][name] = nTuples * nComp;
+            }
+        } else {
+            io::refuse(kTool, "VTK tag " + tag);
+        }
+    }
+    os << "Read points:" << nPoints << " cells:0 faces:" << nFaces << " lines:" << nLines << "\n\n";
+    const char* titles[3] = {"Cell fields:", "Point fields:", "Other fields:"};
+    for (int r = 0; r < 3; ++r) {
+        os << titles[r] << "\n";
+        for (const char* t : {"vectorField", "scalarField", "labelField"}) {
+            const auto it = fields[r].find(t);
+            if (it == fields[r].end() || it->second.empty()) continue;
+            os << "Read " << it->second.size() << ' ' << t << " fields:\nSize\tName\n----\t----\n";
+            for (const auto& [name, size] : it->second) os << size << '\t' << name << "\n";
+            os << "\n";
+        }
+        if (r < 2) os << "\n\n";
+    }
+    return os.str();
+}
+
 int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::string& caseDir) {
+    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
     const std::string model = dict.get<std::string>("extrudeModel");
     if (model != "linearNormal" && model != "linearDirection")
         io::refuse(kTool, "constructFrom surface with extrudeModel " + model);
@@ -207,6 +367,16 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     }
 
     std::string surfName = dict.get<std::string>("surface");
+    const std::string caseAbs = [&] {
+        std::string a = fs::absolute(root).lexically_normal().string();
+        while (a.size() > 1 && a.back() == '/') a.pop_back();
+        return a;
+    }();
+    std::string surfShown = surfName;
+    if (esi2412)
+        for (const auto& [tag, dir] :
+             {std::pair<std::string, std::string>{"<case>", ""}, {"<constant>", "/constant"}, {"<system>", "/system"}})
+            if (surfName.rfind(tag, 0) == 0) surfName = surfShown = caseAbs + dir + surfName.substr(tag.size());
     for (const std::string v : {"$FOAM_CASE", "${FOAM_CASE}"})
         if (surfName.rfind(v, 0) == 0) surfName = caseDir + surfName.substr(v.size());
     if (surfName.find('$') != std::string::npos) io::refuse(kTool, "surface name with variables: " + surfName);
@@ -215,14 +385,49 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     if (ext != "vtk" && ext != "obj" && ext != "stl") io::refuse(kTool, "surface format ." + ext);
     std::cout << "Create time\n\n";
     printOptimisationSwitches(io::readControlDict(caseDir), kTool);
-    std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model
-              << "\nExtruding from surface using model " << model << "\n";
+    const int infoPrec = [&] {
+        const int p = io::readControlDict(caseDir).writeOptions().precision;
+        return p > 0 ? p : 6;
+    }();
+    auto num = [&](double v) {
+        std::ostringstream o;
+        o.precision(infoPrec);
+        o << v;
+        return o.str();
+    };
+    auto vec = [&](const Vd& v) { return "(" + num(v.x) + " " + num(v.y) + " " + num(v.z) + ")"; };
+    if (esi2412) {
+        if (const io::Dictionary* ds =
+                io::readDictionary((root / "system" / "controlDict").string(), io::ParseOptions{})
+                    .findDict("DebugSwitches"))
+            if (ds->found("extrudeModel") || ds->found("vtkUnstructuredReader"))
+                io::refuse(kTool, "DebugSwitches extrudeModel/vtkUnstructuredReader");
+        io::Dictionary shown = coeffs;
+        spaceDictEntries(shown, io::readControlDict(caseDir).writeOptions(), false);
+        std::string t;
+        io::writeDictionary(t, shown, 4, io::readControlDict(caseDir).writeOptions());
+        std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model << "\nSelected extrudeModel for "
+                  << model << " using coeffs \n{\n"
+                  << t << "}\n\nExtruding from surface using model " << model << "\n";
+        if (flip) std::cout << "Flipping normals before extruding\n";
+        if (mergeTol > 0)
+            std::cout << "Collapsing edges < " << num(mergeTol) << " of bounding box\n";
+        else
+            std::cout << "Not collapsing any edges after extrusion\n";
+        std::cout << "\n";
+    } else {
+        std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model
+                  << "\nExtruding from surface using model " << model << "\n";
+    }
     const std::string raw = io::readFileContents(surfName);
+    if (esi2412 && ext != "vtk") io::refuse(kTool, "constructFrom surface from a ." + ext + " file (OpenFOAM v2412)");
     msurf::MeshedSurface surf = ext == "vtk"   ? msurf::readMeshedVtk(raw, surfName, kTool)
                                 : ext == "obj" ? msurf::readMeshedObj(raw, surfName, kTool)
                                                : msurf::readMeshedStl(raw, surfName, kTool);
     if (surf.faces.empty()) io::refuse(kTool, "an empty surface");
-    std::cout << "Extruding surfaceMesh read from file \"" << dict.get<std::string>("surface") << "\"\n\n";
+    std::cout << "Extruding surfaceMesh read from file \"" << (esi2412 ? surfShown : dict.get<std::string>("surface"))
+              << "\"\n\n";
+    if (esi2412) std::cout << vtkReaderLog2412(raw);
     if (flip) {
         std::cout << "Flipping faces.\n\n";
         for (auto& f : surf.faces) std::reverse(f.begin() + 1, f.end());
@@ -328,7 +533,12 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     {
         std::ostringstream os;
         os.precision(6);
-        os << "Extruding surface with :\n    points     : " << nP << "\n    faces      : " << nF << "\n";
+        os << "Extruding surface with :\n    points     : " << (esi2412 ? surf.points.size() : nP)
+           << "\n    faces      : " << nF << "\n";
+        if (esi2412) {
+            const Vd n = faceN[0];
+            os << "    normals[0] : (" << n.x << " " << n.y << " " << n.z << ")\n";
+        }
         std::cout << os.str() << "\n";
     }
 
@@ -422,6 +632,25 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
     }
     const double mergeDim = mergeTol * std::min({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    if (esi2412)
+        std::cout << "Mesh bounding box : " << vec(lo) << " " << vec(hi) << "\n        with span : " << vec(sub(hi, lo))
+                  << "\nMerge distance    : " << num(mergeDim) << "\n\n";
+    if (esi2412 && mergeDim > 0) {
+        std::set<std::pair<label, label>> edges;
+        for (label f = 0; f < out.nFaces(); ++f) {
+            const label b = out.faceOffsets[static_cast<std::size_t>(f)],
+                        n = out.faceOffsets[static_cast<std::size_t>(f) + 1] - b;
+            for (label i = 0; i < n; ++i) {
+                const label a = out.faceVertices[static_cast<std::size_t>(b + i)],
+                            c = out.faceVertices[static_cast<std::size_t>(b + (i + 1) % n)];
+                edges.insert({std::min(a, c), std::max(a, c)});
+            }
+        }
+        std::cout << "Collapsing edges < " << num(mergeDim) << " ...\n\n            Uncollapsed edges = 0 / "
+                  << edges.size() << "\n    Number of points : " << ePts.size()
+                  << "\n    Not visited      : 0\n    Not collapsed    : " << ePts.size()
+                  << "\n    Collapsed        : 0\n\nCollapsing 0 cells\n";
+    }
     if (mergeDim > 0)
         for (label f = 0; f < out.nFaces(); ++f) {
             const label b = out.faceOffsets[static_cast<std::size_t>(f)],
@@ -441,7 +670,7 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     io::WriteOptions wo = io::readControlDict(caseDir).writeOptions();
     wo.pointsMinPrecision = 0;
     const fs::path outDir = root / "constant" / "polyMesh";
-    std::cout << "Writing mesh to \"" << outDir.string() << "\"\n\nEnd\n\n";
+    std::cout << "Writing mesh to \"" << (esi2412 ? caseAbs + "/constant/region0" : outDir.string()) << "\"\n\nEnd\n\n";
     io::writePolyMesh(out, outDir.string(), wo, &ox, "constant/polyMesh");
     io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, "constant/polyMesh");
     io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, "constant/polyMesh");
@@ -485,8 +714,10 @@ std::vector<label> labelHashSetOrder13(const std::vector<label>& inserted, std::
 // keep their first occurrence of each point and go when left with fewer
 // than three; unused points go, the rest keep their order. Prints
 // OpenFOAM 13's log.
+// (v2412 prints the same log; collapsing itself is refused there.)
 template <class Num>
-void collapseShortEdges13(PolyMesh& out, std::vector<D3>& pts, io::MeshExtras& ox, double mergeDim, const Num& num) {
+void collapseShortEdges13(PolyMesh& out, std::vector<D3>& pts, io::MeshExtras& ox, double mergeDim, const Num& num,
+                          bool esi2412) {
     const label nInternal = out.nInternalFaces();
     std::map<std::pair<label, label>, bool> edges;  // (lo, hi) -> on a boundary face
     for (label f = 0; f < out.nFaces(); ++f) {
@@ -505,6 +736,7 @@ void collapseShortEdges13(PolyMesh& out, std::vector<D3>& pts, io::MeshExtras& o
     for (const auto& [e, bnd] : edges) {
         const double d = mag(pts[static_cast<std::size_t>(e.second)] - pts[static_cast<std::size_t>(e.first)]);
         if (!(d < mergeDim)) continue;
+        if (esi2412) io::refuse(kTool, "collapsing edges shorter than mergeTol (OpenFOAM v2412)");
         if (!bnd) io::refuse(kTool, "collapsing an internal edge shorter than mergeTol");
         if (target[static_cast<std::size_t>(e.first)] >= 0 || target[static_cast<std::size_t>(e.second)] >= 0)
             io::refuse(kTool, "collapsing a string of edges shorter than mergeTol");
@@ -601,7 +833,8 @@ void collapseShortEdges13(PolyMesh& out, std::vector<D3>& pts, io::MeshExtras& o
         }
     for (io::Zone& z : ox.pointZones)
         for (label& q : z.labels) q = newPoint[static_cast<std::size_t>(q)];
-    for (const D3& p : np) m.points.emplace_back(static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z));
+    for (const D3& p : np)
+        m.points.emplace_back(static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z));
     out = std::move(m);
     pts = std::move(np);
 }
@@ -630,6 +863,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         }
         const fs::path root(caseDir);
         const bool of13 = io::foundationDialect();
+        const bool esi2412 = !of13 && io::esiVersion() >= 2412;
         // OpenFOAM 13 (systemDict): -dict names a file in system/ when it is
         // a plain name, a directory holding extrudeMeshDict, or a path from
         // the case; the log names it as given.
@@ -669,7 +903,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         const double mergeTol = dict.getOrDefault<double>("mergeTol", 1e-4);
         std::string src = dict.get<std::string>("sourceCase");
         std::string srcShown = src;
-        if (src == "$FOAM_CASE" || src == "${FOAM_CASE}" || src == ".") {
+        if (src == "$FOAM_CASE" || src == "${FOAM_CASE}" || src == "." || (esi2412 && src == "<case>")) {
             srcShown = fs::absolute(root).lexically_normal().string();
             if (srcShown.size() > 1 && srcShown.back() == '/') srcShown.pop_back();
         }
@@ -689,7 +923,8 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         // optional <model>Coeffs, nLayers and expansionRatio read from the
         // coefficients (wedge and plane: one layer).
         const io::Dictionary* modelDict = of13 ? dict.findDict("extrudeModel") : nullptr;
-        const std::string model = modelDict ? modelDict->get<std::string>("type") : dict.get<std::string>("extrudeModel");
+        const std::string model =
+            modelDict ? modelDict->get<std::string>("type") : dict.get<std::string>("extrudeModel");
         // The model's coefficients: <model>Coeffs (sectorCoeffs for wedge in
         // v1912), else the dictionary itself.
         const std::string coeffsName = (model == "wedge" && !of13 ? std::string("sector") : model) + "Coeffs";
@@ -733,6 +968,26 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         } else {
             printOptimisationSwitches(io::readControlDict(caseDir), kTool);
             std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model << "\n";
+            if (esi2412) {
+                // (extrudeModel's DebugInfo: on in v2412's etc/controlDict.)
+                if (const io::Dictionary* ds =
+                        io::readDictionary((root / "system" / "controlDict").string(), po).findDict("DebugSwitches"))
+                    if (ds->found("extrudeModel")) io::refuse(kTool, "DebugSwitches extrudeModel");
+                io::Dictionary shown = coeffs;
+                spaceDictEntries(shown, wo, false);
+                std::string t;
+                io::writeDictionary(t, shown, 4, wo);
+                std::cout << "Selected extrudeModel for " << (model == "wedge" ? std::string("sector") : model)
+                          << " using coeffs \n{\n"
+                          << t << "}\n\nExtruding from " << (meshMode ? "mesh" : "patch") << " using model " << model
+                          << "\n";
+                if (flip) std::cout << "Flipping normals before extruding\n";
+                if (mergeTol > 0)
+                    std::cout << "Collapsing edges < " << num(mergeTol) << " of bounding box\n";
+                else
+                    std::cout << "Not collapsing any edges after extrusion\n";
+                std::cout << "\n";
+            }
         }
         io::MeshExtras extras;
         const std::string srcMeshDir = io::polyMeshDir(src);
@@ -829,7 +1084,8 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             std::string ext = fs::path(pathName).extension().string();
             if (ext == ".gz") ext = fs::path(pathName).stem().extension().string();
             if (ext != ".obj") io::refuse(kTool, "a path extrudeModel file that is not OBJ");
-            const fs::path pathFile = fs::path(pathName).is_absolute() ? fs::path(pathName) : fs::path(caseDir) / pathName;
+            const fs::path pathFile =
+                fs::path(pathName).is_absolute() ? fs::path(pathName) : fs::path(caseDir) / pathName;
             const std::vector<D3> pp = readObjEdgePoints(io::readFileContents(pathFile.string()));
             if (pp.size() < 2) io::refuse(kTool, "a path with fewer than two points");
             const std::size_t nPath = pp.size();
@@ -871,7 +1127,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             const Frame f0 = basis(directions[0], pathNormals[0]);
             const double total = distances.back();
             layerPoint = [&, pp, distances, directions, pathNormals, f0, total, basis](const D3& p, const D3&,
-                                                                                      label k) {
+                                                                                       label k) {
                 const double d = sumThickness(k) * total;
                 std::size_t frame = distances.size() - 1;
                 for (std::size_t i = 0; i + 1 < distances.size(); ++i)
@@ -930,19 +1186,23 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         } else {
             io::refuse(kTool, "extrudeModel " + model);
         }
-        if (of13) {
+        if (of13 || esi2412) {
             std::cout << "Extruding patches " << sourcePatches.size() << "(";
             for (std::size_t i = 0; i < sourcePatches.size(); ++i) std::cout << (i ? " " : "") << sourcePatches[i];
-            std::cout << ") on mesh \"" << srcShown << "\"\n\nCreate mesh for time = 0\n\nAdding overall 0 processor patches.\n";
+            std::cout << ") on mesh \"" << srcShown << "\"\n\n";
+            // (v2412: the source case's Time reports its switches again.)
+            if (esi2412) printOptimisationSwitches(io::readControlDict(src), kTool);
+            std::cout << "Create mesh for time = 0\n\nAdding overall 0 processor patches.\n";
         } else {
             std::cout << "Extruding patches " << sourcePatches.size() << " on mesh \"" << src << "\"\n";
         }
         for (std::size_t i = 0; i < nP; ++i)
             for (label k = 1; k <= nLayers; ++k) outPts.push_back(layerPoint(outPts[i], normals[i], k));
-        if (of13) {
+        if (of13 || esi2412) {
             double moved = 0;
-            for (std::size_t i = 0; i < nP; ++i) moved = std::max(moved, mag(layerPoint(outPts[i], normals[i], 0) - outPts[i]));
-            if (moved > std::numeric_limits<double>::epsilon()) {
+            for (std::size_t i = 0; i < nP; ++i)
+                moved = std::max(moved, mag(layerPoint(outPts[i], normals[i], 0) - outPts[i]));
+            if (moved > (esi2412 ? 1e-15 : std::numeric_limits<double>::epsilon())) {
                 if (model != "wedge" && model != "path")
                     io::refuse(kTool, "an extrudeModel whose layer 0 moves the patch points");
                 std::cout << "Moving mesh to layer0 points since differ from original points - this can happen "
@@ -1117,6 +1377,15 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                             gb = localPoints[static_cast<std::size_t>(b)];
                 const auto it = edgePatch.find({std::min(ga, gb), std::max(ga, gb)});
                 if (it == edgePatch.end()) throw std::runtime_error("open edge of the extruded patches");
+                // (v2412 aborts in polyTopoChange when side faces would go
+                // to a coupled patch.)
+                if (esi2412) {
+                    const std::string& st = mesh.patches[static_cast<std::size_t>(it->second)].type;
+                    if (st.rfind("cyclic", 0) == 0 || st == "processor")
+                        io::refuse(kTool, "side faces on the coupled patch " +
+                                              mesh.patches[static_cast<std::size_t>(it->second)].name +
+                                              " (OpenFOAM v2412 aborts)");
+                }
                 const label sf = sideSource(a, b);
                 const bool t = sideToggle(sf, f);
                 for (label k = 0; k < nLayers; ++k)
@@ -1222,10 +1491,11 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             }
             const D3 span = hi - lo;
             const double mergeDim = mergeTol * std::min({span.x, span.y, span.z});
-            if (of13) {
-                std::cout << "Mesh bounding box : " << vec(lo) << " " << vec(hi) << "\n        with span : " << vec(span)
-                          << "\nMerge distance    : " << num(mergeDim) << "\n\n";
-                if (mergeDim > 0) collapseShortEdges13(out, outPts, ox, mergeDim, num);
+            if (of13 || esi2412) {
+                std::cout << "Mesh bounding box : " << vec(lo) << " " << vec(hi)
+                          << "\n        with span : " << vec(span) << "\nMerge distance    : " << num(mergeDim)
+                          << "\n\n";
+                if (mergeDim > 0) collapseShortEdges13(out, outPts, ox, mergeDim, num, esi2412);
             }
             if (mergeDim > 0 && !of13)
                 for (label f = 0; f < out.nFaces(); ++f) {
@@ -1240,7 +1510,14 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 }
         }
         const fs::path outDir = root / "constant" / "polyMesh";
-        std::cout << "Writing mesh to \"" << (of13 ? std::string("constant/region0") : outDir.string()) << "\"\n\n";
+        std::string shownOut = of13 ? std::string("constant/region0") : outDir.string();
+        if (esi2412) {
+            // (mesh.objectPath(): the case's absolute path.)
+            shownOut = fs::absolute(root).lexically_normal().string();
+            while (shownOut.size() > 1 && shownOut.back() == '/') shownOut.pop_back();
+            shownOut += "/constant/region0";
+        }
+        std::cout << "Writing mesh to \"" << shownOut << "\"\n\n";
         io::writePolyMesh(out, outDir.string(), wo, &ox, "constant/polyMesh");
         if (meshMode) {
             // The added cells, as cellSet addedCells.
@@ -1261,11 +1538,25 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 text += "\n" + std::to_string(order.size()) + "\n(\n";
                 for (label c : order) text += std::to_string(c) + " \n";
                 text += ")";
+            } else if (esi2412) {
+                // v2412: the labelHashSet (128 buckets, grown) copied into
+                // the cellSet (same capacity), written in hash order after
+                // a blank line (short lists inline).
+                label cap = 128;
+                for (std::size_t i = 1; i <= added.size(); ++i)
+                    if (static_cast<double>(i) / static_cast<double>(cap) > 0.8) cap *= 2;
+                const std::vector<label> order = labelHashSetOrder(labelHashSetOrder(added, 128), cap);
+                io::WriteOptions so = wo;
+                so.binary = false;
+                const std::size_t at = text.size();
+                io::appendLabelList(text, order.data(), order.size(), so);
+                io::foundationListGap(text, at, false);
+                if (order.size() <= 10 && text.back() == '\n') text.pop_back();
             } else {
-            // (A HashSet: written as text whatever the format.)
-            io::WriteOptions so = wo;
-            so.binary = false;
-            io::appendLabelList(text, added.data(), added.size(), so);
+                // (A HashSet: written as text whatever the format.)
+                io::WriteOptions so = wo;
+                so.binary = false;
+                io::appendLabelList(text, added.data(), added.size(), so);
             }
             text += io::fileFooter();
             io::writeFileContents((outDir / "sets" / "addedCells").string(), text, wo.compress);

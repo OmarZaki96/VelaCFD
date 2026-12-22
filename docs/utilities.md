@@ -2993,6 +2993,20 @@ identical; the 3 `constructFrom surface` calls are refused). Every
 file of the case must hold the same tokens. A must-fail control changes
 the thickness by 3%.
 
+In the OpenFOAM v2412 dialect the log is v2412's (the extrudeModel
+coefficients, the source case's switches, bounding box, merge distance and
+edge-collapse counts, the output path `<case>/constant/region0`), the
+addedCells set is written in v2412's hash order, and `constructFrom
+surface` reads legacy ASCII VTK surfaces (`<constant>/...` names expanded)
+with the debug log of v2412's VTK reader, which is on by default. Edges
+that v2412 would collapse, extrusions whose side faces would go to a
+cyclic (v2412 aborts), VTK files of version 5 or later and other surface
+formats are refused. The `extrudeMesh2412` gate
+(`tests/utilities/extrude_mesh2412_validation.sh`) compares files and logs
+with stored v2412 output for linearNormal, linearDirection, wedge,
+`constructFrom mesh` and a VTK surface with point, cell and field data;
+all 7 extrudeMesh calls of the v2412 tutorials that run are identical.
+
 ## extrudeToRegionMesh
 
 ```bash
