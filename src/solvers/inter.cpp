@@ -130,16 +130,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     checkSupport();
     readProperties();
     initFields();
-    if (overset) {
-        if (!meshMoving())
-            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
-        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
-        ctx_->setOverset(overset_);
-        const label n = ctx_->nCells();
-        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-        interpolatedCells_ =
-            Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-    }
+    if (overset) setupOverset();
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -172,13 +163,16 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
 }
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{d.pressureName, true, d.compressible};
-          s.pressureReference = d.pressureReference;
-          s.movingMesh = d.movingMesh;
-          s.refiningMesh = d.refiningMesh;
-          return s;
-      }()),
+    : IncompressibleSolver(caseDir, log, "PIMPLE",
+                           [&] {
+                               allowOversetPatches(d.overset);
+                               Setup s{d.pressureName, true, d.compressible};
+                               s.pressureReference = d.pressureReference;
+                               s.movingMesh = d.movingMesh || d.overset;
+                               s.refiningMesh = d.refiningMesh && !d.overset;
+                               s.overset = d.overset;
+                               return s;
+                           }()),
       mrfUse_(d.mrf) {
     checkSupport();
 }

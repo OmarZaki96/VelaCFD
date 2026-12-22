@@ -244,7 +244,11 @@ void CompressibleInterSolver::correctPhasePhi() {
 }
 
 bool CompressibleInterSolver::addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) {
-    if (phaseTransport_.empty()) return false;
+    if (phaseTransport_.empty()) {
+        if (!acceptorPasses()) return false;
+        oversetStresses(UEqn, gradU);
+        return true;
+    }
     const fv::FvContext& ctx = *ctx_;
     fv::volVectorField& U = *U_;
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");

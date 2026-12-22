@@ -220,6 +220,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/inter_overset.cpp
   src/solvers/over_inter.cpp
   src/solvers/over_inter_phase_change.cpp
   src/solvers/over_rho_pimple.cpp

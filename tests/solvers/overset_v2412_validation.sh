@@ -25,6 +25,9 @@
 #                    and vapour (SchnerrSauer), kEpsilon, rotors at 2000
 #                    rad/s, 10 steps of 1e-5 s
 #   twoRotorsRho     overRhoPimpleDyMFoam twoSimpleRotors, 5 steps
+#   twoRotorsComp    overCompressibleInterDyMFoam: the twoSimpleRotors mesh
+#                    with the v2412 tutorial's water and air thermo (as in
+#                    compressibleTwoSimpleRotors), kEpsilon, 5 steps
 #   movingBox        overBuoyantPimpleDyMFoam movingBox, 5 steps
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
@@ -277,6 +280,78 @@ run "$C" overInterPhaseChangeDyMFoam
 # sign of that round-off decides the MULES outflow test on the wall faces,
 # so the two codes stay ~1e-7 apart here (not growing over the 10 steps).
 CASE_TOL=1e-6 check "$C" 0.0001 alpha.water U p_rgh p k epsilon
+
+# ---- overCompressibleInterDyMFoam (v2412's compressibleTwoSimpleRotors set-up
+# on the overInterDyMFoam tutorial's mesh, which it shares)
+C="$WORK/twoRotorsComp"
+echo "== twoRotorsComp"
+rm -rf "$C"
+cp -r "$WORK/rotorsBase" "$C"
+tighten "$C" 0.0001 5
+sed -i 's/^application .*/application overCompressibleInterDyMFoam;/' "$C/system/controlDict"
+python3 - "$C" <<'EOF'
+import re, sys
+c = sys.argv[1]
+def write(path, body, cls="dictionary", obj=None):
+    obj = obj or path.split("/")[-1]
+    open(f"{c}/{path}", "w").write(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class " + cls + ";\n    object " + obj + ";\n}\n\n" + body)
+import os
+os.remove(f"{c}/constant/transportProperties")
+write("constant/thermophysicalProperties",
+      "phases (water air);\n\npMin 10000;\n\nsigma\n{\n    type constant;\n    sigma 0.07;\n}\n")
+def phase(eos, mw, extra, cp, mu, pr):
+    return ("thermoType\n{\n    type heRhoThermo;\n    mixture pureMixture;\n    transport const;\n"
+            "    thermo hConst;\n    equationOfState " + eos + ";\n    specie specie;\n"
+            "    energy sensibleInternalEnergy;\n}\n\nmixture\n{\n    specie\n    {\n        molWeight " + mw +
+            ";\n    }\n" + extra + "    thermodynamics\n    {\n        Cp " + cp + ";\n        Hf 0;\n    }\n"
+            "    transport\n    {\n        mu " + mu + ";\n        Pr " + pr + ";\n    }\n}\n")
+write("constant/thermophysicalProperties.water",
+      phase("perfectFluid", "18.0", "    equationOfState\n    {\n        R 3000;\n        rho0 1027;\n    }\n",
+            "4195", "3.645e-4", "2.289"))
+write("constant/thermophysicalProperties.air", phase("perfectGas", "28.9", "", "1007", "1.84e-05", "0.7"))
+p = f"{c}/constant/turbulenceProperties"
+s = open(p).read()
+s = re.sub(r"^simulationType\s+[^;]*;", "simulationType RAS;", s, flags=re.M)
+open(p, "w").write(s)
+cons = '    #includeEtc "caseDicts/setConstraintTypes"\n'
+ov = "    overset\n    {\n        type overset;\n    }\n"
+write("0/T", "dimensions [0 0 0 1 0 0 0];\n\ninternalField uniform 300;\n\nboundaryField\n{\n" + cons +
+      '    "(hole|outlet|inlet)"\n    {\n        type fixedValue;\n        value $internalField;\n    }\n'
+      "    walls\n    {\n        type fixedValue;\n        value uniform 400;\n    }\n" + ov + "}\n", "volScalarField")
+write("0/p", "dimensions [1 -1 -2 0 0 0 0];\n\ninternalField uniform 1e5;\n\nboundaryField\n{\n" + cons +
+      '    "(walls|hole|outlet|inlet)"\n    {\n        type calculated;\n        value $internalField;\n    }\n' +
+      ov + "}\n", "volScalarField")
+write("0/alphat", "dimensions [1 -1 -1 0 0 0 0];\n\ninternalField uniform 0;\n\nboundaryField\n{\n" + cons +
+      '    "(outlet|inlet)"\n    {\n        type calculated;\n        value $internalField;\n    }\n'
+      '    "(walls|hole)"\n    {\n        type compressible::alphatWallFunction;\n        value $internalField;\n    }\n' +
+      ov + "}\n", "volScalarField")
+p = f"{c}/0/p_rgh"
+s = open(p).read()
+s = re.sub(r"internalField\s+uniform\s+[^;]+;", "internalField uniform 1e5;", s)
+open(p, "w").write(s)
+p = f"{c}/system/fvSchemes"
+s = open(p).read()
+s = s.replace("div(phi,epsilon)", "div(rhoPhi,epsilon)").replace("div(phi,k)", "div(rhoPhi,k)")
+s = re.sub(r"(divSchemes\s*\{)", r"\1\n    div(rhoPhi,T) Gauss upwind;\n    div(rhoPhi,K) Gauss upwind;\n"
+           r"    div((phi+meshPhi),p) Gauss linear;", s, count=1)
+s = re.sub(r"(oversetInterpolation\s*\{[^}]*method\s+)\w+;", r"\1inverseDistance;", s)
+open(p, "w").write(s)
+p = f"{c}/system/fvSolution"
+s = open(p).read()
+s = s.replace('"(U|k|epsilon)"', '"(U|k|epsilon|T)"').replace('"(U|k|epsilon)Final"', '"(U|k|epsilon|T)Final"')
+for k in ("correctPhi", "ddtCorr", "pRefPoint", "pRefValue"):
+    s = re.sub(rf"^\s*{k}\s+[^;]*;\n", "", s, flags=re.M)
+open(p, "w").write(s)
+EOF
+grep -q "inverseDistance" "$C/system/fvSchemes" || { echo "overset method not set in $C"; exit 1; }
+run "$C" overCompressibleInterDyMFoam
+# The interface curvature (-div of the normalised alpha gradient) turns
+# round-off in alpha (cells at 0 or 1 +- 1e-14, and the alpha predictor's
+# smoother, which takes one more sweep here than v2412's) into ~1e-3 of
+# the tiny curvature of nearly uniform cells: the codes stay ~2e-7 apart
+# (flat over the steps). With sigma 0 they agree to 1e-9.
+CASE_TOL=1e-6 check "$C" 0.0005 alpha.water U p_rgh T k epsilon
 
 # ---- overRhoPimpleDyMFoam twoSimpleRotors
 C="$WORK/twoRotorsRho"

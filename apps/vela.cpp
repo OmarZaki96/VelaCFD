@@ -227,6 +227,7 @@ enum class Kind {
     overBuoyantPimple,
     overInter,
     overInterPhaseChange,
+    overCompressibleInter,
     overRhoPimple,
     overRhoSimple,
     rhoCentralDyM,
@@ -419,6 +420,8 @@ const std::vector<Application> applications = {
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
+    {"overCompressibleInterDyMFoam", Kind::overCompressibleInter,
+     "compressibleInterFoam on moving overset meshes (OpenFOAM v2412)"},
     {"overInterPhaseChangeDyMFoam", Kind::overInterPhaseChange,
      "interPhaseChangeFoam (cavitation) on moving overset meshes (OpenFOAM v2412)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
@@ -941,6 +944,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
             case Kind::overInterPhaseChange:
                 return apps::runSolver<solvers::OverInterPhaseChangeSolver>(o, label.c_str(), out);
+            case Kind::overCompressibleInter:
+                return apps::runSolver<solvers::OverCompressibleInterSolver>(o, label.c_str(), out);
             case Kind::overRhoPimple:
                 return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
             case Kind::overRhoSimple:

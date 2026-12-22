@@ -37,8 +37,10 @@ public:
     // isoAlpha or gradAlpha reconstruction, a face velocity Uf for
     // ddtCorr, no contErr p term in the temperature equation). Static
     // meshes, serial.
+    // overset: overCompressibleInterDyMFoam (OpenFOAM v2412), the static
+    // forms on a moving overset mesh (OverCompressibleInterSolver).
     CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false,
-                            bool isoAdvector = false);
+                            bool isoAdvector = false, bool overset = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -148,7 +150,28 @@ protected:
     const fv::volScalarField* laminarViscosityField() const override { return nullptr; }
     const fv::surfaceScalarField& turbulenceFlux() const override { return *rhoPhi_; }
 
-private:
+    // overCompressibleInterDyMFoam: the masked Courant numbers and the
+    // fields interpolated after the motion.
+    void courantNumber(scalar& mean, scalar& max) const override;
+    void alphaCourantNumber(scalar& mean, scalar& max) const override;
+    void interpolateOversetFields() override;
+    // v2412 pEqn.H after the solve: U = cellMask*(HbyA + rAU*rec), one
+    // acceptor pass per operation (the plain sum without overset).
+    void correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,
+                                const fv::volVectorField& rec);
+    // v2412 pEqn.H head: rAU = 1.0/UEqn.A(), HbyA = constrainHbyA(rAU*H),
+    // phiHbyA = flux(HbyA) (no ddtCorr), phig = (surfaceTensionForce -
+    // ghf snGrad(rho)) faceMask rAUf |Sf|, constrainPressure.
+    PRghFluxes oversetPRghFluxes(fv::fvVectorMatrix& UEqn);
+    // v2412 overset passes: (alpha1*rho1 + alpha2*rho2)*gh, and pEqn's
+    // p = max(p_rgh + that, pMin), p_rgh = p - that.
+    // v2412 overset: alpha_i*thermo_i.alphaEff(alphat) with its acceptor
+    // passes (cells).
+    void phaseAlphaEffV24(const thermo::FluidThermo& th, const scalar* phaseAlpha, Array<scalar>& out) const;
+    void mixtureRhoGhV24(Array<scalar>& out) const;
+    void mixtureStaticPressureV24();
+
+protected:
     void readThermo();
 
     void createAlphat();
@@ -238,6 +261,14 @@ class CompressibleInterDyMSolver : public CompressibleInterSolver {
 public:
     CompressibleInterDyMSolver(const std::string& caseDir, std::ostream& log)
         : CompressibleInterSolver(caseDir, log, true) {}
+};
+
+// overCompressibleInterDyMFoam (OpenFOAM v2412): compressibleInterFoam's
+// static-mesh forms on a moving overset mesh (dynamicOversetFvMesh).
+class OverCompressibleInterSolver : public CompressibleInterSolver {
+public:
+    OverCompressibleInterSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, false, false, true) {}
 };
 
 }  // namespace vela::solvers

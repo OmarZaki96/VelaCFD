@@ -116,8 +116,35 @@ public:
     virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
     // v2412 overset solvers: a field result's acceptor pass (interpolation
     // at the interpolated cells); none elsewhere.
-    virtual bool acceptorPasses() const { return false; }
-    virtual void acceptorPass(scalar* /*x*/) const {}
+    bool acceptorPasses() const { return v24_ && overset_ && !overset_->solving(); }
+    void acceptorPass(scalar* x) const {
+        if (acceptorPasses()) overset_->interpolate(x);
+    }
+    // Overset members (inter_overset.cpp). setupOverset: the stencil
+    // interpolation and the masks (all 1 until the first update).
+    void setupOverset();
+    // After the motion (first outer corrector): the stencil, U's boundary
+    // conditions, the fields (interpolateOversetFields), gh, the masks,
+    // Uf and phi = Sf & Uf blended with the old face mask, the mixture,
+    // phi *= faceMask, phi relative.
+    void updateOverset();
+    virtual void interpolateOversetFields() {}
+    // Whether U's patch i is an overset mesh patch (its condition may be
+    // another type with patchType overset).
+    bool oversetMeshPatch(label i) const;
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
+    // a field whose evaluation interpolates the acceptor cells.
+    // v2412 courant: phiMask = localMin(cellMask + interpolatedCells).
+    Array<scalar> maskedFluxSum(bool v24Courant = false) const;
+    void oversetCourantNumber(scalar& mean, scalar& max) const;
+    void oversetAlphaCourantNumber(scalar& mean, scalar& max) const;
+    // v2412: an overset patch's values follow its interpolated cells.
+    void oversetPatchFromCells(fv::volScalarField& f) const;
+    // v2412 divDevRhoReff(rho, U) on an overset mesh: - div((rho*nuEff)*
+    // dev2(T(grad(U)))) - laplacian(rho*nuEff, U), each field result
+    // interpolated at the acceptors (nuEff = nut + nu its own result).
+    void oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU);
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
@@ -160,6 +187,8 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // dynamicOversetFvMesh (overCompressibleInterDyMFoam).
+        bool overset = false;
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
@@ -327,6 +356,8 @@ protected:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
     bool masksSet_ = false;
+    // OpenFOAM v2412 overset rules (io::v2412Dialect()).
+    bool v24_ = false;
 };
 
 // overInterDyMFoam: interFoam on overset meshes (dynamicOversetFvMesh).
@@ -335,26 +366,13 @@ public:
     OverInterSolver(const std::string& caseDir, std::ostream& log);
     void step() override;
     // Building blocks (public for nvcc's device lambdas).
-    // The overset updates after mesh.update() on the first outer corrector;
-    void updateOverset();
+    void interpolateOversetFields() override;
     void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
-    // Whether U's patch i is an overset mesh patch (its condition may be
-    // another type with patchType overset).
-    bool oversetMeshPatch(label i) const;
     void phaseChangeStaticPressure();
-    bool acceptorPasses() const override { return v24_ && overset_ && !overset_->solving(); }
-    void acceptorPass(scalar* x) const override {
-        if (acceptorPasses()) overset_->interpolate(x);
-    }
-    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
-    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
-    // a field whose evaluation interpolates the acceptor cells.
-    void courantNumber(scalar& mean, scalar& max) const override;
-    void alphaCourantNumber(scalar& mean, scalar& max) const override;
-    // v2412 courant: phiMask = localMin(cellMask + interpolatedCells).
-    Array<scalar> maskedFluxSum(bool v24Courant = false) const;
+    void courantNumber(scalar& mean, scalar& max) const override { oversetCourantNumber(mean, max); }
+    void alphaCourantNumber(scalar& mean, scalar& max) const override { oversetAlphaCourantNumber(mean, max); }
     // OpenFOAM v2412 (io::v2412Dialect()): every field result is
     // interpolated at the acceptors, one pass per operation.
     void correctMixture() override;
@@ -362,8 +380,6 @@ public:
     void blendAlphaCorrection(scalar* alpha1, const scalar* alpha10) override;
     void correctAlpha2() override;
     std::unique_ptr<fv::volScalarField> faceForceDensity() const override;
-    // v2412: an overset patch's values follow its interpolated cells.
-    void oversetPatchFromCells(fv::volScalarField& f) const;
     bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) override;
 
 protected:
@@ -371,7 +387,6 @@ protected:
     // overInterPhaseChangeDyMFoam's pressure corrector (HbyA built directly,
     // adjustPhi, the mass transfer terms, the reference level on p).
     bool phaseChange_ = false;
-    bool v24_ = false;
     bool adjustFringe_ = false;
 
 private:

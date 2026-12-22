@@ -548,8 +548,8 @@ tolerances, on the tutorials of overPimpleDyMFoam, overSimpleFoam,
 overRhoPimpleDyMFoam, overRhoSimpleFoam, overBuoyantPimpleDyMFoam,
 overInterDyMFoam (simpleRotor, twoSimpleRotors, twoSquaresOutDomain,
 floatingBody, floatingBodyWithSpring, rigidBodyHull),
-overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overLaplacianDyMFoam and
-overPotentialFoam.
+overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
+(compressibleTwoSimpleRotors), overLaplacianDyMFoam and overPotentialFoam.
 
 - `staticOversetFvMesh`: the stencil is built once and fields are not
   interpolated by a mesh update.
@@ -557,6 +557,12 @@ overPotentialFoam.
   an optional `zone`: after every matrix product the interpolated cells of
   the zone are shifted so the flux through the fringe balances, as v2412's
   overset patch does. PBiCGStab only, serial only; other solvers refuse it.
+- `overCompressibleInterDyMFoam` (v2412 only): laminar or a single-mixture
+  RAS model, no momentum predictor and no `moveMeshOuterCorrectors`; the
+  per-phase transport, the Foundation forms and isoAdvector refuse. With
+  surface tension the results stay about 2e-7 from v2412's: the interface
+  curvature magnifies round-off in alpha in nearly uniform cells (without
+  surface tension they agree to 1e-9).
 - Open: when cells change type (a new acceptor, or a hole that opens), the
   first step after it can differ by about 1e-8 (simpleRotor, rotatingSquare).
 - Gate: `tests/solvers/overset_v2412_validation.sh` compares against stored

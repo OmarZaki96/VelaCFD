@@ -864,10 +864,10 @@ estimate = 240
 
 [[gate]]
 name = "oversetV2412"
-title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple, overInter, overInterPhaseChange, overRho, overBuoyant) against stored v2412 results"
+title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
 shard = "multiphase-b"
 script = "tests/solvers/overset_v2412_validation.sh"
-estimate = 300
+estimate = 420
 
 [[gate]]
 name = "finiteArea"

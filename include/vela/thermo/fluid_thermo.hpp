@@ -733,6 +733,8 @@ public:
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
+    // Cp/Cpv on cells (OpenFOAM CpByCpv()).
+    Array<scalar> CpByCpvCells() const;
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
