@@ -812,7 +812,30 @@ template <class T>
 template <class T>
 class OversetPatchField : public MixedPatchField<T> {
 public:
-    using MixedPatchField<T>::MixedPatchField;
+    OversetPatchField(const FvContext& ctx, label patchi, typename MixedPatchField<T>::Kind kind,
+                      const PatchFieldSpec<T>& spec, const std::string& type)
+        : MixedPatchField<T>(ctx, patchi, kind, spec, type) {
+        if (spec.dict) {
+            const io::Dictionary& d = *spec.dict;
+            if (d.found("fluxCorrection"))
+                fluxCorrection_ = d.template get<bool>("fluxCorrection");
+            else if (d.found("massCorrection"))
+                fluxCorrection_ = d.template get<bool>("massCorrection");
+            if (d.found("zone")) zone_ = d.template get<label>("zone");
+        }
+        if (fluxCorrection_ && FieldTraits<T>::nComponents != 1)
+            io::refuse("overset", "overset fluxCorrection: only scalar fields");
+    }
+    bool oversetFluxCorrection(label& zone) const override {
+        zone = zone_;
+        return fluxCorrection_;
+    }
+
+private:
+    bool fluxCorrection_ = false;
+    label zone_ = -1;
+
+public:
     void valueInternalCoeffs(T* out) const override {
         if (io::v2412Dialect()) {
             zeroPatch(this->bstart_, this->size_, out);

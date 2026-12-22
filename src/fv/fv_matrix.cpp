@@ -901,6 +901,72 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
 }
 
 template <class T>
+void FvMatrix<T>::setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
+                                           const linalg::LinearSolver& solver) const {
+    if (!io::v2412Dialect() || ov.distributed())
+        io::refuse("overset", "overset fluxCorrection: only OpenFOAM v2412 cases on one processor");
+    if (solver.controls().solver != "PBiCGStab")
+        io::refuse("overset",
+                   "overset fluxCorrection: only the PBiCGStab solver (OpenFOAM v2412 does not support "
+                   "GAMG with it)");
+    const std::vector<label>& ct = ov.stencil().cellTypes;
+    const std::vector<label>& zid = ov.zoneID();
+    const std::vector<label>& own = ov.owners();
+    const std::vector<label>& nei = ov.neighbours();
+    auto spanToHost = [](Span<const scalar> x) {
+        std::vector<scalar> h(static_cast<std::size_t>(x.size()));
+        if (!h.empty()) mem::copyBackendToHost(h.data(), x.data(), h.size() * sizeof(scalar));
+        return h;
+    };
+    const std::vector<scalar> up = spanToHost(std::as_const(A_).upper());
+    const std::vector<scalar> lo = spanToHost(std::as_const(A_).lower());
+    std::vector<label> fo, fn;
+    std::vector<scalar> fu, fl;
+    scalar offDiag = 0;
+    for (std::size_t f = 0; f < nei.size(); ++f) {
+        const label o = own[f], nb = nei[f];
+        const bool ownCalc = ct[o] == overset::calculated && ct[nb] == overset::interpolated;
+        const bool neiCalc = ct[o] == overset::interpolated && ct[nb] == overset::calculated;
+        if (!(ownCalc || neiCalc) || (zone != -1 && zid[o] != zone)) continue;
+        // massIn += sign*(u psi_nei - l psi_own); sign -1 if the owner is
+        // the interpolated cell.
+        const scalar sg = neiCalc ? scalar(-1) : scalar(1);
+        fo.push_back(o);
+        fn.push_back(nb);
+        fu.push_back(sg * up[f]);
+        fl.push_back(sg * lo[f]);
+        offDiag += neiCalc ? lo[f] : up[f];
+    }
+    std::vector<label> cells;
+    for (std::size_t c = 0; c < ct.size(); ++c)
+        if (ct[c] == overset::interpolated && (zone == -1 || zid[c] == zone)) cells.push_back(static_cast<label>(c));
+    struct Fringe {
+        Array<label> o, n, cells;
+        Array<scalar> u, l;
+        scalar offDiag;
+    };
+    auto fr = std::make_shared<Fringe>();
+    fr->o.assign(fo);
+    fr->n.assign(fn);
+    fr->u.assign(fu);
+    fr->l.assign(fl);
+    fr->cells.assign(cells);
+    fr->offDiag = offDiag;
+    M.setPsiAdjust([fr](scalar* psi) {
+        const label nf = static_cast<label>(fr->o.size()), ncl = static_cast<label>(fr->cells.size());
+        const label* po = fr->o.data();
+        const label* pn = fr->n.data();
+        const scalar* pu = fr->u.data();
+        const scalar* pl = fr->l.data();
+        const scalar massIn =
+            parallel_sum_global<scalar>(nf, VELA_LAMBDA(label i) { return pu[i] * psi[pn[i]] - pl[i] * psi[po[i]]; });
+        const scalar corr = -massIn / fr->offDiag;
+        const label* pc = fr->cells.data();
+        parallel_for(ncl, VELA_LAMBDA(label i) { psi[pc[i]] += corr; });
+    });
+}
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                                  const Overset& ov) {
     const FvContext& ctx = context();
@@ -950,6 +1016,20 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         oversetInterpRows(static_cast<label>(ov.interpolationCells().size()), ov.interpolationCells().data(),
                           ov.stencilOffsets().data(), ov.stencilWeights().data(), ov.entryFaces().data(),
                           ov.entryUpper().data(), norm.data(), ov.factor().data(), dMod.data(), u.data(), l.data());
+    }
+
+    // v2412 fluxCorrection on the overset patch: after every matrix product
+    // the solver's vector is shifted in the interpolated cells of the zone
+    // by -massIn/offDiag, massIn the net flux (original upper/lower) through
+    // the internal faces between calculated and interpolated cells.
+    if constexpr (nc == 1) {
+        label zone = -1;
+        bool fc = false;
+        for (label i = 0; i < psi_->nPatches() && !fc; ++i) {
+            const auto& pf = psi_->patchField(i);
+            if (pf.size() > 0 && pf.type() == "overset") fc = pf.oversetFluxCorrection(zone);
+        }
+        if (fc) setOversetFluxCorrection(M, ov, zone, solver);
     }
 
     static const char* names3[] = {"x", "y", "z"};

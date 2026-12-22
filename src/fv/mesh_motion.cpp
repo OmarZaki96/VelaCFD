@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -471,7 +472,20 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     io::notices().watch(dict, "constant/dynamicMeshDict");
     dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+    // staticOversetFvMesh: an overset mesh that does not move (the stencil
+    // is built once; the overset solver sets it up itself).
     if (type == "staticFvMesh") return nullptr;
+    if (type == "staticOversetFvMesh") {
+        // OpenFOAM ignores its motion solver entries too.
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) markAll(e->dict());
+            }
+        };
+        markAll(dict);
+        return nullptr;
+    }
     if (type == "dynamicMultiMotionSolverFvMesh") {
         // One motion solver per cellZone, applied in order to the zone's
         // points (a point in two zones takes the later solver's position).

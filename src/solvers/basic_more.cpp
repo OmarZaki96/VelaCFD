@@ -118,6 +118,10 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log, 
         tp = io::readDictionary(file, po);
         io::notices().watch(tp, file, {});
         const scalar DT = fv::options_detail::readDimensionedScalar(tp, "DT");
+        // OpenFOAM's laplacianFoam family reads DT only; tutorials keep
+        // incompressible leftovers (transportModel, nu) it ignores too.
+        for (const char* k : {"transportModel", "nu"})
+            if (const io::Entry* e = tp.findEntry(k)) e->markUsed();
         DT_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT, "calculated");
     }
     ctx_->registry().add(*DT_);
@@ -184,6 +188,7 @@ void LaplacianSolver::solveT() {
         fvOptions_->constrain(M);
         logSolve(M.solve(linearSolver(n)));
         fvOptions_->correct(T);
+        afterTSolve(M);
     }
     profileMark("laplacian");
 }
