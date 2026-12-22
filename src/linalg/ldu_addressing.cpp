@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
+#include <memory>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -212,9 +214,42 @@ LduAddressingView LduAddressing::view() const {
     return v;
 }
 
+namespace {
+// Colourings of recently coloured row structures (this thread's): a moving
+// mesh builds its addressing (and every GAMG level's) again each move, and
+// the rows usually come out the same. The colouring is a function of the
+// rows alone, so an equal structure takes the same one. Bounded by entries
+// and by cells, so that it holds about one GAMG hierarchy of the largest
+// system.
+struct ColoringCacheEntry {
+    label nCells = 0, nFaces = 0;
+    std::vector<label> offsets, cols, entries;
+    std::shared_ptr<const Coloring> coloring;
+};
+std::deque<ColoringCacheEntry>& coloringCache() {
+    thread_local std::deque<ColoringCacheEntry> cache;
+    return cache;
+}
+constexpr std::size_t coloringCacheEntries = 24;
+}  // namespace
+
 const Coloring& LduAddressing::coloring() const {
-    if (!coloring_) {
-        auto col = std::make_unique<Coloring>();
+    if (coloring_) return *coloring_;
+    auto& cache = coloringCache();
+    for (auto it = cache.begin(); it != cache.end(); ++it) {
+        if (it->nCells == nCells_ && it->nFaces == nFaces_ && it->offsets == hRowOffsets_ && it->cols == hRowCols_ &&
+            it->entries == hRowEntries_) {
+            coloring_ = it->coloring;
+            if (it != cache.begin()) {
+                ColoringCacheEntry e = std::move(*it);
+                cache.erase(it);
+                cache.push_front(std::move(e));
+            }
+            return *coloring_;
+        }
+    }
+    {
+        auto col = std::make_shared<Coloring>();
         std::vector<label> color(nCells_, -1);
         std::vector<char> used;
         label nColors = 0;
@@ -328,6 +363,27 @@ const Coloring& LduAddressing::coloring() const {
         }
         coloring_ = std::move(col);
     }
+    ColoringCacheEntry e;
+    e.nCells = nCells_;
+    e.nFaces = nFaces_;
+    e.offsets = hRowOffsets_;
+    e.cols = hRowCols_;
+    e.entries = hRowEntries_;
+    e.coloring = coloring_;
+    cache.push_front(std::move(e));
+    // At most coloringCacheEntries, and about three times the cells of the
+    // largest system (a hierarchy holds about twice its finest level).
+    label maxCells = 0;
+    for (const auto& c : cache) maxCells = std::max(maxCells, c.nCells);
+    std::size_t total = 0;
+    std::size_t keep = 0;
+    for (const auto& c : cache) {
+        if (keep >= coloringCacheEntries || total + static_cast<std::size_t>(c.nCells) > 3 * static_cast<std::size_t>(maxCells))
+            break;
+        total += static_cast<std::size_t>(c.nCells);
+        ++keep;
+    }
+    cache.resize(std::max<std::size_t>(keep, 1));
     return *coloring_;
 }
 
