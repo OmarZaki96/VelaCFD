@@ -763,10 +763,11 @@ std::string applicationOf(const std::string& caseDir) {
         bool anyFilm = false, anyFluid = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid" && m != "film")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid, solid and film regions run as chtMultiRegionFoam)");
+                                                    " (fluid, multicomponentFluid, solid and film regions run as "
+                                                    "chtMultiRegionFoam)");
             anyFilm = anyFilm || m == "film";
             anyFluid = anyFluid || m == "fluid";
         }
@@ -774,7 +775,8 @@ std::string applicationOf(const std::string& caseDir) {
         (void)anyFluid;
         bool steady = false;
         for (const io::Entry* e : rs->entries()) {
-            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
+                continue;
             try {
                 const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
                 if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
