@@ -151,7 +151,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         } else if (pd.type == "symmetryPlane" && mesh.patches[i].type == "symmetryPlane" && !body) {
             symmetryPatches.push_back(static_cast<label>(i));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
-                   pd.type != "empty" && pd.type != "internal") {  // internal: OpenFOAM 13's faceless patch
+                   pd.type != "empty" && pd.type != "internal") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
                                           " yet (fixedValue, symmetryPlane, "

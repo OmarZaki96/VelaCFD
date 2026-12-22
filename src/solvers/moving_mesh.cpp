@@ -27,6 +27,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -274,14 +275,13 @@ void IncompressibleSolver::restartMovingWalls() {
 // per patch). atRest: the old face centres are the current ones (Up = Un n).
 bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
     const double dt = time_->deltaT();
-    const MeshGeometry& g = mesh_->hostGeometry();
-    const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
     fv::volVectorField& U = *U_;
     bool any = false;
     for (label i = 0; i < U.nPatches(); ++i) {
         // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
         if (auto* ws = dynamic_cast<fv::MovingWallSlipVelocityPatchField*>(&U.patchField(i))) {
             any = true;
+            const MeshGeometry& g = mesh_->hostGeometry();
             const std::vector<scalar> mph = ddtMeshPhi().toHost();
             const label s0 = ws->start();
             std::vector<Vec3> nUn(static_cast<std::size_t>(ws->size()));
@@ -296,19 +296,13 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
         auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
         if (!mp || mp->type() != "movingWallVelocity") continue;
         any = true;
-        const std::vector<scalar> mph = ddtMeshPhi().toHost();
         if (mp->size() == 0) continue;
-        const label s0 = mp->start();
-        std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
-        for (label k = 0; k < mp->size(); ++k) {
-            const label f = s0 + k;
-            const Vec3 Uc = atRest ? Vec3{} : (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
-            const scalar magSf = mag(g.faceAreas[f]);
-            const Vec3 n = g.faceAreas[f] / magSf;
-            const scalar Un = mph[f] / (magSf + kVSmallMotion);
-            up[k] = Uc + n * (Un - dot(n, Uc));
-        }
-        mp->refValue().assign(up);
+        // On the device, where the moved mesh's geometry is (the same
+        // arithmetic as the host's, bit for bit).
+        const FvMeshView v = mesh_->view();
+        Array<Vec3>& up = mp->refValue();
+        movingWallVelocity(v.Cf, mesh_->oldFaceCentresDevice().data(), v.Sf, ddtMeshPhi().data(), mp->start(),
+                           mp->size(), static_cast<scalar>(dt), atRest, up.data());
     }
     return any;
 }
@@ -338,6 +332,21 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
     services.host = &functionObjectHost();
+    services.deltaT0 = time_->deltaT0();
+    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
+                                 Vec3& F, Vec3& M) {
+        std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
+        if (!pf) {
+            if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
+                throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
+                                         ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+            }
+            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch},
+                                                                rhoName, static_cast<scalar>(rhoInf),
+                                                                forceDensityField());
+        }
+        pf->compute(cofR, F, M);
+    };
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows

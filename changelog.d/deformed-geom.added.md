@@ -1,1 +1,0 @@
-- `vela deformedGeom <factor>` moves the mesh points by a factor times the point-interpolated velocity of each time, matching OpenFOAM v1912's deformedGeom file for file.
