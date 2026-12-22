@@ -565,6 +565,11 @@ OpenFOAM 13 after one step). Also read for these cases:
   epsilon bounded by `nutMaxCoeff` and the OpenFOAM 13 epsilon wall function.
   ductSecondaryFlow runs (an R difference at the corners of walls and
   symmetry planes after the first step, 1e-6 after 20 steps).
+- multicomponentFluid with `hePsiThermo` takes the fluid module's pressure
+  corrector (as with `heRhoThermo`), not v1912 reactingFoam's.
+  `coefficientWilkeMulticomponentMixture` mixes the thermodynamics by mass
+  fraction and the species' viscosities and conductivities by Wilke's
+  equation (up to 64 species).
 - adjustPhi counts the flux of cyclic patches as inflow and adjustable
   outflow, as OpenFOAM 13 does (it scales only uncoupled patches).
 

@@ -583,6 +583,13 @@ script = "tests/lagrangian/foundation_dense_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationWilke"
+title = "OpenFOAM 13 multicomponentFluid with hePsiThermo (fluid-module pressure corrector) and Wilke-mixed transport against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_wilke_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"
