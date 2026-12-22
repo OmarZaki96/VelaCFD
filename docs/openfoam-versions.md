@@ -60,6 +60,7 @@ prints the mapping:
 | `shockFluid` | `rhoCentralFoam` |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
+| `solidDisplacement` | `solidDisplacementFoam` (OpenFOAM 13 form, below) |
 
 Other modules are refused; `-solver <application>` picks an application
 by hand.
@@ -309,6 +310,31 @@ shockTube, forwardStep and LadenburgJet60psi tutorials):
   v1912's `turbOnFinalIterOnly`; `Pr` under `sutherland` and `nut` in alphat
   wall functions are read and unused, as in OpenFOAM 13.
 - With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
+
+### solidDisplacement (OpenFOAM 13)
+
+A Foundation `solidDisplacement` case (the solidDisplacement/plateHole and
+beamEndLoad tutorials) runs VelaCFD's solidDisplacementFoam with OpenFOAM
+13's inputs and step:
+
+- `constant/physicalProperties` holds `rho`, `E`, `nu`, `Cv`, `kappa` and
+  `alphav` (`{ type uniform; value ...; }` or a plain value) with
+  `planeStress` and `thermalStress`; `0/T` is read always and written
+  back. The controls are in `PIMPLE`: `compactNormalStress` (required),
+  `accelerationFactor` (default 1).
+- One `D` solve per outer corrector: the module's corrector loop lacks
+  its `do`, so `nCorrectors` and the `D` tolerance change nothing.
+- In steady cases (`d2dt2Schemes` default `steadyState`, else ddtSchemes')
+  `D += (accelerationFactor - 1)(D - D.oldTime())` after each solve,
+  from a run's second step (D.oldTime() is first made by that expression).
+- Thermal stress solves the solid energy equation first (solver controls
+  `e`); unsteady cases use the `DFinal` and `eFinal` controls.
+
+Checked against OpenFOAM 13: plateHole and beamEndLoad with tight solvers
+to 1e-13 (the tutorials' GAMG differs from OpenFOAM 13's in its first
+iterations, 1e-4 after 100 plateHole iterations; beamEndLoad's 10000
+match at write precision); gate foundationSolidDisplacement (a steady
+thermal-stress case with acceleration and a d2dt2 Euler case) 1e-13.
 
 ### XiFluid (OpenFOAM 13)
 

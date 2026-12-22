@@ -2075,6 +2075,9 @@ To see where the time goes, set `VELA_PROFILE`:
 `vela` runs `application solidDisplacementFoam;` cases as OpenFOAM v1912
 (`src/solvers/solid_displacement.cpp`): the small-strain displacement `D`
 of a linear-elastic solid.
+OpenFOAM 13 cases (`solver solidDisplacement;`) run it with that
+release's inputs and step; see
+[openfoam-versions.md](openfoam-versions.md#soliddisplacement-openfoam-13).
 
 - **Properties**: `constant/mechanicalProperties` with `rho`, `E` and `nu`
   as `{ type uniform; value ...; }` and `planeStress yes/no`;
