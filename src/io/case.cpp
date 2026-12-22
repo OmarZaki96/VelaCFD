@@ -785,7 +785,10 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
         }
     }
-    if (turbulent && !t.coeffs.found("Prt")) {
+    // OpenFOAM 13 takes Prt from thermophysicalTransport only: a Prt left in
+    // the momentum transport model's coefficients (v1912's place) is not
+    // read there.
+    if (turbulent) {
         std::ostringstream os;
         os << std::setprecision(17) << prt;
         t.coeffs.setText("Prt", os.str());
