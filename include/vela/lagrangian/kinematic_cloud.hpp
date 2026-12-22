@@ -548,6 +548,7 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
+    void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
 
@@ -859,6 +860,21 @@ private:
     const Array<Vec3>* UP_ = nullptr;
     const Array<scalar>* muP_ = nullptr;
     Array<label> failed_;
+    bool predicting_ = false;  // an OpenFOAM 13 MPPIC predictor move
+    // OpenFOAM 13 cloud functions numberFlux/volumeFlux/massFlux (Flux:
+    // the parcels' signed face crossings per unit time, <cloud>:<type>) and
+    // volumeFraction (<cloud>:alpha = the cloud's alpha after the evolve).
+    struct FluxFn {
+        std::string type;  // numberFlux, volumeFlux or massFlux
+        int kind = 0;      // 0 number, 1 volume, 2 mass
+        bool write = true;
+    };
+    std::vector<FluxFn> fluxFns_;
+    Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
+    bool fluxValid_ = false;
+    bool volumeFractionOn_ = false;
+    std::vector<double> volumeFraction_;
+    void finishVolumeFraction();
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

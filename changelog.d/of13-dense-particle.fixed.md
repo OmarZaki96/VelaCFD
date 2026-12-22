@@ -1,1 +1,4 @@
-- OpenFOAM 13 `incompressibleDenseParticleFluid` cases validate the continuous-phase turbulence model at start (nut from the initial k), as that module does; the cyclone tutorial's first step now matches OpenFOAM 13 to 1e-6 instead of 40%. OpenFOAM 13 clouds accept the `normal` size distribution, and a serial run no longer reports the load-balancing `distributor` as ignored (there is nothing to balance).
+- OpenFOAM 13 `incompressibleDenseParticleFluid` cases now run the module's
+  own fluid-particle coupling and turbulence and the OpenFOAM 13 MPPIC
+  predictor-corrector motion; the five tutorials match OpenFOAM 13 (gate
+  `foundationDense`).

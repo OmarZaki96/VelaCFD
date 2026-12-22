@@ -576,6 +576,13 @@ script = "tests/lagrangian/foundation_hopper_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationDense"
+title = "OpenFOAM 13 incompressibleDenseParticleFluid with an MPPIC cloud (predictor-corrector motion, volumeFraction and flux cloud functions) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_dense_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"

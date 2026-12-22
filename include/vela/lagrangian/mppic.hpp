@@ -27,6 +27,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -82,6 +83,14 @@ public:
     bool implicitPacking() const { return packing_ == 2; }
     void setImplicitPackingSolver(ImplicitPackingSolver s) { implicitSolver_ = std::move(s); }
 
+    // OpenFOAM 13 clouds: the isotropy model draws from the cloud's
+    // randomGenerator (the one the injectors use).
+    void setRandom13(Random13* r) { rnd13_ = r; }
+    // OpenFOAM 13: the implicit packing model's alpha is the cloud's own
+    // (owner().alpha(), the parcels before the predictor move), not the
+    // predicted parcels'. Stores it from P; the next implicit correction
+    // uses it once.
+    void storeOwnerAlpha(const ParcelArrays& P);
     bool dampingActive() const { return damping_ != 0; }
     bool packingActive() const { return packing_ != 0; }
     bool isotropyActive() const { return isotropy_ != 0; }
@@ -123,6 +132,8 @@ private:
     const TrackMesh& mesh_;
     int dual_ = 1;  // averagingMethod: 0 basic, 1 dual
     Array<scalar> V_, Vdual_;
+    Array<scalar> ownerAlpha_;
+    bool haveOwnerAlpha_ = false;
     std::unique_ptr<parallel::SharedPoints> shared_;
 
     // Parcels by cell and by point (dual), in parcel order.
@@ -151,8 +162,11 @@ private:
     int dampingTs_ = 0, isotropyTs_ = 0;  // time scale model kinds
     scalar dampingAlphaPacked_ = 0, isotropyAlphaPacked_ = 0;
     scalar dampingA_ = 0, isotropyA_ = 0;  // the models' constant a
+    scalar small_ = scalar(1e-15);         // OpenFOAM's SMALL for the case's dialect
 
     CloudRandom& rnd_;
+    Random13* rnd13_ = nullptr;  // OpenFOAM 13: the cloud's randomGenerator
+    double sample01() { return rnd13_ ? rnd13_->scalar01() : rnd_.sample01(); }
     // Stochastic::sampleGauss keeps one sample between calls (a function
     // static in OpenFOAM, starting as "cached" with the value 0).
     bool gaussCached_ = true;

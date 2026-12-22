@@ -2646,6 +2646,8 @@ void KinematicCloud::readProperties() {
         tracksFn_.reset();
         faceFns_.clear();
         voidFraction_ = false;
+        fluxFns_.clear();
+        volumeFractionOn_ = false;
         collectors_.clear();
         erosionOn_ = false;
         collisionDensityOn_ = false;
@@ -2736,6 +2738,20 @@ void KinematicCloud::readProperties() {
                 !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)) &&
                 !(type == "particleErosion" ? erosionOn_ : collisionDensityOn_)) {
                 readWallHitFns(name, type, *fd);
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (foundation_ && (type == "numberFlux" || type == "volumeFlux" || type == "massFlux")) {
+                FluxFn f;
+                f.type = type;
+                f.kind = type == "numberFlux" ? 0 : type == "volumeFlux" ? 1 : 2;
+                f.write = fd->getOrDefault<bool>("write", true);
+                fluxFns_.push_back(f);
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (foundation_ && type == "volumeFraction") {
+                volumeFractionOn_ = true;
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
@@ -2889,6 +2905,7 @@ void KinematicCloud::readProperties() {
     for (const std::string& k : inj.keys()) readInjector(rel, k, inj.subDict(k));
     if (mppicCloud_) {
         mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
+        if (foundation_) mppic_->setRandom13(&rnd13_);
         if (parallel::active()) mppic_->setProcessorPatches(procPatches_);
     }
 }
@@ -2919,8 +2936,9 @@ bool KinematicCloud::sequentialMove(bool correct) const {
     if (correct) return false;
     const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
     const bool kids = thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6);
+    // Flux cloud functions sum the crossings in parcel order.
     return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids ||
-           (coupled_ && !transient_) || exactSources();
+           (coupled_ && !transient_) || exactSources() || !fluxFns_.empty();
 }
 
 void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
@@ -3322,7 +3340,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const label nCellsK = mesh_.mesh().nCells;
     // patchPostProcessing: each parcel's hits of the selected patches (the
     // parcel state when it reaches the face), and whether any patch was hit.
-    const bool postRec = !postFns_.empty();
+    const bool postRec = !postFns_.empty() && !predicting_;
     if (postRec && (postHitN_.size() < n || postHit_.size() < n * kPostHits)) {
         postHitN_.resize(n);
         postHit_.resize(n * kPostHits);
@@ -3338,7 +3356,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     if (phAny) parallel_for(1, VELA_HD_LAMBDA(label) { phAny[0] = 0; });
     // particleTracks: the parcels' running face counts (by origId) and the
     // samples of this move.
-    const bool trRec = tracksFn_ && !correct && (transient_ || steadyWrite_);
+    const bool trRec = tracksFn_ && !correct && !predicting_ && (transient_ || steadyWrite_);
     if (trRec) {
         if (trN_.size() < n || trRec_.size() < n * kTrackHits) {
             trN_.resize(n);
@@ -3358,7 +3376,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     }
     // facePostProcessing: the zone faces each parcel crosses in this move
     // and its mass then (mass*nParticle), kFaceHits slots per parcel.
-    const bool fpRec = !faceFns_.empty() && !correct && transient_;
+    const bool fpRec = !faceFns_.empty() && !correct && !predicting_ && transient_;
     if (fpRec && fhN_.size() < n) {
         fhN_.resize(n);
         fhFace_.resize(n * kFaceHits);
@@ -3370,7 +3388,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const char* fSel = fpRec ? faceSel_.data() : nullptr;
     // voidFraction (postMove): live into theta_ for sequential moves, else
     // kSourceSlots slots per parcel (cell, dt*nParticle*volume).
-    const bool vfRec = voidFraction_ && !correct;
+    const bool vfRec = voidFraction_ && !correct && !predicting_;
     const bool vfLive = vfRec && seq;
     if (vfRec && theta_.size() != mesh_.mesh().nCells) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));
     if (vfRec && !vfLive && vfN_.size() < n) {
@@ -3378,12 +3396,23 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         vfCell_.resize(n * kSourceSlots);
         vfVal_.resize(n * kSourceSlots);
     }
+    // Flux cloud functions (OpenFOAM 13), summed live (sequential move).
+    const bool flxRec = !fluxFns_.empty() && !correct && !predicting_ && seq;
+    const int nFlx = flxRec ? static_cast<int>(fluxFns_.size()) : 0;
+    const label nPolyF = mesh_.mesh().nFaces();
+    if (flxRec && fluxAcc_.size() != static_cast<label>(nFlx) * nPolyF) {
+        fluxAcc_.assign(std::vector<scalar>(static_cast<std::size_t>(nFlx) * static_cast<std::size_t>(nPolyF), 0));
+    }
+    scalar* flx = flxRec ? fluxAcc_.data() : nullptr;
+    int flxKind[3] = {0, 0, 0};
+    for (int q = 0; q < nFlx && q < 3; ++q) flxKind[q] = fluxFns_[std::size_t(q)].kind;
+    const scalar dtFlx = static_cast<scalar>(evolveDeltaT_ > 0 ? evolveDeltaT_ : trackTime);
     scalar* vfT = vfLive ? theta_.data() : nullptr;
     label* vfN = vfRec && !vfLive ? vfN_.data() : nullptr;
     label* vfC = vfN ? vfCell_.data() : nullptr;
     scalar* vfV = vfN ? vfVal_.data() : nullptr;
     // particleErosion / patchCollisionDensity (postPatch).
-    const bool whRec = (erosionOn_ || collisionDensityOn_) && !correct;
+    const bool whRec = (erosionOn_ || collisionDensityOn_) && !correct && !predicting_;
     if (whRec && (whN_.size() < n || whFace_.size() < n * kWallHits)) {
         whN_.resize(n);
         whFace_.resize(n * kWallHits);
@@ -3400,7 +3429,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                  erK = static_cast<scalar>(erosionK_), cdMin = static_cast<scalar>(cdMinSpeed_);
     // particleCollector (postMove): the sub-steps that may cross a
     // collector plane, kCollectHits slots per parcel.
-    const bool pcRec = !collectors_.empty() && !correct;
+    const bool pcRec = !collectors_.empty() && !correct && !predicting_;
     if (pcRec && (pcN_.size() < n || pcHit_.size() < n * kCollectHits)) {
         pcN_.resize(n);
         pcHit_.resize(n * kCollectHits);
@@ -3463,7 +3492,18 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 int nSrc = 0;
                 const scalar np0 = nPcl[i];
                 scalar npCur = np0;  // spray parcels: breakup changes nParticle
+                // Flux::accumulate: sign (owner == isPre ? 1 : -1) dPhi/deltaT.
+                const auto flux = [&](bool isPre) {
+                    const scalar vol = kPi / 6 * (d * d * d);
+                    const scalar sg = (m.owner[s.face] == s.cell) == isPre ? scalar(1) : scalar(-1);
+                    for (int q = 0; q < nFlx; ++q) {
+                        const scalar dPhi = flxKind[q] == 0 ? npCur : flxKind[q] == 1 ? npCur * vol : npCur * (rhoP * vol);
+                        flx[static_cast<std::size_t>(q) * nPolyF + s.face] += sg * dPhi / dtFlx;
+                    }
+                };
                 for (int iter = 0; keepP && s.stepFraction < sfEnd && iter < 1000000; ++iter) {
+                    // CloudFunctionObjectList::postFace (Flux: boundary faces only).
+                    if (flx && isActive && onFace(s) && onBoundaryFace(m, s)) flux(false);
                     const scalar sfrac = s.stepFraction;
                     const Vec3 pcStart = pcN ? position(m, s) : Vec3{};
                     const Vec3 sv = tTime * Up;
@@ -3837,6 +3877,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         }
                     }
                     if (isActive && onFace(s) && keepP) {
+                        // CloudFunctionObjectList::preFace (Flux)
+                        if (flx) flux(true);
                         // hitFace
                         if (onInternalFace(m, s)) {
                             changeCell(m, s);
@@ -4253,7 +4295,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                  "supported yet, or the mesh topology is broken)");
     // Patch interaction statistics (PatchInteractionModel escapes, and the
     // interaction model's escape and stick counters), in parcel order.
-    if (status[1] != 0) {
+    if (status[1] != 0 && !predicting_) {
         const auto fh = P.fate.toHost();
         const auto eh = P.sysEscape.toHost();
         const auto dh = P.d.toHost(), rh = P.rho.toHost(), nh = P.nParticle.toHost();
@@ -4533,6 +4575,23 @@ void KinematicCloud::accumulateTheta(label n) {
         nc, VELA_LAMBDA(label c) {
             for (label j = o[c]; j < o[c + 1]; ++j) t[c] += vv[l[j]];
         });
+}
+
+void KinematicCloud::finishVolumeFraction() {
+    // VolumeFraction::postEvolve: alpha = MomentumCloud::alpha(), nParticle
+    // volume per cell (parcel order) over the cell volume.
+    const PolyMesh& pm = mesh_.mesh();
+    std::vector<double> a(static_cast<std::size_t>(pm.nCells), 0.0);
+    if (parcels_.size() > 0) {
+        const auto st = parcels_.state.toHost();
+        const auto np = parcels_.nParticle.toHost();
+        const auto d = parcels_.d.toHost();
+        for (std::size_t k = 0; k < st.size(); ++k)
+            a[std::size_t(st[k].cell)] += double(np[k] * (kPi / 6 * (d[k] * d[k] * d[k])));
+    }
+    const auto& V = mesh_.geometry().cellVolumes;
+    for (std::size_t c = 0; c < a.size(); ++c) a[c] /= double(V[c]);
+    volumeFraction_ = std::move(a);
 }
 
 void KinematicCloud::finishTheta() {
@@ -7431,6 +7490,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     if (cellValueSourceCorrection_ && mesh_.moving()) cellV_.assign(mesh_.geometry().cellVolumes);
     curTime_ = time;
     if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
+    if (!fluxFns_.empty()) {
+        // Flux::preEvolve
+        fluxAcc_.assign(std::vector<scalar>(fluxFns_.size() * static_cast<std::size_t>(mesh_.mesh().nFaces()), 0));
+        fluxValid_ = true;
+    }
     if (reacting_.spray && reacting_.atomization != 0 && pc_) {
         // ThermoCloud::preEvolve: pAmbient = the mean carrier pressure.
         const auto ph = pc_->toHost();
@@ -7454,8 +7518,12 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.
-        linearTrack(static_cast<scalar>(deltaT));
-        if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
+        if (mppic_ && foundation_) {
+            foundationMppicMotion(static_cast<scalar>(deltaT));
+        } else {
+            linearTrack(static_cast<scalar>(deltaT));
+            if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
+        }
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
         // PairCollision::nSubCycles: the pair and wall models' counts are
@@ -7536,6 +7604,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     info();
     if (voidFraction_) finishTheta();
+    if (volumeFractionOn_) finishVolumeFraction();
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
 }
@@ -7625,6 +7694,93 @@ void KinematicCloud::mppicMotion(scalar dt) {
         mppic_->packingCorrection(parcels_, dt);
         linearTrack(dt, true);
     }
+    if (mppic_->isotropyActive()) {
+        mppic_->updateAverages(parcels_);
+        mppic_->isotropy(parcels_, dt);
+    }
+}
+
+void KinematicCloud::foundationMppicMotion(scalar dt) {
+    // OpenFOAM 13 MPPICCloud::motion: a copy of the cloud makes a predictor
+    // move (its sources, statistics, cloud functions and random draws are
+    // thrown away); the damping and packing corrections, both from the
+    // averages of the predicted parcels, are added to the velocities the
+    // parcels had before it; then the real (corrector) move from the
+    // original state, and the isotropy model.
+    if (mppic_->dampingActive() || mppic_->packingActive()) {
+        const HostParcels saved = parcels_.download();
+        const CloudRandom rndSaved = rnd_;
+        const Random13 rnd13Saved = rnd13_;
+        const std::size_t n0 = saved.size();
+        {
+            // Tag each parcel with its processor and index (OpenFOAM's id).
+            HostParcels tagged = saved;
+            const label me = parallel::active() ? parallel::myRank() : 0;
+            // The copy is a new cloud whose first move resets every step
+            // fraction (Cloud::changeTimeStep): injected parcels move the
+            // whole step in the predictor.
+            for (std::size_t k = 0; k < n0; ++k) {
+                tagged.origProc[k] = me;
+                tagged.origId[k] = static_cast<label>(k);
+                tagged.state[k].stepFraction = 0;
+            }
+            parcels_.upload(tagged);
+            if (mppic_->packingActive()) mppic_->storeOwnerAlpha(parcels_);
+        }
+        // The copy's sources start as the cloud's (they feed its
+        // cellValueSourceCorrection) and are thrown away afterwards.
+        const std::vector<Vec3> UTransSaved = UTrans_.size() ? UTrans_.toHost() : std::vector<Vec3>();
+        const std::vector<scalar> UCoeffSaved = UCoeff_.size() ? UCoeff_.toHost() : std::vector<scalar>();
+        predicting_ = true;
+        try {
+            linearTrack(dt);
+        } catch (...) {
+            predicting_ = false;
+            throw;
+        }
+        predicting_ = false;
+        if (!UTransSaved.empty()) {
+            UTrans_.assign(UTransSaved);
+            UCoeff_.assign(UCoeffSaved);
+        }
+        mppic_->updateAverages(parcels_);
+        const label n = parcels_.size();
+        std::vector<Vec3> dU(static_cast<std::size_t>(n), Vec3{0, 0, 0});
+        if (mppic_->packingActive()) {
+            mppic_->packingCorrection(parcels_, dt);
+            if (n > 0) dU = parcels_.UCorrect.toHost();
+        }
+        if (mppic_->dampingActive()) {
+            mppic_->dampingCorrection(parcels_, dt);
+            if (n > 0) {
+                const auto d = parcels_.UCorrect.toHost();
+                for (label i = 0; i < n; ++i) dU[std::size_t(i)] = dU[std::size_t(i)] + d[std::size_t(i)];
+            }
+        }
+        // Back to the parcels they belong to (by processor and index).
+        struct Corr {
+            label proc, id;
+            Vec3 dU;
+        };
+        std::vector<Corr> mine;
+        {
+            const auto pr = n > 0 ? parcels_.origProc.toHost() : std::vector<label>();
+            const auto id = n > 0 ? parcels_.origId.toHost() : std::vector<label>();
+            for (label i = 0; i < n; ++i)
+                mine.push_back(Corr{pr[std::size_t(i)], id[std::size_t(i)], dU[std::size_t(i)]});
+        }
+        const std::vector<Corr> all = parallel::active() ? parallel::allGathervOf(mine) : mine;
+        const label me = parallel::active() ? parallel::myRank() : 0;
+        HostParcels h = saved;
+        std::vector<Vec3> corr(n0, Vec3{0, 0, 0});
+        for (const Corr& c : all)
+            if (c.proc == me && c.id >= 0 && std::size_t(c.id) < n0) corr[std::size_t(c.id)] = c.dU;
+        for (std::size_t k = 0; k < n0; ++k) h.U[k] = h.U[k] + corr[k];
+        parcels_.upload(h);
+        rnd_ = rndSaved;
+        rnd13_ = rnd13Saved;
+    }
+    linearTrack(dt);
     if (mppic_->isotropyActive()) {
         mppic_->updateAverages(parcels_);
         mppic_->isotropy(parcels_, dt);
@@ -9345,6 +9501,37 @@ void writeCloudFnField(const std::string& dir, const std::string& name, const Po
     io::writeField(dir + "/" + name, f, dir.substr(dir.find_last_of('/') + 1), wo);
 }
 
+// A Flux cloud function's surfaceScalarField (values per PolyMesh face):
+// calculated patches, constraint patches their own type, all with values.
+void writeCloudFluxField(const std::string& dir, const std::string& name, const PolyMesh& pm,
+                         const std::array<double, 7>& dims, const std::vector<double>& faces, int prec) {
+    io::FieldData f;
+    f.name = name;
+    f.className = "surfaceScalarField";
+    f.nComponents = 1;
+    f.dimensions.exponents = {dims[0], dims[1], dims[2], dims[3], dims[4], dims[5], dims[6]};
+    f.internalUniform = false;
+    const label nInt = pm.nInternalFaces();
+    f.internal.assign(faces.begin(), faces.begin() + nInt);
+    for (const Patch& p : pm.patches) {
+        const std::string& t = p.type;
+        const bool constraint = t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" ||
+                                t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" ||
+                                t == "cyclicSlip" || t == "processor" || t == "processorCyclic";
+        io::PatchFieldData pd;
+        pd.name = p.name;
+        pd.type = constraint ? t : "calculated";
+        pd.hasValue = true;
+        pd.valueUniform = false;
+        const label size = t == "empty" ? 0 : p.size;
+        for (label k = 0; k < size; ++k) pd.value.push_back(faces[static_cast<std::size_t>(p.start + k)]);
+        f.patches.push_back(std::move(pd));
+    }
+    io::WriteOptions wo;
+    wo.precision = prec;
+    io::writeField(dir + "/" + name, f, dir.substr(dir.find_last_of('/') + 1), wo);
+}
+
 // The values of a cloud function object's field at the start time (per
 // boundary face; patches without a value entry keep `out`'s).
 void readCloudFnBoundary(const std::string& path, const PolyMesh& pm, std::vector<double>& out) {
@@ -9509,6 +9696,26 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             const auto th = theta_.toHost();
             writeCloudFnField(dir, name_ + "Theta", pm, {0, 0, 0, 0, 0, 0, 0},
                               std::vector<double>(th.begin(), th.end()), {}, prec);
+        }
+        if (volumeFractionOn_ && volumeFraction_.size() == std::size_t(pm.nCells)) {
+            // calculated boundary values: the cell values (extrapolatedCalculated alpha).
+            std::vector<double> bv(static_cast<std::size_t>(pm.nFaces() - pm.nInternalFaces()));
+            for (std::size_t b = 0; b < bv.size(); ++b)
+                bv[b] = volumeFraction_[std::size_t(pm.owner[std::size_t(pm.nInternalFaces()) + b])];
+            writeCloudFnField(dir, name_ + ":alpha", pm, {0, 0, 0, 0, 0, 0, 0}, volumeFraction_, bv, prec);
+        }
+        if (fluxValid_) {
+            const auto acc = fluxAcc_.toHost();
+            const std::size_t nF = std::size_t(pm.nFaces());
+            for (std::size_t q = 0; q < fluxFns_.size(); ++q) {
+                if (!fluxFns_[q].write || acc.size() < (q + 1) * nF) continue;
+                const int k = fluxFns_[q].kind;
+                const std::array<double, 7> dims = k == 0 ? std::array<double, 7>{0, 0, -1, 0, 0, 0, 0}
+                                                   : k == 1 ? std::array<double, 7>{0, 3, -1, 0, 0, 0, 0}
+                                                            : std::array<double, 7>{1, 0, -1, 0, 0, 0, 0};
+                std::vector<double> v(acc.begin() + std::ptrdiff_t(q * nF), acc.begin() + std::ptrdiff_t((q + 1) * nF));
+                writeCloudFluxField(dir, name_ + ":" + fluxFns_[q].type, pm, dims, v, prec);
+            }
         }
         // ParticleErosion: the internal field is zeroed at every evolve.
         if (erosionOn_) writeCloudFnField(dir, name_ + "Q", pm, {0, 3, 0, 0, 0, 0, 0}, zero, erosionQ_, prec);
