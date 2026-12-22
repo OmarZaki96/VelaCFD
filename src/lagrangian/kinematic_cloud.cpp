@@ -2772,6 +2772,64 @@ void KinematicCloud::readProperties() {
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
+            if (type == "patchInteractionFields") {
+                PatchInteractionFieldsFn f;
+                f.name = name;
+                const std::string rm = fd->getOrDefault<std::string>("resetMode", "none");
+                if (rm == "none")
+                    f.resetMode = 0;
+                else if (rm == "timeStep")
+                    f.resetMode = 1;
+                else if (rm == "writeTime")
+                    f.resetMode = 2;
+                else
+                    throw std::runtime_error(rel + ": cloud function " + name + ": resetMode " + rm +
+                                             " (none, timeStep or writeTime)");
+                const std::size_t nb = static_cast<std::size_t>(mesh_.mesh().nFaces() - mesh_.mesh().nInternalFaces());
+                f.mass.assign(nb, 0.0);
+                f.count.assign(nb, 0.0);
+                pifFns_.push_back(std::move(f));
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (type == "particleHistogram") {
+                if (fd->found("faceZones"))
+                    refuse("cloudFunctions", rel + ": particleHistogram on faceZones is not supported yet (patches)");
+                ParticleHistogramFn f;
+                f.name = name;
+                f.nBins = fd->get<label>("nBins");
+                if (f.nBins < 1) throw std::runtime_error(rel + ": " + name + ": nBins must be at least 1");
+                f.maxStored = fd->get<double>("maxStoredParcels");
+                if (f.maxStored <= 0)
+                    throw std::runtime_error(rel + ": " + name + ": maxStoredParcels must be positive");
+                f.lo = fd->get<double>("min");
+                f.hi = fd->get<double>("max");
+                if (!(f.lo <= f.hi)) throw std::runtime_error(rel + ": " + name + ": invalid histogram range");
+                // ParticleCollector-style patch selection: names in the
+                // listed order (regular expressions expanded in patch order).
+                const PolyMesh& pmh = mesh_.mesh();
+                for (const io::Token& t : fd->lookupStream("patches")) {
+                    if (t.type != io::Token::Type::Word && t.type != io::Token::Type::String) continue;
+                    bool any = false;
+                    for (std::size_t pi = 0; pi < pmh.patches.size(); ++pi) {
+                        const std::string& pn = pmh.patches[pi].name;
+                        if (t.type == io::Token::Type::String ? std::regex_match(pn, std::regex(t.text))
+                                                              : pn == t.text) {
+                            if (std::find(f.patches.begin(), f.patches.end(), static_cast<label>(pi)) ==
+                                f.patches.end())
+                                f.patches.push_back(static_cast<label>(pi));
+                            any = true;
+                        }
+                    }
+                    if (!any) throw std::runtime_error(rel + ": " + name + ": no patch " + t.text);
+                }
+                f.d.resize(f.patches.size());
+                f.np.resize(f.patches.size());
+                f.cumulative.assign(f.patches.size(), std::vector<double>(static_cast<std::size_t>(f.nBins), 0.0));
+                histFns_.push_back(std::move(f));
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
             static const char* const kOutputOnly[] = {"patchPostProcessing",  "particleTracks",  "facePostProcessing",
                                                       "particleCollector",    "particleErosion", "voidFraction",
                                                       "patchCollisionDensity"};
@@ -2792,10 +2850,12 @@ void KinematicCloud::readProperties() {
     const PolyMesh& pm = mesh_.mesh();
     const std::size_t np = pm.patches.size();
     {
-        std::vector<char> sel(np, 0);
+        std::vector<char> sel(np, pifFns_.empty() ? 0 : 1);
         for (const PatchPostProcessingFn& f : postFns_)
             for (label pi : f.patches) sel[static_cast<std::size_t>(pi)] = 1;
-        if (postFns_.empty()) {
+        for (const ParticleHistogramFn& f : histFns_)
+            for (label pi : f.patches) sel[static_cast<std::size_t>(pi)] = 1;
+        if (!postHitsOn()) {
             postSel_ = Array<char>();
         } else {
             postSel_.assign(sel);
@@ -3364,7 +3424,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const label nCellsK = mesh_.mesh().nCells;
     // patchPostProcessing: each parcel's hits of the selected patches (the
     // parcel state when it reaches the face), and whether any patch was hit.
-    const bool postRec = !postFns_.empty();
+    const bool postRec = postHitsOn();
     if (postRec && (postHitN_.size() < n || postHit_.size() < n * kPostHits)) {
         postHitN_.resize(n);
         postHit_.resize(n * kPostHits);
@@ -7728,6 +7788,15 @@ void KinematicCloud::restoreSteadyFns(const SteadyFnState& c) {
 
 void KinematicCloud::writeFnsAtWrite(double time) {
     writePostFns(time);
+    // PatchInteractionFields::write: the fields as they stand. Its resets
+    // (resetMode timeStep or writeTime) zero the internal field only, so
+    // the boundary values (the hits) always accumulate.
+    for (PatchInteractionFieldsFn& f : pifFns_) {
+        f.massOut = f.mass;
+        f.countOut = f.count;
+        f.ready = true;
+    }
+    if (!histFns_.empty()) writeHistograms(time);
     if (tracksFn_) writeTracks(time);
     if (!faceFns_.empty()) writeFaceFns(time);
     if (!collectors_.empty()) writeCollectors(time);
@@ -8557,6 +8626,25 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
             const PostHit& h = rec[slot];
             const scalar* y = nY > 0 ? Yh.data() + slot * static_cast<std::size_t>(nY) : nullptr;
             static const scalar none = 0;
+            // patchInteractionFields: nParticle mass and a count on the face.
+            if (!pifFns_.empty()) {
+                const double dd = h.d;
+                const double mass =
+                    double(h.nParticle) * (double(h.rho) * (3.14159265358979323846 / 6.0 * (dd * dd * dd)));
+                const std::size_t bf = static_cast<std::size_t>(h.s.face - mesh_.mesh().nInternalFaces());
+                for (PatchInteractionFieldsFn& f : pifFns_) {
+                    f.mass[bf] += mass;
+                    f.count[bf] += 1;
+                }
+            }
+            for (ParticleHistogramFn& f : histFns_) {
+                const auto it = std::find(f.patches.begin(), f.patches.end(), h.patch);
+                if (it == f.patches.end()) continue;
+                const std::size_t lp = static_cast<std::size_t>(it - f.patches.begin());
+                if (!(double(f.d[lp].size()) < f.maxStored)) continue;
+                f.d[lp].push_back(h.d);
+                f.np[lp].push_back(h.nParticle);
+            }
             for (PatchPostProcessingFn& f : postFns_) {
                 const auto it = std::find(f.patches.begin(), f.patches.end(), h.patch);
                 if (it == f.patches.end()) continue;
@@ -8567,6 +8655,65 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
                                                      tid[static_cast<std::size_t>(i)], m0[static_cast<std::size_t>(i)],
                                                      oproc[static_cast<std::size_t>(i)]));
             }
+        }
+    }
+}
+
+void KinematicCloud::writeHistograms(double time) {
+    // ParticleHistogram::write: per patch the stored diameters and
+    // nParticle (gathered in processor order) binned in nBins equal bins
+    // of [min, max] (label((d - min)/delta), so slightly below min counts
+    // in the first bin), the counts accumulated over the writes; written
+    // by the master as <patch>.dat (writeFile layout), then cleared.
+    const int prec = case_.control().writePrecision;
+    const std::size_t cw = static_cast<std::size_t>(prec + 8);
+    auto sci = [prec](double v) {
+        char b[64];
+        std::snprintf(b, sizeof b, "%.*e", prec, v);
+        return std::string(b);
+    };
+    auto pad = [](std::string t, std::size_t w) {
+        if (t.size() < w) t.resize(w, ' ');
+        return t;
+    };
+    for (ParticleHistogramFn& f : histFns_) {
+        const double delta = (f.hi - f.lo) / double(f.nBins);
+        std::vector<double> edges(static_cast<std::size_t>(f.nBins) + 1);
+        edges[0] = f.lo;
+        for (label i = 0; i < f.nBins; ++i) edges[static_cast<std::size_t>(i) + 1] = f.lo + double(i + 1) * delta;
+        const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" +
+                                io::timeName(time, case_.control());
+        for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
+            std::vector<double> d = f.d[lp], np = f.np[lp];
+            if (parallel::active()) {
+                d = parallel::allGathervOf(d);
+                np = parallel::allGathervOf(np);
+            }
+            f.d[lp].clear();
+            f.np[lp].clear();
+            if (parallel::active() && !parallel::master()) continue;
+            std::vector<double> n(static_cast<std::size_t>(f.nBins), 0.0);
+            std::vector<double>& cum = f.cumulative[lp];
+            for (std::size_t j = 0; j < d.size(); ++j) {
+                const auto bin = static_cast<label>((d[j] - f.lo) / delta);
+                if (bin >= 0 && bin < f.nBins) {
+                    n[static_cast<std::size_t>(bin)] += np[j];
+                    cum[static_cast<std::size_t>(bin)] += np[j];
+                }
+            }
+            std::filesystem::create_directories(dir);
+            const std::string pn = mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name;
+            std::string path = dir + "/" + pn + ".dat";
+            if (std::filesystem::exists(path))
+                path = dir + "/" + pn + "_" + io::timeName(time, case_.control()) + ".dat";
+            std::ofstream os(path);
+            os << "# " << pad("nBin", cw - 2) << ": " << f.nBins << "\n";
+            os << "# " << pad("min", cw - 2) << ": " << sci(f.lo) << "\n";
+            os << "# " << pad("max", cw - 2) << ": " << sci(f.hi) << "\n";
+            os << "#\n";
+            os << "# " << pad("dEdge1", cw - 2) << "\tdEdge2\tnParticles\tnParticlesCumulative\n";
+            for (std::size_t j = 0; j < n.size(); ++j)
+                os << sci(edges[j]) << '\t' << sci(edges[j + 1]) << '\t' << sci(n[j]) << '\t' << sci(cum[j]) << "\n";
         }
     }
 }
@@ -9484,7 +9631,7 @@ namespace {
 // constraint patches their own type.
 void writeCloudFnField(const std::string& dir, const std::string& name, const PolyMesh& pm,
                        const std::array<double, 7>& dims, const std::vector<double>& internal,
-                       const std::vector<double>& boundary, int prec) {
+                       const std::vector<double>& boundary, int prec, bool binary = false) {
     io::FieldData f;
     f.name = name;
     f.className = "volScalarField";
@@ -9518,6 +9665,7 @@ void writeCloudFnField(const std::string& dir, const std::string& name, const Po
     }
     io::WriteOptions wo;
     wo.precision = prec;
+    wo.binary = binary;
     io::writeField(dir + "/" + name, f, dir.substr(dir.find_last_of('/') + 1), wo);
 }
 
@@ -9691,6 +9839,14 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         if (collisionDensityOn_ && cdReady_) {
             writeCloudFnField(dir, name_ + ":collisionDensity", pm, {0, -2, 0, 0, 0, 0, 0}, zero, cdOut_, prec);
             writeCloudFnField(dir, name_ + ":collisionDensityRate", pm, {0, -2, -1, 0, 0, 0, 0}, zero, cdRate_, prec);
+        }
+        const bool bin = case_.control().writeFormat == "binary";
+        for (const PatchInteractionFieldsFn& f : pifFns_) {
+            if (!f.ready) continue;
+            writeCloudFnField(dir, name_ + ":" + f.name + ":mass", pm, {1, 0, 0, 0, 0, 0, 0}, zero, f.massOut, prec,
+                              bin);
+            writeCloudFnField(dir, name_ + ":" + f.name + ":count", pm, {0, 0, 0, 0, 0, 0, 0}, zero, f.countOut, prec,
+                              bin);
         }
     }
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
@@ -10224,6 +10380,12 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     // density (read if present) continue from the start time.
     if (erosionOn_ && std::filesystem::exists(timeDir + "/" + name_ + "Q"))
         readCloudFnBoundary(timeDir + "/" + name_ + "Q", mesh_.mesh(), erosionQ_);
+    for (PatchInteractionFieldsFn& f : pifFns_) {
+        // READ_IF_PRESENT
+        const std::string b = timeDir + "/" + name_ + ":" + f.name + ":";
+        if (std::filesystem::exists(b + "mass")) readCloudFnBoundary(b + "mass", mesh_.mesh(), f.mass);
+        if (std::filesystem::exists(b + "count")) readCloudFnBoundary(b + "count", mesh_.mesh(), f.count);
+    }
     if (collisionDensityOn_ && std::filesystem::exists(timeDir + "/" + name_ + ":collisionDensity")) {
         readCloudFnBoundary(timeDir + "/" + name_ + ":collisionDensity", mesh_.mesh(), cd_);
         cd0_ = cd_;

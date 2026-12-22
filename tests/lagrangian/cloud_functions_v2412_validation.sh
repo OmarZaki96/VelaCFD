@@ -30,6 +30,11 @@
 # the ~400 sub-cycles per step, so this case is compared within 1e-7
 # (relative; numbers below 1e-3 compared to 1e-3).
 #
+# The first case also has v2412's patchInteractionFields (resetMode
+# writeTime and none: the parcels' mass and number hitting each boundary
+# face) and particleHistogram (the walls' and outlet's hits binned by
+# diameter).
+#
 # Must-fail control: WeberNumber with sigma 1% larger must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
@@ -153,7 +158,10 @@ subModels
 }
 cloudFunctions
 {
-''' + ('' if colliding else '    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }\n') + '''    Re1 { type ReynoldsNumber; }
+''' + ('' if colliding else '    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }\n'
+       '    interactions1 { type patchInteractionFields; resetMode writeTime; }\n'
+       '    interactions2 { type patchInteractionFields; }\n'
+       '    histogram1 { type particleHistogram; patches (walls outlet); nBins 4; min 0.0004; max 0.0006; maxStoredParcels 15; }\n') + '''    Re1 { type ReynoldsNumber; }
     We1 { type WeberNumber; sigma ''' + sigma + '''; }
 }
 ''')
@@ -172,6 +180,16 @@ extract() {
         cp "$f" "$o/post_${t}_$(basename "$f")"
     done
     cp "$c/postProcessing/avgEnds/0/surfaceFieldValue.dat" "$o/surfaceFieldValue.dat"
+    for f in "$c"/postProcessing/lagrangian/kinematicCloud/histogram1/*/*.dat; do
+        [ -f "$f" ] || continue
+        t=$(basename "$(dirname "$f")")
+        cp "$f" "$o/histogram_${t}_$(basename "$f")"
+    done
+    for t in 0.1 0.2 0.3; do
+        for f in "$c/$t"/kinematicCloud:interactions*; do
+            [ -f "$f" ] && cp "$f" "$o/$(basename "$f" | tr ':' '_')_$t"
+        done
+    done
     for t in 0.1 0.2; do
         for f in Re We U; do cp "$c/$t/lagrangian/kinematicCloud/$f" "$o/${f}_$t"; done
     done
@@ -191,7 +209,10 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
         ok = False
         continue
     a, b = open(os.path.join(ref, f)).read(), open(os.path.join(got, f)).read()
-    if f[0] in 'RWU':  # parcel fields: the list's values (headers differ)
+    if f.startswith('kinematicCloud_'):  # interaction fields: from the dimensions on
+        # (v2412 ends a long list with ")" and ";" on separate lines)
+        a, b = a[a.index('dimensions'):].replace(');', ') ;'), b[b.index('dimensions'):].replace(');', ') ;')
+    elif f[0] in 'RWU':  # parcel fields: the list's values (headers differ)
         a, b = a.split('* //', 1)[-1], b.split('* //', 1)[-1]
         a, b = a[a.index('('):], b[b.index('('):]
     if re.sub(num, 'N', a).split() != re.sub(num, 'N', b).split():

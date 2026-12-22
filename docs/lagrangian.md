@@ -204,7 +204,17 @@ and conductivity in the parcel's cell), `NusseltNumber` (RanzMarshall) and
 `HeatTransferCoeff` (`Nu kappas/d`), and, in reacting and spray clouds,
 `WeberNumber` with the carrier interpolated at the parcel and the liquids'
 surface tension (`tests/lagrangian/spray_numbers_v2412_validation.sh`).
-Multiphase and heterogeneous clouds refuse them. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+Multiphase and heterogeneous clouds refuse them.
+
+The v2412 `patchInteractionFields` cloud function writes
+`<cloud>:<name>:mass` and `<cloud>:<name>:count`, the parcels' mass
+(`nParticle` times the parcel mass) and number hitting each boundary face,
+at write times. As in v2412, `resetMode` zeroes only the internal field, so
+the hits accumulate in every mode. `particleHistogram` (on `patches`; its
+`faceZones` form is refused) bins the diameters of the first
+`maxStoredParcels` parcels hitting each patch between writes into `nBins`
+bins of [`min`, `max`], weighted by `nParticle`, with a running total, in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.dat`. `tests/lagrangian/cloud_functions_v2412_validation.sh`
 compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the

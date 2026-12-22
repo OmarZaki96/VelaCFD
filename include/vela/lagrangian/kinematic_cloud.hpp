@@ -953,6 +953,30 @@ private:
     // between writes): the last move's boundary hits (postPatch, before
     // the interaction), kWallHits slots per parcel.
     int wallSlots_ = 8;
+    // v2412 patchInteractionFields: per boundary face the mass (nParticle
+    // mass) and number of parcel hits of every patch (postPatch), written as
+    // <cloud>:<name>:mass|count. resetMode is read, but v2412's reset zeroes
+    // the internal field only, so the hits accumulate in every mode.
+    struct PatchInteractionFieldsFn {
+        std::string name;
+        int resetMode = 0;  // 0 none, 1 timeStep, 2 writeTime
+        std::vector<double> mass, count, massOut, countOut;
+        bool ready = false;
+    };
+    std::vector<PatchInteractionFieldsFn> pifFns_;
+    // v2412 particleHistogram (patches): the diameters and nParticle of the
+    // first maxStoredParcels parcels hitting each patch between writes,
+    // binned at writes (and accumulated).
+    struct ParticleHistogramFn {
+        std::string name;
+        label nBins = 1;
+        double maxStored = 0, lo = 0, hi = 0;
+        std::vector<label> patches;
+        std::vector<std::vector<double>> d, np, cumulative;
+    };
+    std::vector<ParticleHistogramFn> histFns_;
+    bool postHitsOn() const { return !postFns_.empty() || !pifFns_.empty() || !histFns_.empty(); }
+    void writeHistograms(double time);
     bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;
     std::vector<char> erosionPatch_;  // per patch
     double erosionP_ = 0, erosionPsi_ = 2, erosionK_ = 2, cdMinSpeed_ = -1, cdTime0_ = 0;

@@ -1,0 +1,1 @@
+- OpenFOAM v2412 cloud functions `patchInteractionFields` and `particleHistogram` (patches), as v2412 writes them.
