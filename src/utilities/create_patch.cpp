@@ -57,6 +57,7 @@ struct NameMatcher {
     bool regex = false;
     std::regex re;
     std::string literal;
+    std::string text;  // as wordRe prints it (a pattern quoted)
     bool matches(const std::string& s) const { return regex ? std::regex_match(s, re) : s == literal; }
 };
 
@@ -68,8 +69,10 @@ std::vector<NameMatcher> readNames(const io::Dictionary& dict, const std::string
         if (t.type == io::Token::Type::String) {
             m.regex = true;
             m.re = std::regex(t.text);
+            m.text = "\"" + t.text + "\"";
         } else if (t.isWord()) {
             m.literal = t.text;
+            m.text = t.text;
         } else {
             throw std::runtime_error(dict.path() + "/" + key + ": expected a name, found '" + t.toString() + "'");
         }
@@ -405,7 +408,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
         }
     }
-    std::string caseDir = ".", dictPath, region;
+    std::string caseDir = ".", dictPath, region, dictArg;
     bool overwrite = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -414,6 +417,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+                dictArg = dictPath;
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
             } else if (s == "-overwrite") {
@@ -450,8 +454,19 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         // Not validated: meshes from extrudeMesh may not be upper-triangular
         // yet (the topology change below orders them).
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
-        std::cout << "Create polyMesh for time = " << start.name << "\n\n";
-        std::cout << "Reading \"" << (fs::path("system") / regionPath / "createPatchDict").string() << "\"\n\n";
+        const bool esi24 = io::esiVersion() >= 2412;
+        const std::string meshName = region.empty() ? std::string("region0") : region;
+        // (v2412 reads an fvMesh.)
+        std::cout << (esi24 ? "Create mesh for time = " : "Create polyMesh for time = ") << start.name << "\n\n";
+        // (v2412 prints the IOobject's instance and name: no region.)
+        std::cout << "Reading \""
+                  << (esi24 ? (dictArg.empty() ? std::string("system/createPatchDict") : dictArg)
+                            : (fs::path("system") / regionPath / "createPatchDict").string())
+                  << "\"\n\n";
+        if (esi24)
+            for (const Patch& p : mesh.patches)
+                if (p.type == "cyclicACMI" && p.size > 0)
+                    io::refuse("createPatch", "cyclicACMI patch " + p.name + " (v2412 logs the ACMI coverage)");
         io::ParseOptions casePo;
         casePo.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictPath, casePo);
@@ -482,22 +497,76 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 if (patches[p].name == n) return static_cast<label>(p);
             return -1;
         };
+        // v2412 polyBoundaryMesh::patchSet: per matcher the patch names,
+        // else (patterns or exact) the group names; a warning for each
+        // matcher matching nothing. Ascending patch indices.
+        auto patchSet24 = [&](const std::vector<NameMatcher>& names) {
+            std::vector<std::vector<std::string>> groups(patches.size());
+            bool anyGroups = false;
+            for (std::size_t p = 0; p < patches.size(); ++p) {
+                if (p >= infos.size()) continue;
+                if (const io::Entry* g = infos[p].dict.findEntry("inGroups", false, false); g && g->isStream())
+                    for (const io::Token& t : g->stream())
+                        if (t.isWord() && t.text.rfind("List<", 0) != 0) groups[p].push_back(t.text);
+                anyGroups = anyGroups || !groups[p].empty();
+            }
+            std::vector<char> in(patches.size(), 0);
+            for (const NameMatcher& m : names) {
+                bool missed = true;
+                for (std::size_t p = 0; p < patches.size(); ++p)
+                    if (m.matches(patches[p].name)) in[p] = 1, missed = false;
+                if (missed && anyGroups)
+                    for (std::size_t p = 0; p < patches.size(); ++p)
+                        for (const std::string& g : groups[p])
+                            if (m.matches(g)) in[p] = 1, missed = false;
+                if (missed)
+                    std::cout << "--> FOAM Warning : \n    From Foam::labelHashSet "
+                                 "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) "
+                                 "const\n    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
+                              << (anyGroups ? "1112\n    Cannot find any patch or group names"
+                                            : "1118\n    Cannot find any patch names")
+                              << " matching " << m.text << "\n";
+            }
+            std::vector<label> out;
+            for (std::size_t p = 0; p < patches.size(); ++p)
+                if (in[p]) out.push_back(static_cast<label>(p));
+            return out;
+        };
+        if (esi24) {
+            for (const io::Dictionary& e : entries) {
+                const io::Dictionary& info = e.subDict("patchInfo");
+                if (info.found("patchFields"))
+                    io::refuse("createPatch", "patchFields in patchInfo (v2412 rewrites the fields)");
+                if (e.found("patches")) patchSet24(readNames(e, "patches"));
+            }
+            std::cout << "\n\nAdding patches to mesh " << meshName << "\n\n";
+        }
         // Add the new patches.
         for (const io::Dictionary& e : entries) {
             const std::string name = e.get<std::string>("name");
+            if (esi24 && findPatch(name) >= 0) continue;
             if (findPatch(name) >= 0) {
                 std::cout << "Patch '" << name
                           << "' already exists.  Only moving patch faces - type will remain the same\n";
                 continue;
             }
-            const io::Dictionary& info = e.subDict("patchInfo");
+            io::Dictionary info = e.subDict("patchInfo");
+            // v2412: an AMIMethod switches the full match off.
+            if (esi24 && info.found("AMIMethod") && !info.found("requireMatch")) info.setText("requireMatch", "false");
             Patch np;
             np.name = name;
             np.type = info.get<std::string>("type");
             np.start = mesh.nFaces();
             infos.push_back(patchEntry(name, info, "createPatch", overset));
-            std::cout << "Adding new patch " << name << " as patch " << patches.size() << " from \n"
-                      << "{\n";
+            if (esi24)
+                std::cout << "Adding new patch " << name << " from \n{\n";
+            else
+                std::cout << "Adding new patch " << name << " as patch " << patches.size() << " from \n"
+                          << "{\n";
+            if (esi24) {
+                // (nFaces and startFace set to 0: in place, else appended.)
+                for (const char* k : {"nFaces", "startFace"}) info.setText(k, "0");
+            }
             std::string body = info.toString();
             for (std::size_t pos = 0; pos < body.size();) {
                 const std::size_t nl = body.find('\n', pos);
@@ -509,20 +578,33 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             patches.push_back(np);
         }
         std::cout << "\n";
+        if (esi24) std::cout << "\n\nRepatching mesh " << meshName << "\n\n";
         // Move the faces.
+        std::vector<label> repatched;
         for (const io::Dictionary& e : entries) {
             const std::string name = e.get<std::string>("name");
             const label dest = findPatch(name);
             const std::string from = e.get<std::string>("constructFrom");
             if (from == "patches") {
                 const std::vector<NameMatcher> names = readNames(e, "patches");
-                for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-                    const std::string& pn = mesh.patches[p].name;
-                    if (std::none_of(names.begin(), names.end(), [&](const NameMatcher& m) { return m.matches(pn); }))
-                        continue;
-                    std::cout << "Moving faces from patch " << pn << " to patch " << dest << "\n";
-                    for (label k = 0; k < mesh.patches[p].size; ++k)
+                std::vector<label> chosen;
+                if (esi24) {
+                    chosen = patchSet24(names);
+                } else {
+                    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                        if (std::any_of(names.begin(), names.end(),
+                                        [&](const NameMatcher& m) { return m.matches(mesh.patches[p].name); }))
+                            chosen.push_back(static_cast<label>(p));
+                }
+                for (label pl : chosen) {
+                    const std::size_t p = static_cast<std::size_t>(pl);
+                    std::cout << "Moving faces from patch " << patches[p].name << " to patch " << dest << "\n";
+                    // (A patch added by the dictionary has no faces yet.)
+                    if (p >= mesh.patches.size()) continue;
+                    for (label k = 0; k < mesh.patches[p].size; ++k) {
                         patchOf[static_cast<std::size_t>(mesh.patches[p].start - nInternal + k)] = dest;
+                        repatched.push_back(mesh.patches[p].start + k);
+                    }
                 }
             } else if (from == "set") {
                 const std::string setName = e.get<std::string>("set");
@@ -534,10 +616,47 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                                                  " is not an external face of the mesh.\n"
                                                  "This application can only repatch existing boundary faces.");
                     patchOf[static_cast<std::size_t>(f - nInternal)] = dest;
+                    repatched.push_back(f);
                 }
             } else {
                 throw std::runtime_error(dictPath + ": patch " + name + ": constructFrom must be patches or set, not " +
                                          from);
+            }
+        }
+        if (esi24) {
+            // v2412 duplicates a face marked for two patches.
+            std::vector<char> seen(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (label f : repatched) {
+                if (seen[static_cast<std::size_t>(f)])
+                    io::refuse("createPatch",
+                               "face " + std::to_string(f) + " in two patch sources (v2412 creates a duplicate face)");
+                seen[static_cast<std::size_t>(f)] = 1;
+            }
+        }
+        if (esi24 && !repatched.empty()) {
+            // polyModifyFace with faceZones().whichZone(face): a repatched
+            // face keeps only the first zone holding it.
+            std::vector<label> firstZone(static_cast<std::size_t>(mesh.nFaces()), -1);
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z)
+                for (label f : extras.faceZones[z].labels)
+                    if (firstZone[static_cast<std::size_t>(f)] < 0)
+                        firstZone[static_cast<std::size_t>(f)] = static_cast<label>(z);
+            std::vector<char> moved(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (label f : repatched) moved[static_cast<std::size_t>(f)] = 1;
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+                io::Zone& zone = extras.faceZones[z];
+                std::vector<label> keep;
+                std::vector<char> keepFlip;
+                for (std::size_t i = 0; i < zone.labels.size(); ++i) {
+                    const label f = zone.labels[i];
+                    if (moved[static_cast<std::size_t>(f)] &&
+                        firstZone[static_cast<std::size_t>(f)] != static_cast<label>(z))
+                        continue;
+                    keep.push_back(f);
+                    if (i < zone.flipMap.size()) keepFlip.push_back(zone.flipMap[i]);
+                }
+                zone.labels = std::move(keep);
+                if (!zone.flipMap.empty()) zone.flipMap.assign(keepFlip.begin(), keepFlip.end());
             }
         }
 
@@ -547,14 +666,25 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             faces[static_cast<std::size_t>(patchOf[static_cast<std::size_t>(b)])].push_back(b + nInternal);
         std::vector<label> rotateBy(static_cast<std::size_t>(mesh.nFaces()), 0);
 
-        std::cout << "\nDoing topology modification to order faces.\n\n";
+        std::cout << (esi24 ? "" : "\n") << "Doing topology modification to order faces.\n\n";
         // Order the neighbour half of each cyclic whose faces changed.
         const MeshGeometry geo = computeGeometry(mesh);
         std::vector<char> touched(patches.size(), 0);
         for (const io::Dictionary& e : entries)
             touched[static_cast<std::size_t>(findPatch(e.get<std::string>("name")))] = 1;
         orderCyclicHalves(mesh, geo, patches, infos, faces, rotateBy, touched);
-        std::cout << (pointSync ? "Synchronising points.\n\n" : "Not synchronising points.\n\n");
+        if (esi24 && pointSync) {
+            // syncPoints with no coupled patch moves nothing.
+            for (std::size_t p = 0; p < patches.size(); ++p)
+                if (!faces[p].empty() &&
+                    (patches[p].type == "cyclic" || patches[p].type == "cyclicSlip" || patches[p].type == "cyclicAMI" ||
+                     patches[p].type == "cyclicACMI" || patches[p].type == "processor" ||
+                     patches[p].type == "processorCyclic" || patches[p].type == "nonuniformTransformCyclic"))
+                    io::refuse("createPatch", "pointSync true with coupled patches (v2412)");
+            std::cout << "Synchronising points.\n\nSynchronising points.\nPoints changed by average:0 max:0\n\n";
+        } else {
+            std::cout << (pointSync ? "Synchronising points.\n\n" : "Not synchronising points.\n\n");
+        }
 
         // Remove the patches without faces.
         std::cout << "Removing patches with no faces in them.\n\n";
@@ -570,7 +700,20 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         std::set<std::string> added;
         for (const io::Dictionary& e : entries) added.insert(e.get<std::string>("name"));
         for (std::size_t p = 0; p < patches.size(); ++p) {
-            if (faces[p].empty() && !added.count(patches[p].name) && !coupled(patches[p].type)) {
+            // (v2412 fvMeshTools::removeEmptyPatches: every empty patch.)
+            if (esi24 && faces[p].empty()) {
+                if (coupled(patches[p].type)) {
+                    const std::string nb = infos[p].dict.getOrDefault<std::string>("neighbourPatch", "");
+                    for (std::size_t q = 0; q < patches.size(); ++q)
+                        if (patches[q].name == nb && !faces[q].empty())
+                            io::refuse("createPatch", "an empty coupled patch " + patches[p].name +
+                                                          " whose neighbour has faces (v2412 removes it)");
+                }
+                std::cout << "Removed zero-sized patch " << patches[p].name << " type " << patches[p].type
+                          << " at position " << p << "\n";
+                continue;
+            }
+            if (!esi24 && faces[p].empty() && !added.count(patches[p].name) && !coupled(patches[p].type)) {
                 std::cout << "Removing zero-sized patch " << patches[p].name << " type " << patches[p].type
                           << " at position " << p << "\n";
                 continue;
@@ -579,7 +722,8 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             outInfos.push_back(infos[p]);
             outFaces.push_back(faces[p]);
         }
-        std::cout << (outPatches.size() != patches.size() ? "Removing patches.\n" : "No patches removed.\n");
+        if (!esi24)
+            std::cout << (outPatches.size() != patches.size() ? "Removing patches.\n" : "No patches removed.\n");
 
         // Renumber the boundary faces.
         PolyMesh out;
@@ -617,6 +761,23 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         extras.patches = outInfos;
         for (io::Zone& z : extras.faceZones)
             for (label& f : z.labels) f = newIndex[static_cast<std::size_t>(f)];
+        // polyTopoChange::resetZones: every zone's addressing sorted (face
+        // zones with their flips).
+        for (auto* zones : {&extras.cellZones, &extras.faceZones, &extras.pointZones})
+            for (io::Zone& z : *zones) {
+                std::vector<std::size_t> order(z.labels.size());
+                for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+                std::stable_sort(order.begin(), order.end(),
+                                 [&](std::size_t a, std::size_t b) { return z.labels[a] < z.labels[b]; });
+                std::vector<label> l(order.size());
+                for (std::size_t i = 0; i < order.size(); ++i) l[i] = z.labels[order[i]];
+                if (z.flipMap.size() == order.size()) {
+                    auto fm = z.flipMap;
+                    for (std::size_t i = 0; i < order.size(); ++i) fm[i] = z.flipMap[order[i]];
+                    z.flipMap = fm;
+                }
+                z.labels = std::move(l);
+            }
 
         // Write.
         fs::path outDir;
@@ -631,8 +792,15 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             outDir = fs::path(caseDir) / timeName / regionPath / "polyMesh";
             location = (fs::path(timeName) / regionPath / "polyMesh").string();
         }
-        std::cout << "Writing repatched mesh to " << timeName << "\n";
-        io::writePolyMesh(out, outDir.string(), wo, &extras, location);
+        if (esi24)
+            std::cout << "\n\nWriting repatched mesh " << meshName << " to " << timeName << "\n\n";
+        else
+            std::cout << "Writing repatched mesh to " << timeName << "\n";
+        // (createPatch raises the stream precision to at least 10.)
+        io::WriteOptions mwo = wo;
+        mwo.precision = std::max(wo.precision > 0 ? wo.precision : 6, 10);
+        mwo.boundaryPrecision = mwo.precision;
+        io::writePolyMesh(out, outDir.string(), mwo, &extras, location);
         if (extras.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
         if (extras.faceZones.empty())
@@ -643,7 +811,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             std::error_code ec;
             fs::remove_all(fs::path(pmDir) / "sets", ec);
         }
-        std::cout << "\nEnd\n\n";
+        std::cout << (esi24 ? "End\n\n" : "\nEnd\n\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

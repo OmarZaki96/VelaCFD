@@ -958,6 +958,34 @@ pair whose neighbour faces need reordering and rotating, the
 createPatchDicts of 11 tutorials (binary meshes, zones, rotational
 cyclicSlip, extruded overset meshes) and a must-fail control.
 
+### OpenFOAM v2412 cases
+
+On a v2412 case (the controlDict banner) `vela createPatch` follows
+v2412's createPatch and prints its log (`Create mesh`, the patchSet
+warnings for names or patterns that match nothing, `Adding patches to
+mesh`, each new patch's dictionary with `nFaces 0; startFace 0;`,
+`Repatching mesh`, `Removed zero-sized patch`, `Writing repatched mesh`):
+
+- A name or pattern that matches no patch is matched against the patch
+  groups (`wall`, ...), which can include the patches just added.
+- An existing patch named in the dictionary gets the faces silently.
+- Every patch left without faces is removed, the new ones and coupled
+  ones too.
+- A repatched face keeps only the first faceZone holding it; zones are
+  written sorted, as v2412's mesh change does.
+- An `AMIMethod` in `patchInfo` adds `requireMatch false`.
+
+Refused in v2412: `patchFields` in `patchInfo` (v2412 rewrites the fields),
+`pointSync true` with coupled patches, cyclicACMI patches (reading them
+logs the ACMI coverage), a face in two patch sources (v2412 duplicates it)
+and an empty coupled patch whose neighbour has faces.
+
+In every dialect the mesh is written with at least 10 significant digits
+(boundary scalars included), as createPatch raises the stream precision.
+Gate `createPatch2412` compares log and case files with stored v2412
+output on a synthetic case (with and without `-overwrite`, plus a
+must-fail control).
+
 ### OpenFOAM 13 cases
 
 On an OpenFOAM Foundation case `vela createPatch` follows OpenFOAM 13
@@ -2884,6 +2912,12 @@ the zone of the same name, as OpenFOAM's setsToZones does:
   its owner is not. These cell sets do not become cell zones. `-noFlipMap`
   writes no flips and needs no cell sets.
 - Only the zone files of the kinds that had sets are written.
+
+On OpenFOAM v2412 cases the sets of each kind are taken in name order
+(v2412 walks its object list sorted); the `Found` line keeps the hash
+order. Gate `setsToZones2412` compares log and case files with stored
+v2412 output on a synthetic case (with and without `-noFlipMap`, plus a
+must-fail control).
 
 Not supported yet: time selection (`-time`, `-latestTime`, ...), a mesh in
 a time directory.
