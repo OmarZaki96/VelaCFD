@@ -499,6 +499,13 @@ script = "tests/io/file_handler_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "redistributePar"
+title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct"
+shard = "heat-a"
+script = "tests/parallel/redistribute_par_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"
