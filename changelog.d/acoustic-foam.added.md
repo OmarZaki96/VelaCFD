@@ -1,1 +1,0 @@
-- `acousticFoam` (OpenFOAM v2412): the acoustic pressure wave equation `d2dt2(pa) = c0^2 laplacian(pa)`, and the `acousticWaveTransmissive` boundary condition. Matches v2412 to 1e-15; the vibrationShell coupling of the obliqueAirJet tutorial is not supported.

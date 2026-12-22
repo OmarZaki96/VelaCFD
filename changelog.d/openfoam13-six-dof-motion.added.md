@@ -1,1 +1,0 @@
-- OpenFOAM Foundation `solidBodyMotionFunction sixDoFMotion` (translation and rotation Function1s about CofG) and the Foundation `columns (x y)` entry of `table` Function1s read from a tuple file; sloshingTank3D6DoF matches OpenFOAM 13 to 2e-11, gate case `tank6dof` in `foundationTutorialForms`.

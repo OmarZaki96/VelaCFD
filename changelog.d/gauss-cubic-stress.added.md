@@ -1,1 +1,0 @@
-- `Gauss cubic` gradients (scalar and vector fields) and `Gauss cubic` stress divergence in solidDisplacementFoam and solidEquilibriumDisplacementFoam, so the beamEndLoad tutorial runs with its own schemes; validated against OpenFOAM v1912 to about 1e-13 with a Gauss linear must-fail control.

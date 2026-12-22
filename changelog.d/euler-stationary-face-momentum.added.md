@@ -1,1 +1,0 @@
-- reactingMultiphaseEulerFoam cases: stationary phases with PIMPLE `faceMomentum yes` (also with partialElimination), validated against OpenFOAM v1912.

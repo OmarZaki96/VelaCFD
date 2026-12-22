@@ -1,1 +1,0 @@
-- `vela extrudeMesh` adds layers to the source mesh itself (`constructFrom mesh`, as in the waterChannel tutorial), writing the `addedCells` cell set like OpenFOAM v1912.

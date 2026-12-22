@@ -1,1 +1,0 @@
-- Decomposed engine runs write `logSummary` in each processor directory, as OpenFOAM does, and moving-mesh cloud runs rebuild their point interpolation with the processor boundaries.

@@ -1,1 +1,0 @@
-- `vela singleCellMesh` now accepts meshes with cyclic patches (kept as read, as OpenFOAM does).

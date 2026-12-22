@@ -1,1 +1,0 @@
-- `codedFixedValue` point conditions for the Laplacian mesh-motion solvers (the XiDyMFoam oscillatingCylinder tutorial now runs; its mesh motion matches v1912).
