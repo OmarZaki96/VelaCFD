@@ -81,6 +81,10 @@ Dictionary parseDictionary(std::string text, const std::string& sourceName, cons
 // Read and parse a dictionary file from disk (handles .gz).
 Dictionary readDictionary(const std::string& path, const ParseOptions& opts = {}, FileHeader* header = nullptr);
 
+// OpenFOAM Foundation unit expression ("rpm", "mm", "s"): the factor to SI.
+// False when the text is not a unit expression.
+bool unitFactor(const std::string& text, double& factor);
+
 // Tokenize a snippet without dictionary structure (e.g. "uniform (1 0 0)").
 TokenList tokenize(std::string_view text, const std::string& sourceName = "<string>");
 

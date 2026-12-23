@@ -589,6 +589,37 @@ std::unique_ptr<Function1<T>> makeTable(std::vector<std::pair<double, T>> pts, c
     const std::string is = coeffs.getOrDefault<std::string>("interpolationScheme", "linear");
     if (is != "linear" && is != "step")
         throw std::runtime_error(ctx + ": interpolationScheme " + is + " is not supported (linear, step)");
+    if (coeffs.found("units")) {
+        // OpenFOAM Foundation: `units ([x-unit] [value-unit])` converts the
+        // table's arguments and values to SI as it is read.
+        double f[2] = {1, 1};
+        io::TokenStream us(coeffs.lookupStream("units"), ctx);
+        us.expectPunct('(');
+        for (double& fi : f) {
+            us.expectPunct('[');
+            std::string text;
+            while (!us.eof() && !us.peek().isPunct(']')) {
+                const io::Token t = us.next();
+                if (t.isWord())
+                    text += t.text;
+                else if (t.isLabel())
+                    text += std::to_string(t.labelValue);
+                else if (t.isScalar())
+                    text += std::to_string(t.scalarValue);
+                else if (t.isPunct())
+                    text += t.punct;
+                text += ' ';
+            }
+            us.expectPunct(']');
+            if (!io::unitFactor(text, fi))
+                throw std::runtime_error(ctx + ": units: cannot read the unit [" + text + "]");
+        }
+        us.expectPunct(')');
+        for (auto& [x, y] : pts) {
+            x *= f[0];
+            y = y * static_cast<scalar>(f[1]);
+        }
+    }
     return std::make_unique<TableF<T>>(std::move(pts), b, is == "step", ctx);
 }
 

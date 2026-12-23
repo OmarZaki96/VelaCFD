@@ -1244,6 +1244,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 
 }  // namespace
 
+bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
+
 void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
                          char closing) {
     Parser p(opts, 0);
