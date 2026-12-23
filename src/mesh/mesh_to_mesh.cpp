@@ -288,7 +288,9 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
             }
             P m;
             const double v = overlap(a, b, 1e-12 * tol / 1e-9, m);
-            if (v > 0) rows[c].push_back({d, {v, m.x / v, m.y / v, m.z / v}});
+            // OpenFOAM's meshToMesh keeps an overlap only above 1e-6 of the
+            // source cell's volume (meshToMeshMethod::tolerance_).
+            if (v > 0 && v / double(gs.cellVolumes[c]) > 1e-6) rows[c].push_back({d, {v, m.x / v, m.y / v, m.z / v}});
         }
     }
     MeshOverlaps o;

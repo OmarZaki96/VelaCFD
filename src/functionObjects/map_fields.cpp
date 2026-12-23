@@ -184,6 +184,32 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     }
     // Each cell of the mapped region from the cells of this mesh it overlaps.
     cells_ = cellOverlapVolumes(tgt, gt, src, gs);
+    // The region with the mapped fields for the function objects after this
+    // one (serial runs; v2412 stores them in the region's registry).
+    if (!par && !host.mappedRegions.count(region_)) {
+        auto mr = std::make_shared<MappedRegion>();
+        mr->polyMesh = std::make_unique<PolyMesh>(targetMesh_);
+        mr->mesh = std::make_unique<FvMesh>(*mr->polyMesh);
+        mr->ctx = std::make_unique<fv::FvContext>(*mr->mesh);
+        mr->schemes = std::make_unique<fv::FvSchemes>(mr->schemesDict);
+        RegionHost::Region r;
+        r.name = region_;
+        r.mesh = mr->polyMesh.get();
+        r.context = mr->ctx.get();
+        r.schemes = mr->schemes.get();
+        MappedRegion* raw = mr.get();
+        r.scalar = [raw](const std::string& n) -> const fv::volScalarField* {
+            const auto it = raw->scalars.find(n);
+            return it == raw->scalars.end() ? nullptr : it->second.get();
+        };
+        r.vector = [raw](const std::string& n) -> const fv::volVectorField* {
+            const auto it = raw->vectors.find(n);
+            return it == raw->vectors.end() ? nullptr : it->second.get();
+        };
+        mr->host = std::make_unique<RegionHost>(host, std::move(r));
+        host.mappedRegions[region_] = mr;
+    }
+    mapped_ = host.mappedRegions.count(region_) ? host.mappedRegions[region_] : nullptr;
     if (corrected_) {
         for (const Vec3& c : gs.cellCentres)
             srcCentres_.insert(srcCentres_.end(), {double(c.x), double(c.y), double(c.z)});
@@ -316,7 +342,10 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
     }
     double x[3];
     for (label c = 0; c < tgtCells_; ++c) {
+        // OpenFOAM's meshToMesh: weights normalised by their sum first, then
+        // the weighted values summed (exact for a single overlap).
         double vs = 0, acc[3] = {0, 0, 0};
+        for (label k = cells_.offsets[c]; k < cells_.offsets[c + 1]; ++k) vs += cells_.amounts[k];
         for (label k = cells_.offsets[c]; k < cells_.offsets[c + 1]; ++k) {
             const std::size_t j = static_cast<std::size_t>(cells_.items[k]);
             comps(in[j], x);
@@ -333,12 +362,11 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
                     x[0] += dx[0] * G.x + dx[1] * G.y + dx[2] * G.z;
                 }
             }
-            const double w = cells_.amounts[k];
-            vs += w;
+            const double w = cells_.amounts[k] / vs;
             for (int j = 0; j < nc; ++j) acc[j] += w * x[j];
         }
         if (vs > 0)
-            for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j] / vs;
+            for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j];
     }
     // Processor patches: the mapped values of the cells across them.
     std::vector<Vec3> across;
@@ -421,6 +449,14 @@ void MapFields::run(bool doWrite) {
             continue;
         }
         done.push_back(name);
+        if (mapped_) {
+            if (scalarField(name))
+                mapped_->scalars[name] =
+                    std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(*mapped_->ctx, d));
+            else
+                mapped_->vectors[name] =
+                    std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(*mapped_->ctx, d));
+        }
         if (doWrite && host_.writeTime()) {
             const io::Case& c = host_.caseRef();
             const fs::path dir = fs::path(c.dataDir()) / host_.timeName() / region_;

@@ -19,7 +19,10 @@
 //   zt = Q^T z; once Q has maxRank columns the basis is compressed onto the
 //   leading eigenvectors of G. (v2412 then sets the last diagonal entry of
 //   G from one past the end of the shortened eigenvalue list the first time
-//   Q reaches maxRank; it is taken as zero here.)
+//   Q reaches maxRank, whatever the heap holds there; it is taken as zero
+//   here. An instrumented v2412 build reads zero and matches VelaCFD
+//   exactly; the packaged v2412 reads zero for some maxRank and not for
+//   others, which moves its results by ~1e-11.)
 // - At the write (and at the end): Qx/Qy the halves of Q, Rx the R of Qx's
 //   economy QR (rounded below SMALL), Atilde = Rx^-T ((Qx^T Qy G Qx^T Qx)
 //   Rx^-1 (Rx G Rx^T)^+) with OpenFOAM's QR pseudo-inverses; eigenvalues
@@ -297,9 +300,12 @@ bool Dmd::modelInitialise(const std::vector<double>& z) {
         }
     if (parallel::master()) {
         const std::string obj = "snapshot0_" + name_ + "_" + fieldName_;
-        const std::filesystem::path dir = std::filesystem::path(host_.caseRef().dataDir()) / timeName0_;
+        const std::filesystem::path dir =
+            std::filesystem::path(host_.caseRef().dataDir()) / timeName0_ / host_.fieldRegion();
         std::filesystem::create_directories(dir);
-        std::string s = io::fileHeader("scalarField", timeName0_, obj, opts);
+        const std::string region = host_.fieldRegion();
+        std::string s =
+            io::fileHeader("scalarField", region.empty() ? timeName0_ : timeName0_ + "/" + region, obj, opts);
         if (opts.binary) {
             io::appendScalarList(s, z.data(), static_cast<std::size_t>(nSnap), 1, opts);
         } else {

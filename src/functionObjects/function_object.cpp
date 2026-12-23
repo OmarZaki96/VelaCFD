@@ -251,10 +251,12 @@ std::vector<label> FunctionObject::wallPatches() const {
 
 void FunctionObject::writeField(const io::FieldData& data) const {
     const io::Case& c = host_.caseRef();
-    const fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    const std::string region = host_.fieldRegion();
+    const fs::path dir = fs::path(c.dataDir()) / host_.timeName() / region;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
+    io::writeField((dir / data.name).string(), data,
+                   region.empty() ? host_.timeName() : host_.timeName() + "/" + region, c.control().writeOptions());
 }
 
 // OpenFOAM's writeFile::read: writePrecision (default the controlDict's),
@@ -494,6 +496,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
                 Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
+                // DMD on a region that a mapFields object before it maps onto.
+                if (!rh && type == "DMD")
+                    if (const auto it = host.mappedRegions.find(region); it != host.mappedRegions.end())
+                        rh = it->second->host.get();
                 if (!rh)
                     io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
                                                            (RegionHost::supports(type)

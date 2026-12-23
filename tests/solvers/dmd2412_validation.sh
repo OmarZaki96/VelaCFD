@@ -20,6 +20,16 @@
 # Every dynamics and filtered_dynamics table must be identical, character
 # for character, and the mode fields and snapshot0 files must hold the
 # same numbers as v2412's.
+# Two more DMD objects (r1 U, r2 p with maxRank 4 and kiewat) run on the
+# region `coarse` that a mapFields object maps U and p onto at every step,
+# as v2412 keeps the mapped fields in the region. The region has the same
+# cells as the case, so every cell maps from one overlap with weight 1 and
+# the mapped fields are exact in both codes (DMD would amplify any
+# round-off of the mapping): its tables, modes and snapshot0 files must
+# match v2412's as those of the case do.
+# maxRank is even in every object: on the first compression v2412 reads
+# one value past its eigenvalue list (heap memory), which the packaged
+# v2412 happens to find zero, as VelaCFD takes it, for these sizes only.
 # Must-fail control: d1 with modeSorter kiewat (other magnitudes and
 # order).
 #
@@ -38,8 +48,9 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/dmd2412"
 TIMES="0.005 0.01 0.015 0.02 0.025 0.03 0.035 0.04 0.045 0.05 0.055 0.06"
 T=0.06
-MODES="modeRe_0_U_d1 modeIm_0_U_d1 modeRe_1_U_d1 modeIm_1_U_d1 modeRe_0_p_d4 modeIm_0_p_d4 modeRe_1_U_d3"
-SNAPS="snapshot0_d1_U snapshot0_d2_p snapshot0_d4_p"
+MODES="modeRe_0_U_d1 modeIm_0_U_d1 modeRe_1_U_d1 modeIm_1_U_d1 modeRe_0_p_d4 modeIm_0_p_d4 modeRe_1_U_d3
+ coarse/modeRe_0_U_r1 coarse/modeIm_1_U_r1 coarse/modeRe_2_p_r2"
+SNAPS="snapshot0_d1_U snapshot0_d2_p snapshot0_d4_p coarse/snapshot0_r1_U coarse/snapshot0_r2_p"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
 header() {
@@ -71,6 +82,10 @@ functions {
  d4 { type DMD; $c field p; patch walls; }
  d5 { type DMD; $c field U; nModes 2; fMax 3; modeSorter kiewat; }
  d6 { type DMD; $c field p; maxRank 2; }
+ mapFields1 { type mapFields; libs (fieldFunctionObjects); mapRegion coarse; mapMethod cellVolumeWeight; consistent yes;
+   fields (U p); executeControl timeStep; executeInterval 1; writeControl onEnd; }
+ r1 { type DMD; $c field U; region coarse; }
+ r2 { type DMD; $c field p; region coarse; maxRank 4; modeSorter kiewat; }
 }
 EOF
       fi
@@ -91,6 +106,8 @@ boundary ( inlet { type patch; faces ((0 4 7 3)); } outlet { type patch; faces (
  walls { type wall; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); } );
 EOD
     } > "$c/system/blockMeshDict"
+    mkdir -p "$c/system/coarse"
+    cp "$c/system/blockMeshDict" "$c/system/coarse/"
     { header dictionary fvSchemes
       cat <<'EOD'
 ddtSchemes { default backward; } gradSchemes { default Gauss linear; }
@@ -106,6 +123,7 @@ solvers { "(p|pcorr)" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 
 PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOD
     } > "$c/system/fvSolution"
+    cp "$c/system/fvSchemes" "$c/system/fvSolution" "$c/system/coarse/"
     { header dictionary transportProperties; echo 'transportModel Newtonian; nu 1e-03;'; } > "$c/constant/transportProperties"
     { header dictionary turbulenceProperties; echo 'simulationType laminar;'; } > "$c/constant/turbulenceProperties"
     { header volVectorField U; echo 'dimensions [0 1 -1 0 0 0 0];'; echo 'internalField nonuniform List<vector> 480 ('
@@ -129,7 +147,8 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     rm -rf "$REF"
     mkdir -p "$REF/fields" "$REF/out"
     makeCase "$WORK/ref"
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && pimpleFoam > log.pimpleFoam 2>&1) ||
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && blockMesh -region coarse > log.blockMesh.coarse 2>&1 &&
+        pimpleFoam > log.pimpleFoam 2>&1) ||
         { tail -30 "$WORK/ref/log.pimpleFoam"; exit 1; }
     for t in $TIMES; do
         for f in U p; do gzip -9n -c "$WORK/ref/$t/$f" > "$REF/fields/${f}_$t.gz"; done
@@ -138,9 +157,9 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     (cd "$WORK/ref" && pimpleFoam -postProcess -fields '(U p)' -time '0.005:' > log.dmd 2>&1) ||
         { tail -30 "$WORK/ref/log.dmd"; exit 1; }
     (cd "$WORK/ref/postProcessing" && find . -name '*.dat' | sort | while read -r f; do
-        gzip -9n -c "$f" > "$REF/out/$(echo "${f#./}" | tr / _).gz"; done)
-    for f in $MODES; do gzip -9n -c "$WORK/ref/$T/$f" > "$REF/out/$f.gz"; done
-    for f in $SNAPS; do gzip -9n -c "$WORK/ref/0/$f" > "$REF/out/$f.gz"; done
+        gzip -9n -c "$f" > "$REF/out/$(echo "${f#./}" | sed 's|/|@|g').gz"; done)
+    for f in $MODES; do gzip -9n -c "$WORK/ref/$T/$f" > "$REF/out/${f//\//@}.gz"; done
+    for f in $SNAPS; do gzip -9n -c "$WORK/ref/0/$f" > "$REF/out/${f//\//@}.gz"; done
     echo "reference written to $REF"
     exit 0
 fi
@@ -151,7 +170,8 @@ fi
 run() {
     local c="$WORK/$1"
     makeCase "$c"
-    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { cat "$c/log.blockMesh"; exit 1; }
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" blockMesh -region coarse > log.bmc 2>&1) ||
+        { cat "$c/log.blockMesh" "$c/log.bmc"; exit 1; }
     for t in $TIMES; do
         mkdir -p "$c/$t"
         for f in U p; do gunzip -c "$REF/fields/${f}_$t.gz" > "$c/$t/$f"; done
@@ -166,7 +186,7 @@ compare() {
     for f in "$REF"/out/*.dat.gz; do
         local name rel
         name=$(basename "$f" .gz)
-        rel=$(python3 -c "import sys; p=sys.argv[1].split('_'); print(p[0]+'/'+p[1]+'/'+'_'.join(p[2:]))" "$name")
+        rel=${name//@//}
         n=$((n + 1))
         if [ ! -f "$c/postProcessing/$rel" ]; then
             echo "  missing postProcessing/$rel"
@@ -188,7 +208,7 @@ def numbers(text):
     return num.findall(text.split('}', 1)[1].split('*/', 1)[-1])
 bad = 0
 for f, d in [(m, t) for m in modes.split()] + [(s, '0') for s in snaps.split()]:
-    want = numbers(gzip.open(f'{ref}/{f}.gz', 'rt').read())
+    want = numbers(gzip.open(f'{ref}/{f.replace("/", "@")}.gz', 'rt').read())
     try:
         got = numbers(open(f'{case}/{d}/{f}').read())
     except OSError:

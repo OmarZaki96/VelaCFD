@@ -1382,6 +1382,7 @@ private:
     std::vector<double> srcCentres_;  // correctedCellVolumeWeight
     std::vector<PatchMap> patches_;
     std::vector<parallel::ProcessorPatch> tgtProc_;  // the mapped region's processor patches
+    std::shared_ptr<MappedRegion> mapped_;           // the region's mapped fields (serial)
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two

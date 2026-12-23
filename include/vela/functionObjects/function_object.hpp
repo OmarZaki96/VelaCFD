@@ -57,6 +57,7 @@ namespace vela::functionObjects {
 
 // Everything a function object reads from the solver that runs it.
 class FunctionObject;
+struct MappedRegion;
 
 // hydrostaticPressure (v1912 initialisationFunctionObjects): what the
 // solver needs to initialise p_rgh, p and rho from the hydrostatic ph_rgh.
@@ -203,6 +204,10 @@ public:
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // The regions mapFields interpolates onto (mapRegion), with the fields it
+    // mapped, as OpenFOAM v2412 keeps them in that region's registry for the
+    // function objects after it (DMD with `region <name>`).
+    std::map<std::string, std::shared_ptr<MappedRegion>> mappedRegions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
     // Surfaces kept by the surfaces function object (store true), as
@@ -236,6 +241,8 @@ public:
     // Where postProcessing tables go: <case>/postProcessing, and
     // <case>/postProcessing/<region> for another region (v1912 writeFile).
     virtual std::string postProcessingDir() const;
+    // The region whose time directories fields go to ("" = the case's own).
+    virtual std::string fieldRegion() const { return ""; }
 };
 
 // A region's view for function objects (v1912 `region <name>`): the
@@ -297,6 +304,8 @@ public:
         return p_.solverPerformance();
     }
     std::string postProcessingDir() const override { return p_.postProcessingDir() + "/" + r_.name; }
+    std::string fieldRegion() const override { return r_.name; }
+    bool postProcessing() const override { return p_.postProcessing(); }
 
 private:
     std::runtime_error unavailable(const std::string& what) const {
@@ -304,6 +313,19 @@ private:
     }
     Host& p_;
     Region r_;
+};
+
+// A region that mapFields maps onto (v2412 mapRegion): its mesh, and the
+// fields mapFields interpolated onto it at its last execution.
+struct MappedRegion {
+    std::unique_ptr<PolyMesh> polyMesh;
+    std::unique_ptr<FvMesh> mesh;
+    io::Dictionary schemesDict;  // none: the region's function objects use no schemes
+    std::unique_ptr<fv::FvContext> ctx;
+    std::unique_ptr<fv::FvSchemes> schemes;
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> scalars;
+    std::map<std::string, std::unique_ptr<fv::volVectorField>> vectors;
+    std::unique_ptr<RegionHost> host;
 };
 
 // OpenFOAM timeControl: when a function object executes or writes.
