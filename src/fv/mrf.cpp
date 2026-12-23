@@ -216,7 +216,7 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 if (ze->isDict()) ++nZones;
             foundationAllFaces.assign(pm.patches.size(), false);
             foundationRotating.assign(pm.patches.size(), false);
-            const fs::path ufile = fs::path(host.caseDir) / host.startTime / "U";
+            const fs::path ufile = fs::path(host.dir(host.startTime)) / "U";  // (the region's)
             io::ParseOptions po;
             po.caseDir = host.caseDir;
             const io::Dictionary ud = io::readDictionary(ufile.string(), po);

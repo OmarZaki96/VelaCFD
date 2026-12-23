@@ -474,7 +474,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
-        p.of13Eos = io::foundationCompressibleForms();
+        p.foundationEosH = io::foundationCompressibleForms();
         // `elements` (atom counts) serve element balances only; the solvers
         // do not read them.
         if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {

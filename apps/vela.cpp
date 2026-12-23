@@ -726,6 +726,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
     }
     if (module == "fluid" || module == "isothermalFluid") {
+        // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
+        if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
     }
@@ -824,6 +826,7 @@ std::string applicationOf(const std::string& caseDir) {
             }
         }
         const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        if (steady) io::setFoundationSteadyCorrectors(true);
         io::setFoundationDialect(true);
         std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
         return app;

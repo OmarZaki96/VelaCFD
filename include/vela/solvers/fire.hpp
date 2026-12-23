@@ -84,6 +84,7 @@ public:
     void updateFilmSources();
     void addFilmSource(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const;
     Pyrolysis::FilmPatchData filmPatchData(label gasPatch) const;
+    void coupleFilmVelocity();
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
