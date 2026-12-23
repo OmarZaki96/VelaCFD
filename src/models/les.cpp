@@ -309,7 +309,7 @@ VorticityDelta::VorticityDelta(const ModelContext& mc, const io::Dictionary& les
 void VorticityDelta::compute(const fv::volTensorField& gradCurl, const fv::volTensorField& gradU, const scalar* nut,
                              scalar nu0, const scalar* nuCells, const scalar* y, Array<scalar>& delta) const {
     const label nC = nCells_;
-    if (delta.size() != static_cast<std::size_t>(nC)) delta.assign(std::vector<scalar>(static_cast<std::size_t>(nC)));
+    if (delta.size() != nC) delta.assign(std::vector<scalar>(static_cast<std::size_t>(nC)));
     constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     constexpr scalar rootSmall = sizeof(scalar) == 4 ? scalar(1e-3) : scalar(3.1622776601683794e-08);
     const Tensor* gc = gradCurl.internal().data();
