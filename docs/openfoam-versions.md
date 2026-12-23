@@ -67,6 +67,11 @@ wall-distance and wall-function details listed with the adjoint and
 the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
+and the interface curvature corrected once per outer iteration, after the
+phase fraction (and its `interfaceHeatResistance` model, see
+[multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases));
+`OptimisationSwitches { useCombinedWallPatch 0; }` in the controlDict keeps
+the per-patch near-wall distance; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below; the meshWave wall distance on patches that
 are not walls is their cell's distance (v2412 ends with

@@ -575,6 +575,21 @@ momentum and time-step handling are those of interPhaseChangeFoam cases
   direction and the surface tension curvature keep their start-up values.
   The mixture viscosity is frozen as in interPhaseChangeFoam cases. VelaCFD
   reproduces both.
+- **interfaceHeatResistance** (v2412 cases only; refused under v1912):
+  `phaseChangeTwoPhaseModel interfaceHeatResistance;` with `R` and `spread`
+  (in `interfaceHeatResistanceCoeffs` or at the top level). Before each
+  outer iteration's phase fraction (and once at start-up) the interface area
+  per volume is the isoface area of the cells cut by the 0.5 isosurface of
+  the point-interpolated alpha, and the rates are `interfaceArea R max(TSat
+  - T, 0)/L` (condensation) and `interfaceArea R max(T - TSat, 0)/L`
+  (evaporation), `L = |hf.vapour - hf.liquid|`. The alpha sources divide them
+  by `rho_l (alpha + SMALL)`, the latent heat is `Sp(interfaceArea R, T) -
+  interfaceArea R TSat`, and the p_rgh source uses the rates spread by
+  `fvc::spreadSource` (a solve of `s - laplacian(D, s) = mDot` named
+  `mDotSmear`, `D = spread/sqr(gAverage(nonOrthDeltaCoeffs))`, rescaled into
+  the pure phases) once a rate exceeds 1e-3. `interfaceArea`, `mDotc` and
+  `mDote` are written. Serial runs only. Gate `heatResistanceV2412`
+  (`tests/multiphase/heat_resistance_v2412_validation.sh`).
 - `p` is written as `p_rgh + rho g.h` from the first pressure corrector on;
   the `p` file of the start time is not used (it would only set a reference
   level).

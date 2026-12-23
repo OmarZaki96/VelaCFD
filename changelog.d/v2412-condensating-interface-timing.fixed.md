@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `interCondensatingEvaporatingFoam` corrects the interface once per outer iteration (after the alpha sub-cycles), not after every alpha corrector; cases with flow differed from v2412 at 1e-3.
