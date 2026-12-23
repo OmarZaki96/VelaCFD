@@ -28,6 +28,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::devTwoSymmDdot;
 using detail::maxS;
@@ -1687,7 +1688,7 @@ void KEpsilon::storeOldTimes() {
 }
 
 // OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
-// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu.
+// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu ...
 void KEpsilon::boundEpsilon13() {
     const label nc = k_.context().nCells();
     const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
@@ -1699,6 +1700,21 @@ void KEpsilon::boundEpsilon13() {
             const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
             if (ei[c] < b) ei[c] = b;
         });
+    // ... and on the patches that take an assignment.
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* eb = epsilon_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = (Cmu * (kb[f] * kb[f])) / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = eb[f] < b ? b : eb[f];
+        });
+    assignBoundaryValues(epsilon_, o);
 }
 
 void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {

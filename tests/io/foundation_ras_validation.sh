@@ -24,6 +24,10 @@
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
 # five iterations with tight solver tolerances, with kEpsilon (U, p, k,
 # epsilon, nut) and with kOmegaSST (U, p, k, omega, nut).
+# The *Bounded variants set nutMaxCoeff 10, so the bound holds everywhere at
+# the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
+# assigns the patch values of the conditions that take an assignment (the
+# outlet's inletOutlet here, which blends), and nut there follows them.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
 # 0.0751.
 #
@@ -57,16 +61,22 @@ field() {  # file class dims internal inlet outlet wall
     } > "$1"
 }
 
-names() {  # model
-    if [ "$1" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+model() {  # variant
+    echo "${1%Bounded}"
+}
+
+names() {  # variant
+    if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
 }
 
 refDir() {  # model
     if [ "$1" = kEpsilon ]; then echo "$REF"; else echo "$REF/$1"; fi
 }
 
-setUp() {  # dir model coefficient-entry
-    local c=$1
+setUp() {  # dir variant coefficient-entry
+    local c=$1 m extra=""
+    m=$(model "$2")
+    [ "$m" != "$2" ] && extra="nutMaxCoeff 10; "
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -135,7 +145,7 @@ EOF
     { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5;'; } \
         > "$c/constant/physicalProperties"
     { header dictionary momentumTransport
-      printf 'simulationType RAS;\nRAS { model %s; turbulence on; %sCoeffs { %s } }\n' "$2" "$2" "$3"
+      printf 'simulationType RAS;\nRAS { model %s; turbulence on; %s%sCoeffs { %s } }\n' "$m" "$extra" "$m" "$3"
     } > "$c/constant/momentumTransport"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type fixedValue; value uniform (10 0 0);' \
         'type zeroGradient;' 'type noSlip;'
@@ -153,9 +163,9 @@ EOF
         'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
 }
 
-MODELS="kEpsilon kOmegaSST"
-coeffs() {  # model control
-    case "$1:$2" in
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded"
+coeffs() {  # variant control
+    case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
