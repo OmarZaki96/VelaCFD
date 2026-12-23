@@ -1122,7 +1122,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const auto& ops = surfaceOperations();
+    std::vector<std::string> ops = surfaceOperations();
+    // OpenFOAM 13: the sum with the faceZone orientation (flipMap) signs.
+    if (io::foundationDialect()) ops.push_back("orientedSum");
     if (std::find(ops.begin(), ops.end(), operation_) == ops.end()) {
         std::string list;
         for (const auto& o : ops) list += (list.empty() ? "" : ", ") + o;
@@ -1412,9 +1414,12 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
             }
             return out;
         }
+        // OpenFOAM 13 signs them only in orientedSum (and the face areas).
+        const bool sign = !io::foundationDialect();
         const std::vector<scalar> phi = sfield->values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
-            out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
+            const double x = phi[static_cast<std::size_t>(zoneFaces_[k])];
+            out.push_back(sign ? zoneSign_[k] * x : x);
         }
         return out;
     }
@@ -1529,6 +1534,9 @@ void SurfaceFieldValue::write() {
             num = parallel::sum(static_cast<scalar>(num));
             o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
         } else {
+            // orientedSum (OpenFOAM 13): the faceZone values times the
+            // flipMap signs.
+            const bool signVolume = operation_ == "orientedSum" && patch_ < 0;
             for (int c = 0; c < nc; ++c) {
                 double num = 0, den = 0;
                 for (std::size_t f = 0; f < nf; ++f) {
@@ -1536,6 +1544,8 @@ void SurfaceFieldValue::write() {
                     const double wAf = wA.empty() ? A : wA[f];
                     if (operation_ == "sum") {
                         num += xf;
+                    } else if (operation_ == "orientedSum") {
+                        num += signVolume && f < zoneSign_.size() ? zoneSign_[f] * xf : xf;
                     } else if (operation_ == "sumMag") {
                         num += std::abs(xf);
                     } else if (operation_ == "average") {
@@ -1586,12 +1596,22 @@ void SurfaceFieldValue::write() {
     if (!headerWritten_) {
         // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
         // default 12), whatever the region type.
-        file.os() << "# Region type : " << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ')
-                  << region_ << "\n";
-        file.headerValue("Faces", std::to_string(nFaces_));
-        file.headerValue("Area", file.fmt(area_));
-        file.headerValue("Scale factor", file.fmt(scaleFactor_));
-        if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
+        if (io::foundationDialect() && region_.find(' ') != std::string::npos) {
+            // OpenFOAM 13: "Selection : faceZone(mid)", no scale factor or
+            // weight field lines.
+            const std::size_t sp = region_.find(' ');
+            file.headerValue("Selection", region_.substr(0, sp) + "(" + region_.substr(sp + 1) + ")");
+            file.headerValue("Faces", std::to_string(nFaces_));
+            file.headerValue("Area", file.fmt(area_));
+        } else {
+            file.os() << "# Region type : "
+                      << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ') << region_
+                      << "\n";
+            file.headerValue("Faces", std::to_string(nFaces_));
+            file.headerValue("Area", file.fmt(area_));
+            file.headerValue("Scale factor", file.fmt(scaleFactor_));
+            if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
+        }
         std::vector<std::string> cols;
         for (const auto& o : outs) cols.push_back(o.column);
         file.columnsUnpadded(cols);

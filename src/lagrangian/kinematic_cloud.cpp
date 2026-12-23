@@ -10253,6 +10253,41 @@ KinematicCloud::Summary KinematicCloud::summary() const {
     return s;
 }
 
+std::vector<std::string> KinematicCloud::cloudFunctionCellFields() const {
+    if (!volumeFractionOn_) return {};
+    return {name_ + ":alpha"};
+}
+
+std::vector<std::string> KinematicCloud::cloudFunctionFaceFields() const {
+    std::vector<std::string> out;
+    for (const FluxFn& f : fluxFns_) out.push_back(name_ + ":" + f.type);
+    return out;
+}
+
+bool KinematicCloud::cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const {
+    if (!volumeFractionOn_ || fieldName != name_ + ":alpha" ||
+        volumeFraction_.size() != std::size_t(mesh_.mesh().nCells))
+        return false;
+    cells = volumeFraction_;
+    return true;
+}
+
+bool KinematicCloud::cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const {
+    const std::size_t nF = std::size_t(mesh_.mesh().nFaces());
+    for (std::size_t q = 0; q < fluxFns_.size(); ++q) {
+        if (fieldName != name_ + ":" + fluxFns_[q].type) continue;
+        if (!fluxValid_) {
+            faces.assign(nF, 0.0);
+            return true;
+        }
+        const auto acc = fluxAcc_.toHost();
+        if (acc.size() < (q + 1) * nF) return false;
+        faces.assign(acc.begin() + std::ptrdiff_t(q * nF), acc.begin() + std::ptrdiff_t((q + 1) * nF));
+        return true;
+    }
+    return false;
+}
+
 void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         const PolyMesh& pm = mesh_.mesh();

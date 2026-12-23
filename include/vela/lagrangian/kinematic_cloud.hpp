@@ -369,6 +369,14 @@ public:
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
+    // OpenFOAM 13 cloud-function fields after the last evolve, for function
+    // objects: <cloud>:alpha (volumeFraction, cell values) and
+    // <cloud>:<numberFlux|volumeFlux|massFlux> (PolyMesh face values).
+    // False when the cloud has no such function (or nothing yet).
+    bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    std::vector<std::string> cloudFunctionFaceFields() const;
+    std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
     // species (names, per-specie properties, cell mass fractions). The

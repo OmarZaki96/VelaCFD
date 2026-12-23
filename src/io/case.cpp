@@ -948,8 +948,9 @@ void Case::reloadSystem() {
             if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
-            // SIMPLE has no final iteration: the copy is not read there.
-            if (std::string(algo) == "SIMPLE") a->findEntry("turbOnFinalIterOnly")->markUsed();
+            // The copy is read only with a turbulence model (and SIMPLE has
+            // no final iteration); OpenFOAM 13 reads it in any case.
+            a->findEntry("turbOnFinalIterOnly")->markUsed();
         }
         // ... and for v1912's SIMPLErho.
         if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {

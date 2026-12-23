@@ -33,6 +33,10 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_DENSE13_TOL:-1e-11}
 END=0.04
 NAMES="U.air p alpha.air cloud:alpha cloud:massFlux cloud:numberFlux cloud:volumeFlux"
+# Function objects of the cloud-function fields (volIntegrate, and the sum
+# and the orientedSum of cloud:massFlux over a flipped faceZone: OpenFOAM 13
+# signs the values in orientedSum only), every time step.
+FOFILES="alphaIntegral/0/volFieldValue.dat midSum/0/surfaceFieldValue.dat midFlow/0/surfaceFieldValue.dat"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -62,8 +66,29 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.001;
 writeControl timeStep; writeInterval 40; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false;
+functions
+{
+    alphaIntegral
+    {
+        type volFieldValue; libs ("libfieldFunctionObjects.so"); writeControl timeStep; writeInterval 1;
+        writeFields false; cellZone all; operation volIntegrate; fields (cloud:alpha);
+    }
+    midSum
+    {
+        type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); writeControl timeStep; writeInterval 1;
+        writeFields false; faceZone mid; operation sum; fields (cloud:massFlux);
+    }
+    midFlow
+    {
+        type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); writeControl timeStep; writeInterval 1;
+        writeFields false; faceZone mid; operation orientedSum; fields (cloud:massFlux);
+    }
+}
 EOF
     } > "$c/system/controlDict"
+    { header dictionary createZonesDict
+      echo 'mid { type plane; point (0 0 0.123); normal (0 0 -1); }'
+    } > "$c/system/createZonesDict"
     { header dictionary fvSchemes
       cat <<'EOF'
 ddtSchemes { default Euler; }
@@ -180,16 +205,48 @@ EOF
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" 2526
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
-        { echo "OpenFOAM failed"; exit 1; }
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && createZones > log.createZones 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/${f//:/_}.gz"; done
+    for f in $FOFILES; do gzip -9 -n -c "$WORK/ref/postProcessing/$f" > "$REF/${f%%/*}.dat.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
 runVela() {  # dir
-    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
-        { tail -n 20 "$1"/log.*; exit 1; }
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" createZones > log.createZones 2>&1 &&
+        OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1"/log.*; exit 1; }
+}
+# Function-object files: the same header and times, every value within TOL
+# of the file's largest value. OpenFOAM 13 also writes a row at the start
+# time, which VelaCFD does not.
+compareFo() {  # vela-file ref-file
+    python3 - "$1" "$2" "$TOL" <<'EOF'
+import sys
+def rd(p):
+    head, rows = [], {}
+    for l in open(p):
+        if l.startswith("#"):
+            head.append(l.rstrip("\n"))
+        elif l.strip():
+            x = l.split()
+            rows[float(x[0])] = [float(v) for v in x[1:]]
+    return head, rows
+hv, v = rd(sys.argv[1])
+hr, r = rd(sys.argv[2])
+tol = float(sys.argv[3])
+r.pop(0.0, None)
+if hv != hr:
+    print("header differs:", hv, hr)
+    sys.exit(1)
+if sorted(v) != sorted(r):
+    print("times differ:", len(v), len(r))
+    sys.exit(1)
+scale = max([abs(x) for row in r.values() for x in row] + [1e-300])
+worst = max(abs(a - b) for t in r for a, b in zip(v[t], r[t]))
+print("  %d rows, largest difference %.3g of the largest %.3g" % (len(r), worst, scale))
+sys.exit(0 if worst <= tol * scale and scale > 1e-30 else 1)
+EOF
 }
 
 r="$WORK/reference/$END"
@@ -205,6 +262,14 @@ if python3 "$FIELDS" "$WORK/column/$END" "$r" "$TOL" $NAMES; then
 else
     echo "FAIL settling column"; fail=1
 fi
+for f in $FOFILES; do
+    gunzip -c "$REF/${f%%/*}.dat.gz" > "$WORK/reference/${f%%/*}.dat"
+    if compareFo "$WORK/column/postProcessing/$f" "$WORK/reference/${f%%/*}.dat"; then
+        echo "PASS ${f%%/*}"
+    else
+        echo "FAIL ${f%%/*}"; fail=1
+    fi
+done
 
 setUp "$WORK/control" 2528.526
 runVela "$WORK/control"
