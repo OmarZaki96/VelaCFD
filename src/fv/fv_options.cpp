@@ -16,7 +16,9 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "../utilities/vol_expr.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -404,6 +406,16 @@ void addExplicitKernel(FvMatrix<T>& eqn, const CellSelection& sel, const T su) {
         });
 }
 
+// RHS += su[c] (explicit, per unit volume, one value per cell).
+void addExplicitField(FvMatrix<scalar>& eqn, const std::vector<scalar>& su) {
+    Array<scalar> d(static_cast<label>(su.size()));
+    d.assign(su);
+    const FvView v = eqn.context().view();
+    const scalar* s = d.data();
+    scalar* src = eqn.source().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { src[c] += v.m.V[c] * s[c]; });
+}
+
 // RHS += sp*psi, implicit where sp > 0 (OpenFOAM fvm::SuSp on the
 // right-hand side).
 template <class T>
@@ -551,28 +563,67 @@ public:
                 }
                 T su{};
                 double sp = 0;
-                const auto constantValue = [&](const char* key, auto& v) {
+                Varying var;
+                // A constant, a Function1 of time (v2412 PatchFunction1-style
+                // entries), or `type exprField` with an `expression` of the
+                // cells (its `variables` and `functions<scalar>`).
+                const auto readValue = [&](const char* key, auto& v, bool isExplicit) {
                     const io::Entry* x = fd.findEntry(key);
                     if (!x) return;
                     x->markUsed();
-                    if (x->isDict())
-                        io::refuse("fvOptions", fd.path() + "/" + key +
-                                                    ": only constant source values are supported (not a Function1 "
-                                                    "dictionary)");
+                    using V = std::decay_t<decltype(v)>;
+                    if (x->isDict() && x->dict().getOrDefault<std::string>("type", "") == "exprField") {
+                        Expr e;
+                        e.dict = &x->dict();
+                        const io::Entry* xe = x->dict().findEntry("expression");
+                        if (!xe) throw std::runtime_error(x->dict().path() + ": no expression");
+                        xe->markUsed();
+                        const io::TokenList& xt = xe->stream();
+                        if (xt.size() != 1 ||
+                            !(xt[0].isWord() || xt[0].isString() || xt[0].type == io::Token::Type::Verbatim))
+                            throw std::runtime_error(x->dict().path() + "/expression: a string expected");
+                        e.text = utilities::expr::expandExpression(xt[0].text, x->dict(), nullptr, 6, "fvOptions");
+                        if (x->dict().found("variables"))
+                            e.variables = utilities::expr::variableStrings(x->dict(), nullptr, 6, "fvOptions");
+                        if (const io::Dictionary* fns = x->dict().findDict("functions<scalar>"))
+                            for (const io::Entry* fe : fns->entries()) {
+                                fe->markUsed();
+                                e.functions.emplace_back(fe->keyword(), Function1<scalar>::New(fe->keyword(), *fns));
+                            }
+                        if (x->dict().found("functions<vector>"))
+                            io::refuse("fvOptions", x->dict().path() + "/functions<vector>");
+                        (isExplicit ? var.suExpr : var.spExpr) = std::make_unique<Expr>(std::move(e));
+                        return;
+                    }
+                    const auto isPlain = [&] {
+                        if (x->isDict()) return false;
+                        io::TokenStream ps(x->stream(), fd.path() + "/" + key);
+                        return ps.peek().isNumber() || ps.peek().isPunct('(') || ps.peek().isWord("constant");
+                    };
+                    if (!isPlain()) {
+                        if (!isExplicit)
+                            var.spF = Function1<scalar>::New(key, fd);
+                        else if constexpr (std::is_same_v<T, SymmTensor>)
+                            io::refuse("fvOptions", fd.path() + "/" + key + ": a Function1 of a symmTensor source");
+                        else
+                            var.suF = Function1<T>::New(key, fd);
+                        return;
+                    }
                     io::TokenStream vs(x->stream(), fd.path() + "/" + key);
                     if (vs.peek().isWord("constant")) vs.next();
-                    if (!vs.peek().isNumber() && !vs.peek().isPunct('('))
-                        io::refuse("fvOptions", fd.path() + "/" + key + ": only constant source values are supported");
-                    if constexpr (std::is_same_v<std::decay_t<decltype(v)>, double>)
+                    if constexpr (std::is_same_v<V, double>)
                         io::readValue(vs, v);
                     else
                         readOne(vs, v);
                     vs.expectEnd();
                 };
-                constantValue("explicit", su);
-                constantValue("implicit", sp);
+                readValue("explicit", su, true);
+                readValue("implicit", sp, false);
+                if constexpr (!std::is_same_v<T, scalar>)
+                    if (var.suExpr) io::refuse("fvOptions", fd.path() + "/explicit: exprField of a non-scalar field");
                 Su_.push_back(su);
                 Sp_.push_back(static_cast<scalar>(sp));
+                varying_.push_back(std::move(var));
                 continue;
             }
             io::TokenStream ts(e->stream(), inj.path() + "/" + e->keyword());
@@ -585,13 +636,27 @@ public:
             ts.expectEnd();
             Su_.push_back(su);
             Sp_.push_back(static_cast<scalar>(sp));
+            varying_.emplace_back();
         }
         setFieldNames(std::move(names));
     }
 
     void apply(FvMatrix<T>& eqn, label fi) {
-        addExplicitKernel(eqn, sel_, Su_[fi] / VDash_);
-        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_, foundation_);
+        const Varying& var = varying_[static_cast<std::size_t>(fi)];
+        const double t = host_.time();
+        if (var.suExpr) {
+            if constexpr (std::is_same_v<T, scalar>) addExplicitField(eqn, evaluate(*var.suExpr, t));
+        } else {
+            const T su = var.suF ? var.suF->value(t) : Su_[fi];
+            // v2412: a Function1 value of magnitude <= ROOTVSMALL adds nothing.
+            if (!var.suF || magOf(su) > scalar(1e-150)) addExplicitKernel(eqn, sel_, su / VDash_);
+        }
+        if (var.spExpr) {
+            io::refuse("fvOptions", name_ + ": exprField implicit sources");
+        } else {
+            const scalar sp = var.spF ? var.spF->value(t) : Sp_[fi];
+            if (sp != 0) addSuSpKernel(eqn, sel_, sp / VDash_, foundation_);
+        }
     }
     void addSup(fvScalarMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
@@ -604,6 +669,11 @@ public:
     }
 
 private:
+    static scalar magOf(scalar v) { return std::abs(v); }
+    static scalar magOf(const Vec3& v) { return mag(v); }
+    static scalar magOf(const SymmTensor& v) {
+        return std::sqrt(v.xx * v.xx + 2 * v.xy * v.xy + 2 * v.xz * v.xz + v.yy * v.yy + 2 * v.yz * v.yz + v.zz * v.zz);
+    }
     static void readOne(io::TokenStream& ts, SymmTensor& v) { io::readValue(ts, v); }
     static void readOne(io::TokenStream& ts, scalar& v) {
         double d = 0;
@@ -612,11 +682,65 @@ private:
     }
     static void readOne(io::TokenStream& ts, Vec3& v) { io::readValue(ts, v); }
 
+    struct Expr {
+        const io::Dictionary* dict = nullptr;
+        std::string text;
+        std::vector<std::string> variables;
+        std::vector<std::pair<std::string, std::unique_ptr<Function1<scalar>>>> functions;
+    };
+    struct Varying {
+        std::unique_ptr<Function1<T>> suF;
+        std::unique_ptr<Function1<scalar>> spF;
+        std::unique_ptr<Expr> suExpr, spExpr;
+    };
+    // The expression on the cells at time t (OpenFOAM's volume expression
+    // driver), divided by V' on the selected cells (all cells when the
+    // selection is all), zero elsewhere.
+    std::vector<scalar> evaluate(const Expr& e, double t) {
+        const PolyMesh& pm = host_.polyMesh;
+        const MeshGeometry& g = host_.ctx.mesh().hostGeometry();
+        if (faceCentres_.empty())
+            for (const Patch& p : pm.patches) {
+                std::vector<double> c;
+                if (p.type != "empty")
+                    for (label i = 0; i < p.size; ++i) {
+                        const Vec3& x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                        c.insert(c.end(), {x.x, x.y, x.z});
+                    }
+                faceCentres_.push_back(std::move(c));
+            }
+        utilities::expr::VolContext ec;
+        ec.mesh = &pm;
+        ec.geom = &g;
+        ec.time = t;
+        ec.faceCentres = &faceCentres_;
+        ec.tool = "fvOptions";
+        for (const auto& [n, f] : e.functions) {
+            const Function1<scalar>* fp = f.get();
+            ec.functions[n] = [fp](double x) { return static_cast<double>(fp->value(x)); };
+        }
+        utilities::expr::VolDriver driver(ec);
+        driver.addVariables(e.variables);
+        const utilities::expr::VolValue v = driver.parse(e.text);
+        if (v.kind != utilities::expr::Kind::scalar)
+            throw std::runtime_error(e.dict->path() + ": the expression is not a scalar field");
+        const label nc = host_.ctx.nCells();
+        std::vector<scalar> out(static_cast<std::size_t>(nc), scalar(0));
+        if (sel_.mode == "all") {
+            for (label c = 0; c < nc; ++c) out[c] = static_cast<scalar>(v.cells[c]) / VDash_;
+        } else {
+            for (label c : sel_.cells) out[c] = static_cast<scalar>(v.cells[c]) / VDash_;
+        }
+        return out;
+    }
+
     CellSelection sel_;
     scalar VDash_ = 1;
     bool foundation_ = false;
     std::vector<T> Su_;
     std::vector<scalar> Sp_;
+    std::vector<Varying> varying_;
+    std::vector<std::vector<double>> faceCentres_;
 };
 
 // scalarFixedValueConstraint / vectorFixedValueConstraint.

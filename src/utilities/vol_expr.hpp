@@ -64,6 +64,9 @@ struct VolContext {
     // on the cells for {internalField}/{volume}, reduced to its plain
     // average); refused when false.
     bool remoteVariables = false;
+    // OpenFOAM v2412's `functions<scalar>` of an expression dictionary:
+    // fn:name(x) is the Function1 `name` of each value of x.
+    std::map<std::string, std::function<double(double)>> functions = {};
 };
 
 class VolDriver {

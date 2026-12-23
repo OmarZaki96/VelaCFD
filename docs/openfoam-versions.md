@@ -80,7 +80,7 @@ cases (the atmFlatTerrain kL setups) only match where T varies.
 | Wall functions with `blending stepwise` | read; `stepwise` is v1912's behaviour. Other blendings are refused. |
 | `sets { name { ... } }` (a dictionary instead of a list) in `sets` function objects | read. |
 | `plane` surfaces without `planeType` (`point`/`normal` given directly or in `pointAndNormalDict`) | read as `pointAndNormal`. |
-| fvOptions `semiImplicitSource` with `sources { field (Su Sp); }` or `{ explicit Su; implicit Sp; }` | read (v1912's `injectionRateSuSp` still works); explicit/implicit must be constants. |
+| fvOptions `semiImplicitSource` with `sources { field (Su Sp); }` or `{ explicit Su; implicit Sp; }` | read (v1912's `injectionRateSuSp` still works); explicit/implicit are constants, a Function1 of time, or (explicit, scalar fields, v2412) `type exprField` with `expression`, `variables` and `functions<scalar>`. |
 | `relaxationFactors` given as a Function1 of time (`U table (...)`) | evaluated at the current time. |
 | `$var` lines at keyword position whose variable is undefined, and `${/$LESModel}`-style nested names | skipped with a warning (OpenFOAM skips them silently) / expanded. |
 | Lagrangian `normalDistribution` with `mu`/`sigma` | read (v1912's `expectation`/`variance` still work). |

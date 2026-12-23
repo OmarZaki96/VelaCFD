@@ -251,6 +251,13 @@ script = "tests/solvers/v2412_patch_expressions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412SemiImplicitExpr"
+title = "v2412 semiImplicitSource exprField and Function1 sources in a compressible scalarTransport against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_semi_implicit_expr_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "kinematicParcel"
 title = "kinematicParcelFoam (v2412) against a stored v2412 reference and v1912 pimpleFoam"
 shard = "compressible-2"
