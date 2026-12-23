@@ -9,9 +9,10 @@
 
 #include "body_motion_detail.hpp"
 #include "vela/core/tensor.hpp"
-#include "vela/mesh/geometry.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/sixdof_motion.hpp"
 
 namespace vela::solvers {
@@ -71,10 +72,10 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     // OpenFOAM measures the distance with a wave through the mesh edges from
     // the patch points: points of mesh regions that do not touch the patches
     // (the other zones of an overset mesh) are never reached and stay put.
-    // Decomposed runs keep every point (a region may reach the body through
-    // another processor).
+    // Decomposed runs: a region also reaches the body through the processor
+    // faces.
     std::vector<char> reached(points0.size(), 1);
-    if (parallel::nRanks() == 1) {
+    {
         std::vector<label> root(points0.size());
         for (std::size_t i = 0; i < root.size(); ++i) root[i] = static_cast<label>(i);
         auto find = [&](label a) {
@@ -92,6 +93,28 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         std::vector<char> bodyRoot(points0.size(), 0);
         for (std::size_t i = 0; i < points0.size(); ++i)
             if (onBody[i]) bodyRoot[find(static_cast<label>(i))] = 1;
+        if (parallel::nRanks() > 1) {
+            const std::vector<parallel::ProcessorPatch> procs = parallel::processorPatches(mesh, c.meshExtras());
+            std::size_t nGhost = 0;
+            for (const auto& pp : procs) nGhost += static_cast<std::size_t>(pp.size);
+            for (;;) {
+                std::vector<label> mine(nGhost, 0);
+                for (const auto& pp : procs)
+                    for (label k = 0; k < pp.size; ++k)
+                        mine[static_cast<std::size_t>(pp.ghostStart + k)] = bodyRoot[find(mesh.face(pp.start + k)[0])];
+                const std::vector<label> theirs = parallel::exchangeFaceLabels(procs, mine);
+                bool changed = false;
+                for (const auto& pp : procs)
+                    for (label k = 0; k < pp.size; ++k) {
+                        const label r = find(mesh.face(pp.start + k)[0]);
+                        if (theirs[static_cast<std::size_t>(pp.ghostStart + k)] && !bodyRoot[r]) {
+                            bodyRoot[r] = 1;
+                            changed = true;
+                        }
+                    }
+                if (!parallel::any(changed)) break;
+            }
+        }
         for (std::size_t i = 0; i < points0.size(); ++i) reached[i] = bodyRoot[find(static_cast<label>(i))];
     }
     scale.assign(points0.size(), 0.0);

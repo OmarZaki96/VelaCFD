@@ -19,6 +19,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -735,7 +736,16 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
 
 std::vector<label> MeshMotion::readCellSet(const std::string& name, const std::string& where) const {
     namespace fs = std::filesystem;
-    const fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    // Decomposed runs: the processor's own set (decomposePar decomposes
+    // the sets; the case's set has undecomposed cell labels).
+    if (parallel::nRanks() > 1) {
+        f = fs::path(caseDir_) / ("processor" + std::to_string(parallel::myRank())) / "constant" / "polyMesh" / "sets" /
+            name;
+        if (!fs::exists(f))
+            io::refuse("dynamicMesh", where + "/cellSet: decomposed run without " + f.string() +
+                                          " (decompose the case with its sets, or select the cells with a cellZone)");
+    }
     if (!fs::exists(f)) throw std::runtime_error(where + "/cellSet: cannot find " + f.string());
     return io::readSetLabels(f.string());
 }
