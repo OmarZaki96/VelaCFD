@@ -176,10 +176,11 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         ctx_->registry().add(*rDeltaTField_);
         log_ << "Using LTS\n";
     }
+    readTurbulenceDensity();
     if (overset_) {
         createTurbulence(nullptr, false);
         detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
-        if (turbulence_->type() != "Stokes") {
+        if (turbulence_->type() != "Stokes" && !rhoVariable_) {
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
@@ -192,7 +193,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         createTurbulence();
         readPhaseTransport13();
     } else {
-        createTurbulence();
+        // density variable: v2412 never validates the phase model, so the
+        // first step's momentum sees nut as read.
+        createTurbulence(nullptr, !rhoVariable_);
     }
     setupCorrectPhiAndMotion();
     reportNotices(false);
@@ -2159,6 +2162,41 @@ int InterSolver::run() {
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
+}
+
+void InterSolver::readTurbulenceDensity() {
+    const std::string& app = case_.control().application;
+    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam" && app != "overInterDyMFoam") ||
+        (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver) &&
+         typeid(*this) != typeid(OverInterSolver)))
+        return;
+    const std::string d = turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
+    if (d != "variable" && d != "uniform")
+        io::refuse("turbulenceProperties", "density " + d + " is not one of variable, uniform");
+    rhoVariable_ = d == "variable";
+    if (!rhoVariable_ || turbulenceProps_->simulationType == "laminar") return;
+    for (const char* f : {"k", "epsilon", "omega", "nuTilda", "R"}) {
+        const fv::DdtScheme ddt = schemes_.ddt(std::string("ddt(rho,") + f + ")");
+        if (ddt.kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes", std::string("density variable turbulence with ddt(rho,") + f +
+                                         ") other than Euler is not supported yet");
+    }
+}
+
+void InterSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+    // fvm::ddt(rho, psi), Euler: rho and psi at the start of the step.
+    const fv::FvView v = ctx_->view();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            D[c] += rDt * r[c] * v.m.V[c];
+            S[c] += rDt * r0[c] * f0[c] * v.m.V0[c];
+        });
 }
 
 }  // namespace vela::solvers
