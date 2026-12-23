@@ -1546,13 +1546,25 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 // to a coupled patch.)
                 if (esi2412) {
                     const std::string& st = mesh.patches[static_cast<std::size_t>(it->second)].type;
-                    if (st.rfind("cyclic", 0) == 0 || st == "processor")
+                    // (AMI patches take them: no face ordering.)
+                    if ((st.rfind("cyclic", 0) == 0 && st != "cyclicAMI" && st != "cyclicACMI") || st == "processor")
                         io::refuse(kTool, "side faces on the coupled patch " +
                                               mesh.patches[static_cast<std::size_t>(it->second)].name +
                                               " (OpenFOAM v2412 aborts)");
                 }
                 const label sf = sideSource(a, b);
-                const bool t = sideToggle(sf, f);
+                bool t = sideToggle(sf, f);
+                if (esi2412 && sf >= 0) {
+                    // v2412 addPatchCellLayer::globalEdgeInfo: the zone flip
+                    // of the source face against the mesh edge (low to high
+                    // point label), then inverted for the side face.
+                    const label* v = mesh.face(sf);
+                    const label n = mesh.faceSize(sf);
+                    bool lowToHigh = false;
+                    for (label k = 0; k < n; ++k)
+                        if (v[k] == std::min(ga, gb) && v[(k + 1) % n] == std::max(ga, gb)) lowToHigh = true;
+                    t = lowToHigh;
+                }
                 for (label k = 0; k < nLayers; ++k)
                     byPatch[static_cast<std::size_t>(it->second)].push_back({C(f, k), -1, quad(a, b, k), sf, t});
             }

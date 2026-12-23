@@ -22,6 +22,10 @@
 #             "region" FIELD in the VTK file; the start off the surface, so
 #             v2412 warns for each point)
 #   polySpline the polyline model along one spline edge, expansion 1.1
+#   zones     patch front with flipNormals, the side faces taking the
+#             faceZones of the boundary faces next to the patch (one with
+#             flips): v2412 sets each side face's flip from the source
+#             face's against the mesh edge from its lower point label
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on (the case path written as CASE) must be identical.
 # Extruding a patch next to the cyclics (v2412 aborts) must be refused.
@@ -44,7 +48,7 @@ REF="$HERE/data/extrudeMesh2412"
 EXTRUDE=("$BUILD/vela" extrudeMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && EXTRUDE=(extrudeMesh)
 
-STEPS="normal direction wedge mesh surface source polyArc polySpline"
+STEPS="normal direction wedge mesh surface source polyArc polySpline zones"
 
 dictOf() {  # step -> extrudeMeshDict entries
     echo 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }'
@@ -71,6 +75,9 @@ polylineCoeffs { vertices 4 ((1.5 1 0) (1.5 1 1) (1.5 0 2) (1.5 -1 2));
         polySpline) echo 'constructFrom surface; surface "<constant>/triSurface/plate.vtk";
 extrudeModel polyline; nLayers 5; expansionRatio 1.1; flipNormals false; mergeFaces false;
 polylineCoeffs { vertices ((1.5 1 0) (1.5 -1 2)); edges (spline 0 1 ((1.5 1 0.5) (1.5 0.8 1.5) (1.5 0 2))); }' ;;
+        zones) echo 'constructFrom patch; sourceCase "<case>"; sourcePatches (front); exposedPatchName back;
+extrudeModel linearNormal; nLayers 2; expansionRatio 1; linearNormalCoeffs { thickness 0.2; }
+flipNormals true; mergeFaces false;' ;;
         surface) echo 'constructFrom surface; surface "<constant>/triSurface/plate.vtk";
 extrudeModel linearNormal; nLayers 2; expansionRatio 1.1; linearNormalCoeffs { thickness 0.25; }
 flipNormals false; mergeFaces false;' ;;
@@ -139,6 +146,23 @@ EOF
         cp -r "$c" "$c.src" && mv "$c.src" "$c/source"
         sed -i 's/^writePrecision .*/writePrecision  12;/' "$c/source/system/controlDict"
         rm -rf "$c/constant/polyMesh" "$c/source/system/extrudeMeshDict"
+    fi
+    if [ "$3" = zones ]; then
+        cat > "$c/system/topoSetDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name tb; type faceSet; action new; source patchToFace; patch top; }
+    { name tb; type faceSet; action add; source patchToFace; patch bottom; }
+    { name lr; type faceSet; action new; source patchToFace; patch left; }
+    { name lr; type faceSet; action add; source patchToFace; patch right; }
+    { name none; type cellSet; action new; source boxToCell; box (10 10 10) (11 11 11); }
+    { name zTB; type faceZoneSet; action new; source setToFaceZone; faceSet tb; }
+    { name zLR; type faceZoneSet; action new; source setsToFaceZone; faceSet lr; cellSet none; }
+);
+EOF
+        (cd "$c" && "$BUILD/vela" topoSet > log.topoSet 2>&1)
+        rm -f "$c"/log.* && rm -rf "$c/constant/polyMesh/sets"
     fi
     if [ "$3" = surface ]; then
         mkdir -p "$c/constant/triSurface"
