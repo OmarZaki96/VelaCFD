@@ -278,7 +278,8 @@ OpenFOAM v1912 unless noted:
   target Mach number (`M` when `choked`, else from `pBack`, `A1` and `c1`
   through the nozzle relation), relaxed towards the old-time p by `relax`.
 - `fluxCorrectedVelocity`: the zero-gradient value with its normal
-  component replaced by `phi / |Sf|` (flux named by `phi`).
+  component replaced by `phi / |Sf|` (flux named by `phi`; a mass flux is
+  divided by the patch density named by `rho`, as in compressible solvers).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.
