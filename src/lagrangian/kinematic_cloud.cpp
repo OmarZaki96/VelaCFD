@@ -2710,9 +2710,9 @@ void KinematicCloud::readProperties() {
             if (type == "ReynoldsNumber" || type == "WeberNumber") {
                 // KinematicReynoldsNumber / KinematicWeberNumber; the thermo
                 // and reacting clouds' versions use other carrier values.
-                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) || !transient_)
+                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || !transient_)
                     refuse("cloudFunctions", rel + ": cloud function " + type +
-                                                 " of a thermo, reacting, MPPIC, colliding or steady cloud is not "
+                                                 " of a thermo, reacting, MPPIC or steady cloud is not "
                                                  "supported yet");
                 if (type == "ReynoldsNumber") {
                     reOn_ = true;
