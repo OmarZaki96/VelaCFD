@@ -315,7 +315,7 @@ void interpolateModelFields(const fv::Overset& ov, const models::IncompressibleM
         if (!f) continue;
         auto& m = const_cast<fv::volScalarField&>(*f);
         ov.interpolate(m.internal().data());
-        if (m.oldTimeRef().size() == n) ov.interpolate(m.oldTimeRef().data());
+        if (m.oldTimeRef().size() >= n) ov.interpolate(m.oldTimeRef().data());
     }
     // OpenFOAM's nuEff() is nut + nu on demand, so it sees the interpolated
     // nut; Vela keeps nuEff as a field.

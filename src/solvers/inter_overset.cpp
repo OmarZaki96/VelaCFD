@@ -84,9 +84,11 @@ void InterSolver::setupOverset() {
 }
 
 bool InterSolver::oversetMeshPatch(label i) const {
-    const label start = U_->patchField(i).start();
+    // By name: on a processor mesh the field's face numbering (processor
+    // faces first) does not line up with the polyMesh patch starts.
+    const std::string& name = ctx_->mesh().patches()[static_cast<std::size_t>(U_->patchField(i).patchIndex())].name;
     for (const auto& p : polyMesh_->patches)
-        if (p.start == start && p.size > 0) return p.type == "overset";
+        if (p.name == name) return p.type == "overset";
     return false;
 }
 
@@ -132,13 +134,14 @@ void InterSolver::updateOverset() {
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<Vec3> uih = U_->internal().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
+        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
         bool any = false;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const auto& pf = U_->patchField(i);
             if (pf.size() == 0 || pf.type() != "overset") continue;
             for (label j = 0; j < pf.size(); ++j)
                 ub[static_cast<std::size_t>(pf.boundaryStart() + j)] =
-                    uih[static_cast<std::size_t>(owner[static_cast<std::size_t>(pf.start() + j)])];
+                    uih[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + j)]])];
             any = true;
         }
         if (any) U_->boundary().assign(ub);
@@ -175,12 +178,14 @@ void InterSolver::updateOverset() {
         const std::vector<scalar> cm = cellMask_.toHost();
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
+        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
         bool changed = false;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
             if (!pf.assignable() || pf.isEmpty() || pf.coupled()) continue;
             for (label k = 0; k < pf.size(); ++k) {
-                const scalar m = cm[static_cast<std::size_t>(owner[pf.start() + k])];
+                const scalar m =
+                    cm[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + k)]])];
                 if (m == scalar(1)) continue;
                 ub[static_cast<std::size_t>(pf.boundaryStart() + k)] =
                     m * ub[static_cast<std::size_t>(pf.boundaryStart() + k)];

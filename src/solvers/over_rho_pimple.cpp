@@ -235,7 +235,7 @@ void OverRhoPimpleSolver::updateOverset(bool correctPhi) {
     };
     ov.interpolate(U_->internal().data());
     if (detail::oversetOldLevelInterpolated(U_->name())) {
-        if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+        if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
         interpLevels(U0_);
     }
     interp(*p_);
@@ -254,7 +254,7 @@ void OverRhoPimpleSolver::updateOverset(bool correctPhi) {
     if (thermo_->rhoField()) interp(*thermo_->rhoField());
     if (dpdt_) interp(*dpdt_);
     if (alphat_) interp(*alphat_);
-    if (correctPhi && divRhoU_.size() == nc) ov.interpolate(divRhoU_.data());
+    if (correctPhi && divRhoU_.size() >= nc) ov.interpolate(divRhoU_.data());
     detail::interpolateModelFields(ov, *turbulence_, nc);
 
     // setCellMask.H; the old mask is the previous step's (the current one
@@ -304,12 +304,14 @@ void OverRhoPimpleSolver::updateOverset(bool correctPhi) {
         const std::vector<scalar> cm = cellMask_.toHost();
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
+        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
         bool changed = false;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
             if (!pf.assignable() || pf.isEmpty() || pf.coupled()) continue;
             for (label k = 0; k < pf.size(); ++k) {
-                const scalar m = cm[static_cast<std::size_t>(owner[pf.start() + k])];
+                const scalar m =
+                    cm[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + k)]])];
                 if (m == scalar(1)) continue;
                 ub[static_cast<std::size_t>(pf.boundaryStart() + k)] =
                     m * ub[static_cast<std::size_t>(pf.boundaryStart() + k)];

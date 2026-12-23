@@ -1050,8 +1050,9 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     psi_->correctBoundaryConditions();
     ov.setSolving(false);
     // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
-    // to a calculated cell takes that cell's value, in internal-face order.
-    if (io::v2412Dialect() && !ov.distributed()) {
+    // to a calculated cell takes that cell's value, in internal-face order
+    // (decomposed: this processor's internal faces, not its processor faces).
+    if (io::v2412Dialect()) {
         const std::vector<label>& ct = ov.stencil().cellTypes;
         const std::vector<label>& own = ov.owners();
         const std::vector<label>& nei = ov.neighbours();

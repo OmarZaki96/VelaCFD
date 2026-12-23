@@ -135,10 +135,13 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
                 Vec3{scalar(all[3 * i]), scalar(all[3 * i + 1]), scalar(all[3 * i + 2])};
     }
     const MeshGeometry gg = computeGeometry(g);
-    const overset::CellCellStencil G =
-        settings_.method == "cellVolumeWeight"
-            ? overset::cellVolumeWeight(g, gg, d.zoneID, globalTypes_, settings_.layerRelax)
-            : overset::inverseDistance(g, gg, d.zoneID, globalTypes_, settings_);
+    // v2412's first mesh-motion update sees every cell as calculated before
+    // (as in update() for an undecomposed mesh).
+    const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+    const std::vector<label> previous = fresh ? std::vector<label>{} : globalTypes_;
+    const overset::CellCellStencil G = settings_.method == "cellVolumeWeight"
+                                           ? overset::cellVolumeWeight(g, gg, d.zoneID, previous, settings_.layerRelax)
+                                           : overset::inverseDistance(g, gg, d.zoneID, previous, settings_);
     globalTypes_ = G.cellTypes;
     const std::size_t nG = G.cellTypes.size();
     std::vector<char> isInterp(nG, 0);

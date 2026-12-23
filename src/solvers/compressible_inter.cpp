@@ -1605,14 +1605,14 @@ void CompressibleInterSolver::interpolateOversetFields() {
     const fv::Overset& ov = *overset_;
     const auto both = [&](scalar* x, Array<scalar>& old) {
         ov.interpolate(x);
-        if (old.size() == nc) ov.interpolate(old.data());
+        if (old.size() >= nc) ov.interpolate(old.data());
     };
     ov.interpolate(U_->internal().data());
-    if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+    if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
     both(p_->internal().data(), pRghOld_);
     ov.interpolate(pStatic_->internal().data());
     both(alpha1_->internal().data(), alphaOld_);
-    if (alphaStepOld_.size() == nc) ov.interpolate(alphaStepOld_.data());
+    if (alphaStepOld_.size() >= nc) ov.interpolate(alphaStepOld_.data());
     both(alpha2_->internal().data(), alpha2Old_);
     both(rho_->internal().data(), rho0_);
     both(T_->internal().data(), Told_);

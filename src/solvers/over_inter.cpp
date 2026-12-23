@@ -174,7 +174,7 @@ void OverInterSolver::interpolateOversetFields() {
     const label nc = ctx_->nCells();
     const fv::Overset& ov = *overset_;
     ov.interpolate(U_->internal().data());
-    if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+    if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
     ov.interpolate(p_->internal().data());
     ov.interpolate(pStatic_->internal().data());
     ov.interpolate(alpha1_->internal().data());
@@ -186,7 +186,7 @@ void OverInterSolver::interpolateOversetFields() {
     // v2412 interpolates every old level at each update.
     if (firstOversetUpdate_ || v24_) {
         ov.interpolate(alphaOld_.data());
-        if (alphaStepOld_.size() == nc) ov.interpolate(alphaStepOld_.data());
+        if (alphaStepOld_.size() >= nc) ov.interpolate(alphaStepOld_.data());
     }
     firstOversetUpdate_ = false;
     // v2412's interpolateFields() changes the cell values only (one pass);
@@ -206,8 +206,8 @@ void OverInterSolver::interpolateOversetFields() {
     if (v24_) refreshBoundary(*alpha2_);
     ov.interpolate(rho_->internal().data());
     if (v24_) {
-        if (rho0_.size() == nc) ov.interpolate(rho0_.data());
-        if (rho00_.size() == nc) ov.interpolate(rho00_.data());
+        if (rho0_.size() >= nc) ov.interpolate(rho0_.data());
+        if (rho00_.size() >= nc) ov.interpolate(rho00_.data());
     }
     ov.interpolate(nu_->internal().data());
     detail::interpolateModelFields(ov, *turbulence_, nc);

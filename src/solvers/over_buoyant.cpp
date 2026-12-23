@@ -269,7 +269,7 @@ void OverBuoyantPimpleSolver::updateOverset(bool correctPhi) {
     };
     ov.interpolate(U_->internal().data());
     if (oldLevelInterpolated(U_->name())) {
-        if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+        if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
         interpLevels(U0_);
     }
     interp(*p_);
@@ -291,11 +291,11 @@ void OverBuoyantPimpleSolver::updateOverset(bool correctPhi) {
     if (dpdt_) interp(*dpdt_);
     interp(*gh_);
     if (alphat_) interp(*alphat_);
-    if (correctPhi && divRhoU_.size() == nc) ov.interpolate(divRhoU_.data());
+    if (correctPhi && divRhoU_.size() >= nc) ov.interpolate(divRhoU_.data());
     // The wall distance y is a registered field too (wallDist), so it is
     // interpolated after the motion recomputed it.
     if (const auto* sst = dynamic_cast<const models::KOmegaSST*>(turbulence_.get())) {
-        if (sst->yCells().size() == nc) ov.interpolate(const_cast<scalar*>(sst->yCells().data()));
+        if (sst->yCells().size() >= nc) ov.interpolate(const_cast<scalar*>(sst->yCells().data()));
     }
     detail::interpolateModelFields(ov, *turbulence_, nc);
 
@@ -342,13 +342,15 @@ void OverBuoyantPimpleSolver::updateOverset(bool correctPhi) {
         const std::vector<scalar> cm = cellMask_.toHost();
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
+        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
         const label ni = ctx.nInternalFaces();
         bool changed = false;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
             if (!pf.assignable() || pf.isEmpty() || pf.coupled()) continue;
             for (label k = 0; k < pf.size(); ++k) {
-                const scalar m = cm[static_cast<std::size_t>(owner[pf.start() + k])];
+                const scalar m =
+                    cm[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + k)]])];
                 if (m == scalar(1)) continue;
                 ub[static_cast<std::size_t>(pf.boundaryStart() + k)] =
                     m * ub[static_cast<std::size_t>(pf.boundaryStart() + k)];
