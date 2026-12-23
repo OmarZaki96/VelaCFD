@@ -1,0 +1,122 @@
+solid inlet
+ facet normal -1 0 0
+  outer loop
+   vertex 0 1 0
+   vertex 0 0 0
+   vertex 0 0 0.1
+  endloop
+ endfacet
+ facet normal -1 0 0
+  outer loop
+   vertex 0 1 0
+   vertex 0 0 0.1
+   vertex 0 1 0.1
+  endloop
+ endfacet
+endsolid inlet
+solid lowerWall
+ facet normal 0 -1 0
+  outer loop
+   vertex 0 0 0
+   vertex 2 0 0
+   vertex 2 0 0.1
+  endloop
+ endfacet
+ facet normal 0 -1 0
+  outer loop
+   vertex 0 0 0
+   vertex 2 0 0.1
+   vertex 0 0 0.1
+  endloop
+ endfacet
+endsolid lowerWall
+solid outlet
+ facet normal 1 0 0
+  outer loop
+   vertex 2 0 0
+   vertex 2 1 0
+   vertex 2 1 0.1
+  endloop
+ endfacet
+ facet normal 1 0 0
+  outer loop
+   vertex 2 0 0
+   vertex 2 1 0.1
+   vertex 2 0 0.1
+  endloop
+ endfacet
+endsolid outlet
+solid upperWall
+ facet normal 0 1 0
+  outer loop
+   vertex 2 1 0
+   vertex 0 1 0
+   vertex 0 1 0.1
+  endloop
+ endfacet
+ facet normal 0 1 -0
+  outer loop
+   vertex 2 1 0
+   vertex 0 1 0.1
+   vertex 2 1 0.1
+  endloop
+ endfacet
+endsolid upperWall
+solid obstacle
+ facet normal 0.342021 -0.939692 0
+  outer loop
+   vertex 0.571829 0.509767 0
+   vertex 0.759767 0.578171 0
+   vertex 0.759767 0.578171 0.1
+  endloop
+ endfacet
+ facet normal 0.342021 -0.939692 0
+  outer loop
+   vertex 0.571829 0.509767 0
+   vertex 0.759767 0.578171 0.1
+   vertex 0.571829 0.509767 0.1
+  endloop
+ endfacet
+ facet normal 0.939692 0.342021 0
+  outer loop
+   vertex 0.640233 0.321829 0
+   vertex 0.571829 0.509767 0
+   vertex 0.571829 0.509767 0.1
+  endloop
+ endfacet
+ facet normal 0.939692 0.342021 -0
+  outer loop
+   vertex 0.640233 0.321829 0
+   vertex 0.571829 0.509767 0.1
+   vertex 0.640233 0.321829 0.1
+  endloop
+ endfacet
+ facet normal -0.342021 0.939692 0
+  outer loop
+   vertex 0.828171 0.390233 0
+   vertex 0.640233 0.321829 0
+   vertex 0.640233 0.321829 0.1
+  endloop
+ endfacet
+ facet normal -0.342021 0.939692 0
+  outer loop
+   vertex 0.828171 0.390233 0
+   vertex 0.640233 0.321829 0.1
+   vertex 0.828171 0.390233 0.1
+  endloop
+ endfacet
+ facet normal -0.939692 -0.342021 0
+  outer loop
+   vertex 0.759767 0.578171 0
+   vertex 0.828171 0.390233 0
+   vertex 0.828171 0.390233 0.1
+  endloop
+ endfacet
+ facet normal -0.939692 -0.342021 0
+  outer loop
+   vertex 0.759767 0.578171 0
+   vertex 0.828171 0.390233 0.1
+   vertex 0.759767 0.578171 0.1
+  endloop
+ endfacet
+endsolid obstacle

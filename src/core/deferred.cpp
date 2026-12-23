@@ -12,7 +12,9 @@
 // scalars changed) replays the closest one after pointing the kernel nodes
 // that differ at the new arguments, if all of them can be updated
 // (parallel_for launches). Either way exactly what the queue holds runs.
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -267,8 +269,14 @@ void debugDump(const detail::DeferredQueue& q) {
     if (!f) return;
     std::fprintf(f, "FLUSH %zu\n", q.items.size());
     for (const auto& it : q.items) {
+#if defined(_WIN32)
+        struct {
+            const void* dli_fbase = nullptr;
+        } info;
+#else
         Dl_info info{};
         dladdr(reinterpret_cast<void*>(it.launch), &info);
+#endif
         const std::size_t size = q.words[it.word - 1] & 0xffffffffu;
         std::fprintf(f, "  %lx n=%d sz=%zu :",
                      static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(it.launch) -

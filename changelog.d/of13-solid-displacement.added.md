@@ -1,1 +1,0 @@
-- OpenFOAM 13 `solidDisplacement` solver module cases (the plateHole and beamEndLoad tutorials) run as solidDisplacementFoam with OpenFOAM 13's physicalProperties, PIMPLE controls, single D solve per step, steady acceleration factor and solid-energy thermal stress; gate foundationSolidDisplacement.

@@ -1,2 +1,0 @@
-- `vela blockMesh` reads named vertices and blocks (`name v0 (0 0 0)`, `name b0 hex ...`) and `(block face)` patch faces, and stops when a patch reuses a face that already belongs to a patch, as OpenFOAM v1912 does.
-- `vela blockMesh` projects onto `plate` and `extrudedCircle` geometry and onto several surfaces at once, and reads `projectCurve` edges; every v1912 tutorial blockMeshDict (290, pipe included) now gives OpenFOAM's mesh.

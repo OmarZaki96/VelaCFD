@@ -271,7 +271,12 @@ ArrheniusCoeffs readArrhenius(const io::Dictionary& d) {
     ArrheniusCoeffs k;
     k.A = static_cast<scalar>(d.get<double>("A"));
     k.beta = static_cast<scalar>(d.get<double>("beta"));
-    k.Ta = static_cast<scalar>(d.get<double>("Ta"));
+    // OpenFOAM 13 also takes the activation energy Ea (per kmol): Ta =
+    // Ea/RR, unless Ta is given.
+    if (d.found("Ta") || !d.found("Ea"))
+        k.Ta = static_cast<scalar>(d.get<double>("Ta"));
+    else
+        k.Ta = static_cast<scalar>(d.get<double>("Ea") / universalGasConstant());
     return k;
 }
 
@@ -1999,13 +2004,20 @@ void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
 void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
 
 scalar Chemistry::deltaTMin() const {
-    scalar m = scalar(1e300);
+    scalar m = std::numeric_limits<scalar>::max();
     if (!settings_.on || dtMin_.size() == 0) return m;
     for (scalar v : dtMin_.toHost()) m = v < m ? v : m;
     return m;
 }
 
 scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[static_cast<std::size_t>(cell)]; }
+
+scalar Chemistry::minDeltaTChem() const {
+    const std::vector<scalar> d = deltaTChem_.toHost();
+    scalar m = std::numeric_limits<scalar>::max();
+    for (const scalar v : d) m = std::min(m, v);
+    return m;
+}
 
 namespace {
 bool chemHostEnabled();

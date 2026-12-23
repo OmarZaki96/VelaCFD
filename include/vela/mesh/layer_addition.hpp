@@ -48,6 +48,10 @@ struct LayerSettings {
     // 1: faces with only some points moved get tapered (wedge) layer cells;
     // over warped cut-cell wall faces those invert face tets (motorBike).
     int mixedFaceLayers = 0;
+    // Boundary patches (by index) that layers slide along: their points
+    // move in the patch plane and the layer columns get side faces on the
+    // patch (the front and back of a 2-D mesh one cell thick).
+    std::vector<char> slidePatches;
 };
 
 struct LayerStats {
