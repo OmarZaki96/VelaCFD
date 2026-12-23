@@ -14,7 +14,9 @@
 # warning, the interface refinement test, the layer log (layer
 # specification, outer iteration, mesh sizes and target layers) and the
 # level fields' headers. Further cases: "zone" (growCellZone), "feat" and
-# "foil" (feature-snap and layer round-off) and "buf" (mesh type
+# "foil" (feature-snap and layer round-off), "strict" (the foil's sides as
+# surface regions, strictRegionSnap, relaxed layer quality from the first
+# iteration: nRelaxedIter 0) and "buf" (mesh type
 # castellatedBufferLayer: the buffer layer on a faceZone and a wall patch,
 # inflated by laplacian point smoothing, before one snap iteration) and
 # "shrink" (the layer shrinker displacementMotionSolver with
@@ -64,6 +66,7 @@ make_case() {  # dir, ball radius [zone]
 snap true;
 addLayers true;' grow='' free=true plate=''
     local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
+    local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra=''
     if [ "$zone" = leak ]; then
@@ -124,6 +127,21 @@ addLayers false;'
         snapFeat='implicitFeatureSnap true;' fmt=binary
         layers='nSurfaceLayers 3; } }
     expansionRatio 1.3; finalLayerThickness 0.7;'
+    elif [ "$zone" = strict ]; then
+        # "strict": the foil with its upper and lower sides as surface
+        # regions (patches ball_upper, ball_lower), snapped with
+        # strictRegionSnap (each patch's points to its own region only),
+        # one feature-snap iteration, and layers checked against the
+        # relaxed quality controls from the first iteration (nRelaxedIter 0).
+        ball='ball { type triSurfaceMesh; file "foil.stl"; }'
+        loc=0.01 nz=2 zmax=0.1 sides=' frontAndBack { type patch; faces ((0 3 2 1) (4 5 6 7)); }'
+        mkdir -p "$d/constant/triSurface"
+        python3 "$HERE/make_snappy2412_foil.py" "$d/constant/triSurface/foil.stl" regions
+        snapFeat='implicitFeatureSnap true; strictRegionSnap true;' fmt=binary nfs=1
+        layers='nSurfaceLayers 3; } }
+    expansionRatio 1.3; finalLayerThickness 0.7; nRelaxedIter 0;'
+        lkey='"ball.*"'
+        relaxed='relaxed { maxNonOrtho 75; minTetQuality -1e30; minTwist -1; }'
     elif [ "$zone" = buf ]; then
         # "buf": mesh type castellatedBufferLayer; the ball is an internal
         # faceZone (baffled for the snap, its points duplicated per side)
@@ -188,14 +206,14 @@ addLayers false;'
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
           "    nFeatureSnapIter $nfs;" \
           "    $snapFeat explicitFeatureSnap false; multiRegionFeatureSnap false; }" \
-          "addLayersControls { relativeSizes true; layers { ball { $layers" \
+          "addLayersControls { relativeSizes true; layers { $lkey { $layers" \
           '    minThickness 0.1; nGrow 0; featureAngle 60;' \
           '    slipFeatureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3;' \
           '    nSmoothThickness 10; maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3;' \
           "    minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; $shrink }" \
           'meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;' \
           '    minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001;' \
-          '    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }' \
+          "    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; $relaxed }" \
           'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;' "$( [ "$zone" = leak ] && echo 'setFormat ensight;')"
     } > "$d/system/snappyHexMeshDict"
     (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
@@ -218,12 +236,13 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
 make_case "$WORK/feat" 0.42 feat
 make_case "$WORK/foil" 0.42 foil
+make_case "$WORK/strict" 0.42 strict
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/gap" 0.42 gap
@@ -231,12 +250,12 @@ make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap | inpts | leak) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | gap | inpts | leak) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil buf shrink gap inpts leak; do
+    for c in case zone feat foil strict buf shrink gap inpts leak; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -266,7 +285,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil buf shrink gap inpts leak; do
+for c in case zone feat foil strict buf shrink gap inpts leak; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

@@ -2670,7 +2670,8 @@ void buildSurfaceTree(const Shape& sh) {
 // each region's octree within the original distance, a later region only
 // when strictly nearer. The hit index is the triangle's index WITHIN its
 // region (v1912 then takes normals of that global triangle).
-LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSqr) {
+// (only >= 0: that region alone, as with regionIndices (only).)
+LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSqr, label only = -1) {
     // searchableSurface::findNearest(..., regionIndices, ...) of analytic
     // surfaces ignores the regions.
     if (sh.type != "triSurface") return nearestOnShape(sh, sample, distSqr);
@@ -2704,6 +2705,7 @@ LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSq
     LineHit h;
     double hD2 = 0;
     for (std::size_t r = 0; r < sh.regionTris.size(); ++r) {
+        if (only >= 0 && r != static_cast<std::size_t>(only)) continue;
         const auto& tris = sh.regionTris[r];
         if (tris.empty()) continue;
         Vec3 bestP{};
@@ -12556,7 +12558,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     io::refuse(kTool, "face splitting (nFaceSplitInterval)");
             }
             const bool detectNear = snapDict.getOrDefault<bool>("detectNearSurfacesSnap", true);
-            if (snapDict.getOrDefault<bool>("strictRegionSnap", false)) io::refuse(kTool, "strictRegionSnap");
+            const bool strictRegionSnap = snapDict.getOrDefault<bool>("strictRegionSnap", false);
+            if (strictRegionSnap && (of13 || !io::v2412Dialect())) io::refuse(kTool, "strictRegionSnap");
             const double featAngle = refineDict.get<double>("resolveFeatureAngle");
             const double featureCos = (featAngle < 0 || featAngle > 180)
                                           ? -fk::great()
@@ -13876,12 +13879,56 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 // calcNearestSurface (all surfaces unzoned).
                 std::cout << "Calculating patchDisplacement as distance to nearest surface point ...\n";
-                if (!of13)
+                if (strictRegionSnap)
+                    std::cout << "    non-zone points : attract to local region on surface only\n"
+                                 "    zone points     : attract to local region on surface only\n\n";
+                else if (!of13)
                     std::cout << "    non-zone points : attract to nearest of all non-zone surfaces\n"
                                  "    zone points     : attract to zone surface only\n\n";
                 {
                     std::vector<label> snapSurf(nPP, -1);
-                    for (std::size_t i = 0; i < nPP; ++i) {
+                    std::vector<double> minSnapDist(snapDist);
+                    // strictRegionSnap: the points on each region's patch
+                    // (then its slave patch) to that region only, within the
+                    // distance of any earlier hit.
+                    auto patchPoints = [&](label patchi) {
+                        std::vector<char> on(nPP, 0);
+                        const Patch& pt = mesh.patches[static_cast<std::size_t>(patchi)];
+                        for (label f = pt.start; f < pt.start + pt.size; ++f)
+                            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                const label q = pp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
+                                if (q != -1) on[static_cast<std::size_t>(q)] = 1;
+                            }
+                        std::vector<label> out;
+                        for (std::size_t i = 0; i < nPP; ++i)
+                            if (on[i]) out.push_back(static_cast<label>(i));
+                        return out;
+                    };
+                    auto snapToRegion = [&](label si, label region, label patchi) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                        for (const label i : patchPoints(patchi)) {
+                            const std::size_t ui = static_cast<std::size_t>(i);
+                            const LineHit nh =
+                                nearestOnShapeRegions(sh, lp[ui], minSnapDist[ui] * minSnapDist[ui], region);
+                            if (!nh.hit) continue;
+                            if (detectNear) {
+                                nearestPoint[ui] = nh.p;
+                                nearestNormal[ui] = hitNormal(sh, nh);
+                            }
+                            patchDisp[ui] = nh.p - lp[ui];
+                            minSnapDist[ui] = magV(patchDisp[ui]);
+                            snapSurf[ui] = si;
+                        }
+                    };
+                    if (strictRegionSnap)
+                        for (std::size_t si = 0; si < surfaces.size(); ++si)
+                            for (std::size_t r = 0; r < surfaces[si].regions.size(); ++r) {
+                                const RefRegion& rr = surfaces[si].regions[r];
+                                snapToRegion(static_cast<label>(si), static_cast<label>(r), rr.patch);
+                                if (rr.slavePatch >= 0 && rr.slavePatch != rr.patch)
+                                    snapToRegion(static_cast<label>(si), static_cast<label>(r), rr.slavePatch);
+                            }
+                    for (std::size_t i = 0; i < nPP && !strictRegionSnap; ++i) {
                         double minDistSqr = snapDist[i] * snapDist[i];
                         label hitSurf = -1;
                         Vec3 hitPt{};
@@ -13917,8 +13964,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     // Zone points attract to their own surface only (within the
                     // distance of any earlier zone hit).
-                    std::vector<double> minSnapDist(snapDist);
-                    for (const label si : zonedSurfaces) {
+                    for (const label si : strictRegionSnap ? std::vector<label>{} : zonedSurfaces) {
                         const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         for (const label i : zonePoints(si)) {
                             const std::size_t ui = static_cast<std::size_t>(i);
@@ -16074,6 +16120,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             TwoDCorrector twoDL;
             // motionSmootherAlgo::scaleMesh (smoothMesh true).
+            // nRelaxedIter: the layer iterations from then on check the
+            // meshQualityControls' `relaxed` dictionary (looked up through
+            // its parents).
+            const quality::Controls* layerQc = &qc;
+            quality::Controls relaxedQc;
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                 layerCpl.syncVec(disp, maxMagEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
@@ -16094,8 +16145,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<char> wrong;
                 std::string log;
                 const quality::CoupledFaces cf = coupledFaces(g);
-                const label nWrong =
-                    quality::checkMesh(mesh, g, cellsF, qc, checkFaces, moverBaffles, wrong, log, nullptr, true, &cf);
+                const label nWrong = quality::checkMesh(mesh, g, cellsF, *layerQc, checkFaces, moverBaffles, wrong, log,
+                                                        nullptr, true, &cf);
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
                 syncFaceFlags(wrong);
@@ -16193,7 +16244,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             bool haveSaved = false;
             for (label iteration = 0; iteration < lp.nLayerIter; ++iteration) {
                 std::cout << "\nLayer addition iteration " << iteration << "\n--------------------------\n";
-                if (iteration >= lp.nRelaxedIter) io::refuse(kTool, "relaxed layer iterations (nRelaxedIter)");
+                if (iteration >= lp.nRelaxedIter) {
+                    if (layerQc == &qc) {
+                        if (!motionDict.isDict("relaxed"))
+                            throw std::runtime_error("Entry 'relaxed' not found in dictionary " + motionDict.path());
+                        relaxedQc = quality::readControls(motionDict.subDict("relaxed"), of13);
+                        layerQc = &relaxedQc;
+                    }
+                    std::cout << "Switched to relaxed meshQuality constraints.\n";
+                }
                 syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
                 getPatchDisplacement(mesh, pp, thickness, minThickness, patchDisp, patchNLayers, status);
                 {
@@ -16694,7 +16753,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::iota(all.begin(), all.end(), 0);
                     std::vector<char> wrong;
                     std::string log;
-                    const label nWrong = quality::checkMesh(nm, g, cellsF, qc, all, iterBaffles, wrong, log);
+                    const label nWrong = quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log);
                     std::cout << log;
                     std::cout << "Detected " << nWrong
                               << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
