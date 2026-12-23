@@ -111,6 +111,10 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // False when findScalarField's field of that name is one OpenFOAM does
+    // not register (computed on demand): a function object's result of the
+    // same name is then the one other function objects see.
+    virtual bool registersScalarField(const std::string& /*name*/) const { return true; }
     // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
     // or null.
     virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
@@ -208,6 +212,13 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
+    // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
+    struct DeviceSymmTensorField {
+        const fv::volVectorField* diag = nullptr;
+        const fv::volVectorField* off = nullptr;
+    };
+    std::map<std::string, DeviceSymmTensorField> functionObjectDeviceSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;

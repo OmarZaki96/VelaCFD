@@ -1931,6 +1931,11 @@ void FieldAverage::execute() {
             if (it.vMean) publish(*it.vMean, &d);
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
+            if (it.vPrime2Diag) {
+                host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                                                                                  it.vPrime2Off.get()};
+                host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+            }
             // ... and of the solver (fvOptions: URef UMean of
             // acousticDampingSource).
             fv::FieldRegistry& reg = host_.context().registry();
@@ -2011,6 +2016,7 @@ void FieldAverage::unregister(const Item& it) const {
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
     if (it.sPrime2) reg.remove(it.sPrime2->name());
+    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.field + "Prime2Mean");
 }
 
 FieldAverage::~FieldAverage() {
@@ -2085,6 +2091,10 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
         if (it.sPrime2) {
             publish(*it.sPrime2, &d2);
             reg.add(*it.sPrime2);
+        }
+        if (it.vPrime2Diag) {
+            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+            host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
         }
     }
 }

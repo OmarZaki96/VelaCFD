@@ -5,4 +5,5 @@
   `scalarTransport` was skipped with only a warning, so `-strict` did not
   report the missing function objects.
 - OpenFOAM 13 function objects `Qdot`, `specieFlux`, `specieAdvectiveFlux`,
-  `specieDiffusiveFlux`, `bXiProgress` and `time`.
+  `specieDiffusiveFlux`, `bXiProgress`, `time`, `uniform`, `tr`, `multiply`
+  and `layerAverage` (channel395's averaged profiles match OpenFOAM 13).

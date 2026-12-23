@@ -964,7 +964,12 @@ OpenFOAM 13 after one step). Also read for these cases:
   `specieFlux` / `specieAdvectiveFlux` / `specieDiffusiveFlux` (the surface
   field `<type>(<specie>)`, kg/m^2/s: `flux(phi, Yi, div(phi,<schemesField>))
   /magSf` and `-interpolate(DEff) snGrad(Yi)`), `bXiProgress` (volume
-  average of 1 - b) and `time` (cpu and clock time) function objects.
+  average of 1 - b), `time` (cpu and clock time), `uniform`, `tr` (of a
+  fieldAverage `<vector>Prime2Mean`), `multiply` and `layerAverage` (patch
+  layers walked through opposite faces, serial runs, `raw` sets; axis x, y,
+  z or distance; `symmetric`) function objects. A function object's result
+  hides a model field OpenFOAM does not register (Smagorinsky's and WALE's
+  `k`), as in OpenFOAM.
 - `#includeFunc adjustTimeStepToChemistry` (or the function object of that
   type) limits the time step of a reacting case with `adjustTimeStep` to
   the chemistry's smallest time scale. Compressible Foundation cases with

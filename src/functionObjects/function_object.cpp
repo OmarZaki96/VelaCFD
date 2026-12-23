@@ -339,8 +339,9 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
-    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
+    if (it != host_.functionObjectScalars.end() && !host_.registersScalarField(name)) return it->second;
+    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     if (it != host_.functionObjectScalars.end()) return it->second;
     return host_.context().registry().scalarField(name);  // readFields
 }
@@ -556,6 +557,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -636,6 +638,7 @@ void FunctionObjectList::releaseMesh() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
@@ -699,6 +702,7 @@ std::vector<std::string> availableTypes() {
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
                                   "lambVector",
+                                  "layerAverage (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
                                   "mag",
@@ -706,6 +710,7 @@ std::vector<std::string> availableTypes() {
                                   "cylindrical",
                                   "momentum",
                                   "multiFieldValue",
+                                  "multiply (OpenFOAM 13)",
                                   "nearWallFields",
                                   "particleDistribution",
                                   "pointHistory",
@@ -748,7 +753,9 @@ std::vector<std::string> availableTypes() {
                                   "time (OpenFOAM 13)",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
+                                  "tr (OpenFOAM 13)",
                                   "turbulenceFields",
+                                  "uniform (OpenFOAM 13)",
                                   "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
@@ -806,6 +813,12 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
+    if (type == "layerAverage") return std::make_unique<LayerAverage13>(host, name, dict);
+    if (type == "uniform")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);
+    if (type == "tr") return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::tr);
+    if (type == "multiply")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);

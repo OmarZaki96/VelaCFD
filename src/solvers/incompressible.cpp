@@ -304,6 +304,11 @@ public:
     const fv::surfaceScalarField* findSurfaceField(const std::string& name) const override {
         return s().findExtraSurfaceField(name);
     }
+    bool registersScalarField(const std::string& name) const override {
+        if (s().hasPressure() && name == s().p_->name()) return true;
+        if (s().findExtraScalarField(name)) return true;
+        return s().turbulence_->registersField(name);
+    }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }

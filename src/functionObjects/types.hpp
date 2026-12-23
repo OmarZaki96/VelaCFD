@@ -2283,6 +2283,52 @@ private:
     bool headerWritten_ = false;
 };
 
+// OpenFOAM 13 layerAverage: volume averages of fields over the cell layers
+// extruded from patches (a layer is a cell entered by the face opposite the
+// one its predecessor was entered by), written at write times as a raw set
+// postProcessing/<name>/<time>/layerAverage.xy against the layer centres'
+// axis coordinate (symmetric: the two halves folded together).
+class LayerAverage13 : public FunctionObject {
+public:
+    LayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "layerAverage"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<label> cellLayer_;
+    label nLayers_ = 0;
+    std::vector<double> layerVolume_;
+    std::vector<Vec3> layerCentre_;
+    std::vector<std::string> fields_;
+    std::string axis_ = "distance";
+    bool symmetric_ = false;
+};
+
+// OpenFOAM 13 uniform (a uniform volScalarField or volVectorField), tr (the
+// trace of a tensor field) and multiply (the product of fields), written as
+// calculated fields at write times and visible to the function objects after
+// them.
+class FieldExpression13 : public FunctionObject {
+public:
+    enum class Kind { uniform, tr, multiply };
+    FieldExpression13(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override;
+    void execute() override;
+    void write() override;
+
+private:
+    Kind kind_;
+    std::vector<std::string> fields_;
+    std::string resultName_;
+    scalar sValue_ = 0;
+    Vec3 vValue_{};
+    bool vector_ = false;
+    io::DimensionSet dims_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+};
+
 // OpenFOAM 13 Qdot: the combustion model's heat-release rate (W/m^3),
 // written as the field Qdot.
 class Qdot13 : public FunctionObject {

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <ostream>
@@ -2525,6 +2526,183 @@ void ColumnAverage::write() {
     for (const Item& it : items_) {
         if (it.s) writeField(solvers::toFieldData(*it.s, it.original));
         if (it.v) writeField(solvers::toFieldData(*it.v, it.original));
+    }
+}
+
+// ============================================================== OpenFOAM 13 layerAverage
+
+LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": layerAverage in a decomposed run (serial runs only)");
+    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    if (dict.found("zones") && !dict.get<std::vector<std::string>>("zones").empty())
+        io::refuse("functionObjects", dict.path() + ": layerAverage from faceZones (patches only)");
+    if (dict.found("weightField") || dict.found("weightFields"))
+        io::refuse("functionObjects", dict.path() + ": layerAverage with weight fields");
+    symmetric_ = dict.getOrDefault<bool>("symmetric", false);
+    axis_ = dict.getOrDefault<std::string>("axis", "default");
+    if (axis_ != "x" && axis_ != "y" && axis_ != "z" && axis_ != "distance")
+        io::refuse("functionObjects", dict.path() + ": layerAverage axis " + axis_ + " (x, y, z or distance)");
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
+
+    // The layers: OpenFOAM 13's layerInfo wave, walked from each patch face.
+    const PolyMesh& mesh = host.polyMesh();
+    const auto& pl = host.context().patches();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<std::vector<label>> cellFaces(sz(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) cellFaces[sz(mesh.owner[sz(f)])].push_back(f);
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) cellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
+    const auto shares = [&](label a, label b) {
+        for (label i = 0; i < mesh.faceSize(a); ++i)
+            for (label j = 0; j < mesh.faceSize(b); ++j)
+                if (mesh.face(a)[i] == mesh.face(b)[j]) return true;
+        return false;
+    };
+    const auto collided = [&]() {
+        io::refuse("functionObjects", dict.path() + ": layerAverage layer extrusions collide (OpenFOAM stops too)");
+    };
+    cellLayer_.assign(sz(mesh.nCells), -1);
+    for (label id : ids) {
+        const Patch* pp = nullptr;
+        for (const Patch& q : mesh.patches)
+            if (q.name == pl[sz(id)].name) pp = &q;
+        if (!pp) continue;
+        for (label i = 0; i < pp->size; ++i) {
+            label f = pp->start + i, c = mesh.owner[sz(f)], layer = 0;
+            for (;;) {
+                if (cellLayer_[sz(c)] >= 0) collided();
+                cellLayer_[sz(c)] = layer;
+                nLayers_ = std::max(nLayers_, layer + 1);
+                // cell::opposingFaceLabel: the one face of the same size that
+                // shares no point (none, or several: the walk stops).
+                label opp = -1, n = 0;
+                for (label g : cellFaces[sz(c)]) {
+                    if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
+                    opp = g;
+                    ++n;
+                }
+                if (n != 1) break;
+                if (opp >= mesh.nInternalFaces()) {
+                    std::string t;
+                    for (const Patch& q : mesh.patches)
+                        if (opp >= q.start && opp < q.start + q.size) t = q.type;
+                    if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
+                        io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                    break;
+                }
+                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+                f = opp;
+                ++layer;
+            }
+        }
+    }
+    if (nLayers_ == 0) io::refuse("functionObjects", dict.path() + ": layerAverage found no layers");
+    const MeshGeometry& g = host.context().mesh().hostGeometry();
+    layerVolume_.assign(sz(nLayers_), 0.0);
+    std::vector<Vec3> vc(sz(nLayers_), Vec3{});
+    for (label c = 0; c < mesh.nCells; ++c) {
+        const label l = cellLayer_[sz(c)];
+        if (l < 0) continue;
+        layerVolume_[sz(l)] += g.cellVolumes[sz(c)];
+        vc[sz(l)] = vc[sz(l)] + static_cast<scalar>(g.cellVolumes[sz(c)]) * g.cellCentres[sz(c)];
+    }
+    layerCentre_.resize(sz(nLayers_));
+    for (label l = 0; l < nLayers_; ++l) layerCentre_[sz(l)] = (1.0 / layerVolume_[sz(l)]) * vc[sz(l)];
+    if (symmetric_) layerCentre_.resize(sz(nLayers_ / 2));
+    if (log_) host.log() << "    Detected " << nLayers_ << " layers\n\n";
+}
+
+void LayerAverage13::write() {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const MeshGeometry& g = host_.context().mesh().hostGeometry();
+    const label nc = static_cast<label>(cellLayer_.size());
+    const int ax = axis_ == "x" ? 0 : axis_ == "y" ? 1 : axis_ == "z" ? 2 : -1;
+    // Columns: name and per-layer values (components in OpenFOAM's order).
+    std::vector<std::string> names;
+    std::vector<std::vector<double>> cols;
+    // sum(V field)/layerVolume of one component of cell values.
+    const auto collapse = [&](const std::vector<double>& cell, double coeff) {
+        std::vector<double> l(sz(nLayers_), 0.0);
+        for (label c = 0; c < nc; ++c)
+            if (cellLayer_[sz(c)] >= 0) l[sz(cellLayer_[sz(c)])] += g.cellVolumes[sz(c)] * cell[sz(c)];
+        for (label i = 0; i < nLayers_; ++i) l[sz(i)] /= layerVolume_[sz(i)];
+        if (symmetric_) {
+            for (label i = 0; i < nLayers_ / 2; ++i) l[sz(i)] = (l[sz(i)] + coeff * l[sz(nLayers_ - i - 1)]) / 2;
+            l.resize(sz(nLayers_ / 2));
+        }
+        return l;
+    };
+    const auto sign = [&](int k) { return ax == k ? -1.0 : 1.0; };
+    for (const std::string& f : fields_) {
+        if (const fv::volScalarField* s = scalarField(f)) {
+            const std::vector<scalar> v = s->internal().toHost();
+            names.push_back(f);
+            cols.push_back(collapse(std::vector<double>(v.begin(), v.end()), 1.0));
+        } else if (const fv::volVectorField* vf = vectorField(f)) {
+            const std::vector<Vec3> v = vf->internal().toHost();
+            const char* cn[] = {"_x", "_y", "_z"};
+            for (int k = 0; k < 3; ++k) {
+                std::vector<double> x(v.size());
+                for (std::size_t c = 0; c < v.size(); ++c) x[c] = k == 0 ? v[c].x : k == 1 ? v[c].y : v[c].z;
+                names.push_back(f + cn[k]);
+                cols.push_back(collapse(x, sign(k)));
+            }
+        } else if (const auto it = host_.functionObjectDeviceSymmTensors.find(f);
+                   it != host_.functionObjectDeviceSymmTensors.end()) {
+            const std::vector<Vec3> d = it->second.diag->internal().toHost();
+            const std::vector<Vec3> o = it->second.off->internal().toHost();
+            // xx xy xz yy yz zz; the symmetric coefficient is sqr(vector's).
+            const char* cn[] = {"_xx", "_xy", "_xz", "_yy", "_yz", "_zz"};
+            const int ci[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
+            for (int k = 0; k < 6; ++k) {
+                std::vector<double> x(d.size());
+                for (std::size_t c = 0; c < d.size(); ++c) {
+                    switch (k) {
+                        case 0: x[c] = d[c].x; break;
+                        case 1: x[c] = o[c].x; break;
+                        case 2: x[c] = o[c].y; break;
+                        case 3: x[c] = d[c].y; break;
+                        case 4: x[c] = o[c].z; break;
+                        default: x[c] = d[c].z; break;
+                    }
+                }
+                names.push_back(f + cn[k]);
+                cols.push_back(collapse(x, sign(ci[k][0]) * sign(ci[k][1])));
+            }
+        } else if (log_) {
+            host_.log() << "    functionObjects::layerAverage " << name_ << " cannot find required object " << f
+                        << "\n";
+        }
+    }
+    if (!parallel::master()) return;
+    const std::size_t n = layerCentre_.size();
+    std::vector<double> coord(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3& c = layerCentre_[i];
+        if (ax >= 0) {
+            coord[i] = ax == 0 ? c.x : ax == 1 ? c.y : c.z;
+        } else {
+            coord[i] = i == 0 ? 0.0 : coord[i - 1] + mag(c - layerCentre_[i - 1]);
+        }
+    }
+    const std::filesystem::path dir = std::filesystem::path(host_.postProcessingDir()) / name_ / host_.timeName();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream os(dir / "layerAverage.xy");
+    // OpenFOAM 13's raw setWriter: columns of width precision + 7.
+    const int prec = std::max(1, host_.caseRef().control().writePrecision);
+    const int w = prec + 7;
+    os << '#' << std::setw(w - 1) << (ax >= 0 ? axis_ : std::string("distance"));
+    for (const auto& nm : names) os << ' ' << std::setw(w) << nm;
+    os << '\n';
+    os << std::setprecision(prec);
+    for (std::size_t i = 0; i < n; ++i) {
+        os << std::setw(w) << coord[i];
+        for (const auto& c : cols) os << ' ' << std::setw(w) << c[i];
+        os << '\n';
     }
 }
 
