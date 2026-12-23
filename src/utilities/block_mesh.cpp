@@ -37,6 +37,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -458,26 +459,64 @@ inline label curveNearest(const CurveGeom& C, const Vec3& sample, double distSqr
 // edgeMesh from a legacy ASCII VTK POLYDATA file (VTKedgeFormat): the
 // points as listed, each LINES polyline split into its segments.
 inline CurveGeom readVtkCurve(const std::string& file) {
-    std::ifstream in(file);
-    if (!in) throw std::runtime_error("Cannot open edgeMesh file " + file);
+    // OpenFOAM's IFstream reads "<file>.gz" when the file itself is missing.
+    std::string text;
+    try {
+        text = io::readFileContents(file);
+    } catch (const std::exception&) {
+        throw std::runtime_error("Cannot open edgeMesh file " + file);
+    }
+    std::istringstream in(text);
     std::string line;
+    // v2412's reader (vtkUnstructuredReader, debug) reports what it reads.
+    std::ostringstream log;
     for (int i = 0; i < 3 && std::getline(in, line); ++i) {
         if (i == 2 && line.rfind("ASCII", 0) != 0) io::refuse("blockMesh", file + ": binary VTK edge files");
+        if (i == 0) {
+            log << "Header   : \"" << line << "\"\n";
+            std::istringstream ws(line);
+            std::vector<std::string> w;
+            for (std::string x; ws >> x;) w.push_back(x);
+            if (w.size() >= 4 && w[w.size() - 2] == "Version") {
+                char* end = nullptr;
+                const float ver = std::strtof(w.back().c_str(), &end);
+                if (end && *end == '\0' && end != w.back().c_str()) {
+                    if (g_esi2412 && ver >= 5.0f)
+                        io::refuse("blockMesh", file + ": VTK 5 (offsets/connectivity) edge files");
+                    std::ostringstream vs;
+                    vs << std::setprecision(6) << ver;
+                    log << "Version  : " << vs.str() << "\n";
+                }
+            }
+        } else {
+            log << (i == 1 ? "Title    : " : "dataType : ") << "\"" << line << "\"\n";
+        }
     }
+    const auto lineNo = [&]() {
+        const auto pos = static_cast<std::size_t>(in.tellg());
+        return 1 +
+               std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(std::min(pos, text.size())), '\n');
+    };
     CurveGeom C;
+    std::size_t nLines = 0;
     std::string tok;
     while (in >> tok) {
+        log << "line:" << lineNo() << " tag:" << tok << "\n";
         if (tok == "DATASET") {
             in >> tok;
+            log << "geomType : " << tok << "\n";
             if (tok != "POLYDATA") io::refuse("blockMesh", file + ": VTK dataset " + tok + " (POLYDATA only)");
         } else if (tok == "POINTS") {
             std::size_t n;
             in >> n >> tok;
+            log << "Reading " << n << " coordinates\n";
             C.pts.resize(n);
             for (Vec3& q : C.pts) in >> q.x >> q.y >> q.z;
         } else if (tok == "LINES") {
             std::size_t nl, sz;
             in >> nl >> sz;
+            log << "Reading " << nl << " lines (single block)\n";
+            nLines += nl;
             for (std::size_t l = 0; l < nl; ++l) {
                 std::size_t k;
                 in >> k;
@@ -493,6 +532,9 @@ inline CurveGeom readVtkCurve(const std::string& file) {
         }
         if (!in) throw std::runtime_error(file + ": truncated VTK file");
     }
+    if (g_esi2412)
+        std::cout << log.str() << "Read points:" << C.pts.size() << " cells:0 faces:0 lines:" << nLines
+                  << "\n\nCell fields:\n\n\nPoint fields:\n\n\nOther fields:\n";
     C.pointEdges.assign(C.pts.size(), {});
     for (std::size_t e = 0; e < C.edges.size(); ++e)
         for (label q : C.edges[e]) {
@@ -576,6 +618,23 @@ struct Geometry {
         }
         if (kind == Kind::extrudedCircle) {
             Vec3 cp{};
+            if (g_esi2412) {
+                // v2412 searchableExtrudedCircle::findNearest: the centre
+                // curve is searched within the distance plus the radius; a
+                // sample on the curve, or whose surface lies further than
+                // the distance, is a miss.
+                const double nearestDist = std::sqrt(static_cast<double>(nearestDistSqr));
+                const double searchDistSqr = (nearestDist + radius) * (nearestDist + radius);
+                if (curveNearest(*curve, sample, static_cast<scalar>(searchDistSqr), cp) != -1) {
+                    const Vec3 d = sample - cp;
+                    const double sd = mag(d);
+                    if (sd >= 1e-150 && !(std::abs(radius - sd) > nearestDist)) {
+                        h.hit = true;
+                        h.pt = cp + (d / static_cast<scalar>(sd)) * radius;
+                    }
+                }
+                return h;
+            }
             if (curveNearest(*curve, sample, nearestDistSqr, cp) != -1) {
                 h.hit = true;
                 h.pt = cp + normalisedV(sample - cp) * radius;
@@ -960,7 +1019,9 @@ std::vector<Vec3> parametricNearest(const Geometry& g, const Vec3& start, const 
     out[n - 1] = end;
     for (std::size_t i = 1; i + 1 < n; ++i) {
         Vec3 radialDir = radialStart;
-        radialDir -= dot(radialDir, axialVecs[i]) * axialVecs[n - 1];
+        // v1912 removes the component along axialVecs[i] in the direction
+        // of the last axial vector; v2412 removes it along axialVecs[i].
+        radialDir -= dot(radialDir, axialVecs[i]) * axialVecs[g_esi2412 ? i : n - 1];
         radialDir = normalisedV(radialDir);
         out[i] = curvePoints[i] + g.radius * radialDir;
     }
@@ -980,6 +1041,14 @@ std::vector<Vec3> projectEdgePoints(const Vec3& startPt, const Vec3& endPt, cons
     std::vector<Vec3> points(n);
     const Vec3 d = endPt - startPt;
     for (std::size_t i = 0; i < n; ++i) points[i] = startPt + lambdas[i] * d;
+    // v2412 blockEdge::linearPosition: the end points themselves at the ends.
+    if (g_esi2412)
+        for (std::size_t i = 0; i < n; ++i) {
+            if (lambdas[i] < 1e-15)
+                points[i] = startPt;
+            else if (lambdas[i] >= 1 - 1e-15)
+                points[i] = endPt;
+        }
     if (curve)
         for (const Geometry* g : surf)
             if (g->kind == Geometry::Kind::extrudedCircle) {
@@ -2514,12 +2583,30 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 io::refuse("blockMesh", "mergePatchPairs in single-precision builds (VELA_SINGLE_PRECISION)");
 #endif
         }
+        // v2412 readScaling: a scalar (used when > 0 and not 1) or a vector
+        // (components <= 0 taken as 1).
+        auto readScaling3 = [&](const char* key, std::array<double, 3>& v) {
+            const io::Entry* e = dict.findEntry(key, false, false);
+            if (!e || !e->isStream() || e->stream().empty() || e->stream()[0].isNumber()) return false;
+            const auto w = dict.get<std::vector<double>>(key);
+            if (w.size() != 3) throw std::runtime_error(dictPath + "/" + key + ": expected a scalar or a vector");
+            for (int c = 0; c < 3; ++c) v[c] = w[c] <= 0 ? 1.0 : w[c];
+            return true;
+        };
         double scale = 1;
-        if (dict.found("scale"))
+        std::array<double, 3> scale3{1, 1, 1}, prescale3{1, 1, 1};
+        bool vecScale = false, vecPrescale = false;
+        if (g_esi2412 && readScaling3(dict.found("scale") ? "scale" : "convertToMeters", scale3)) {
+            vecScale = scale3[0] != 1 || scale3[1] != 1 || scale3[2] != 1;
+            if (!vecScale) scale3 = {1, 1, 1};
+        } else if (dict.found("scale")) {
             scale = dict.get<double>("scale");
-        else if (dict.found("convertToMeters"))
+        } else if (dict.found("convertToMeters")) {
             scale = dict.get<double>("convertToMeters");
-        if (!geometry.empty() && scale != 1)
+        }
+        // v2412 applies every point transform to the final points, after the
+        // projection (the geometry is in the blocks' own coordinates).
+        if (!g_esi2412 && !geometry.empty() && scale != 1)
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
@@ -2528,7 +2615,12 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         Vec3 xOrigin{0, 0, 0};
         bool xRotate = false, xTranslate = false;
         if (g_esi2412) {
-            if (dict.found("prescale")) prescale = dict.get<double>("prescale");
+            if (readScaling3("prescale", prescale3)) {
+                vecPrescale = prescale3[0] != 1 || prescale3[1] != 1 || prescale3[2] != 1;
+                if (!vecPrescale) prescale3 = {1, 1, 1};
+            } else if (dict.found("prescale")) {
+                prescale = dict.get<double>("prescale");
+            }
             if (dict.found("transform")) {
                 if (!dict.isDict("transform")) io::refuse("blockMesh", "'transform' must be a dictionary");
                 const io::Dictionary& td = dict.subDict("transform");
@@ -2580,11 +2672,13 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         xRotate = true;
                 xTranslate = xOrigin.x * xOrigin.x + xOrigin.y * xOrigin.y + xOrigin.z * xOrigin.z > 1e-18;
             }
-            if ((xRotate || xTranslate || prescale != 1) && !geometry.empty())
-                io::refuse("blockMesh", "projection onto geometry with a point transform is not supported yet");
         }
         auto finalPoint = [&](Vec3 p) {
-            if (prescale != 1) p = prescale * p;
+            if (vecPrescale)
+                p = Vec3{static_cast<scalar>(prescale3[0] * p.x), static_cast<scalar>(prescale3[1] * p.y),
+                         static_cast<scalar>(prescale3[2] * p.z)};
+            else if (prescale != 1)
+                p = prescale * p;
             if (xRotate) {
                 const Vec3 r{static_cast<scalar>(xR[0] * p.x + xR[1] * p.y + xR[2] * p.z),
                              static_cast<scalar>(xR[3] * p.x + xR[4] * p.y + xR[5] * p.z),
@@ -2593,6 +2687,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             } else if (xTranslate) {
                 p = Vec3{p.x + xOrigin.x, p.y + xOrigin.y, p.z + xOrigin.z};
             }
+            if (vecScale)
+                return Vec3{static_cast<scalar>(scale3[0] * p.x), static_cast<scalar>(scale3[1] * p.y),
+                            static_cast<scalar>(scale3[2] * p.z)};
             return scale * p;
         };
 
@@ -2698,6 +2795,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
 
         // Curved edges.
         std::vector<std::unique_ptr<Curve>> curveStore;
+        std::string curveMessages;  // v2412: printed after "Creating block edges"
         std::map<std::pair<label, label>, std::pair<const Curve*, bool>> curves;
         if (dict.found("edges")) {
             Cursor c{dict.lookupStream("edges"), 0, dictPath + "/edges"};
@@ -2751,8 +2849,12 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     if (cv->curve)
                         for (const Geometry* g : cv->surfaces)
                             if (g->kind == Geometry::Kind::extrudedCircle)
-                                std::cout << "projectCurveEdge : Using curved surface " << g->name
-                                          << " to predict starting points.\n";
+                                if (g_esi2412)
+                                    curveMessages += "projectCurve : Using curved surface " + g->name +
+                                                     " to predict starting points.\n";
+                                else
+                                    std::cout << "projectCurveEdge : Using curved surface " << g->name
+                                              << " to predict starting points.\n";
                     cv->pts = {verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)]};
                 } else if (kind == "line") {
                     continue;
@@ -2773,11 +2875,14 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         const bool esiLog = g_esi2412 && !of13;
         const bool verbose = !(of13 || esiLog) || dict.getOrDefault<bool>("verbose", true);
         if ((of13 || esiLog) && verbose)
-            std::cout << (dict.found("edges") ? "Creating block edges\n" : "No non-linear block edges defined\n")
+            std::cout << (dict.found("edges") ? "Creating block edges\n" + curveMessages
+                                              : std::string("No non-linear block edges defined\n"))
                       << (dict.found("faces") ? "Creating block faces\n" : "No non-planar block faces defined\n")
                       << "Creating topology blocks\n";
         else if (!of13 && !esiLog)
             std::cout << (curveStore.empty() ? "No non-linear block edges defined\n" : "Creating block edges\n");
+        else if (esiLog)
+            std::cout << curveMessages;
 
         // Blocks.
         std::vector<Block> blocks;
@@ -2939,7 +3044,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                               : dict.found("boundary") ? "from boundary section\n"
                                                        : "with default boundary only!!\n")
                           << "\nCreating block mesh topology"
-                          << (prescale != 1 || scale != 1 || xRotate || xTranslate
+                          << (prescale != 1 || scale != 1 || vecPrescale || vecScale || xRotate || xTranslate
                                   ? " - scaling/transform applied later"
                                   : "")
                           << "\n";
@@ -3217,19 +3322,22 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                           << std::string(static_cast<std::size_t>(std::max(passes, 0)), '.') << "\n";
             std::cout << "\nCreating polyMesh from blockMesh\nCreating patches\nCreating cells\nCreating points with "
                          "scale ("
-                      << num(prescale * scale) << ' ' << num(prescale * scale) << ' ' << num(prescale * scale) << ")\n";
-            const double st = prescale * scale;
+                      << num(prescale * prescale3[0] * scale * scale3[0]) << ' '
+                      << num(prescale * prescale3[1] * scale * scale3[1]) << ' '
+                      << num(prescale * prescale3[2] * scale * scale3[2]) << ")\n";
+            std::array<double, 3> st;
+            for (int c = 0; c < 3; ++c) st[c] = prescale * prescale3[c] * scale * scale3[c];
             for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
                 const Block& b = blocks[bi];
                 auto P = [&](int i, int j, int k) { return b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))]; };
                 const int nx = b.n[0], ny = b.n[1], nz = b.n[2];
                 std::cout << "    Block " << bi << " cell size :\n"
-                          << "        i : " << num(mag(P(1, 0, 0) - P(0, 0, 0)) * st) << " .. "
-                          << num(mag(P(nx, 0, 0) - P(nx - 1, 0, 0)) * st) << "\n"
-                          << "        j : " << num(mag(P(0, 1, 0) - P(0, 0, 0)) * st) << " .. "
-                          << num(mag(P(0, ny, 0) - P(0, ny - 1, 0)) * st) << "\n"
-                          << "        k : " << num(mag(P(0, 0, 1) - P(0, 0, 0)) * st) << " .. "
-                          << num(mag(P(0, 0, nz) - P(0, 0, nz - 1)) * st) << "\n\n";
+                          << "        i : " << num(mag(P(1, 0, 0) - P(0, 0, 0)) * st[0]) << " .. "
+                          << num(mag(P(nx, 0, 0) - P(nx - 1, 0, 0)) * st[0]) << "\n"
+                          << "        j : " << num(mag(P(0, 1, 0) - P(0, 0, 0)) * st[1]) << " .. "
+                          << num(mag(P(0, ny, 0) - P(0, ny - 1, 0)) * st[1]) << "\n"
+                          << "        k : " << num(mag(P(0, 0, 1) - P(0, 0, 0)) * st[2]) << " .. "
+                          << num(mag(P(0, 0, nz) - P(0, 0, nz - 1)) * st[2]) << "\n\n";
             }
             std::vector<std::string> zn;
             for (const Block& b : blocks)

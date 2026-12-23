@@ -39,7 +39,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge transform project cylinder spheroid trisurf merge"
+CASES="arcs wedge transform project cylinder spheroid trisurf merge pipe"
 FILES="points faces owner neighbour boundary"
 files() { if [ "$1" = merge ]; then echo "$FILES cellZones faceZones pointZones"; else echo "$FILES"; fi; }
 rm -rf "$WORK/cases" "$WORK/control"

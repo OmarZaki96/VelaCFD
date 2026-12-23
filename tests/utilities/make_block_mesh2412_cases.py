@@ -489,6 +489,80 @@ mergePatchPairs
 );
 """
 
+# An extruded circle about a curved centre line (written gzipped only, as
+# the tutorials copy it), projected vertices, edges (projectCurve) and
+# faces, with a vector prescale and a rotation applied to the final points.
+PIPE = HEADER % "blockMeshDict" + """
+prescale (1.25 1 1);
+transform { origin (0 0 0); rotation axisAngle; axis (1 0 0); angle 30; }
+
+geometry
+{
+    tube { type extrudedCircle; file "centre.vtk"; radius 0.5; }
+    inletPlane { type plate; origin (-4 -50 -50); span (0 100 100); }
+    outletPlane { type plate; origin (-1.5 -50 -50); span (0 100 100); }
+}
+
+vertices
+(
+    project (-4 0 -0.5) (tube inletPlane)
+    project (-4 1 -0.5) (tube inletPlane)
+    project (-4 1 0.5) (tube inletPlane)
+    project (-4 0 0.5) (tube inletPlane)
+    project (-1.5 0 -0.5) (tube outletPlane)
+    project (-1.5 1 -0.5) (tube outletPlane)
+    project (-1.5 1 0.5) (tube outletPlane)
+    project (-1.5 0 0.5) (tube outletPlane)
+);
+
+blocks ( hex (0 4 5 1 3 7 6 2) (12 6 6) simpleGrading (1 1 1) );
+
+edges
+(
+    project 0 1 (tube inletPlane)
+    project 1 2 (tube inletPlane)
+    project 2 3 (tube inletPlane)
+    project 3 0 (tube inletPlane)
+    project 4 5 (tube outletPlane)
+    project 5 6 (tube outletPlane)
+    project 6 7 (tube outletPlane)
+    project 7 4 (tube outletPlane)
+    projectCurve 0 4 (tube)
+    projectCurve 1 5 (tube)
+    projectCurve 2 6 (tube)
+    projectCurve 3 7 (tube)
+);
+
+faces
+(
+    project (0 4 7 3) tube
+    project (1 2 6 5) tube
+    project (0 1 5 4) tube
+    project (3 7 6 2) tube
+);
+
+boundary
+(
+    inlet { type patch; faces ((0 3 2 1)); }
+    outlet { type patch; faces ((4 5 6 7)); }
+    walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+"""
+
+
+def centre_vtk(shift):
+    import math
+    n = 21
+    pts = []
+    for i in range(n):
+        x = -5.0 + 4.0 * i / (n - 1)
+        pts.append((x, 0.4 + 0.1 * math.sin(1.3 * x), 0.35 * math.sin(0.9 * x + 0.4)))
+    s = "# vtk DataFile Version 4.0\nvtk output\nASCII\nDATASET POLYDATA\nPOINTS %d double\n" % n
+    s += "\n".join("%.6g %.6g %.6g" % p for p in pts) + "\n"
+    s += "LINES 1 %d\n%d %s\n" % (n + 1, n, " ".join(str(i) for i in range(n)))
+    return s
+
+
 
 CASES = {
     "arcs": (CONTROL, ARCS),
@@ -499,6 +573,7 @@ CASES = {
     "spheroid": (CONTROL, SPHEROID),
     "trisurf": (CONTROL, TRISURF),
     "merge": (CONTROL, MERGE),
+    "pipe": (CONTROL, PIPE),
 }
 
 
@@ -517,6 +592,11 @@ def main():
             os.makedirs(os.path.join(c, "constant", "geometry"), exist_ok=True)
             with open(os.path.join(c, "constant", "geometry", "ball.stl"), "w") as f:
                 f.write(ball_stl())
+        if name == "pipe":
+            import gzip
+            os.makedirs(os.path.join(c, "constant", "geometry"), exist_ok=True)
+            with open(os.path.join(c, "constant", "geometry", "centre.vtk.gz"), "wb") as f:
+                f.write(gzip.compress(centre_vtk(shift).encode(), mtime=0))
 
 
 if __name__ == "__main__":
