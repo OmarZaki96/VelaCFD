@@ -452,6 +452,17 @@ public:
         }
         out.resize(n);
     }
+    // Those of cand (a query's result over a box holding this one) that
+    // overlap the box: the same as query over it, without the bins.
+    void filter(const std::vector<int>& cand, const D3& lo, const D3& hi, std::vector<int>& out) const {
+        out.clear();
+        for (int t : cand) {
+            const Triangle& tr = tris_[static_cast<std::size_t>(t)];
+            bool apart = false;
+            for (int q = 0; q < 3; ++q) apart = apart || tr.lo[q] > hi[q] || tr.hi[q] < lo[q];
+            if (!apart && triBoxOverlap(lo, hi, tr.p[0], tr.p[1], tr.p[2])) out.push_back(t);
+        }
+    }
 
 private:
     std::size_t bin(int i, int j, int k) const {
@@ -865,7 +876,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                         sq.first += k.first == p ? it->second.first : -it->second.first;
                         sq.second = sq.second != it->second.second;
                     }
-                    depthOf[q] = sq;
+                    // (0, even) is a fluid point's, known from its class.
+                    if (sq.first != 0 || sq.second) depthOf[q] = sq;
                     cls[q] = sq.first == 0 && !sq.second ? 1 : 0;
                 }
                 queue.push_back(q);
@@ -1050,8 +1062,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     auto sheetPoint = [&](label q) {
         return static_cast<std::size_t>(q) < isSheetPoint.size() && isSheetPoint[static_cast<std::size_t>(q)];
     };
+    // Per point id: 1 if it is a lattice point at an end of a sheet-crossed
+    // edge, 0 if not, -1 not yet known (edgeSheet is final by now).
+    std::unordered_set<Lattice, LatticeKeyHash> sheetEnds;
+    for (const auto& [k, v] : edgeSheet) {
+        sheetEnds.insert(k.first);
+        sheetEnds.insert(k.second);
+    }
+    std::vector<signed char> sheetEndOf;
+    auto maybeSheetEnd = [&](label q) {
+        const auto i = static_cast<std::size_t>(q);
+        if (i >= sheetEndOf.size()) sheetEndOf.resize(std::max(i + 1, points.size()), -1);
+        if (sheetEndOf[i] < 0) {
+            const auto it = latOf.find(q);
+            sheetEndOf[i] = it != latOf.end() && sheetEnds.count(it->second) ? 1 : 0;
+        }
+        return sheetEndOf[i] == 1;
+    };
     auto sheetOn = [&](label a, label b) -> label {
         if (edgeSheet.empty()) return -1;
+        if (!maybeSheetEnd(a) || !maybeSheetEnd(b)) return -1;
         const auto ia = latOf.find(a), ib = latOf.find(b);
         if (ia == latOf.end() || ib == latOf.end()) return -1;
         if (sheetSnapped.count(ia->second) || sheetSnapped.count(ib->second)) return -1;
@@ -1123,6 +1153,44 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         return static_cast<std::size_t>(q) < isFeaturePoint.size() && isFeaturePoint[static_cast<std::size_t>(q)];
     };
     std::vector<int> featureHits, featureCand;
+    // Surface triangles near the leaf being cut, found once per leaf; the
+    // pieces' queries filter them (same result as a grid query).
+    std::vector<int> leafHits;
+    D3 leafLo{0, 0, 0}, leafHi{-1, -1, -1};
+    const std::vector<mesher::Octree::Piece>* leafPieces = nullptr;
+    bool leafReady = false;
+    auto leafQuery = [&](const D3& lo, const D3& hi, std::vector<int>& out) {
+        if (!leafReady) {
+            leafReady = true;
+            leafLo = {0, 0, 0};
+            leafHi = {-1, -1, -1};
+            if (leafPieces && !leafPieces->empty()) {
+                D3 a{1e300, 1e300, 1e300}, b{-1e300, -1e300, -1e300};
+                for (const auto& pc : *leafPieces)
+                    for (const Lattice& q : pc.v) {
+                        const D3 x = tree.point(q);
+                        for (int k = 0; k < 3; ++k) {
+                            a[k] = std::min(a[k], x[k]);
+                            b[k] = std::max(b[k], x[k]);
+                        }
+                    }
+                const double g = 1e-5 * std::max({b[0] - a[0], b[1] - a[1], b[2] - a[2]});
+                for (int k = 0; k < 3; ++k) {
+                    a[k] -= g;
+                    b[k] += g;
+                }
+                grid.query(a, b, leafHits);
+                leafLo = a;
+                leafHi = b;
+            }
+        }
+        bool inLeaf = true;
+        for (int k = 0; k < 3; ++k) inLeaf = inLeaf && lo[k] >= leafLo[k] && hi[k] <= leafHi[k];
+        if (inLeaf)
+            grid.filter(leafHits, lo, hi, out);
+        else
+            grid.query(lo, hi, out);
+    };
     auto insertFeatures = [&](long ka, long kb, const mesher::Octree::Piece& pc,
                               std::vector<std::vector<label>>& runs) {
         if (features.empty() || runs.empty()) return;
@@ -1143,7 +1211,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const double plane = P[0][ax];
         const double h = std::max(hi[u] - lo[u], hi[w] - lo[w]);
         const double g = 1e-6 * h;
-        grid.query({lo[0] - g, lo[1] - g, lo[2] - g}, {hi[0] + g, hi[1] + g, hi[2] + g}, featureHits);
+        leafQuery({lo[0] - g, lo[1] - g, lo[2] - g}, {hi[0] + g, hi[1] + g, hi[2] + g}, featureHits);
         featureCand.clear();
         for (int t : featureHits)
             for (int f : triFeatures[static_cast<std::size_t>(t)])
@@ -1254,6 +1322,29 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     auto insertSheetFeatures = [&](long ka, long kb, const mesher::Octree::Piece& pc,
                                    std::vector<std::vector<label>>& parts) {
         if (features.empty() || parts.empty()) return;
+        // Edges between sheet points (not along a cube edge, which another
+        // piece shares), by their ends.
+        std::map<std::pair<label, label>, std::vector<std::pair<std::size_t, std::size_t>>> byChord;
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const auto& v = parts[i];
+            if (v.size() < 3) continue;
+            for (std::size_t k = 0; k < v.size(); ++k) {
+                const label p0 = v[k], p1 = v[(k + 1) % v.size()];
+                if (!sheetPoint(p0) || !sheetPoint(p1)) continue;
+                {
+                    const auto l0 = latOf.find(p0), l1 = latOf.find(p1);
+                    if (l0 != latOf.end() && l1 != latOf.end()) {
+                        int differ = 0;
+                        for (int k = 0; k < 3; ++k)
+                            differ +=
+                                l0->second[static_cast<std::size_t>(k)] != l1->second[static_cast<std::size_t>(k)];
+                        if (differ <= 1) continue;  // along a cube edge
+                    }
+                }
+                byChord[std::minmax(p0, p1)].emplace_back(i, k);
+            }
+        }
+        if (byChord.empty()) return;
         const std::size_t m = pc.v.size();
         std::vector<D3> P(m);
         D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
@@ -1271,7 +1362,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const double plane = P[0][ax];
         const double h = std::max(hi[u] - lo[u], hi[w] - lo[w]);
         const double g = 1e-6 * h;
-        grid.query({lo[0] - g, lo[1] - g, lo[2] - g}, {hi[0] + g, hi[1] + g, hi[2] + g}, featureHits);
+        leafQuery({lo[0] - g, lo[1] - g, lo[2] - g}, {hi[0] + g, hi[1] + g, hi[2] + g}, featureHits);
         featureCand.clear();
         for (int t : featureHits)
             for (int f : triFeatures[static_cast<std::size_t>(t)])
@@ -1298,28 +1389,6 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
             return in;
         };
-        // Edges between sheet points (not along a cube edge, which another
-        // piece shares), by their ends.
-        std::map<std::pair<label, label>, std::vector<std::pair<std::size_t, std::size_t>>> byChord;
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            const auto& v = parts[i];
-            if (v.size() < 3) continue;
-            for (std::size_t k = 0; k < v.size(); ++k) {
-                const label p0 = v[k], p1 = v[(k + 1) % v.size()];
-                if (!sheetPoint(p0) || !sheetPoint(p1)) continue;
-                {
-                    const auto l0 = latOf.find(p0), l1 = latOf.find(p1);
-                    if (l0 != latOf.end() && l1 != latOf.end()) {
-                        int differ = 0;
-                        for (int k = 0; k < 3; ++k)
-                            differ +=
-                                l0->second[static_cast<std::size_t>(k)] != l1->second[static_cast<std::size_t>(k)];
-                        if (differ <= 1) continue;  // along a cube edge
-                    }
-                }
-                byChord[std::minmax(p0, p1)].emplace_back(i, k);
-            }
-        }
         std::vector<std::vector<std::pair<std::size_t, label>>> inserts(parts.size());  // (after k, point)
         for (const auto& [ch, uses] : byChord) {
             const D3& a = points[static_cast<std::size_t>(ch.first)];
@@ -1431,6 +1500,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             lp = &pieces[l];
         else if (!pcsReady)
             tree.facePieces(l, pcs);
+        leafPieces = cut[l] ? lp : nullptr;
+        leafReady = false;
         for (const auto& pc : *lp) {
             const auto [ka, kb] = pieceKey(l, pc);
             const std::size_t m = pc.v.size();
@@ -1508,6 +1579,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // time (the cells are then built in order).
     constexpr std::size_t kBlock = 1 << 16;
     std::vector<std::vector<mesher::Octree::Piece>> blockPcs(kBlock);
+    std::vector<std::vector<label>> blockIds(kBlock);  // see the faces loop
     for (std::size_t l = 0; l < nLeaves; ++l) {
         if (l % kBlock == 0) {
             const std::size_t l0 = l, l1 = std::min(nLeaves, l + kBlock);
@@ -1967,7 +2039,18 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             for (long long ci = static_cast<long long>(c0); ci < static_cast<long long>(c1); ++ci) {
                 const auto q = static_cast<std::size_t>(ci);
                 const auto l = static_cast<std::size_t>(cellLeaf[q]);
-                if (newCell[q] >= 0 && !cut[l]) tree.facePieces(l, blockPcs[q - c0]);
+                if (newCell[q] >= 0 && !cut[l]) {
+                    tree.facePieces(l, blockPcs[q - c0]);
+                    // Ids of points already numbered, looked up here in
+                    // parallel (-1: numbered below, in order).
+                    auto& ids = blockIds[q - c0];
+                    ids.clear();
+                    for (const auto& pc : blockPcs[q - c0])
+                        for (const Lattice& x : pc.v) {
+                            const auto it = latticeId.find(x);
+                            ids.push_back(it != latticeId.end() ? it->second : -1);
+                        }
+                }
             }
         }
         const label nc = newCell[static_cast<std::size_t>(c)];
@@ -1984,7 +2067,11 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                              newCell[static_cast<std::size_t>(cellOfLeaf[n])] >= 0;
                 }
             if (simple) {
+                const auto& ids = blockIds[static_cast<std::size_t>(c) % kBlock];
+                std::size_t at = 0;
                 for (const auto& pc : pcs) {
+                    const std::size_t at0 = at;
+                    at += pc.v.size();
                     label no = -1;
                     if (pc.nbr >= 0) {
                         const label o = cellOfLeaf[static_cast<std::size_t>(pc.nbr)];
@@ -1993,7 +2080,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     }
                     std::vector<label> v;
                     v.reserve(pc.v.size());
-                    for (const Lattice& q : pc.v) v.push_back(latId(q));
+                    for (std::size_t i = 0; i < pc.v.size(); ++i)
+                        v.push_back(ids[at0 + i] >= 0 ? ids[at0 + i] : latId(pc.v[i]));
                     if (pc.nbr < 0)
                         out.push_back({std::move(v), nc, -1, pc.boxFace});
                     else
