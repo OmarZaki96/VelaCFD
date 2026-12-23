@@ -129,6 +129,10 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // The cyclicACMI masks changed on a static mesh (v2412 `scale`): the
+    // wall-function weights of the nonOverlapPatch faces follow them (the
+    // wall distance, as OpenFOAM's wallDist, does not).
+    virtual void acmiAreasChanged() {}
     // The mass leaving a surface film into the gas in its last step, per
     // boundary face (device, boundary-face numbering; null: none), for the
     // nutkFilmWallFunction patches.

@@ -350,6 +350,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
+            // v2412 cyclicACMI `scale` (kept for fv::AcmiScales).
+            if (info.type == "cyclicACMI" && d.found("scale"))
+                p.coupling.acmiScale = std::make_shared<const Dictionary>(d);
             if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" ||
                 info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped")
                 readMapping(d, p.size, p.mapping);

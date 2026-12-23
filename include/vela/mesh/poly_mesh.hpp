@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,9 @@
 #include "vela/core/vector.hpp"
 
 namespace vela {
+namespace io {
+class Dictionary;
+}
 
 // Coupling settings of a cyclic or cyclicAMI patch (boundary-file entries
 // neighbourPatch, transform, separationVector, rotationAxis, ...).
@@ -27,6 +31,13 @@ struct PatchCoupling {
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
+    // cyclicACMI (OpenFOAM v2412): the boundary-file entry of a `scale`
+    // PatchFunction1 of time (the patch dictionary), which multiplies the
+    // overlap mask; the owner's scales both halves. acmiScaleValue is its
+    // value at the current time, set by the solver (fv::AcmiScales); < 0
+    // while unset (the geometry refuses then).
+    std::shared_ptr<const io::Dictionary> acmiScale;
+    mutable scalar acmiScaleValue{-1};
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default

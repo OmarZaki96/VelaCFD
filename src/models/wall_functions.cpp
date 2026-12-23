@@ -204,11 +204,23 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
+    // OpenFOAM v2412 cyclicACMI area fractions: a face with at most half of
+    // its area as wall is "more cyclic than wall": it seeds no distance,
+    // corrects no cell and takes no value across the AMI (patchWave,
+    // cellDistFuncs, FaceCellWave::handleAMICyclicPatches). v1912 has no
+    // such test.
+    const std::vector<scalar> areaFraction = io::v2412Dialect() ? acmiAreaFractions(mesh) : std::vector<scalar>{};
+    const auto moreCyclic = [&](label f) {
+        if (areaFraction.empty() || f < nIn) return false;
+        const scalar a = areaFraction[static_cast<std::size_t>(f - nIn)];
+        return a >= 0 && a <= scalar(0.5);
+    };
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
+            if (moreCyclic(f)) continue;
             faceInfo[f].origin = Cf[f];
             faceInfo[f].distSqr = 0;
             faceInfo[f].normal = geom.faceAreas[f] / mag(geom.faceAreas[f]);
@@ -334,7 +346,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 if (x.valid()) received.emplace_back(f, x);
             }
             for (const auto& [f, w] : received) {
-                if (faceInfo[f].sameOrigin(w)) continue;
+                if (moreCyclic(f) || faceInfo[f].sameOrigin(w)) continue;
                 if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
@@ -528,6 +540,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
         std::vector<label> nbrs;
         for (label i = 0; i < n; ++i) {
             const label f = faces[i];
+            if (moreCyclic(f)) continue;  // still a neighbour of the other faces
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -560,6 +573,12 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
         for (const auto& faces : groups)
             for (label f : faces)
                 for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
+        // The points of a face that is more cyclic than wall are no wall
+        // points (cellDistFuncs::correctBoundaryPointCells).
+        for (const auto& faces : groups)
+            for (label f : faces)
+                if (moreCyclic(f))
+                    for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 0;
         std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
         for (label c = 0; c < nC; ++c) {
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -613,6 +632,10 @@ void EddyViscosity::meshMoved() {
     wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
     // cyclicACMI: the overlap of the moved patches, so the weights of the
     // nonOverlapPatch wall functions and the cells they constrain.
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
+}
+
+void EddyViscosity::acmiAreasChanged() {
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 

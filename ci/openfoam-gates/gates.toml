@@ -871,6 +871,13 @@ script = "tests/solvers/implicit_ami2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "acmiScale2412"
+title = "OpenFOAM v2412 cyclicACMI forms (time-varying scale, area split, wall distance's more-cyclic-than-wall faces) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/acmi_scale2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fieldAverage2412"
 title = "OpenFOAM v2412 windowed fieldAverage (exact and approximate windows, windowName, useNamePrefix) against stored v2412 results"
 shard = "heat-a"

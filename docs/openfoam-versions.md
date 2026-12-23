@@ -81,6 +81,20 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused with lowWeightCorrection, on one side only, in decomposed runs,
   on vector fields and outside v2412 cases. The simpleFoam implicitAMI
   tutorial matches v2412 to 3e-11.
+- **cyclicACMI**: v2412 splits a face's area between the coupled face,
+  max(tol, mask), and its nonOverlapPatch face, 1 - min(max(mask, tol),
+  1 - tol), with the mask the overlap clamped to [0, 1] (v1912 clamps the
+  mask to [tol, 1 - tol] for both). A `scale` entry on the owner patch (a
+  Function1 of time) multiplies the mask, kept within [tol, 1 - tol]; it is
+  evaluated at the start time and once each time step at the first
+  momentum matrix, and the face areas of both halves and their
+  nonOverlapPatches follow (pimpleFoam and simpleFoam on static meshes;
+  refused elsewhere). The meshWave wall distance skips nonOverlapPatch
+  faces with at most half of their area as wall ("more cyclic than wall":
+  no seed, no near-wall correction, no value across the AMI). The
+  TJunctionSwitching tutorial matches v2412 to 1e-10 through its switch
+  with upwind convection (its limitedLinear schemes add the round-off of
+  a uniform start field, 3e-4 in k after one step).
 - **Near-wall distance** (wall functions, `wallDist` corrections): all wall
   patches are taken as one patch, so a cell in a corner between two wall
   patches measures to the nearest face of either (v2412
