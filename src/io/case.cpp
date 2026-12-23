@@ -451,6 +451,35 @@ const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& secti
     throw ParseError(fvSchemes.sourceName() + ": no " + section + " entry for '" + term + "' and no default");
 }
 
+namespace {
+
+// OpenFOAM's solution::upgradeSolverDict: an old-style solver entry
+// "<field> <solver> { <controls> }" (a word followed by a dictionary, not a
+// sub-dictionary) is read as { solver <solver>; <controls> }. v1912 and
+// v2412 both accept it; tutorials such as v2412's 3DBox reEval use it.
+void upgradeSolverEntries(Dictionary& fvSolution, const std::string& source) {
+    Dictionary* solvers = fvSolution.findDict("solvers");
+    if (!solvers) return;
+    std::vector<const Entry*> old;
+    for (const Entry* e : solvers->entries())
+        if (e->isStream()) old.push_back(e);
+    for (const Entry* e : old) {
+        const TokenList& t = e->stream();
+        if (t.size() < 3 || !t[0].isWord() || !t[1].isPunct('{') || !t.back().isPunct('}')) continue;
+        const TokenList inner(t.begin() + 2, t.end() - 1);
+        Dictionary controls = parseDictionary(toString(inner), source);
+        Dictionary d;
+        d.set("solver", TokenList{t[0]});
+        d.merge(controls, Dictionary::MergeMode::Overwrite);
+        const std::string keyword = e->keyword();
+        const bool pattern = e->isPattern();
+        solvers->add(std::make_unique<Entry>(keyword, pattern, std::make_unique<Dictionary>(std::move(d))),
+                     Dictionary::MergeMode::Overwrite);
+    }
+}
+
+}  // namespace
+
 const Dictionary& solverDict(const Dictionary& fvSolution, const std::string& field) {
     const Dictionary& solvers = fvSolution.subDict("solvers");
     const Entry* e = solvers.findEntry(field);
@@ -748,6 +777,7 @@ void Case::reloadSystem() {
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    upgradeSolverEntries(fvSolution_, solution);
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {

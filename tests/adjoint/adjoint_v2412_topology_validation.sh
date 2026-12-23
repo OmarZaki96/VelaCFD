@@ -39,7 +39,9 @@
 #   reEval2D     nullSpace2D's flow re-evaluated without design variables
 #                (the reEval tutorials' singleRun: an inactive adjoint
 #                solver with computeSensitivities false, a v2412 controlDict
-#                banner); compares p, phi, the unsolved pa and the objectives
+#                banner, the U solver in the old "U PBiCGStab { ... };" form
+#                and a dynamicMeshDict nothing reads); compares p, phi, the
+#                unsolved pa and the objectives
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -315,6 +317,21 @@ if reev:
         'adjointManagers\n{\n    adjManager1\n    {\n        primalSolver op1;\n        adjointSolvers\n        {\n' +
         indent(adjointSolver('as1', losses).replace('active true;', 'active false;\n    computeSensitivities false;'),
                12) + '        }\n    }\n}\n')
+    # As in the tutorials' reEval cases: the U solver written the old way
+    # ("<field> <solver> { <controls> };") and a dynamicMeshDict that
+    # adjointOptimisationFoam never reads (its mesh is static).
+    p = os.path.join(case, 'system/fvSolution')
+    t = open(p).read()
+    old = '"U|Ua.*|nuTilda|nuaTilda.*|yWall|da.*"\n    {\n        solver PBiCGStab;\n'
+    assert old in t
+    t = t.replace(old, '"U|Ua.*|nuTilda|nuaTilda.*|yWall|da.*" PBiCGStab\n    {\n', 1)
+    t = t.replace('maxIter 5000;\n    }\n}\n', 'maxIter 5000;\n    };\n}\n', 1)
+    open(p, 'w').write(t)
+    put('constant/dynamicMeshDict', 'dictionary',
+        'dynamicFvMesh dynamicRefineFvMesh;\n\ndynamicRefineFvMeshCoeffs\n{\n    refineInterval 1;\n'
+        '    field beta;\n    lowerRefineLevel 0.5;\n    upperRefineLevel 2;\n    unrefineLevel -1;\n'
+        '    nBufferLayers 1;\n    maxRefinement 1;\n    maxCells 100000;\n'
+        '    correctFluxes ((phi none));\n    dumpLevel false;\n}\n')
     # A v2412 case is told by its controlDict banner.
     p = os.path.join(case, 'system/controlDict')
     t = open(p).read().replace('endTime 3;', 'endTime 60;').replace('writeInterval 1;', 'writeInterval 60;')
