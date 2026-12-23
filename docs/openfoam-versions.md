@@ -33,7 +33,8 @@ and `eConst` with Tref = Tstd (298.15 K) when `Tref` is absent; fvDOM's
 2-D rays with the 3-D solid angle of theta = pi/2, dTheta = pi;
 reactingEulerFoam's phase-fraction clamp to [SMALL, 1 - SMALL], its
 internal-energy pressure work with `- contErr/rho` and its kinetic energy K
-kept between steps (boundary values from its first use);
+kept between steps (cells and boundary reset at each corrector, the
+old level stored per step);
 twoPhaseEulerFoam's second-phase pressure work `p ddt(alpha2)`;
 interCondensatingEvaporatingFoam's phase change from the current
 temperature with the mixture's implicit latent-heat source, `rhoCpPhi =

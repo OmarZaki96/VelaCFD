@@ -7,9 +7,9 @@
 # fractions are clamped to [SMALL, 1 - SMALL] (v1912: [0, 1]); the pressure
 # work of an internal-energy phase is div(alphaPhi, p) + (ddt(alpha) -
 # contErr/rho) p (v1912: + p ddt(alpha)); and each phase keeps its kinetic
-# energy K, built (boundary included) at its first use and then updated in
-# the cells only, with the previous step's K as its old level (v1912
-# rebuilds K at every use). twoPhaseEulerFoam: the second phase's internal
+# energy K, built at its first use and then reset (cells and boundary) at
+# each corrector, with the previous step's K as its old level (v1912
+# rebuilds K at every use, so its old level is K itself). twoPhaseEulerFoam: the second phase's internal
 # energy carries p ddt(alpha2) (v1912: p ddt(alpha1) in both phases).
 # multiphaseEulerFoam: the phase pairs follow v2412's pair hash, which sets
 # which drag coefficient the pressure equation pairs with which phase pair
@@ -17,7 +17,10 @@
 #
 # The cases are the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial
 # and the twoPhaseEulerFoam laminar bubbleColumnIATE tutorial, 2 steps
-# each. Where a phase is absent (alpha = SMALL) its temperature and velocity
+# each, and the reactingTwoPhaseEulerFoam laminar bubbleColumnEvaporating
+# tutorial, 1 step (5 outer correctors; the gas leaves through the outlet,
+# whose K boundary values enter the energy equation, so T.gas and U.gas
+# there show a K boundary left at its first value). Where a phase is absent (alpha = SMALL) its temperature and velocity
 # are left to round-off (T.water 1e-2 K, U.water 2e-6 there, 1e-10 where
 # water is present), which also reaches T.air and U.air in the air above the
 # column, so alpha.air and p_rgh are compared (bubbleColumnIATE also
@@ -56,12 +59,20 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 
-CASES="bubbleColumn bubbleColumnIATE damBreak4phase"
+CASES="bubbleColumn bubbleColumnEvaporating bubbleColumnIATE damBreak4phase"
 declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn
+                [bubbleColumnEvaporating]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating
                 [bubbleColumnIATE]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE
                 [damBreak4phase]=multiphase/multiphaseEulerFoam/damBreak4phase)
-declare -A STEPS=([bubbleColumn]=2 [bubbleColumnIATE]=2 [damBreak4phase]=2)
-declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnIATE]="alpha.air p_rgh T.water"
+declare -A STEPS=([bubbleColumn]=2 [bubbleColumnEvaporating]=1 [bubbleColumnIATE]=2 [damBreak4phase]=2)
+# Cases run with every solver converged to 1e-18 (GAMG and smoothSolver
+# become PCG/DIC and PBiCGStab/DILU) and upwind convection: with the
+# tutorial's limited schemes, bubbleColumnEvaporating's gas region is
+# chaotic (OpenFOAM v2412 itself moves 2e-5 in U.gas for a 1e-11 change in
+# the mesh points).
+declare -A TIGHT=([bubbleColumnEvaporating]=1)
+declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnEvaporating]="T.gas U.gas p_rgh"
+                [bubbleColumnIATE]="alpha.air p_rgh T.water"
                 [damBreak4phase]="U.air U.water U.oil U.mercury p_rgh")
 
 # makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
@@ -77,9 +88,10 @@ makeCase() {
     # v2412 names the multiphaseEulerFoam contact-angle condition
     # multiphaseEuler::alphaContactAngle (VelaCFD reads either name).
     sed -i 's/type\( *\)alphaContactAngle;/type\1multiphaseEuler::alphaContactAngle;/' "$c"/0/alpha.*
-    python3 - "$c" "$name" "$3" "${STEPS[$name]}" <<'PY'
+    python3 - "$c" "$name" "$3" "${STEPS[$name]}" "${TIGHT[$name]:-0}" <<'PY'
 import re, sys
 c, name, release, steps = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+tight = sys.argv[5] == "1"
 def edit(p, f):
     s = open(p).read(); s2 = f(s)
     if s2 == s:
@@ -101,9 +113,18 @@ def control(s):
 edit(c + "/system/controlDict", control)
 def solution(t):
     t = re.sub(r"(\brelTol\s+)[^;]+;", r"\g<1>0;", t)
+    if tight:
+        t = re.sub(r"^\s*smoother\s+[^;]+;\n", "", t, flags=re.M)
+        t = re.sub(r"\bsolver\s+GAMG;", "solver PCG; preconditioner DIC;", t)
+        t = re.sub(r"\bsolver\s+smoothSolver;", "solver PBiCGStab; preconditioner DILU;", t)
+        t = re.sub(r"^\s*maxIter\s+[^;]+;\n", "", t, flags=re.M)
+        return re.sub(r"(\btolerance\s+)[^;(]+;", r"\g<1>1e-18; maxIter 5000;", t)
     t = re.sub(r"(\btolerance\s+)[^;(]+;", r"\g<1>1e-12;", t)
     return re.sub(r"(\bmaxIter\s+)[^;]+;", r"\g<1>2000;", t)
 edit(c + "/system/fvSolution", solution)
+if tight:
+    edit(c + "/system/fvSchemes",
+         lambda t: re.sub(r"Gauss (vanLeer|limitedLinearV? 1)", "Gauss upwind", t))
 PY
     grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in $c/system/controlDict"; exit 1; }
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $c"; exit 1; }

@@ -2186,13 +2186,6 @@ void TwoPhaseEulerSolver::mixtureDensity() {
 
 void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
     Phase& ph = phases_[static_cast<std::size_t>(i)];
-    if (k2412() && k2412Created_.size() > static_cast<std::size_t>(i) && k2412Created_[static_cast<std::size_t>(i)]) {
-        // v2412: K_.ref() = 0.5 magSqr(U), the cell values only.
-        const Vec3* u = ph.U->internal().data();
-        scalar* o = ph.K->internal().data();
-        parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { o[c] = scalar(0.5) * dot(u[c], u[c]); });
-        return;
-    }
     const VP U = rd(*ph.U);
     const SW o = wr(*ph.K);
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0.5) * dot(U(k, b), U(k, b)); });
