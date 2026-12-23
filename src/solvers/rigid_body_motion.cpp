@@ -226,6 +226,9 @@ public:
                            const std::vector<Vec3>& oldPoints0, const std::vector<double>& oldWeights,
                            std::vector<Vec3>& newPoints0, std::vector<double>& newWeights) const override;
     void setWeights(const std::vector<double>& w) override;
+    std::vector<double> pointWeights() const override {
+        return forceBodies_.size() == 1 ? bodies_[forceBodies_[0]].mesh.scale : std::vector<double>{};
+    }
     void setHeldDisplacement(const std::vector<Vec3>& d) override {
         heldDisplacement_ = d;
         updatePoints();

@@ -74,6 +74,8 @@ public:
         return false;
     }
     virtual void setWeights(const std::vector<double>& /*w*/) {}
+    // The motion weight of every point (one moving body), else empty.
+    virtual std::vector<double> pointWeights() const { return {}; }
     // The displacement a point of zero weight keeps (OpenFOAM leaves its
     // pointDisplacement as mapped: a new point takes its master's).
     virtual void setHeldDisplacement(const std::vector<Vec3>& /*d*/) {}

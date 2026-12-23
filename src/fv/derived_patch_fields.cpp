@@ -679,6 +679,15 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
         phiName_ = word(*spec.dict, "phi", "phi");
+        // OpenFOAM 13 writes its dynamicPressure parent's psi and gamma
+        // (decomposePar, foamFormatConvert): with psi none the density
+        // form is the one above and gamma is not read.
+        if (spec.dict->found("psi")) {
+            if (word(*spec.dict, "psi", "none") != "none")
+                throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                         ": prghTotalPressure with psi (compressible form) is not implemented yet");
+            if (spec.dict->found("gamma")) spec.dict->findEntry("gamma")->markUsed();
+        }
     }
 }
 

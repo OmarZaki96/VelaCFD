@@ -1062,8 +1062,17 @@ static tank with sub-cycled alpha and an MRF annulus):
   non-conformal couples, the stationary part refined on alpha.water)
   matches OpenFOAM 13 to 7e-12 over 40 steps with 14 unrefinements on the
   tutorial mesh with tight pressure tolerances (gate
-  `foundationRotatingCube`, on a coarse copy of the mesh). Restarts and decomposed
-  runs with a mover and the refiner, and other movers with it, are refused.
+  `foundationRotatingCube`, on a coarse copy of the mesh). Decomposed runs
+  with a mover and the refiner work on the whole mesh at its moved points
+  (each processor takes its part of the mover's initial points and
+  weights); OpenFOAM 13 evaluates the processor patches after a change.
+  floatingObject on 2 and 4 processors matches OpenFOAM 13's serial run to
+  1e-8 over 5 steps on the tutorial mesh (gate
+  `foundationFloatingObjectParallel`: 20 steps on a coarse copy against a
+  serial run). Non-conformal couples across processors (rotatingCube
+  decomposed) still run as the cyclicAMI approximation described above;
+  restarts with a mover and the refiner, and other movers with it, are
+  refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.

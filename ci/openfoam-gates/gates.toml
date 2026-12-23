@@ -1382,6 +1382,13 @@ script = "tests/io/foundation_rotating_cube_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFloatingObjectParallel"
+title = "OpenFOAM 13 incompressibleVoF/floatingObject (rigidBodyMotion mover with the refiner) decomposed over 2 processors against a serial run and OpenFOAM 13's refinement history"
+shard = "heat-b"
+script = "tests/io/foundation_floating_object_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationMeshToMesh"
 title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping; incompressibleFluid and fluid) against stored OpenFOAM 13 results"
 shard = "heat-b"
