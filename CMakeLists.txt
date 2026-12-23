@@ -514,6 +514,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/sets.cpp
   src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
+  src/functionObjects/iso_surface_topo.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp

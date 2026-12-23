@@ -15,6 +15,7 @@
 #include <sstream>
 #include <type_traits>
 
+#include "iso_surface_topo.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
@@ -1251,6 +1252,40 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             io::notices().approximated(file, scope + "/sampledSurfaceDict/interpolate",
                                        "surfaceFieldValue: sampled surfaces use the cell value of each face "
                                        "(interpolate true is not implemented)");
+        }
+        std::string method = "point";
+        if (io::v2412Dialect()) {
+            // v2412: isoMethod (isoAlgorithm) topo by default.
+            method = "topo";
+            for (const char* k : {"isoMethod", "isoAlgorithm"})
+                if (sd.found(k)) method = sd.get<std::string>(k);
+            if (method != "topo" && method != "default" && method != "point") {
+                io::notices().approximated(
+                    file, scope + "/sampledSurfaceDict/isoMethod",
+                    "surfaceFieldValue: cuttingPlane isoMethod " + method + " is cut with the point algorithm");
+            }
+        }
+        if (method == "topo" || method == "default") {
+            const io::Dictionary& pn =
+                sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
+            Vec3 n = pn.get<Vec3>("normal");
+            n = n / mag(n);
+            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, pn.get<Vec3>("point"), n);
+            for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+                std::vector<Vec3> fp;
+                for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                    fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+                const Vec3 Sf = foamFaceAreaNormal(fp);
+                magSf_.push_back(static_cast<double>(mag(Sf)));
+                Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+                area_ += magSf_.back();
+                cutCells_.push_back(t.cells[k]);
+            }
+            sd.findEntry("triangulate");
+            nFaces_ = static_cast<long long>(cutCells_.size());
+            if (log_)
+                host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+            return;
         }
         const bool regularise = sd.getOrDefault<bool>("regularise", true);
         if (regularise && parallel::nRanks() > 1) {

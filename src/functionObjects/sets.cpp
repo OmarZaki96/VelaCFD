@@ -22,10 +22,12 @@
 #include "../utilities/tri_surface_io.hpp"
 #include "ensight_file.hpp"
 #include "iso_surface_cell.hpp"
+#include "iso_surface_topo.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
+#include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -1173,6 +1175,23 @@ void Surfaces::build() {
             Surface s;
             s.name = e->keyword();
             s.onCells = true;
+            if (type == "cuttingPlane" && io::v2412Dialect()) {
+                // v2412 sampledCuttingPlane: isoMethod (or isoAlgorithm)
+                // topo by default, regularise diagcell.
+                std::string method = "topo";
+                for (const char* k : {"isoMethod", "isoAlgorithm"})
+                    if (d.found(k)) method = d.get<std::string>(k);
+                if (method == "topo" || method == "default") {
+                    buildTopoCuttingPlane(s, d, pn.get<Vec3>("point"), normal, file, key);
+                    surfaces_.push_back(std::move(s));
+                    continue;
+                }
+                if (method != "point") {
+                    io::notices().approximated(
+                        file, key + "/isoMethod",
+                        "surfaces: cuttingPlane isoMethod " + method + " is cut with the point algorithm");
+                }
+            }
             if (type == "cuttingPlane") {
                 // v1912 sampledCuttingPlane: isoSurface (point algorithm) of
                 // the signed distance, regularised by default.
@@ -1830,6 +1849,53 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
 // triangulated surface in constant/triSurface, cut with isoSurfaceCell
 // (iso_surface_cell.cpp); each triangle takes the value of the cell it cuts
 // (interpolate false).
+// v2412 sampledCuttingPlane with the topological algorithm (see
+// topoCuttingPlane): face values are their cells', point values
+// (interpolate) cellPoint in the cell of the point's first face.
+void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
+                                     const std::string& file, const std::string& key) {
+    Host& host = host_;
+    const PolyMesh& mesh = host.polyMesh();
+    const TopoIsoSurface t = topoCuttingPlane(mesh, cutGeometry(host), d, point, normal);
+    const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    s.geomPoints = t.points;
+    s.conn = t.conn;
+    s.offsets.assign(t.offsets.begin() + 1, t.offsets.end());
+    s.centres.clear();
+    std::vector<label> firstCell(t.points.size(), -1);
+    std::vector<Vec3> Sf;
+    for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+        std::vector<Vec3> fp;
+        for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q) {
+            const label pi = t.conn[static_cast<std::size_t>(q)];
+            fp.push_back(t.points[static_cast<std::size_t>(pi)]);
+            if (firstCell[static_cast<std::size_t>(pi)] < 0) firstCell[static_cast<std::size_t>(pi)] = t.cells[k];
+        }
+        s.centres.push_back(foamFaceCentre(fp));
+        Sf.push_back(foamFaceAreaNormal(fp));
+    }
+    s.faces.assign(t.cells);
+    if (interpolate) {
+        s.interpolate = true;
+        s.cutPoints = s.geomPoints;
+        if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        s.pointCellWeights.resize(s.cutPoints.size());
+        for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
+            s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
+        if (scheme_ != "cellPoint") {
+            io::notices().approximated(file, key + "/interpolationScheme",
+                                       "surfaces: point values are interpolated with cellPoint, not " + scheme_);
+        }
+    }
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
+        Host::StoredSurface st;
+        st.cells = t.cells;
+        st.Sf = std::move(Sf);
+        st.nFaces = static_cast<long long>(t.cells.size());
+        host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
+    }
+}
+
 void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionary& d) {
     Host& host = host_;
     const std::string file = dict_.sourceName();
@@ -2544,11 +2610,31 @@ void Surfaces::write() {
             if (!s.fmt.written()) continue;
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;  // v1912 skips empty surfaces
             const std::size_t width = 3 + nc;
-            const label n = s.interpolate
-                                ? static_cast<label>(s.edgePoints.empty() ? s.points.size() : s.edgePoints.size())
-                                : s.faces.size();
+            const label n = s.interpolate ? static_cast<label>(!s.pointCellWeights.empty() ? s.pointCellWeights.size()
+                                                               : s.edgePoints.empty()      ? s.points.size()
+                                                                                           : s.edgePoints.size())
+                                          : s.faces.size();
             std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
-            if (s.interpolate && !s.edgePoints.empty()) {
+            if (s.interpolate && !s.pointCellWeights.empty()) {
+                const std::vector<scalar> sc = sfld ? sfld->internalToHost() : std::vector<scalar>{};
+                const std::vector<Vec3> vc = vfld ? vfld->internalToHost() : std::vector<Vec3>{};
+                for (label k = 0; k < n; ++k) {
+                    const Vec3 x = s.cutPoints[static_cast<std::size_t>(k)];
+                    const CellPointInterpolation::Weights& w = s.pointCellWeights[static_cast<std::size_t>(k)];
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
+                    if (sfld) {
+                        r[3] = static_cast<double>(CellPointInterpolation::interpolate(w, sc, sPts));
+                    } else {
+                        const Vec3 v = CellPointInterpolation::interpolate(w, vc, vPts);
+                        r[3] = v.x;
+                        r[4] = v.y;
+                        r[5] = v.z;
+                    }
+                }
+            } else if (s.interpolate && !s.edgePoints.empty()) {
                 // Linear along the edge between the two nodes' values.
                 const PolyMesh& mesh = host_.polyMesh();
                 const label nPts = mesh.nPoints();

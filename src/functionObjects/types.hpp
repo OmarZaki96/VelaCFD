@@ -955,12 +955,18 @@ private:
         std::vector<scalar> pifW;
         std::vector<label> pifPointOffsets, pifPointFaces;
         std::vector<scalar> pifPointWeights;
+        // v2412 topological cuts with interpolate: per surface point (in
+        // cutPoints), the cellPoint weights in the cell of the first face
+        // using it (sampledSurface::sampleOnPoints).
+        std::vector<CellPointInterpolation::Weights> pointCellWeights;
     };
     std::vector<std::string> fields_;
     void build();
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
+                               const std::string& file, const std::string& key);
     void cutIso(Surface& s);
     long long isoCuts_ = 0;
     std::vector<Surface> surfaces_;
