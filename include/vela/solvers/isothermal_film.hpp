@@ -114,6 +114,21 @@ public:
         std::vector<Vec3> U;
     };
     Ejected ejectedToCloud() const;
+    // OpenFOAM 13 filmVoFTransfer (the film side of a compressibleVoF
+    // region's VoFFilmTransfer). correct(): transferRate = coeff/deltaT in
+    // the surface faces' cells where delta > 2 deltaFactorToVoF/
+    // deltaCoeffsVoF or alphaVoF > alphaToVoF (per surface face, the VoF
+    // patch values mapped to it). The VoF's rates (VoFFilmTransfer::
+    // rho/he/UTransferRate, per surface face) become the film's explicit
+    // sources over the cells' volumes, and the transfer rate its implicit
+    // loss (fvm::Sp(rho rate, alpha), Sp(alpha rho rate, he|U)).
+    bool vofTransfer() const { return vofTransfer_; }
+    void correctVoFTransfer(const std::vector<scalar>& alphaVoF, const std::vector<scalar>& deltaCoeffsVoF);
+    void setVoFTransferRates(const std::vector<scalar>& mass, const std::vector<scalar>& energy,
+                             const std::vector<Vec3>& momentum);
+    // filmVoFTransfer::TransferRate per surface face: alpha rate V f, with
+    // f = rho, rho he, rho U of the film.
+    void vofTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy, std::vector<Vec3>& momentum) const;
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -180,6 +195,13 @@ private:
     lagrangian::Distribution13 dripDist_;
     Array<scalar> ejRate_;
     std::vector<double> ejDiameter_, magSfH_;
+    // filmVoFTransfer: its coefficients. The VoF's rates use the cloud
+    // source arrays as rates per volume (not per time step).
+    bool vofTransfer_ = false;
+    double deltaFactorToVoF_ = 1, alphaToVoF_ = 0.5, vofRateCoeff_ = 0.1;
+    // The divisor of the cloud source arrays: deltaT for a cloud's
+    // per-step sources, 1 for the VoF transfer's rates.
+    scalar cloudDt() const { return vofTransfer_ ? scalar(1) : static_cast<scalar>(time_->deltaT()); }
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.

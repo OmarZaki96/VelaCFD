@@ -191,6 +191,17 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
         if (io::fileExists(fm)) {
             const io::Dictionary d = io::readDictionary(fm, case_.parseOptions());
             for (const io::Entry* e : d.entries()) {
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "filmVoFTransfer") {
+                    if (region.empty())
+                        io::refuse("filmVoFTransfer", "filmVoFTransfer outside a film region of a foamMultiRun case");
+                    const io::Dictionary& vd = e->dict();
+                    vd.findEntry("libs");
+                    deltaFactorToVoF_ = vd.getOrDefault<double>("deltaFactorToVoF", 1.0);
+                    alphaToVoF_ = vd.getOrDefault<double>("alphaToVoF", 0.5);
+                    vofRateCoeff_ = vd.getOrDefault<double>("transferRateCoeff", 0.1);
+                    vofTransfer_ = true;
+                    continue;
+                }
                 if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "filmCloudTransfer") continue;
                 if (!region.empty() && thermal_) {
                     cloudTransfer_ = true;
@@ -239,6 +250,8 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
             }
         }
     }
+    if (vofTransfer_ && cloudTransfer_)
+        io::refuse("filmVoFTransfer", "a film with both filmVoFTransfer and filmCloudTransfer is not supported yet");
     ctx_->registry().setMassFlux("alphaRhoPhi");
     log_ << "Selecting thermodynamics package \n";
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *p_);
@@ -739,7 +752,7 @@ void IsothermalFilmSolver::correctContinuityError() {
     const scalar* a0 = alpha0_.data();
     const scalar* arp = alphaRhoPhi_->values().data();
     const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
-    const scalar dtC = static_cast<scalar>(time_->deltaT());
+    const scalar dtC = cloudDt();
     const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
     scalar* ce = contErr_.data();
     parallel_for(
@@ -796,7 +809,7 @@ void IsothermalFilmSolver::continuityPredictor() {
         const scalar* arp = alphaRhoPhi_->values().data();
         const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
         const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
-        const scalar dtS = static_cast<scalar>(time_->deltaT());
+        const scalar dtS = cloudDt();
         scalar* a = alpha_->internal().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -882,7 +895,7 @@ void IsothermalFilmSolver::momentumPredictor(bool final) {
         // + the cloud's momentum source without its film-normal part.
         const Vec3* cu = cloudU_.data();
         const Vec3* n = nHat_.data();
-        const scalar dtC = static_cast<scalar>(time_->deltaT());
+        const scalar dtC = cloudDt();
         Vec3* S = eqn->source().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -1210,7 +1223,7 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                 const scalar* a0 = alpha0_.data();
                 const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
                 const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
-                const scalar dtC = static_cast<scalar>(time_->deltaT());
+                const scalar dtC = cloudDt();
                 scalar* D = eqn.ldu().diag().data();
                 scalar* S = eqn.source().data();
                 parallel_for(
@@ -1359,7 +1372,7 @@ void IsothermalFilmSolver::solveEnergy(bool final) {
         const scalar* ce = contErr_.data();
         const scalar* cs = cloudTransferred_ ? cloudHe_.data() : nullptr;
         const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
-        const scalar dtC = static_cast<scalar>(time_->deltaT());
+        const scalar dtC = cloudDt();
         scalar* D = eqn.ldu().diag().data();
         scalar* S = eqn.source().data();
         parallel_for(
@@ -1436,6 +1449,76 @@ void IsothermalFilmSolver::correctEjection() {
     ejRate_.assign(rate);
 }
 
+void IsothermalFilmSolver::correctVoFTransfer(const std::vector<scalar>& alphaVoF,
+                                              const std::vector<scalar>& deltaCoeffsVoF) {
+    const label nc = ctx_->nCells();
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    if (static_cast<label>(alphaVoF.size()) != sp.size || static_cast<label>(deltaCoeffsVoF.size()) != sp.size)
+        throw std::logic_error("correctVoFTransfer: wrong surface patch size");
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<scalar> delta = delta_->internal().toHost();
+    const double deltaT = time_->deltaT();
+    std::vector<scalar> rate(static_cast<std::size_t>(nc), scalar(0));
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        const auto j = static_cast<std::size_t>(k);
+        if (double(delta[c]) > 2 * deltaFactorToVoF_ / double(deltaCoeffsVoF[j]) || double(alphaVoF[j]) > alphaToVoF_)
+            rate[c] = static_cast<scalar>(vofRateCoeff_ / deltaT);
+    }
+    ejRate_.assign(rate);
+}
+
+void IsothermalFilmSolver::setVoFTransferRates(const std::vector<scalar>& mass, const std::vector<scalar>& energy,
+                                               const std::vector<Vec3>& momentum) {
+    // VoFToFilmTransferRate: the face rates in the surface faces' cells,
+    // over the cells' volumes.
+    const label nc = ctx_->nCells();
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    if (static_cast<label>(mass.size()) != sp.size || static_cast<label>(energy.size()) != sp.size ||
+        static_cast<label>(momentum.size()) != sp.size)
+        throw std::logic_error("setVoFTransferRates: wrong surface patch size");
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const MeshGeometry& g = ctx_->mesh().hostGeometry();
+    std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0)), e(a);
+    std::vector<Vec3> u(static_cast<std::size_t>(nc), Vec3{});
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        const auto j = static_cast<std::size_t>(k);
+        const scalar V = g.cellVolumes[c];
+        a[c] = mass[j] / V;
+        e[c] = energy[j] / V;
+        u[c] = momentum[j] / V;
+    }
+    cloudAlpha_.assign(a);
+    cloudU_.assign(u);
+    cloudHe_.assign(e);
+    cloudTransferred_ = true;
+    if (ejRate_.size() == 0) ejRate_.assign(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
+}
+
+void IsothermalFilmSolver::vofTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy,
+                                            std::vector<Vec3>& momentum) const {
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const MeshGeometry& g = ctx_->mesh().hostGeometry();
+    const std::vector<scalar> a = alpha_->internal().toHost();
+    const std::vector<scalar> r = rho_->internal().toHost();
+    const std::vector<scalar> h = thermo_->he().internal().toHost();
+    const std::vector<Vec3> U = U_->internal().toHost();
+    const std::vector<scalar> rate = ejRate_.size() ? ejRate_.toHost() : std::vector<scalar>(a.size(), scalar(0));
+    mass.assign(static_cast<std::size_t>(sp.size), scalar(0));
+    energy.assign(mass.size(), scalar(0));
+    momentum.assign(mass.size(), Vec3{});
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        const auto j = static_cast<std::size_t>(k);
+        const scalar w = (a[c] * rate[c]) * g.cellVolumes[c];
+        mass[j] = w * r[c];
+        energy[j] = w * (r[c] * h[c]);
+        momentum[j] = (r[c] * U[c]) * w;
+    }
+}
+
 IsothermalFilmSolver::Ejected IsothermalFilmSolver::ejectedToCloud() const {
     // filmCloudTransfer::ejectedMassToCloud etc.: the surface faces' cell
     // values (V deltaT alpha rho rate; diameter, U, rho, T, Cp).
@@ -1466,7 +1549,7 @@ IsothermalFilmSolver::Ejected IsothermalFilmSolver::ejectedToCloud() const {
 void IsothermalFilmSolver::addCloudPressure() {
     // pe(): p.internalField() += VbyA (nHat & fvModels.source(alpha, rho, U) & U).
     if (!cloudTransferred_) return;
-    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar dt = cloudDt();
     const Vec3* cu = cloudU_.data();
     const Vec3* n = nHat_.data();
     const scalar* vb = VbyA_.data();

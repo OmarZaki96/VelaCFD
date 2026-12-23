@@ -56,6 +56,8 @@ public:
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
     const fv::volScalarField& rho() const { return *rho_; }
+    // The mixture's laminar dynamic viscosity (where the solver forms one).
+    const fv::volScalarField* mixtureMu() const { return mu_.get(); }
     // Static pressure p = p_rgh + rho g.h (p() is p_rgh).
     const fv::volScalarField& pStatic() const { return *pStatic_; }
     const fv::surfaceScalarField& rhoPhi() const { return *rhoPhi_; }

@@ -477,6 +477,15 @@ bool foundationVectorField(const std::string& caseDir, const std::string& region
     }
     return false;
 }
+
+// The solver of a foamMultiRun region (system/controlDict regionSolvers).
+std::string regionSolverOf(const std::string& caseDir, const std::string& region, const ParseOptions& po) {
+    const fs::path cd = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(cd)) return {};
+    const Dictionary d = readDictionary(cd.string(), po);
+    const Dictionary* rs = d.findDict("regionSolvers");
+    return rs ? rs->getOrDefault<std::string>(region, "") : std::string{};
+}
 }  // namespace
 
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
@@ -560,6 +569,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
                                   foundationCopy(o, {"type", "libs"}) + "}\n";
                     }
+                } else if (type == "VoFFilmTransfer" && !region.empty() &&
+                           regionSolverOf(caseDir, region, po) == "compressibleVoF") {
+                    // The VoF side of a film transfer (a foamMultiRun
+                    // compressibleVoF region beside a film region).
+                    r.vofFilmTransfer.emplace_back(n, p.string());
                 } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                     r.vofCavitationTypes.push_back(type);

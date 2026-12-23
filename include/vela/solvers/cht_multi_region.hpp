@@ -76,6 +76,17 @@ public:
     void evolveRegionCloud(Region& r);
     std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
+    // The fluid side of a film surface (a fluid or a compressibleVoF region).
+    fv::volVectorField& filmNbrU(Region& b);
+    const scalar* filmNbrRhoB(Region& b);
+    const scalar* filmNbrMuB(Region& b);
+    const scalar* filmNbrRhoThermoB(Region& b);
+    // OpenFOAM 13 VoFFilmTransfer/filmVoFTransfer between a compressibleVoF
+    // region and a film: the transfer rates (fvModels.correct, once per
+    // step), and before each stage of a region the other side's current
+    // rates (the models evaluate them when the equations are assembled).
+    void correctVoFFilmTransfer(Region& r);
+    void refreshVoFFilmTransfer(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::ExternalWall parseFoundationExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);

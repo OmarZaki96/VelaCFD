@@ -252,6 +252,45 @@ public:
     void cavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
     // fvModels().source(alpha_i, rho_i) & rho_i, per cell.
     void cavitationContinuity(Array<scalar>& S1, Array<scalar>& S2) const;
+    // OpenFOAM 13 VoFFilmTransfer fvModel (a foamMultiRun compressibleVoF
+    // region beside a film region): its coefficients, the transfer rate
+    // [1/s] per cell (set once per time step by correctFilmTransfer) and
+    // the film's rates over the cells' volumes (mass, energy, momentum),
+    // which the multi-region solver sets before each stage.
+    struct FilmTransferVoF {
+        bool active = false;
+        std::string patchName;
+        label patch = -1;
+        int phase = 1;
+        double deltaFactorToFilm = 0.5, alphaToFilm = 0.1, coeff = 0.1;
+        Array<scalar> rate, E, Eh;
+        Array<Vec3> EU;
+    };
+    FilmTransferVoF filmTransfer_;
+    void readFilmTransfer(const std::vector<std::pair<std::string, std::string>>& models);
+    bool filmTransferActive() const { return filmTransfer_.active; }
+    label filmTransferPatch() const { return filmTransfer_.patch; }
+    // correct(): from the film's delta (boundary value) per film patch face.
+    void correctFilmTransfer(const std::vector<scalar>& filmDelta);
+    // The phase fraction and 1/|Cf - C| of the film patch faces (the film
+    // side's transfer test).
+    std::vector<scalar> filmTransferAlphaBoundary() const;
+    std::vector<scalar> filmTransferDeltaCoeffs() const;
+    // filmVoFTransfer's rates per film patch face (mapped), and this side's
+    // (VoFFilmTransfer::rho/he/UTransferRate).
+    void setFilmTransferRates(const std::vector<scalar>& mass, const std::vector<scalar>& energy,
+                              const std::vector<Vec3>& momentum);
+    void filmTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy, std::vector<Vec3>& momentum) const;
+    // Its terms: alphaSuSp's Su and Sp, (source(alpha_i, rho_i) & rho_i),
+    // the p_rgh source matrix, the energy source (A() and (S & e)) of the
+    // transfer phase, U & (source(rho, U) & U).
+    void filmTransferAlphaSuSp(Array<scalar>& Su, Array<scalar>& Sp) const;
+    void filmTransferContinuity(Array<scalar>& S1, Array<scalar>& S2) const;
+    void filmTransferPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
+    void filmTransferEnergy(Array<scalar>& A, Array<scalar>& rhs) const;
+    void filmTransferWork(Array<scalar>& w) const;
+    // UEqn == fvModels().source(rho, U).
+    void addMomentumTerms(fv::fvVectorMatrix& UEqn) override;
     // compressibleInterIsoFoam.
     void readIsoAlphaControls();
     fv::IsoAdvection::Controls isoControls_;
