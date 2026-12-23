@@ -224,6 +224,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
+  src/solvers/multi_valve_engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/interface_tracking.cpp
   src/solvers/interface_tracking_fa.cpp

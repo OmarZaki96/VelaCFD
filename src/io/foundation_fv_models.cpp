@@ -312,10 +312,12 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
             // A mover too: its motion as below, the refiner's coefficients
             // kept in topoChanger (read by the solver).
             std::string mtype;
-            if (!mover->readIfPresent("type", mtype) || mtype != "motionSolver" || !mover->found("motionSolver"))
-                return d;
+            mover->readIfPresent("type", mtype);
+            if (mtype != "multiValveEngine" && (mtype != "motionSolver" || !mover->found("motionSolver"))) return d;
             macroNames.clear();
-            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" +
+                               std::string(mtype == "multiValveEngine" ? "motionSolver multiValveEngine;\n" : "") +
+                               copyExcept(*mover, {"type", "libs"});
             for (const Entry* e : d.entries()) {
                 if (e->keyword() != "mover") text += entryText(*e);
             }
@@ -332,9 +334,14 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     const Dictionary* mover = d.findDict("mover");
     if (!mover) return d;
     std::string type;
-    if (!mover->readIfPresent("type", type) || type != "motionSolver" || !mover->found("motionSolver")) return d;
+    mover->readIfPresent("type", type);
+    // multiValveEngine: OpenFOAM 13's engine mover, read as a motion solver
+    // of that name (fv::MeshMotion).
+    if (type != "multiValveEngine" && (type != "motionSolver" || !mover->found("motionSolver"))) return d;
     macroNames.clear();
-    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" +
+                       std::string(type == "multiValveEngine" ? "motionSolver multiValveEngine;\n" : "") +
+                       copyExcept(*mover, {"type", "libs"});
     for (const Entry* e : d.entries()) {
         if (e->keyword() != "mover") text += entryText(*e);
     }

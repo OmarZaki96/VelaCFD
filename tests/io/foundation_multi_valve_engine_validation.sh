@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's multiValveEngine mesh mover and engine
+# user time against stored OpenFOAM 13 results (OpenFOAM v1912, which CI
+# installs, has neither). A 2-D closed box (20 x 20 cells, 1 x 1 m): the
+# bottom is a piston on a crank and connecting rod (stroke 0.4, rod 1,
+# moving frozen layer 0.05, travelInterval 0.01, cosineScale 0.5), the top
+# has a valve head in its middle (x 0.4 to 0.6) driven by a lift table that
+# opens it (minLift 0.01) at the first step (static frozen layer 0.05,
+# travelInterval 0.03, cosineScale 1); the side walls are the sliding liner.
+# controlDict `userTime { type engine; rpm 500; }`: the times are crank-angle
+# degrees, 60 to 70 by 1. Compressible laminar `fluid` (perfect gas, the
+# valve head at 350 K), 2 outer and 2 pressure correctors with correctPhi:
+# the moved points, U, p, T, rho, phi and meshPhi at 70 CAD. It also checks
+# OpenFOAM 13's mesh-motion pressure work, div(interpolate(rho)*meshPhi,
+# p/rho), in the energy equation (without it T is off by 0.2 K after one
+# step). Must-fail control: rpm 500 -> 505.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_multi_valve_engine_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationMultiValveEngine"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_MULTI_VALVE_ENGINE_TOL:-1e-10}
+END=70
+FLUIDFIELDS="U p T rho phi meshPhi"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+engineCase() {  # dir rpm
+    local c=$1
+    rm -rf "${c:?}"
+    mkdir -p "$c/system" "$c/constant" "$c/60"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 1;
+vertices
+(
+    (0 0 0) (0.4 0 0) (0.6 0 0) (1 0 0)
+    (0 0 1) (0.4 0 1) (0.6 0 1) (1 0 1)
+    (0 0.1 0) (0.4 0.1 0) (0.6 0.1 0) (1 0.1 0)
+    (0 0.1 1) (0.4 0.1 1) (0.6 0.1 1) (1 0.1 1)
+);
+blocks
+(
+    hex (0 1 9 8 4 5 13 12) (8 1 20) simpleGrading (1 1 1)
+    hex (1 2 10 9 5 6 14 13) (4 1 20) simpleGrading (1 1 1)
+    hex (2 3 11 10 6 7 15 14) (8 1 20) simpleGrading (1 1 1)
+);
+boundary
+(
+    piston { type wall; faces ((0 1 9 8) (1 2 10 9) (2 3 11 10)); }
+    head { type wall; faces ((4 12 13 5) (6 14 15 7)); }
+    valveHead { type wall; faces ((5 13 14 6)); }
+    liner { type wall; faces ((0 8 12 4) (3 7 15 11)); }
+    frontAndBack
+    {
+        type empty;
+        faces ((0 4 5 1) (1 5 6 2) (2 6 7 3) (8 9 13 12) (9 10 14 13) (10 11 15 14));
+    }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver fluid;
+userTime { type engine; rpm $2; }
+startFrom startTime;
+startTime 60;
+stopAt endTime;
+endTime $END;
+deltaT 1;
+writeControl timeStep;
+writeInterval 10;
+writeFormat ascii;
+writePrecision 17;
+timeFormat general;
+timePrecision 8;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,K) Gauss linear;
+    div(phi,h) Gauss upwind;
+    div(phi,(p|rho)) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "(rho|rhoFinal)" { solver diagonal; }
+    "(p|pFinal|pcorr|pcorrFinal)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 2000; }
+    "(U|h|UFinal|hFinal)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 2000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1005; Hf 0; }
+    transport { mu 1.8e-05; Pr 0.7; }
+}
+EOF
+    } > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo "simulationType laminar;"; } > "$c/constant/momentumTransport"
+    { header dictionary dynamicMeshDict
+      cat <<'EOF'
+mover
+{
+    type multiValveEngine;
+    libs ("libfvMeshMoversMultiValveEngine.so");
+    slidingPatches (liner);
+    linerPatches (liner);
+    piston
+    {
+        patches (piston);
+        axis (0 0 1);
+        motion { type crankConnectingRodMotion; conRodLength 1; stroke 0.4; }
+        movingFrozenLayerThickness 0.05;
+        travelInterval 0.01;
+        cosineScale 0.5;
+    }
+    valves
+    {
+        v
+        {
+            patches (valveHead);
+            axis (0 0 1);
+            staticFrozenLayerThickness 0.05;
+            travelInterval 0.03;
+            cosineScale 1;
+            minLift 0.01;
+            motion
+            {
+                type table;
+                values ((0 0) (60 0) (70 0.1) (100 0.1));
+                outOfBounds clamp;
+                interpolationScheme linear;
+            }
+        }
+    }
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
+    { header volVectorField U
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    piston { type movingWallVelocity; value uniform (0 0 0); }
+    valveHead { type movingWallVelocity; value uniform (0 0 0); }
+    head { type noSlip; }
+    liner { type noSlip; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/60/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [1 -1 -2 0 0 0 0];
+internalField uniform 1e5;
+boundaryField
+{
+    ".*" { type zeroGradient; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/60/p"
+    { header volScalarField T
+      cat <<'EOF'
+dimensions [0 0 0 1 0 0 0];
+internalField uniform 300;
+boundaryField
+{
+    ".*" { type zeroGradient; }
+    valveHead { type fixedValue; value uniform 350; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/60/T"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    engineCase "$WORK/ref" 500
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed"; exit 1; }
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    gzip -9 -n -c "$WORK/ref/$END/polyMesh/points" > "$REF/points.gz"
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+r="$WORK/reference/$END"
+rm -rf "$WORK/reference"; mkdir -p "$r"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
+gunzip -c "$REF/points.gz" > "$WORK/reference/points"
+
+comparePoints() {  # vela-points ref-points tol
+    python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+def read(p):
+    s = open(p).read()
+    m = re.search(r"\n(\d+)\s*\n\(", s)
+    n = int(m.group(1))
+    v = re.findall(r"\(([^()]*)\)", s[m.end() - 1:])[:n]
+    return [[float(x) for x in t.split()] for t in v]
+a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+if len(a) != len(b):
+    print("  points: %d, reference %d" % (len(a), len(b))); sys.exit(1)
+d = max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))
+print("  points: max |diff| = %.3e (domain 1 m)" % d)
+sys.exit(0 if d <= tol else 1)
+PY
+}
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+
+fail=0
+engineCase "$WORK/case" 500
+runVela "$WORK/case"
+if comparePoints "$WORK/case/$END/polyMesh/points" "$WORK/reference/points" "$TOL" &&
+    python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" $FLUIDFIELDS; then
+    echo "PASS multiValveEngine piston and valve (fluid)"
+else
+    echo "FAIL multiValveEngine piston and valve (fluid)"
+    fail=1
+fi
+
+engineCase "$WORK/control" 505
+runVela "$WORK/control"
+if comparePoints "$WORK/control/$END/polyMesh/points" "$WORK/reference/points" "$TOL" > /dev/null 2>&1 &&
+    python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $FLUIDFIELDS > /dev/null 2>&1; then
+    echo "FAIL must-fail control (rpm 500 -> 505) passed"
+    fail=1
+else
+    echo "PASS must-fail control (rpm 500 -> 505)"
+fi
+
+[ $fail = 0 ] && echo "== foundation multiValveEngine validation: PASS" || echo "== foundation multiValveEngine validation: FAIL"
+exit $fail

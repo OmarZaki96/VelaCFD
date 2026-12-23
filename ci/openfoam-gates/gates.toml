@@ -577,6 +577,13 @@ script = "tests/io/foundation_non_conformal_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "foundationMultiValveEngine"
+title = "OpenFOAM 13 multiValveEngine mover (piston and valve) in the engine user time, fluid on the deforming mesh, against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_multi_valve_engine_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVolumeBlockage"
 title = "OpenFOAM 13 volumeBlockage and volumeSource fvModels (incompressibleFluid, scalarTransport) against stored OpenFOAM 13 results"
 shard = "heat-b"

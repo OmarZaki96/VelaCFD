@@ -404,11 +404,31 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
-    if (setup.engineMesh) {
-        const std::string eg = case_.constantDir() + "/engineGeometry";
-        io::ParseOptions po;
-        po.caseDir = caseDir;
-        userScale = engineUserTimeScale(io::readDictionary(eg, po));
+    // OpenFOAM 13: controlDict `userTime { type engine; omega <rad/s>; }`
+    // (or rpm) runs in crank-angle degrees too.
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (userTime) {
+        const std::string type = userTime->get<std::string>("type");
+        if (type == "engine") {
+            const bool omega = userTime->found("omega"), rpm = userTime->found("rpm");
+            if (omega == rpm)
+                throw std::runtime_error(
+                    "system/controlDict/userTime: give one of the rotational speeds omega "
+                    "and rpm");
+            constexpr double pi = 3.14159265358979323846;
+            const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
+            userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
+        } else if (type != "real") {
+            throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
+        }
+    }
+    if (setup.engineMesh || (userTime && userScale != 1)) {
+        if (setup.engineMesh) {
+            const std::string eg = case_.constantDir() + "/engineGeometry";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            userScale = engineUserTimeScale(io::readDictionary(eg, po));
+        }
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
         // (timeStart/timeEnd and runTime intervals are converted by the

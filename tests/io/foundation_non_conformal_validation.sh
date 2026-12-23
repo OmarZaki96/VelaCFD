@@ -58,10 +58,7 @@
 # Seventh case (fluid): the rotor case with the compressible fluid solver
 # (perfect gas at 1e5 Pa, a heated rotor wall): OpenFOAM 13's pressure
 # corrector on the moving mesh and rhoUf mapped across each new stitch.
-# U, p, T, rho, phi, rhoUf and meshPhi. (At 1e3 Pa a 5e-9 gap is left in
-# U and T at the rotor's couple cells after the second outer corrector,
-# unexplained; OpenFOAM 13 against itself with another p preconditioner
-# agrees to 2e-11.) Must-fail control: omega 1 -> 1.001.
+# U, p, T, rho, phi, rhoUf and meshPhi. Must-fail control: omega 1 -> 1.001.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #

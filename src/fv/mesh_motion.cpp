@@ -603,6 +603,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         parseList(*sl, mesh, extras);
         return;
     }
+    if (solver == "multiValveEngine" && io::foundationDialect()) {
+        // OpenFOAM 13's mover (io::readDynamicMeshDict names it as a motion
+        // solver); moved by solvers::newMultiValveEngineMotion.
+        coeffs_ = &dict;
+        solver_ = solver;
+        description_ = "multiValveEngine";
+        return;
+    }
     if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;

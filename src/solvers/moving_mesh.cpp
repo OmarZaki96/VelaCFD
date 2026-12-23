@@ -87,9 +87,10 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         } else if (motion_->solidBody()) {
             // v1912 reads the mesh of constant/polyMesh: the first move
             // jumps to the motion's points at the first new time.
-        } else if (setup_.engineMesh) {
+        } else if (setup_.engineMesh || motion_->solver() == "multiValveEngine") {
             // An engine case starting at a non-zero (crank-angle) time from
-            // the mesh in constant/polyMesh, as OpenFOAM reads it.
+            // the mesh in constant/polyMesh, as OpenFOAM reads it (the
+            // multiValveEngine mover moves the current points).
         } else {
             io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
         }
