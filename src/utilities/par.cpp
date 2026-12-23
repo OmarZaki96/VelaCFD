@@ -2242,6 +2242,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool of13 = io::foundationDialect() && !hooks;
         // OpenFOAM v2412's decomposePar (log, options).
         const bool esi24 = !io::foundationDialect() && !hooks && io::esiVersion() >= 2412;
+        // (v2412 decomposes a pointMesh/boundary's extra point patches and
+        // their point field entries; not ported.)
+        if (esi24 && io::fileExists((root / "constant" / rdir / "polyMesh/pointMesh/boundary").string()))
+            io::refuse("decomposePar", "a constant/polyMesh/pointMesh/boundary (v2412's extra point patches)");
         // Coded patch field libraries the case's Time has loaded.
         std::map<int, std::set<std::string>> codedSeen;
         if (of13) {
@@ -3836,6 +3840,40 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         } else if (!of13) {
             std::cout << "Reconstructing fields for mesh region0\n";
         }
+        // (DebugSwitches pointBoundaryMesh: v2412 reports each point mesh
+        // it builds from a pointMesh/boundary file.)
+        bool pointBoundaryDebug = false;
+        if (const io::Dictionary* ds = control.dict.findDict("DebugSwitches"))
+            pointBoundaryDebug = ds->found("pointBoundaryMesh") && ds->get<label>("pointBoundaryMesh") != 0;
+        auto printPointBoundary = [&](const fs::path& dir) {
+            const fs::path pmb = dir / "constant" / rdir / "polyMesh" / "pointMesh" / "boundary";
+            if (!io::fileExists(pmb.string()))
+                io::refuse(tool, "DebugSwitches pointBoundaryMesh without a pointMesh/boundary file");
+            const std::string head =
+                "pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const "
+                "pointMesh&, const polyBoundaryMesh&): ";
+            std::cout
+                << head << "Constructing from boundary file \""
+                << (fs::path("constant") / rdir / "polyMesh" / "pointMesh" / "boundary").lexically_normal().string()
+                << "\"\n"
+                << head << "constructed pointBoundaryMesh:\n";
+            std::istringstream bs(io::readFileContents(pmb.string()));
+            std::string pn;
+            int index = 0;
+            for (std::string line; std::getline(bs, line);) {
+                if (line.size() > 4 && line.compare(0, 4, "    ") == 0 && line[4] != ' ' &&
+                    line.find_first_of(" ;({}", 4) == std::string::npos) {
+                    pn = line.substr(4);
+                } else if (!pn.empty() && line.rfind("        type ", 0) == 0) {
+                    std::string ty = line.substr(13);
+                    ty.erase(0, ty.find_first_not_of(' '));
+                    if (!ty.empty() && ty.back() == ';') ty.pop_back();
+                    std::cout << "    index:" << index++ << " patch:" << pn << " type:" << ty << "\n";
+                    pn.clear();
+                }
+            }
+        };
+        bool completePointMeshShown = false;
         io::WriteOptions opts = control.writeOptions();
         // OpenFOAM 13 writes the complete mesh (domainDecomposition::
         // writeComplete) at each time before the fields, raising the
@@ -3894,6 +3932,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         if (esi24r) {
             if (times.empty()) io::refuse(tool, "no times selected (OpenFOAM v2412 warns and stops)");
             std::cout << "\n\nReconstructing fields\nregion=" << (a.region.empty() ? "region0" : a.region) << "\n\n";
+            // DebugSwitches pointBoundaryMesh: each processor's point mesh,
+            // read from its pointMesh/boundary, is reported as it is built.
+            if (pointBoundaryDebug)
+                for (int p = 0; p < nProcs; ++p) printPointBoundary(procDir(p));
             if (a.newTimes && a.region.empty() && std::all_of(times.begin(), times.end(), [&](const std::string& t) {
                     return fs::is_directory(root / t, ec);
                 })) {
@@ -4233,6 +4275,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             if (esiFv == 0) std::cout << "No FV fields\n\n";
                             std::cout << "Reconstructing point fields\n\n";
                             pointHeader = true;
+                            // (The complete mesh's point mesh, built once.)
+                            if (pointBoundaryDebug && !completePointMeshShown) {
+                                printPointBoundary(root);
+                                completePointMeshShown = true;
+                            }
                         }
                         lastClass = cls;
                         std::cout << "    Reconstructing " << cls << "s\n\n";
@@ -4557,6 +4604,43 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
                 }
                 out.patches = std::move(pds);
+                // v2412 point meshes can hold extra (meshPoint) point patches,
+                // listed in polyMesh/pointMesh/boundary after the mesh's own: their
+                // patch fields come from the first processor's (as generic ones).
+                if (esi24r && kind == FieldKind::point) {
+                    const fs::path pmb = fs::path(root) / "constant" / rdir / "polyMesh" / "pointMesh" / "boundary";
+                    if (io::fileExists(pmb.string())) {
+                        std::set<std::string> own;
+                        for (const Patch& mp : mesh.patches) own.insert(mp.name);
+                        const io::Dictionary pf = io::readDictionary((procDir(0) / t / rdir / name).string());
+                        const io::Dictionary* bf = pf.findDict("boundaryField");
+                        std::istringstream bs(io::readFileContents(pmb.string()));
+                        for (std::string line; std::getline(bs, line);) {
+                            if (line.size() < 5 || line.compare(0, 4, "    ") != 0 || line[4] == ' ') continue;
+                            const std::string pn = line.substr(4);
+                            if (pn.find_first_of(" ;({}") != std::string::npos || own.count(pn)) continue;
+                            const io::Dictionary* pd = bf ? bf->findDict(pn) : nullptr;
+                            if (!pd) continue;
+                            if (pd->findEntry("value", false, false))
+                                io::refuse(tool, (tdir / name).string() + ": point patch " + pn +
+                                                     " (a pointMesh/boundary patch) with a value");
+                            io::PatchFieldData xp;
+                            xp.name = pn;
+                            xp.dict = *pd;
+                            xp.type = xp.dict.getOrDefault<std::string>("type", "");
+                            xp.typeInPlace = true;
+                            xp.hasValue = false;
+                            std::vector<std::string> keys;
+                            for (const io::Entry* ce : xp.dict.entries()) keys.push_back(ce->keyword());
+                            for (const std::string& k : keys) {
+                                io::Entry* e = xp.dict.findEntry(k, false, false);
+                                if (!e || e->isDict() || k == "type" || e->stream().empty()) continue;
+                                e->stream() = primitiveEntryText(e->stream(), opts);
+                            }
+                            out.patches.push_back(std::move(xp));
+                        }
+                    }
+                }
                 if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
                 if (!of13 && !esi24r) std::cout << "    Reconstructing " << cls << " " << name << "\n";
                 fs::create_directories(tdir, ec);
