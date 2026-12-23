@@ -291,7 +291,11 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   two sides of each processor couple face exchanged between their
   processes, and `vela reconstructPar` writes the moved points of each
   time. Results do not depend on the decomposition (2, 3, 4 and 6
-  processors match a serial run to round-off). Refused in decomposed runs:
+  processors match a serial run to round-off). With the refiner as well
+  (incompressibleVoF rotatingCube) the stitch follows the refined whole
+  mesh: the refiner's mesh and each processor's new addressing go to the
+  rebuilt solver, and the refiner's `cellZone` is the whole mesh's.
+  Refused in decomposed runs:
   PIMPLE `correctMeshPhi yes`, and couples together with split `cyclicAMI`
   pairs.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)

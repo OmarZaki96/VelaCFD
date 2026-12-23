@@ -200,7 +200,6 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
 
 std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const std::string& globalPolyMeshDir,
                                                  const std::string& localPolyMeshDir) {
-    auto ctx = std::make_shared<DecomposedNcc>();
     for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
         if (!io::fileExists(localPolyMeshDir + "/" + f))
             throw std::runtime_error("non-conformal couples in a decomposed run need " + localPolyMeshDir + "/" + f +
@@ -208,22 +207,37 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
     if (!io::fileExists(globalPolyMeshDir + "/faces"))
         throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
                                  globalPolyMeshDir);
-    ctx->global = io::readPolyMesh(globalPolyMeshDir);
-    ctx->globalDir = globalPolyMeshDir;
-    ctx->localDir = localPolyMeshDir;
-    for (const Patch& p : ctx->global.patches) ctx->mapped = ctx->mapped || p.type == "nonConformalMappedWall";
-    ctx->cellAddr = io::readSetLabels(localPolyMeshDir + "/cellProcAddressing");
-    ctx->pointAddr = io::readSetLabels(localPolyMeshDir + "/pointProcAddressing");
+    std::vector<label> faceAddr;
+    std::vector<char> faceFlip;
     for (label v : io::readSetLabels(localPolyMeshDir + "/faceProcAddressing")) {
         // 1-based, negative where this processor sees the face from its
         // neighbour side.
-        ctx->faceAddr.push_back((v < 0 ? -v : v) - 1);
-        ctx->faceFlip.push_back(v < 0 ? 1 : 0);
+        faceAddr.push_back((v < 0 ? -v : v) - 1);
+        faceFlip.push_back(v < 0 ? 1 : 0);
     }
+    auto ctx = makeDecomposedNcc(local, io::readPolyMesh(globalPolyMeshDir),
+                                 io::readSetLabels(localPolyMeshDir + "/cellProcAddressing"),
+                                 io::readSetLabels(localPolyMeshDir + "/pointProcAddressing"), std::move(faceAddr),
+                                 std::move(faceFlip), localPolyMeshDir);
+    ctx->globalDir = globalPolyMeshDir;
+    ctx->localDir = localPolyMeshDir;
+    return ctx;
+}
+
+std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh global, std::vector<label> cellAddr,
+                                                 std::vector<label> pointAddr, std::vector<label> faceAddr,
+                                                 std::vector<char> faceFlip, const std::string& where) {
+    auto ctx = std::make_shared<DecomposedNcc>();
+    ctx->global = std::move(global);
+    ctx->cellAddr = std::move(cellAddr);
+    ctx->pointAddr = std::move(pointAddr);
+    ctx->faceAddr = std::move(faceAddr);
+    ctx->faceFlip = std::move(faceFlip);
+    for (const Patch& p : ctx->global.patches) ctx->mapped = ctx->mapped || p.type == "nonConformalMappedWall";
     const PolyMesh& G = ctx->global;
     if (static_cast<label>(ctx->cellAddr.size()) != local.nCells ||
         static_cast<label>(ctx->faceAddr.size()) != local.nFaces() || ctx->pointAddr.size() != local.points.size())
-        throw std::runtime_error("non-conformal couples in a decomposed run: " + localPolyMeshDir +
+        throw std::runtime_error("non-conformal couples in a decomposed run: " + where +
                                  " addressing does not match the processor mesh");
     for (label c : ctx->cellAddr)
         if (c < 0 || c >= G.nCells) throw std::runtime_error("cellProcAddressing out of range");

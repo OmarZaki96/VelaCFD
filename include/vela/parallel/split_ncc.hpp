@@ -53,6 +53,9 @@ struct DecomposedNcc {
     bool mapped = false;
     // The polyMesh directories it was read from (whole mesh, processor's).
     std::string globalDir, localDir;
+    // Made by the refiner for the solver rebuilt on its new mesh (which
+    // takes it instead of reading the files).
+    bool carried = false;
 };
 
 // Whether a processor mesh has non-conformal couples (nonConformalCyclic,
@@ -85,6 +88,11 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
 std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const std::string& globalPolyMeshDir,
                                                  const std::string& localPolyMeshDir);
 
+// The same from the whole mesh and this processor's addressing in memory
+// (a mesh changed by the refiner); `where` names it in errors. Collective.
+std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh global, std::vector<label> cellAddr,
+                                                 std::vector<label> pointAddr, std::vector<label> faceAddr,
+                                                 std::vector<char> faceFlip, const std::string& where);
 // The context computeGeometry uses to stitch processor meshes (nullptr:
 // none). The context outlives the meshes stitched with it.
 void setActiveDecomposedNcc(std::shared_ptr<DecomposedNcc> ctx);

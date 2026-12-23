@@ -54,6 +54,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -463,7 +464,9 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
     Uf->internal = std::move(ufi);
     // A decomposed run: on processor faces the interpolate takes the cell
     // across (its value and its distance to the face, from the processor
-    // holding it; both sides list the faces in the same order).
+    // holding it; both sides list the faces in the same order). A face is
+    // touched where either side finds it so (as the serial run: the split
+    // point of a merged cell is on its own processor only).
     std::vector<std::vector<double>> across(nm.patches.size());
     if (parallel::nRanks() > 1) {
         parallel::Exchange ex;
@@ -473,20 +476,24 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
             if (p.type != "processor" || p.size == 0) continue;
             const auto to = p.name.rfind("to");
             const int nbr = std::stoi(p.name.substr(to + 2));
-            out[pi].resize(static_cast<std::size_t>(p.size) * 4);
+            out[pi].resize(static_cast<std::size_t>(p.size) * 5);
             for (label i = 0; i < p.size; ++i) {
                 const label f = p.start + i, o = nm.owner[f];
                 const Vec3& Sf = g.faceAreas[f];
                 const scalar d = std::abs(dot(Sf, g.faceCentres[f] - g.cellCentres[o])) / mag(Sf);
                 for (int k = 0; k < 3; ++k)
-                    out[pi][static_cast<std::size_t>(i) * 4 + k] = u[static_cast<std::size_t>(o) * 3 + k];
-                out[pi][static_cast<std::size_t>(i) * 4 + 3] = d;
+                    out[pi][static_cast<std::size_t>(i) * 5 + k] = u[static_cast<std::size_t>(o) * 3 + k];
+                out[pi][static_cast<std::size_t>(i) * 5 + 3] = d;
+                out[pi][static_cast<std::size_t>(i) * 5 + 4] = touched[static_cast<std::size_t>(f)] ? 1.0 : 0.0;
             }
             across[pi].resize(out[pi].size());
             ex.receive(nbr, 7101, across[pi].data(), across[pi].size() * sizeof(double));
             ex.send(nbr, 7101, out[pi].data(), out[pi].size() * sizeof(double));
         }
         ex.waitAll();
+        for (std::size_t pi = 0; pi < nm.patches.size(); ++pi)
+            for (std::size_t i = 0; 5 * i < across[pi].size(); ++i)
+                if (across[pi][5 * i + 4] != 0.0) touched[static_cast<std::size_t>(nm.patches[pi].start) + i] = 1;
     }
     for (std::size_t pi = 0; pi < nm.patches.size() && pi < Uf->patches.size() && pi < U->patches.size(); ++pi) {
         const Patch& p = nm.patches[pi];
@@ -502,11 +509,11 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
                 const label f = p.start + i, o = nm.owner[f];
                 const Vec3& Sf = g.faceAreas[f];
                 const scalar dOwn = std::abs(dot(Sf, g.faceCentres[f] - g.cellCentres[o])) / mag(Sf);
-                const double dNei = across[pi][static_cast<std::size_t>(i) * 4 + 3];
+                const double dNei = across[pi][static_cast<std::size_t>(i) * 5 + 3];
                 const double w = dNei / (dOwn + dNei);
                 for (int k = 0; k < 3; ++k)
                     pv[static_cast<std::size_t>(i) * 3 + k] = w * u[static_cast<std::size_t>(o) * 3 + k] +
-                                                              (1 - w) * across[pi][static_cast<std::size_t>(i) * 4 + k];
+                                                              (1 - w) * across[pi][static_cast<std::size_t>(i) * 5 + k];
             } else {
                 for (int k = 0; k < 3; ++k)
                     pv[static_cast<std::size_t>(i) * 3 + k] = up[static_cast<std::size_t>(i) * 3 + k];
@@ -1137,7 +1144,20 @@ void IncompressibleSolver::createRefinement() {
         if (!io::fileExists(gdir + "/faces"))
             io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run needs the undecomposed " + gdir);
         auto d = std::make_unique<MeshRefinement::Distribution>();
-        globalMesh = io::readPolyMesh(gdir, &d->globalExtras);
+        {
+            // Its non-conformal couples as the processor meshes read theirs.
+            struct StitchScope {
+                explicit StitchScope(bool moving) {
+                    allowMovingNonConformalStitch(moving);
+                    allowDecomposedNonConformalStitch(true);
+                }
+                ~StitchScope() {
+                    allowMovingNonConformalStitch(false);
+                    allowDecomposedNonConformalStitch(false);
+                }
+            } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+            globalMesh = io::readPolyMesh(gdir, &d->globalExtras);
+        }
         d->cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
         d->pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
         for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) {
@@ -1355,10 +1375,13 @@ bool IncompressibleSolver::refineMesh() {
     }
 
     if (!c.cellZone.empty()) {
-        if (dist) io::refuse("dynamicMesh", "the refiner's cellZone in a decomposed run is not supported yet");
-        std::vector<char> zc(static_cast<std::size_t>(polyMesh_->nCells), 0);
+        // The engine refines the undecomposed mesh: its zone, kept mapped
+        // through every change, in a decomposed run.
+        const io::MeshExtras& extras = dist ? dist->globalExtras : case_.meshExtras();
+        const label nEngineCells = refinement_->engine->hex().mesh().nCells;
+        std::vector<char> zc(static_cast<std::size_t>(nEngineCells), 0);
         bool found = false;
-        for (const io::Zone& z : case_.meshExtras().cellZones)
+        for (const io::Zone& z : extras.cellZones)
             if (z.name == c.cellZone) {
                 found = true;
                 for (label ci : z.labels) zc[static_cast<std::size_t>(ci)] = 1;
@@ -1553,6 +1576,15 @@ bool IncompressibleSolver::refineMesh() {
         part(refinement_->points0);
         part(refinement_->bodyWeights);
         part(refinement_->bodyDisplacement);
+        // Non-conformal couples: the rebuilt solver stitches the refined
+        // whole mesh (the engine's), with this processor's new addressing.
+        if (nccDecomposed_) {
+            auto ncc =
+                parallel::makeDecomposedNcc(*meshes.back(), refinement_->engine->hex().mesh(), dist->cellAddr,
+                                            dist->pointAddr, dist->faceAddr, dist->faceFlip, "the refined mesh's");
+            ncc->carried = true;
+            parallel::setActiveDecomposedNcc(std::move(ncc));
+        }
     }
 
     // The fields mapped to the new mesh, written for the rebuilt solver

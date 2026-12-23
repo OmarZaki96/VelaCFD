@@ -28,6 +28,15 @@
 # U, p_rgh, alpha.water and phi are compared cell by cell matched by
 # position (compare_refined.py) at 0.02 and 0.04 s.
 # Must-fail control: omega -60 -> -60.06 rpm.
+# Decomposed (skipped where mpirun is missing): the same case on 3
+# processors (simple (3 1 1), cutting through the couple and the refined
+# region), split by vela decomposePar, run with mpirun vela -parallel, each
+# processor's part compared with the same stored serial results. It checks
+# that the stitch follows the refined whole mesh (every processor stitches
+# it, the faceless nonConformalProcessorCyclic patches kept), that the
+# refiner's cellZone is the whole mesh's, and that a face velocity on a
+# processor face is interpolated again when either side's change touches
+# it (the split point of a merged cell is on one processor only).
 #
 # The stored input (the mesh after OpenFOAM 13's blockMesh and
 # createNonConformalCouples nonCoupleStationary nonCoupleRotating, and the
@@ -123,6 +132,31 @@ if compareAll "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
 else
     echo "PASS must-fail control (omega -60 -> -60.06 rpm)"
+fi
+
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    setUp "$WORK/parallel"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 3;' 'method simple;' 'simpleCoeffs { n (3 1 1); }' > "$WORK/parallel/system/decomposeParDict"
+    (cd "$WORK/parallel" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+        { echo "decomposed vela run failed"; tail -n 20 "$WORK/parallel/log.vela"; exit 1; }
+    ok=0
+    for t in $TIMES; do
+        for p in 0 1 2; do
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" --part "$WORK/parallel/processor$p" "$t" "$r" "$t" "$TOL" $FIELDS || ok=1
+        done
+    done
+    if [ "$ok" = 0 ]; then
+        echo "PASS rotatingCube on 3 processors"
+    else
+        echo "FAIL rotatingCube on 3 processors"; fail=1
+    fi
+else
+    echo "SKIP decomposed rotatingCube: no mpirun"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation rotatingCube validation: PASS" ||

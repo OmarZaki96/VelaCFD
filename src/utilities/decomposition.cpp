@@ -855,8 +855,16 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
-                if (np.type == "nonConformalProcessorCyclic")
+                if (np.type == "nonConformalProcessorCyclic") {
                     info.dict.setText("originalPatch", ncEntry(static_cast<std::size_t>(np.refer), "originalPatch"));
+                    // The mesh itself too (the refined mesh of a decomposed
+                    // run is split in memory), with a moving couple's flag.
+                    const Patch& rp = mesh.patches[static_cast<std::size_t>(np.refer)];
+                    patch.coupling.referPatch = rp.name;
+                    patch.coupling.originalPatch = rp.coupling.originalPatch;
+                    patch.coupling.neighbProcNo = static_cast<int>(np.nbr);
+                    patch.coupling.stitchMoving = rp.coupling.stitchMoving;
+                }
             }
             patch.start = ranges[q].first;
             patch.size = ranges[q].second;

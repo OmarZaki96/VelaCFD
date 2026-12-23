@@ -824,7 +824,8 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     const label nGhosts = couplings_.nGhosts;
     if (couplings) {
         if (couplings->nGhosts != nGhosts) {
-            throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
+            throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts (" +
+                                        std::to_string(nGhosts) + " -> " + std::to_string(couplings->nGhosts) + ")");
         }
         couplings_ = *couplings;
     } else {

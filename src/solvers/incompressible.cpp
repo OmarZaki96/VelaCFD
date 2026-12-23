@@ -525,12 +525,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                           "run of this solver are not supported yet (it runs them in serial only)");
         if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(*polyMesh_))) {
             // (after a meshToMesh swap: the meshes the processors' new
-            // meshes were cut from)
-            const auto [gdir, ldir] = meshToMeshMeshDirs();
-            const std::string region = case_.region().empty() ? "" : "/" + case_.region();
-            nccDecomposed_ = parallel::makeDecomposedNcc(
-                *polyMesh_, gdir.empty() ? case_.dir() + "/constant" + region + "/polyMesh" : gdir,
-                ldir.empty() ? case_.dataDir() + "/constant" + region + "/polyMesh" : ldir);
+            // meshes were cut from; after a refinement: the refiner's whole
+            // mesh and addressing)
+            const std::shared_ptr<parallel::DecomposedNcc> carried = parallel::activeDecomposedNcc();
+            if (carried && carried->carried) {
+                carried->carried = false;
+                nccDecomposed_ = carried;
+            } else {
+                const auto [gdir, ldir] = meshToMeshMeshDirs();
+                const std::string region = case_.region().empty() ? "" : "/" + case_.region();
+                nccDecomposed_ = parallel::makeDecomposedNcc(
+                    *polyMesh_, gdir.empty() ? case_.dir() + "/constant" + region + "/polyMesh" : gdir,
+                    ldir.empty() ? case_.dataDir() + "/constant" + region + "/polyMesh" : ldir);
+            }
             parallel::setActiveDecomposedNcc(nccDecomposed_);
             if (!case_.region().empty()) {
                 nccDecomposed_->region = case_.region();
