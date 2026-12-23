@@ -1004,6 +1004,13 @@ script = "tests/solvers/move_dynamic_mesh_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "implicitAMI2412"
+title = "OpenFOAM v2412 implicit cyclicAMI coupling (useImplicit) in the pressure equation, against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/implicit_ami_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "propellerInfo2412"
 title = "propellerInfo function object (OpenFOAM v2412: propeller performance, wake files, vtk disk) against stored v2412 results"
 shard = "heat-a"

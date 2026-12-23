@@ -110,6 +110,15 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   v2412's wake files take each ring's values from the next ring and read
   past the last point; Vela writes the rows that exist. `rotationMode MRF`
   is refused (gate `propellerInfo2412`).
+- **cyclicAMI `useImplicit true`** (scalar fields, v2412 only): the
+  equation is solved as one matrix in which each AMI overlap (source face
+  i, target face j) is a face between their cells with coefficient
+  w_ij times the source face's coefficient, faces in upper-triangular
+  order, as v2412's lduPrimitiveMeshAssembly builds it; the flux on the
+  target side is the sum over those faces. Converged answers equal the
+  explicit coupling; the solver's path differs. Refused by name:
+  decomposed runs, GAMG (solver or preconditioner), non-symmetric
+  equations and vector fields (gate `implicitAMI2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
