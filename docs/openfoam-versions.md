@@ -249,8 +249,14 @@ Foundation files that are read:
   The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
   nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
-  notice), and a Courant-number function of sub-cycles (`nSubCycles
-  polynomial (...)`) is refused. `alphaContactAngle` with
+  notice). In `incompressibleMultiphaseVoF` the sub-cycles may be a
+  Function1 of the interface Courant number (`nSubCycles polynomial
+  (0 2);`, ceil of its value each step, as OpenFOAM 13), every phase is
+  limited by OpenFOAM 13's MULES limiter with the controls of the alpha
+  solver, and the turbulence model is not validated at the start (the
+  first step uses `0/nut` as read): the damBreak4phase tutorial matches
+  OpenFOAM 13 to 1e-12 with tight solver tolerances (gate
+  `foundationMultiphaseVoF`). `alphaContactAngle` with
   `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
   drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
 - `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
