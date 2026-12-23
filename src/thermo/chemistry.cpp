@@ -208,8 +208,13 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
         s.maxSteps = static_cast<int>(oc.getOrDefault<double>("maxSteps", 10000));
         if (d.found("EulerImplicitCoeffs")) markAllUsed(d.subDict("EulerImplicitCoeffs"));  // (unread with ode)
     }
-    for (const char* k : {"log", "cpuLoad"})
-        if (d.found(k) && d.get<bool>(k)) io::notices().ignored(d, k, "the chemistry timing files are not written");
+    for (const char* k : {"log", "cpuLoad"}) {
+        if (!d.found(k) || !d.get<bool>(k)) continue;
+        // OpenFOAM 13's cpuLoad only times the cells for the load-balancing
+        // distributor (a mesh object, never written): nothing to write.
+        if (io::foundationDialect() && std::string(k) == "cpuLoad") continue;
+        io::notices().ignored(d, k, "the chemistry timing files are not written");
+    }
     return s;
 }
 }  // namespace

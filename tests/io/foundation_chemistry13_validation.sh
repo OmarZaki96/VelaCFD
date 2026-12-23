@@ -154,6 +154,9 @@ EOF
       else
           printf 'chemistryType { solver EulerImplicit; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'jacobian exact;\nEulerImplicitCoeffs { cTauChem 1; }\n'
+          # OpenFOAM 13's cpuLoad only feeds the load balancer (nothing is
+          # written, the results are the same): accepted under -strict.
+          printf 'cpuLoad true;\n'
       fi
       echo '#include "reactions"'
     } > "$c/constant/chemistryProperties"
