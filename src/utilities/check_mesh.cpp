@@ -1431,7 +1431,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     }
                     io::WriteOptions o;
                     std::string txt = io::fileHeader("labelList", "constant", "cellToRegion", o);
+                    const std::size_t listAt = txt.size();
                     io::appendLabelList(txt, cellRegion.data(), cellRegion.size(), o);
+                    // (v2412's labelIOList starts a long list after a blank line.)
+                    if (!io::foundationDialect() && io::esiVersion() >= 2412) io::foundationListGap(txt, listAt, false);
                     txt += io::fileFooter();
                     io::writeFileContents((fs::path(caseDir) / "constant" / "cellToRegion").string(), txt, false);
                     // -allTopology: regions sharing a boundary point are
