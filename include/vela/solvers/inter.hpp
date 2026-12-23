@@ -191,7 +191,12 @@ protected:
     const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
         return rhoVariable_ ? phi_.get() : nullptr;
     }
+    // Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.
+public:
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+
+protected:
     // Reads `density` for the applications that build
     // incompressibleInterPhaseTransportModel (v2412 interFoam, interIsoFoam
     // and overInterDyMFoam); called before the model is created.
