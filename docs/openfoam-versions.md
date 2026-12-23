@@ -105,6 +105,14 @@ of p, rho and alpha, and `rAU*H()` without its normal part. OpenFOAM 13's
 `mappedExtrudedWall` is a wall (wall functions, wall distance). The film's
 gradients take the selected scheme: `filmGauss` or plain `Gauss` (as the
 cylinder tutorials).
+Transient cases of fluid, multicomponentFluid and solid regions follow
+OpenFOAM 13's foamMultiRun order: every region's predictors (the solid
+energy before the gas pressure), then the pressure correctors, with alphat
+set at the start of each iteration. The gas walls' kappaEff takes the
+thermo's stored kappa and Cp (set when the thermo was last corrected). The
+energy equation updates the coupled wall temperatures before the
+`radiation` fvModel solves G (gate foundationReverseBurner: a coarse
+multiRegion/CHT/reverseBurner, 1e-8).
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -117,8 +125,17 @@ Other region modules are refused. In such a case:
 - `constant/<region>/thermophysicalTransport`: `eddyDiffusivity` (and
   `unityLewisEddyDiffusivity`) with `Prt` (default 0.85; v1912's default is
   1; a case that still has `turbulenceProperties` and no
-  `thermophysicalTransport` keeps v1912's) and the laminar
+  `thermophysicalTransport` keeps v1912's), `nonUnityLewisEddyDiffusivity`
+  (`Prt` and `Sct`: the species diffuse with kappa/Cp + (Prt/Sct) alphat
+  and the heat flux carries their enthalpies) and the laminar
   `Fourier`/`unityLewisFourier`; other models are refused.
+- `externalTemperature` walls (`h` and `Ta`, `q`, `Q`, `emissivity`,
+  `thicknessLayers`/`kappaLayers`, `relaxation`, `qr`/`qrRelaxation`)
+  with OpenFOAM 13's coefficients; the mixed coefficients are not written.
+- The `fixedTemperature` fvConstraint's `fraction` (a Function1 of time)
+  moves the zone that fraction of the way to the temperature each step, as
+  OpenFOAM 13's setValues does (Euler or steadyState energy, not
+  under-relaxed).
 - `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
   so p_rgh carries the level there); gravity in `constant/<region>/g` when
   there is no `constant/g`.
@@ -128,7 +145,8 @@ Other region modules are refused. In such a case:
 - The pressure work `div(phi,(p|rho))` (Foundation's div(phi, p/rho)) is
   run as v1912's `div(phiv,p)` with the same scheme, reported as an
   approximation.
-- Solid energy solver settings `e`/`eFinal` are used for v1912's `h`.
+- Solid energy solver settings and relaxation factors `e`/`eFinal` are
+  used for v1912's `h`.
 
 Foundation files that are read:
 
@@ -169,8 +187,11 @@ Foundation files that are read:
   reference (Foundation's rule; v1912 asks for `pRefCell`/`pRefPoint`).
 - Values with units, `nu 0.1 [cm^2/s]`, `omega 1500 [rpm]`, `p 1 [bar]`:
   the value is converted to SI (prefixes k, M, G, c, m, u, n; also `l`,
-  `bar`, `atm`, `min`, `h`, `rpm`, `deg`, `%`, `cal`). A unit Vela does not
-  know (`CAD`) leaves the entry as written, and reading it then fails.
+  `bar`, `atm`, `min`, `h`, `hr`, `rpm`, `deg`, `%`, `cal`, `cSt`, `cP`;
+  moles in kmol, so `mol` is 1e-3, as OpenFOAM's unit table has it). A
+  unit Vela does not know (`CAD`) leaves the entry as written, and reading
+  it then fails. Arrhenius rates take `Ea` (per kmol) in place of `Ta`:
+  Ta = Ea/RR.
 - Steady runs with their controls in `PIMPLE` (no `SIMPLE` dictionary).
 - `fvModels` and `fvConstraints` (constant/ or system/): `semiImplicitSource`
   (`sources`; its implicit part as OpenFOAM 13, a sink implicit and a

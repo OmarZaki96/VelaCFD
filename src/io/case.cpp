@@ -366,6 +366,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
+                    r.radiation = true;
                 } else if (!translateFoundationModel(n, type, o, caseDir, region, r, foundationSelection)) {
                     r.untranslated.push_back(n + " (" + type + ")");
                 }
@@ -655,15 +656,25 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         notices().watch(d, file);
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
-        if (const Dictionary* sub = d.findDict(type)) {
+        const Dictionary* sub = d.findDict(type);
+        if (sub) {
             sub->readIfPresent("model", model);
             sub->readIfPresent("Prt", prt);
         }
-        const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity")
+        const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
+                                     model == "nonUnityLewisEddyDiffusivity")
                                   : (model == "Fourier" || model == "unityLewisFourier");
         if (!ok)
-            refuse("thermophysicalTransport",
-                   file + ": " + type + " model " + model + " is not supported (eddyDiffusivity/Fourier only)");
+            refuse("thermophysicalTransport", file + ": " + type + " model " + model +
+                                                  " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
+                                                  "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+        // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
+        // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
+        if (model == "nonUnityLewisEddyDiffusivity") {
+            if (!sub || !sub->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
+            t.Sct = sub->get<double>("Sct");
+            if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
+        }
     }
     if (turbulent && !t.coeffs.found("Prt")) {
         std::ostringstream os;

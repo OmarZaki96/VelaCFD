@@ -271,7 +271,12 @@ ArrheniusCoeffs readArrhenius(const io::Dictionary& d) {
     ArrheniusCoeffs k;
     k.A = static_cast<scalar>(d.get<double>("A"));
     k.beta = static_cast<scalar>(d.get<double>("beta"));
-    k.Ta = static_cast<scalar>(d.get<double>("Ta"));
+    // OpenFOAM 13 also takes the activation energy Ea (per kmol): Ta =
+    // Ea/RR, unless Ta is given.
+    if (d.found("Ta") || !d.found("Ea"))
+        k.Ta = static_cast<scalar>(d.get<double>("Ta"));
+    else
+        k.Ta = static_cast<scalar>(d.get<double>("Ea") / universalGasConstant());
     return k;
 }
 
