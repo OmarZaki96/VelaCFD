@@ -239,6 +239,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
     thermo_->setUnscaledAlphat(foundationPressureWork_);
+    if (turbulenceProps_) thermo_->setEnergyFacesFromT(io::foundationDialect() && turbulenceProps_->heatFluxFromT);
     // Refinement is checked against v1912 for single-component flow,
     // laminar or with these RAS models.
     if (refinement_) {

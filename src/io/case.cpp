@@ -801,6 +801,7 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
                                      model == "nonUnityLewisEddyDiffusivity")
                                   : (model == "Fourier" || model == "unityLewisFourier");
+        t.heatFluxFromT = model == "Fourier" || model == "eddyDiffusivity";
         if (!ok)
             refuse("thermophysicalTransport", file + ": " + type + " model " + model +
                                                   " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "

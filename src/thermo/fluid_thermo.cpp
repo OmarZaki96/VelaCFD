@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -1581,6 +1582,15 @@ void FluidThermo::updateEnergyBoundaries() {
                 mv, b0, mp.size(),
                 VELA_LAMBDA(label b, const ThermoProperties& tp) { rv[b - b0] = tp.HE(pb[b], Trv[b - b0]); });
         }
+        // OpenFOAM 13 Fourier, eddyDiffusivity and solid heat fluxes take
+        // their explicit (non-orthogonal) part from grad(T), with T's patch
+        // values just evaluated, and leave he's implicit part as a deferred
+        // correction: the face values of he follow the evaluated
+        // temperature (unityLewis models and v1912: grad(he) keeps the face
+        // values of he's last evaluation).
+        if (heFacesFromT_)
+            forThermoFaces(
+                mv, b0, mp.size(), VELA_LAMBDA(label b, const ThermoProperties& tp) { hb[b] = tp.HE(pb[b], Tb[b]); });
     }
 }
 

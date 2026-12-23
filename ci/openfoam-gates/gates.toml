@@ -1067,6 +1067,13 @@ script = "tests/solvers/foundation_legacy_laplacian_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationShearedCht"
+title = "OpenFOAM 13 steady foamMultiRun (solid + laminar fluid) on a sheared mesh: heat fluxes in T (solid, Fourier) and in he (unityLewisFourier), against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/cht/foundation_sheared_cht_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationGeneratedZone"
 title = "OpenFOAM 13 surfaceFieldValue with zone generators (box, patch) in place of a faceZone name against stored OpenFOAM 13 results"
 shard = "heat-b"

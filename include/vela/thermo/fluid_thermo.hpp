@@ -812,6 +812,9 @@ public:
     // kappa/Cpv + alphat (alphat not scaled) when setUnscaledAlphat(true).
     fv::volScalarField alphaEff(const fv::volScalarField& alphat) const;
     void setUnscaledAlphat(bool on) { unscaledAlphat_ = on; }
+    // updateEnergyBoundaries also sets he's face values from the evaluated
+    // temperature (OpenFOAM 13 heat fluxes in T: see the .cpp).
+    void setEnergyFacesFromT(bool on) { heFacesFromT_ = on; }
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
@@ -874,6 +877,7 @@ private:
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
     bool unscaledAlphat_ = false;
+    bool heFacesFromT_ = false;
     Array<scalar> storedCpv_;
     // Multi-component mixtures: mass fractions, their file data, the
     // species properties and the device arrays of the Y value pointers.

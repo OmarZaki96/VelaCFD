@@ -1712,6 +1712,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.p = r.pOwn.get();
         r.thermoOwn = std::make_unique<thermo::FluidThermo>(*r.ctx, *r.cs, t0.name, *r.pOwn);
         r.thermo = r.thermoOwn.get();
+        // OpenFOAM 13 solid heat flux: -laplacian(kappa, T) explicitly, he
+        // implicit as a correction.
+        r.thermo->setEnergyFacesFromT(io::foundationDialect());
         if (!r.thermo->solidThermo())
             io::refuse("thermophysicalProperties", "region " + r.name + " is listed as solid but its thermoType is " +
                                                        r.thermo->settings().type + " (heSolidThermo is needed)");

@@ -216,6 +216,10 @@ struct TurbulenceProperties {
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
     // number (0: unity Lewis number).
     double Sct = 0;
+    // OpenFOAM 13 Fourier / eddyDiffusivity: the heat flux is the explicit
+    // -laplacian(kappaEff, T) with an implicit correction in he
+    // (unityLewis*: -laplacian(alphaEff, he)).
+    bool heatFluxFromT = false;
     std::string file;
     Dictionary dict;
 };
