@@ -13,7 +13,8 @@
 # regions writes constant/cellToRegion, compared from its FoamFile line). Each runs with
 # -allGeometry -allTopology, with the default checks and (but "ami") with
 # -writeAllFields (every field written, compared without its banner);
-# "zones" also with -latestTime on a time 2 holding moved points only.
+# "zones" also with -latestTime on a time 2 holding moved points only, and
+# with -constant on constant plus that time 2 (geometry checks only there).
 #
 # The log must match from "Create mesh" on (compare_check_mesh.py: numbers to
 # 1e-5, round-off-sized ones below 1e-10), the sets must hold the same labels
@@ -45,7 +46,7 @@ python3 "$MAKE" "$WORK/control" control
 modes() {
     case $1 in
         ami) echo "all default" ;;
-        zones) echo "all default fields latest" ;;
+        zones) echo "all default fields latest motion" ;;
         *) echo "all default fields" ;;
     esac
 }
@@ -60,6 +61,7 @@ opts() {
         default) echo "-constant" ;;
         fields) echo "-constant -writeAllFields" ;;
         latest) echo "-latestTime -writeAllFields -allGeometry -allTopology" ;;
+        motion) echo "-constant -allGeometry" ;;
     esac
 }
 # Where mode <m> reads the mesh and writes fields and sets ("latest": the
@@ -74,7 +76,9 @@ check() {  # command case mode
     t=$(tdir "$m")
     # "latest": time 2 exists for this mode only (with it, the other modes
     # would check two times).
-    if [ "$m" = latest ]; then python3 "$MAKE" "$d" moved; fi
+    # "motion": constant, then time 2 whose points alone moved (geometry
+    # checks only).
+    if [ "$m" = latest ] || [ "$m" = motion ]; then python3 "$MAKE" "$d" moved; fi
     rm -rf "$d/$t/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m" "$d/field.$m"
     rm -f "$d/constant/cellToRegion" "$d/ctr.$m"
     for n in $FIELDS; do rm -f "$d/$t/$n" "$d/$t/$n.gz"; done
@@ -103,7 +107,7 @@ check() {  # command case mode
             *) cp "$f" "$d/sets.$m/" ;;
         esac
     done
-    if [ "$m" = latest ]; then rm -rf "$d/2"; fi
+    if [ "$m" = latest ] || [ "$m" = motion ]; then rm -rf "$d/2"; fi
 }
 
 mesh() {  # blockMesh command, case

@@ -23,6 +23,8 @@
 // (boundary faces 20... see checks below), aspect ratio 1000.
 #include "vela/utilities/check_mesh.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -966,15 +968,15 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         }
         // polyMesh::readUpdate between consecutive times: a new faces
         // instance is a topology change (checked again in full); moved points
-        // alone (geometry checks only) are refused for now.
-        std::vector<std::string> plan{times.front()};
+        // alone get the geometry (and quality) checks only.
+        // (time, geometry checks only)
+        std::vector<std::pair<std::string, bool>> plan{{times.front(), false}};
         for (std::size_t k = 1; k < times.size(); ++k) {
             const auto now = instancesAt(times[k]), before = instancesAt(times[k - 1]);
             if (now.first != before.first)
-                plan.push_back(times[k]);
+                plan.emplace_back(times[k], false);
             else if (now.second != before.second)
-                io::refuse("checkMesh", "points moving between the selected times (" + times[k - 1] + " and " +
-                                            times[k] + "): OpenFOAM checks the geometry only");
+                plan.emplace_back(times[k], true);
         }
         const std::string t0 = times.front();
         // OpenFOAM v2412 lists the options under "Check mesh...".
@@ -1010,8 +1012,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             if (!fields.empty()) std::cout << "Writing mesh quality as fields 1(" << *fields.begin() << ")\n\n";
         }
         std::vector<std::pair<std::string, std::string>> prevPatches;
-        for (const std::string& t : plan) {
-            {
+        for (const auto& [t, geometryOnly] : plan) {
+            if (!geometryOnly) {
                 // polyMesh::readUpdate warns when the patches (names, types) change.
                 std::vector<std::pair<std::string, std::string>> now;
                 for (const io::PatchInfo& p : io::readBoundary(instancesAt(t).first)) now.emplace_back(p.name, p.type);
@@ -1038,7 +1040,20 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     throw std::runtime_error("checkMesh: " + pf.string() + " has another number of points");
                 mesh.points = std::move(pts);
             }
-            const fs::path setsDir = fs::path(pointsDir) / "sets";
+            // Moved points only (polyMesh::POINTS_MOVED): OpenFOAM runs the
+            // geometry and quality checks alone. The stats and topology
+            // passes below still run (their results feed the geometry
+            // checks) but print and write nothing.
+            const fs::path realSetsDir = fs::path(pointsDir) / "sets";
+            fs::path setsDir = realSetsDir;
+            std::ostringstream hiddenOut;
+            std::streambuf* savedOut = nullptr;
+            fs::path hiddenSets;
+            if (geometryOnly) {
+                hiddenSets = fs::temp_directory_path() / ("vela-checkMesh-" + std::to_string(::getpid()));
+                setsDir = hiddenSets / "sets";
+                savedOut = std::cout.rdbuf(hiddenOut.rdbuf());
+            }
             const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                         nPoints = mesh.nPoints();
             // OpenFOAM builds the ACMI interpolation (and logs it) and scales the
@@ -1642,6 +1657,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
 
             // ------------------------------------------------------- geometry
+            if (geometryOnly) {
+                std::cout.rdbuf(savedOut);
+                std::error_code ec;
+                fs::remove_all(hiddenSets, ec);
+                setsDir = realSetsDir;
+                failed = 0;
+            }
             std::cout << "\nChecking geometry...\n";
             Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
             for (const Vec3& x : mesh.points) {
