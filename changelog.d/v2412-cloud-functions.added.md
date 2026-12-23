@@ -1,0 +1,2 @@
+- OpenFOAM v2412 cloud functions `particlePostProcessing` (patches), `ReynoldsNumber` and `WeberNumber` (kinematic clouds), written as v2412 writes them; `patchPostProcessing` and `particlePostProcessing` now also run on colliding clouds without a collision model.
+- `surfaceFieldValue` reads v2412's `names` and averages over every patch it selects.
