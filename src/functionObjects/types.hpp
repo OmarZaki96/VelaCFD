@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -370,6 +371,14 @@ protected:
 private:
     void advance();
     void syncTc();
+    void solveOde(const std::function<void(const std::vector<double>&, std::vector<double>&)>& f, double xStart,
+                  double xEnd, double dxTry, std::vector<double>& y) const;
+    struct OdeSettings {
+        std::string solver;
+        double absTol = 1e-15, relTol = 1e-4;
+        int maxSteps = 10000;
+        double safeScale = 0.9, alphaInc = 0.2, alphaDec = 0.25, minScale = 0.2, maxScale = 10;
+    } ode_;
     double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
     std::string radiationField_;
     std::vector<double> Tc_;
