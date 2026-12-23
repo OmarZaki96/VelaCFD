@@ -906,6 +906,11 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
                       std::max(all.hi.z, nbBox[j].hi.z)};
         meanSize += std::sqrt(double(mag(g.faceAreas[nb.start + j])));
     }
+    if (nPoly > 0 &&
+        !(std::isfinite(double(all.lo.x)) && std::isfinite(double(all.lo.y)) && std::isfinite(double(all.lo.z)) &&
+          std::isfinite(double(all.hi.x)) && std::isfinite(double(all.hi.y)) && std::isfinite(double(all.hi.z))))
+        throw std::runtime_error("AMI patches " + p.name + " and " + nb.name +
+                                 ": the neighbour faces do not map to this side (no transform found)");
     // cyclicAMI: OpenFOAM v1912's own walk (cyclicACMI and the periodic
     // images keep the overlap search below).
     if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI")

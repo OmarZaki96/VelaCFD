@@ -32,9 +32,11 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 
+#include "ami_log.hpp"
 #include "field_files.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
@@ -588,6 +590,39 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         if (esi24) std::cout << "\n\nRepatching mesh " << meshName << "\n\n";
         // Move the faces.
         std::vector<label> repatched;
+        // v2412 changePatchID: a face already marked for a patch is added
+        // again as a duplicate face (polyAddFace, master face f) of the
+        // later patch; one warning for the first.
+        std::vector<char> marked(static_cast<std::size_t>(nBoundary), 0);
+        std::vector<std::pair<label, label>> duplicates;  // (old face, patch)
+        const MeshGeometry geo0 = esi24 ? computeGeometry(mesh) : MeshGeometry{};
+        auto vecText6 = [](const Vec3& v) {
+            std::ostringstream os;
+            os.precision(6);
+            os << '(' << v.x << ' ' << v.y << ' ' << v.z << ')';
+            return os.str();
+        };
+        auto assign = [&](label f, label dest) {
+            const std::size_t b = static_cast<std::size_t>(f - nInternal);
+            if (!esi24 || !marked[b]) {
+                marked[b] = 1;
+                patchOf[b] = dest;
+                repatched.push_back(f);
+                return;
+            }
+            if (duplicates.empty()) {
+                const label was = patchOf[b];
+                std::cout << "--> FOAM Warning : \n    From void changePatchID(const Foam::fvMesh&, const "
+                             "Foam::labelList&, Foam::label, Foam::bitSet&, Foam::polyTopoChange&)\n"
+                             "    in file createPatch.C at line 435\n    Face "
+                          << f << " at " << vecText6(geo0.faceCentres[static_cast<std::size_t>(f)])
+                          << " marked for patch " << dest << " name " << patches[static_cast<std::size_t>(dest)].name
+                          << " is already marked for patch " << was << " name "
+                          << patches[static_cast<std::size_t>(was)].name
+                          << ". Creating duplicate face. Suppressing further warnings\n";
+            }
+            duplicates.emplace_back(f, dest);
+        };
         for (const io::Dictionary& e : entries) {
             const std::string name = e.get<std::string>("name");
             const label dest = findPatch(name);
@@ -608,10 +643,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                     std::cout << "Moving faces from patch " << patches[p].name << " to patch " << dest << "\n";
                     // (A patch added by the dictionary has no faces yet.)
                     if (p >= mesh.patches.size()) continue;
-                    for (label k = 0; k < mesh.patches[p].size; ++k) {
-                        patchOf[static_cast<std::size_t>(mesh.patches[p].start - nInternal + k)] = dest;
-                        repatched.push_back(mesh.patches[p].start + k);
-                    }
+                    for (label k = 0; k < mesh.patches[p].size; ++k) assign(mesh.patches[p].start + k, dest);
                 }
             } else if (from == "set") {
                 const std::string setName = e.get<std::string>("set");
@@ -622,24 +654,19 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                         throw std::runtime_error("Face " + std::to_string(f) + " in faceSet " + setName +
                                                  " is not an external face of the mesh.\n"
                                                  "This application can only repatch existing boundary faces.");
-                    patchOf[static_cast<std::size_t>(f - nInternal)] = dest;
-                    repatched.push_back(f);
+                    assign(f, dest);
                 }
             } else {
                 throw std::runtime_error(dictPath + ": patch " + name + ": constructFrom must be patches or set, not " +
                                          from);
             }
         }
-        if (esi24) {
-            // v2412 duplicates a face marked for two patches.
-            std::vector<char> seen(static_cast<std::size_t>(mesh.nFaces()), 0);
-            for (label f : repatched) {
-                if (seen[static_cast<std::size_t>(f)])
-                    io::refuse("createPatch",
-                               "face " + std::to_string(f) + " in two patch sources (v2412 creates a duplicate face)");
-                seen[static_cast<std::size_t>(f)] = 1;
-            }
-        }
+        for (const auto& [f, dest] : duplicates)
+            if (const std::string& t = patches[static_cast<std::size_t>(dest)].type;
+                t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic")
+                io::refuse("createPatch", "a duplicate face (face " + std::to_string(f) + " in two patch sources) on " +
+                                              patches[static_cast<std::size_t>(dest)].type + " patch " +
+                                              patches[static_cast<std::size_t>(dest)].name);
         if (esi24 && !repatched.empty()) {
             // polyModifyFace with faceZones().whichZone(face): a repatched
             // face keeps only the first zone holding it.
@@ -680,6 +707,42 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         for (const io::Dictionary& e : entries)
             touched[static_cast<std::size_t>(findPatch(e.get<std::string>("name")))] = 1;
         orderCyclicHalves(mesh, geo, patches, infos, faces, rotateBy, touched);
+        // Added faces take labels after the mesh's: last in their patch.
+        const label nOld = mesh.nFaces();
+        auto srcFace = [&](label f) { return f < nOld ? f : duplicates[static_cast<std::size_t>(f - nOld)].first; };
+        for (std::size_t k = 0; k < duplicates.size(); ++k)
+            faces[static_cast<std::size_t>(duplicates[k].second)].push_back(nOld + static_cast<label>(k));
+        rotateBy.resize(static_cast<std::size_t>(nOld) + duplicates.size(), 0);
+        if (!duplicates.empty()) {
+            // (polyAddFace with the master face's first zone and flip.)
+            std::vector<std::pair<label, char>> zoneOf(static_cast<std::size_t>(nOld), {-1, 0});
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+                const io::Zone& zone = extras.faceZones[z];
+                for (std::size_t i = 0; i < zone.labels.size(); ++i)
+                    if (zoneOf[static_cast<std::size_t>(zone.labels[i])].first < 0)
+                        zoneOf[static_cast<std::size_t>(zone.labels[i])] = {
+                            static_cast<label>(z), i < zone.flipMap.size() ? zone.flipMap[i] : char(0)};
+            }
+            for (std::size_t k = 0; k < duplicates.size(); ++k) {
+                const auto [z, flip] = zoneOf[static_cast<std::size_t>(duplicates[k].first)];
+                if (z < 0) continue;
+                io::Zone& zone = extras.faceZones[static_cast<std::size_t>(z)];
+                const bool hasFlips = zone.flipMap.size() == zone.labels.size();
+                zone.labels.push_back(nOld + static_cast<label>(k));
+                if (hasFlips) zone.flipMap.push_back(flip);
+            }
+        }
+        // v2412 builds the AMIs of the new mesh twice (polyTopoChange
+        // updateMesh, then movePoints of the inflated points) before the
+        // point sync: what follows is held back until they are logged.
+        std::ostringstream held;
+        struct Redirect {
+            std::streambuf* old = nullptr;
+            ~Redirect() {
+                if (old) std::cout.rdbuf(old);
+            }
+        } redirect;
+        if (esi24) redirect.old = std::cout.rdbuf(held.rdbuf());
         if (esi24 && pointSync) {
             // syncPoints with no coupled patch moves nothing.
             for (std::size_t p = 0; p < patches.size(); ++p)
@@ -737,7 +800,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         out.points = mesh.points;
         out.nCells = mesh.nCells;
 
-        std::vector<label> newIndex(static_cast<std::size_t>(mesh.nFaces()), -1);
+        std::vector<label> newIndex(static_cast<std::size_t>(nOld) + duplicates.size(), -1);
         std::vector<label> oldOf;
         oldOf.reserve(static_cast<std::size_t>(mesh.nFaces()));
         // Internal faces in upper-triangular order (by owner, then neighbour).
@@ -757,15 +820,38 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         for (std::size_t nf = 0; nf < oldOf.size(); ++nf) {
             const label f = oldOf[nf];
             newIndex[static_cast<std::size_t>(f)] = static_cast<label>(nf);
-            const label n = mesh.faceSize(f);
+            const label sf = srcFace(f);
+            const label n = mesh.faceSize(sf);
             const label r = rotateBy[static_cast<std::size_t>(f)];
-            for (label k = 0; k < n; ++k) out.faceVertices.push_back(mesh.face(f)[(k + r) % n]);
+            for (label k = 0; k < n; ++k) out.faceVertices.push_back(mesh.face(sf)[(k + r) % n]);
             out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-            out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+            out.owner.push_back(mesh.owner[static_cast<std::size_t>(sf)]);
             if (f < nInternal) out.neighbour.push_back(mesh.neighbour[static_cast<std::size_t>(f)]);
         }
         out.patches = outPatches;
         extras.patches = outInfos;
+        if (esi24) {
+            std::cout.rdbuf(redirect.old);
+            redirect.old = nullptr;
+            PolyMesh amiMesh = out;
+            for (std::size_t p = 0; p < amiMesh.patches.size(); ++p) {
+                const io::Dictionary& d = outInfos[p].dict;
+                PatchCoupling& c = amiMesh.patches[p].coupling;
+                d.readIfPresent("neighbourPatch", c.neighbourPatch);
+                d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+                d.readIfPresent("requireMatch", c.AMIRequireMatch);
+                d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
+                d.readIfPresent("periodicPatch", c.periodicPatch);
+                d.readIfPresent("transform", c.transform);
+                if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+                d.readIfPresent("rotationAxis", c.rotationAxis);
+                d.readIfPresent("rotationCentre", c.rotationCentre);
+                if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
+            }
+            const MeshGeometry amiGeo = computeGeometry(amiMesh);
+            for (int pass = 0; pass < 2; ++pass) logAllAmiCreation(amiMesh, amiGeo, "createPatch");
+            std::cout << held.str();
+        }
         for (io::Zone& z : extras.faceZones)
             for (label& f : z.labels) f = newIndex[static_cast<std::size_t>(f)];
         // polyTopoChange::resetZones: every zone's addressing sorted (face
