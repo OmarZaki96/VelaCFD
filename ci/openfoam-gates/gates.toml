@@ -731,6 +731,13 @@ script = "tests/coded/v2412_stored_field_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412CodeFieldGrad"
+title = "Gradients of fields that coded function objects make (mesh C copy, Gauss linear and leastSquares, volTensorField write), postProcess -constant with the controlDict functions and readFields of fields written there, against stored OpenFOAM v2412 results"
+shard = "multiphase-b"
+script = "tests/coded/v2412_code_field_grad_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"

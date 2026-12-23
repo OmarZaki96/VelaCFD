@@ -648,6 +648,14 @@ public:
         std::fill(v_.begin(), v_.end(), v);
         return *this;
     }
+    // OpenFOAM's forced assignment of patch values (fvPatchField::operator==).
+    void operator==(const Field& v) {
+        if (v.size() != size())
+            throw std::runtime_error("Field sizes differ in operator ==: " + std::to_string(size()) + " and " +
+                                     std::to_string(v.size()));
+        v_ = v.v_;
+    }
+    void operator==(const T& v) { *this = v; }
     template <class U>
     Field& operator+=(const U& b) {
         return *this = *this + b;
@@ -1011,15 +1019,24 @@ private:
 namespace detail {
 template <class T>
 T read(const double* p, label i) {
-    if constexpr (std::is_same_v<T, scalar>)
+    if constexpr (std::is_same_v<T, scalar>) {
         return p[i];
-    else
+    } else if constexpr (std::is_same_v<T, tensor> || std::is_same_v<T, symmTensor>) {
+        constexpr int n = std::is_same_v<T, tensor> ? 9 : 6;
+        T t;
+        for (int k = 0; k < n; ++k) t[k] = p[n * i + k];
+        return t;
+    } else {
         return vector(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+    }
 }
 template <class T>
 void write(double* p, label i, const T& v) {
     if constexpr (std::is_same_v<T, scalar>) {
         p[i] = v;
+    } else if constexpr (std::is_same_v<T, tensor> || std::is_same_v<T, symmTensor>) {
+        constexpr int n = std::is_same_v<T, tensor> ? 9 : 6;
+        for (int k = 0; k < n; ++k) p[n * i + k] = v[k];
     } else {
         p[3 * i] = v.x();
         p[3 * i + 1] = v.y();
@@ -1238,6 +1255,21 @@ private:
 };
 template <class T>
 using fvPatchField = Field<T>;
+// OpenFOAM's emptyFvPatchField, for isA<emptyFvPatchField<T>>(patchField):
+// patch values of empty patches have no faces here, as in OpenFOAM.
+template <class T>
+class emptyFvPatchField {};
+namespace detail {
+template <class P>
+struct isEmptyPatchType : std::false_type {};
+template <class T>
+struct isEmptyPatchType<emptyFvPatchField<T>> : std::true_type {};
+}  // namespace detail
+template <class P, class X>
+bool isA(const X& x) {
+    static_assert(detail::isEmptyPatchType<P>::value, "VelaCFD coded code: isA<> takes emptyFvPatchField<Type>");
+    return x.size() == 0;
+}
 using fvPatchScalarField = Field<scalar>;
 using fvPatchVectorField = Field<vector>;
 
@@ -1318,6 +1350,7 @@ public:
     // A field of the run (looked up): its cell values go back to the run
     // with correctBoundaryConditions() and write().
     void setRunField(bool r) { runField_ = r; }
+    bool isRunField() const { return runField_; }
     void setMesh(const fvMesh* m) { mesh_ = m; }
     // Boundary values from the cell values: for a field of the run, its own
     // boundary conditions (the cell values are stored in the run first);
@@ -1371,7 +1404,7 @@ void syncStored(volField<T>& f);
 namespace detail {
 template <class T>
 constexpr int nComponents() {
-    return std::is_same_v<T, scalar> ? 1 : 3;
+    return std::is_same_v<T, scalar> ? 1 : std::is_same_v<T, tensor> ? 9 : std::is_same_v<T, symmTensor> ? 6 : 3;
 }
 }  // namespace detail
 
@@ -1599,6 +1632,13 @@ public:
           V_(detail::readField<scalar>(c.V, c.nCells)),
           time_(c),
           boundaryMesh_(c) {
+        // Boundary values of C: the patch face centres (none on empty patches).
+        std::vector<Field<vector>> cb;
+        for (int p = 0; p < c.nPatches; ++p)
+            cb.push_back(
+                detail::readField<vector>(c.boundaryCf ? c.boundaryCf + 3 * c.patchStart[p] : nullptr, c.patchSize[p]));
+        C_ = volVectorField(Field<vector>(C_), "C", GeometricBoundaryField<vector>(std::move(cb)), dimLength, this);
+        C_.setMesh(this);
         for (int z = 0; z < c.nCellZones; ++z) {
             labelList cells;
             for (long k = c.cellZoneStart[z]; k < c.cellZoneStart[z + 1]; ++k)
@@ -1921,9 +1961,20 @@ auto grad(const volField<T>& f) {
     if (!c.gradField) throw std::runtime_error("fvc::grad: not available here");
     int nc = 0;
     const double *cells = nullptr, *bnd = nullptr;
-    if (!c.gradField(c.host, f.name().c_str(), &nc, &cells, &bnd) || nc != nr)
-        throw std::runtime_error("fvc::grad: no field " + f.name() +
-                                 " in this run (fvc::grad takes fields of the run)");
+    if (f.isRunField()) {
+        if (!c.gradField(c.host, f.name().c_str(), &nc, &cells, &bnd) || nc != nr)
+            throw std::runtime_error("fvc::grad: no field " + f.name() + " in this run");
+    } else {
+        // A field the code made: its own values, patches as calculated.
+        if (f.size() != c.nCells || !c.gradValues)
+            throw std::runtime_error("fvc::grad: field " + f.name() + " is not a cell field of this mesh");
+        constexpr int nv = detail::nComponents<T>();
+        std::vector<double> in(static_cast<std::size_t>(nv * c.nCells));
+        detail::writeField(in.data(), static_cast<const Field<T>&>(f));
+        const std::vector<double> b = detail::flatBoundary(c, f.boundaryField(), f.name());
+        if (!c.gradValues(c.host, f.name().c_str(), nv, in.data(), b.data(), &cells, &bnd))
+            throw std::runtime_error("fvc::grad: cannot take the gradient of " + f.name());
+    }
     auto read = [](const double* p, long n) {
         Field<R> r(static_cast<label>(n));
         for (label i = 0; i < r.size(); ++i)
@@ -2020,7 +2071,7 @@ word nameOf(const X& x) {
 }
 inline dimensionSet opDims(char op, const dimensionSet& a, const dimensionSet& b) {
     if (op == '*' || op == '&' || op == '^') return a * b;
-    if (op == '/') return a / b;
+    if (op == '/' || op == '|') return a / b;  // '|': the division of volume fields
     return a;
 }
 template <class X>
@@ -2085,15 +2136,19 @@ volField<A> operator-(const volField<A>& a) {
 }
 
 // Functions of volume fields; P: power of the dimensions (0: dimensionless).
-#define VELA_CODED_VOL_UNARY(F, P)                                                                           \
-    template <class A>                                                                                       \
-    auto F(const volField<A>& a) {                                                                           \
-        const Field<A>& fa = a;                                                                              \
-        using R = typename decltype(F(fa))::value_type;                                                      \
-        std::vector<Field<R>> bf;                                                                            \
-        for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(F(a.boundaryField()[i]));          \
-        return volField<R>(F(fa), #F "(" + a.name() + ")", GeometricBoundaryField<R>(std::move(bf)),         \
-                           pow(a.dimensions(), P), a.meshPtr());                                             \
+#define VELA_CODED_VOL_UNARY(F, P)                                                                   \
+    template <class A>                                                                               \
+    auto F(const volField<A>& a) {                                                                   \
+        const Field<A>& fa = a;                                                                      \
+        using R = typename decltype(F(fa))::value_type;                                              \
+        std::vector<Field<R>> bf;                                                                    \
+        for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(F(a.boundaryField()[i]));  \
+        return volField<R>(F(fa), #F "(" + a.name() + ")", GeometricBoundaryField<R>(std::move(bf)), \
+                           pow(a.dimensions(), P), a.meshPtr());                                     \
+    }                                                                                                \
+    template <class A>                                                                               \
+    auto F(const tmp<volField<A>>& a) {                                                              \
+        return F(a());                                                                               \
     }
 VELA_CODED_VOL_UNARY(mag, 1)
 VELA_CODED_VOL_UNARY(magSqr, 2)

@@ -1169,6 +1169,17 @@ void Surfaces::build() {
             if (type == "cuttingPlane") {
                 // v1912 sampledCuttingPlane: isoSurface (point algorithm) of
                 // the signed distance, regularised by default.
+                if (io::v2412Dialect()) {
+                    // OpenFOAM v2412 cuts with isoMethod topo by default (one
+                    // polygon per cell, merged points).
+                    const std::string method = d.getOrDefault<std::string>("isoMethod", "topo");
+                    if (method != "point") {
+                        io::notices().approximated(file, key + "/isoMethod",
+                                                   "surfaces: cuttingPlane isoMethod " + method +
+                                                       " (the OpenFOAM v2412 default) is written with the point "
+                                                       "algorithm of v1912");
+                    }
+                }
                 const bool regularise = readRegularise(d);
                 const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), pn.get<Vec3>("point"), normal, regularise,
                                           d.getOrDefault<double>("mergeTol", 1e-6));

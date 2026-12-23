@@ -1285,9 +1285,14 @@ public:
     ReadFields(Host& host, std::string name, const io::Dictionary& dict);
     ~ReadFields() override;
     std::string type() const override { return "readFields"; }
-    void execute() override {}
+    // Fields that were missing reach the registry once their file exists
+    // at the current time (written by a function object before this one,
+    // as OpenFOAM's readFields::execute loads them).
+    void execute() override { load(host_.timeName()); }
 
 private:
+    void load(const std::string& time);
+    std::vector<std::string> fields_;
     std::vector<std::unique_ptr<fv::volScalarField>> scalars_;
     std::vector<std::unique_ptr<fv::volVectorField>> vectors_;
 };
@@ -2565,6 +2570,12 @@ private:
     static int surfaceFieldCb(void* host, const char* name, int op, const double** faces, const double** dims);
     int surfaceField(const char* name, int op, const double** faces, const double** dims);
     int gradient(const char* name, int* nc, const double** cells, const double** boundary);
+    template <class F>
+    int gradient(const F& field, int* nc, const double** cells, const double** boundary);
+    static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                            const double** gradCells, const double** gradBoundary);
+    int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
+                   const double** gradBoundary);
     void releaseMesh() override;
 
     fv::coded::EntryFunction entry_ = nullptr;

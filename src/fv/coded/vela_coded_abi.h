@@ -154,6 +154,11 @@ struct VelaCodedContext {
     // exponents; 0 if there is no such field.
     int (*surfaceField)(void* host, const char* name, int op, const double** faces, const double** dims);
     int writeTime;  // function objects: 1 when the run writes at this time
+    // Function objects: the gradient of a field the code made (values of
+    // nComponents 1 or 3 per cell and per boundary face), with the
+    // grad(<name>) scheme of fvSchemes, its patches taken as calculated.
+    int (*gradValues)(void* host, const char* name, int nComponents, const double* cells, const double* boundary,
+                      const double** gradCells, const double** gradBoundary);
 };
 }
 #define VELA_CODED_ABI 9

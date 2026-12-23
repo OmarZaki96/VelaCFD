@@ -2261,26 +2261,30 @@ void VelocityGradientField::write() {
 // ============================================================== readFields
 
 ReadFields::ReadFields(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
-    const io::Case& c = host.caseRef();
-    const std::string& t = host.startTimeName();
-    fv::FieldRegistry& reg = host.context().registry();
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+    : FunctionObject(host, std::move(name), dict), fields_(dict.get<std::vector<std::string>>("fields")) {
+    load(host.startTimeName());
+}
+
+void ReadFields::load(const std::string& t) {
+    const io::Case& c = host_.caseRef();
+    fv::FieldRegistry& reg = host_.context().registry();
+    for (const std::string& f : fields_) {
         if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
         io::FieldData data = c.readField(f, t);
         data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {
             scalars_.push_back(
-                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
+                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host_.context(), data)));
             reg.add(*scalars_.back());
         } else if (data.className == "volVectorField") {
-            vectors_.push_back(std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(host.context(), data)));
+            vectors_.push_back(
+                std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(host_.context(), data)));
             reg.add(*vectors_.back());
         } else {
             io::refuse("functionObjects", "functions/" + name_ + ": readFields of " + data.className + " " + f +
                                               " is not supported (volScalarField and volVectorField are)");
         }
-        host.log() << "readFields " << name_ << ": reading " << data.className << " " << f << "\n";
+        host_.log() << "readFields " << name_ << ": reading " << data.className << " " << f << "\n";
     }
 }
 

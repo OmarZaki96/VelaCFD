@@ -212,6 +212,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
     out.name = field.name();
     out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
                     : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                    : FieldTraits<T>::nComponents == 9 ? "volTensorField"
                                                        : "volVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
@@ -484,6 +485,7 @@ template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&,
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
                                                const std::string&);
+template io::FieldData toFieldData<Tensor>(const fv::VolField<Tensor>&, const io::DimensionSet&, const std::string&);
 
 void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
     const Array<scalar> saved = p.boundary().clone();

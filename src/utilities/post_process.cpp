@@ -549,6 +549,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
     TimeOptions timeOpts;
     std::vector<std::string> funcSpecs;
     bool haveFunc = false;
+    bool withConstant = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -571,12 +572,15 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 timeOpts.latest = true;
             } else if (s == "-noZero") {
                 timeOpts.noZero = true;
+            } else if (s == "-constant") {
+                withConstant = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela postProcess [-case <dir>] -func <name(args)> | -funcs '(...)'\n"
-                             "                         [-time <ranges>] [-latestTime] [-noZero]\n"
+                             "                         [-time <ranges>] [-latestTime] [-noZero] [-constant]\n"
                              "Execute function objects on the fields of existing time directories, as\n"
                              "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
-                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n";
+                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n"
+                             "Without -func/-funcs it runs the controlDict functions, reading no fields.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, "option " + s);
@@ -584,13 +588,15 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 throw std::runtime_error("unexpected argument " + s + " (vela postProcess -help)");
             }
         }
-        if (!haveFunc) {
-            io::refuse(kTool,
-                       "running the controlDict functions without -func/-funcs (OpenFOAM reads no fields "
-                       "then; use the solver's -postProcess option)");
-        }
         std::cout << "Create time\n\n";
-        const std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
+        std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
+        if (withConstant) {
+            // timeSelector -constant: constant/ first, as time 0.
+            io::TimeDir c;
+            c.name = "constant";
+            c.value = 0;
+            times.insert(times.begin(), c);
+        }
         if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
         for (const io::TimeDir& td : io::listTimes(caseDir)) {
             std::error_code ec;
@@ -612,8 +618,11 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             host.setStart(times.front().name, times.front().value, fileStart);
         }
 
-        // The functions dictionary and the fields it needs.
+        // The functions dictionary and the fields it needs. Without -func,
+        // controlDict's own functions run and no field is read (they read
+        // their own, as readFields does).
         io::Dictionary controlDict("controlDict");
+        if (!haveFunc) controlDict = host.caseRef().control().dict;
         io::Dictionary& functions = controlDict.subDictOrAdd("functions");
         std::vector<Filter> required;
         std::string singleType, singleName;  // the (last) function's type and name

@@ -153,7 +153,11 @@ void DatFile::columnsUnpadded(const std::vector<std::string>& names) {
     os_ << "\n";
 }
 
-void DatFile::time(const std::string& timeName) { os_ << padded(timeName, static_cast<std::size_t>(width())); }
+void DatFile::time(const std::string& timeName) {
+    // postProcess -constant: OpenFOAM's time column holds the time value,
+    // 0 for constant/.
+    os_ << padded(timeName == "constant" ? std::string("0") : timeName, static_cast<std::size_t>(width()));
+}
 
 std::string DatFile::fmt(double v) const {
     char buf[64];

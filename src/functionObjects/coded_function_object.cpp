@@ -334,44 +334,9 @@ int CodedFunctionObject::gradFieldCb(void* host, const char* name, int* nc, cons
     return self(host)->gradient(name, nc, cells, boundary);
 }
 
-int CodedFunctionObject::gradient(const char* name, int* nc, const double** cells, const double** boundary) {
-    auto keep = [&](std::vector<double> v) -> const double* {
-        buffers_->store.push_back(std::move(v));
-        return buffers_->store.back().data();
-    };
-    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
-    const fv::GradScheme scheme = host_.schemes().grad("grad(" + std::string(name) + ")");
-    if (const fv::volScalarField* f = scalarField(name)) {
-        const auto G = fv::fvc::grad(*f, scheme);
-        auto flat = [](std::vector<Vec3> v, std::size_t n) {
-            if (n) v.resize(n);
-            std::vector<double> r;
-            r.reserve(3 * v.size());
-            for (const Vec3& x : v) r.insert(r.end(), {double(x.x), double(x.y), double(x.z)});
-            return r;
-        };
-        *nc = 3;
-        *cells = keep(flat(G.internalToHost(), nCells));
-        *boundary = keep(flat(G.boundaryToHost(), 0));
-        return 1;
-    }
-    if (const fv::volVectorField* f = vectorField(name)) {
-        const auto G = fv::fvc::grad(*f, scheme);
-        auto flat = [](std::vector<Tensor> v, std::size_t n) {
-            if (n) v.resize(n);
-            std::vector<double> r;
-            r.reserve(9 * v.size());
-            for (const Tensor& t : v)
-                r.insert(r.end(), {double(t.xx), double(t.xy), double(t.xz), double(t.yx), double(t.yy), double(t.yz),
-                                   double(t.zx), double(t.zy), double(t.zz)});
-            return r;
-        };
-        *nc = 9;
-        *cells = keep(flat(G.internalToHost(), nCells));
-        *boundary = keep(flat(G.boundaryToHost(), 0));
-        return 1;
-    }
-    return 0;
+int CodedFunctionObject::gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                                      const double** gradCells, const double** gradBoundary) {
+    return self(host)->gradValues(name, nc, cells, boundary, gradCells, gradBoundary);
 }
 
 int CodedFunctionObject::surfaceFieldCb(void* host, const char* name, int op, const double** faces,
@@ -510,6 +475,74 @@ void flatten(const std::vector<T>& v, double* out) {
 }
 }  // namespace
 
+int CodedFunctionObject::gradValues(const char* name, int nc, const double* cells, const double* boundary,
+                                    const double** gradCells, const double** gradBoundary) {
+    // A field the code made: calculated patches holding its boundary
+    // values (empty patches have none).
+    const fv::FvContext& ctx = host_.context();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
+    int ncOut = 0;
+    if (nc == 1) {
+        fv::volScalarField f(ctx, name, scalar(0), "calculated");
+        f.setInternal(unflatten<scalar>(cells, nCells));
+        f.boundary().assign(unflatten<scalar>(boundary, nB));
+        return gradient(f, &ncOut, gradCells, gradBoundary);
+    }
+    if (nc == 3) {
+        fv::volVectorField f(ctx, name, Vec3{}, "calculated");
+        f.setInternal(unflatten<Vec3>(cells, nCells));
+        f.boundary().assign(unflatten<Vec3>(boundary, nB));
+        return gradient(f, &ncOut, gradCells, gradBoundary);
+    }
+    return 0;
+}
+
+int CodedFunctionObject::gradient(const char* name, int* nc, const double** cells, const double** boundary) {
+    if (const fv::volScalarField* f = scalarField(name)) return gradient(*f, nc, cells, boundary);
+    if (const fv::volVectorField* f = vectorField(name)) return gradient(*f, nc, cells, boundary);
+    return 0;
+}
+
+template <class F>
+int CodedFunctionObject::gradient(const F& field, int* nc, const double** cells, const double** boundary) {
+    auto keep = [&](std::vector<double> v) -> const double* {
+        buffers_->store.push_back(std::move(v));
+        return buffers_->store.back().data();
+    };
+    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
+    const fv::GradScheme scheme = host_.schemes().grad("grad(" + field.name() + ")");
+    if constexpr (std::is_same_v<F, fv::volScalarField>) {
+        const auto G = fv::fvc::grad(field, scheme);
+        auto flat = [](std::vector<Vec3> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(3 * v.size());
+            for (const Vec3& x : v) r.insert(r.end(), {double(x.x), double(x.y), double(x.z)});
+            return r;
+        };
+        *nc = 3;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    } else {
+        const auto G = fv::fvc::grad(field, scheme);
+        auto flat = [](std::vector<Tensor> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(9 * v.size());
+            for (const Tensor& t : v)
+                r.insert(r.end(), {double(t.xx), double(t.xy), double(t.xz), double(t.yx), double(t.yy), double(t.yz),
+                                   double(t.zx), double(t.zy), double(t.zz)});
+            return r;
+        };
+        *nc = 9;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    }
+}
+
 int CodedFunctionObject::registerField(const char* name, int nc, const double* cells, const double* dims,
                                        const char* patchType) {
     const std::string type = patchType ? patchType : "calculated";
@@ -606,6 +639,19 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
         else
             f.boundary().assign(b);
         writeField(solvers::toFieldData(f, d));
+    } else if (nc == 9) {
+        auto ten = [](const double* x) {
+            Tensor t;
+            for (int k = 0; k < 9; ++k) t[k] = static_cast<scalar>(x[k]);
+            return t;
+        };
+        std::vector<Tensor> in(nCells), b(nB);
+        for (std::size_t i = 0; i < nCells; ++i) in[i] = ten(cells + 9 * i);
+        for (std::size_t i = 0; i < nB; ++i) b[i] = ten(boundary + 9 * i);
+        fv::volTensorField f(ctx, name, Tensor{}, "calculated");
+        f.setInternal(in);
+        f.boundary().assign(b);
+        writeField(solvers::toFieldData(f, d));
     } else {
         std::vector<Vec3> in(nCells), b(nB);
         auto vec = [](const double* x) {
@@ -665,6 +711,7 @@ void CodedFunctionObject::call(int kind) {
     c.registerField = &CodedFunctionObject::registerFieldCb;
     c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
     c.gradField = &CodedFunctionObject::gradFieldCb;
+    c.gradValues = &CodedFunctionObject::gradValuesCb;
     c.surfaceField = &CodedFunctionObject::surfaceFieldCb;
     c.nAllFaces = static_cast<long>(host_.polyMesh().nFaces());
     c.nInternalFaces = static_cast<long>(host_.polyMesh().nInternalFaces());

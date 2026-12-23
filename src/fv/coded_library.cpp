@@ -306,7 +306,8 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "fvcDomainIntegrate.H",
                               "faceZone.H",
                               "fileName.H",
-                              "fvModels.H"})
+                              "fvModels.H",
+                              "emptyFvPatchField.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         for (const char* h : {"constants.H", "physicoChemicalConstants.H", "thermodynamicConstants.H",
                               "standardConstants.H", "fundamentalConstants.H"})
