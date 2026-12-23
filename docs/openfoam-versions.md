@@ -97,6 +97,19 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
   `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **propellerInfo** function object (v2412 only): the forces of the
+  propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
+  each execution, and at write times the velocity on a sample disk
+  (`sampleDisk` rings r1..r2 about `axis`, angles from `alphaAxis`) in
+  `wake.dat`, `axialWake.dat` and a vtk disk
+  (`surfaces/<time>/disk.vtp`). As v2412: the disk's cells are found once,
+  at the first execution, and kept while the mesh moves; the
+  `interpolationScheme` read is the object's own (`cell` by default), not
+  the one inside `sampleDisk`; velocities on the disk are written as
+  cylindrical (r, angle, axial) triples. For a disk from the centre (r1 0)
+  v2412's wake files take each ring's values from the next ring and read
+  past the last point; Vela writes the rows that exist. `rotationMode MRF`
+  is refused (gate `propellerInfo2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the

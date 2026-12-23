@@ -1894,52 +1894,62 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
 
 namespace {
 template <class T>
-void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) {
-    vtkxml::writeData(os, v, ascii, P);
+void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P, std::size_t perLine) {
+    vtkxml::writeData(os, v, ascii, P, 1, perLine);
 }
 }  // namespace
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,
               const std::vector<Vec3>& points, const std::vector<label>& conn, const std::vector<label>& offsets,
-              bool pointData, const std::vector<VtpArray>& arrays, std::uint64_t connSizeFactor) {
+              bool pointData, const std::vector<VtpArray>& arrays, std::uint64_t connSizeFactor, bool v2412) {
     std::ofstream os(path);
+    const std::size_t perLine = v2412 ? 9 : 6;
+    // v2412 narrows to Float32 with a clamp to the largest float.
+    auto narrow = [&](double x) {
+        constexpr double big = std::numeric_limits<float>::max();
+        return static_cast<float>(v2412 ? std::min(big, std::max(-big, x)) : x);
+    };
     const char* fmt = ascii ? "ascii" : "binary";
     auto open = [&](const char* indent, const char* type, const std::string& name, std::size_t nc) {
         os << indent << "<DataArray type='" << type << "' Name='" << name << "'";
         if (nc > 1) os << " NumberOfComponents='" << nc << "'";
         os << " format='" << fmt << "'>\n";
     };
-    auto floats = [](const std::vector<double>& v) { return std::vector<float>(v.begin(), v.end()); };
+    auto floats = [&](const std::vector<double>& v) {
+        std::vector<float> out(v.size());
+        for (std::size_t i = 0; i < v.size(); ++i) out[i] = narrow(v[i]);
+        return out;
+    };
     os << "<?xml version='1.0'?>\n<!-- time='" << timeName
        << "' -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
        << "  <PolyData>\n    <FieldData>\n      <DataArray type='Float32' Name='TimeValue' NumberOfTuples='1' "
           "format='"
        << fmt << "'>\n";
-    writeVtpData(os, std::vector<float>{static_cast<float>(time)}, ascii, P);
+    writeVtpData(os, std::vector<float>{narrow(time)}, ascii, P, perLine);
     os << "      </DataArray>\n    </FieldData>\n    <Piece NumberOfPoints='" << points.size() << "' NumberOfPolys='"
        << offsets.size() << "'>\n      <Points>\n";
     open("        ", "Float32", "Points", 3);
     std::vector<float> xyz;
     xyz.reserve(3 * points.size());
     for (const Vec3& x : points) {
-        xyz.push_back(static_cast<float>(x.x));
-        xyz.push_back(static_cast<float>(x.y));
-        xyz.push_back(static_cast<float>(x.z));
+        xyz.push_back(narrow(x.x));
+        xyz.push_back(narrow(x.y));
+        xyz.push_back(narrow(x.z));
     }
-    writeVtpData(os, xyz, ascii, P);
+    writeVtpData(os, xyz, ascii, P, perLine);
     os << "        </DataArray>\n      </Points>\n      <Polys>\n";
     open("        ", "Int32", "connectivity", 1);
-    vtkxml::writeData(os, std::vector<std::int32_t>(conn.begin(), conn.end()), ascii, P, connSizeFactor);
+    vtkxml::writeData(os, std::vector<std::int32_t>(conn.begin(), conn.end()), ascii, P, connSizeFactor, perLine);
     os << "        </DataArray>\n";
     open("        ", "Int32", "offsets", 1);
-    writeVtpData(os, std::vector<std::int32_t>(offsets.begin(), offsets.end()), ascii, P);
+    writeVtpData(os, std::vector<std::int32_t>(offsets.begin(), offsets.end()), ascii, P, perLine);
     os << "        </DataArray>\n      </Polys>\n";
     if (!arrays.empty()) {
         const char* tag = pointData ? "PointData" : "CellData";
         os << "      <" << tag << ">\n";
         for (const VtpArray& a : arrays) {
             open("        ", "Float32", a.name, a.nc);
-            writeVtpData(os, floats(a.values), ascii, P);
+            writeVtpData(os, floats(a.values), ascii, P, perLine);
             os << "        </DataArray>\n";
         }
         os << "      </" << tag << ">\n";
