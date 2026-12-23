@@ -1938,7 +1938,9 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
             if (mesh.patches[p].name == n) return static_cast<label>(p);
         throw std::runtime_error("mergePatchPairs: cannot find patch " + n);
     };
-    if (pairs.size() > 1) {
+    // v2412 attaches the pairs one after the other (one modifier, attach per
+    // pair), which is what the loop below does: shared points are fine there.
+    if (pairs.size() > 1 && !g_esi2412) {
         std::vector<label> owner(mesh.points.size(), -1);
         for (std::size_t i = 0; i < pairs.size(); ++i)
             for (const std::string& n : {pairs[i].first, pairs[i].second}) {
@@ -1971,7 +1973,9 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
         masterZone[i] = static_cast<label>(extras.faceZones.size());
         const std::array<std::pair<std::string, std::string>, 3> zoneParts{
-            {{"MasterZone", pairs[i].first}, {"SlaveZone", pairs[i].second}, {"CutFaceZone", std::string()}}};
+            {{g_esi2412 ? "Side0Zone" : "MasterZone", pairs[i].first},
+             {g_esi2412 ? "Side1Zone" : "SlaveZone", pairs[i].second},
+             {"CutFaceZone", std::string()}}};
         for (const auto& [suffix, patchName] : zoneParts) {
             io::Zone z{mergeName + suffix, "faceZone", {}, {}};
             if (!patchName.empty()) {
@@ -1984,7 +1988,11 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
             extras.faceZones.push_back(std::move(z));
         }
     }
-    std::cout << "Adding point and face zones\nCreating attachPolyTopoChanger\n";
+    if (g_esi2412)
+        std::cout << "Merging " << pairs.size()
+                  << " patch pairs\n    Adding point and face zones\n    Merging with attachPolyTopoChanger\n";
+    else
+        std::cout << "Adding point and face zones\nCreating attachPolyTopoChanger\n";
 
     std::vector<PPoint> pts(mesh.points.size());
     for (std::size_t p = 0; p < pts.size(); ++p)
@@ -2007,8 +2015,15 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         c.points = &pts;
         const Patch P = mesh.patches[static_cast<std::size_t>(mp)];
         const Patch S = mesh.patches[static_cast<std::size_t>(sp)];
-        for (label f = P.start; f < P.start + P.size; ++f) c.masterFaces.push_back(f);
-        for (label f = S.start; f < S.start + S.size; ++f) c.slaveFaces.push_back(f);
+        if (g_esi2412) {
+            // The sliding interface reads its zones (mapped by the earlier pairs).
+            for (label f : extras.faceZones[static_cast<std::size_t>(masterZone[i])].labels) c.masterFaces.push_back(f);
+            for (label f : extras.faceZones[static_cast<std::size_t>(masterZone[i] + 1)].labels)
+                c.slaveFaces.push_back(f);
+        } else {
+            for (label f = P.start; f < P.start + P.size; ++f) c.masterFaces.push_back(f);
+            for (label f = S.start; f < S.start + S.size; ++f) c.slaveFaces.push_back(f);
+        }
         c.masterPatch = mp;
         c.slavePatch = sp;
         c.masterZone = masterZone[i];
@@ -2017,8 +2032,8 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         c.integral = true;
         c.binary = binary;
         c.name = "couple" + std::to_string(i);
-        c.masterZoneName = mergeName + "MasterZone";
-        c.slaveZoneName = mergeName + "SlaveZone";
+        c.masterZoneName = mergeName + (g_esi2412 ? "Side0Zone" : "MasterZone");
+        c.slaveZoneName = mergeName + (g_esi2412 ? "Side1Zone" : "SlaveZone");
         c.cutPointZoneName = mergeName + "CutPointZone";
         c.cutFaceZoneName = mergeName + "CutFaceZone";
         c.masterPatchName = pairs[i].first;
@@ -2076,16 +2091,49 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     for (std::size_t p = 0; p < pts.size(); ++p)
         mesh.points[p] =
             Vec3{static_cast<scalar>(pts[p][0]), static_cast<scalar>(pts[p][1]), static_cast<scalar>(pts[p][2])};
-    // attach(true): remove the zero-sized patches.
+    // v1912 attach(true): remove every zero-sized patch. v2412 attach(false),
+    // then removes only the merged patches left empty, and the empty zones
+    // it added (names listed sorted).
+    std::set<std::string> cleanup, cleanupZones;
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        cleanup.insert(pairs[i].first);
+        cleanup.insert(pairs[i].second);
+        const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
+        for (const char* sfx : {"CutPointZone", "Side0Zone", "Side1Zone", "CutFaceZone"})
+            cleanupZones.insert(mergeName + sfx);
+    }
     std::vector<Patch> keep;
     std::vector<io::PatchInfo> keepEntries;
+    std::set<std::string> removed;
     for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-        if (mesh.patches[p].size > 0) {
+        if (mesh.patches[p].size > 0 || (g_esi2412 && !cleanup.count(mesh.patches[p].name))) {
             keep.push_back(mesh.patches[p]);
             keepEntries.push_back(extras.patches[p]);
+        } else {
+            removed.insert(mesh.patches[p].name);
         }
     mesh.patches = std::move(keep);
     extras.patches = std::move(keepEntries);
+    if (!g_esi2412) return;
+    auto list = [](const std::set<std::string>& names) {
+        std::string o = "(";
+        for (const std::string& n : names) o += (o.size() > 1 ? " " : "") + n;
+        return o + ")";
+    };
+    std::cout << "Removed " << removed.size() << " empty merged patches:\n    " << list(removed) << "\n";
+    auto prune = [&](std::vector<io::Zone>& zones, const char* what) {
+        std::vector<io::Zone> kept;
+        std::set<std::string> gone;
+        for (io::Zone& z : zones)
+            if (!z.labels.empty() || !cleanupZones.count(z.name))
+                kept.push_back(std::move(z));
+            else
+                gone.insert(z.name);
+        zones = std::move(kept);
+        if (!gone.empty()) std::cout << "Removed " << gone.size() << what << list(gone) << "\n";
+    };
+    prune(extras.pointZones, " empty point zones:\n    ");
+    prune(extras.faceZones, " empty merged face zones:\n    ");
 }
 
 std::vector<EdgeSegment2412> edgeSegments2412(const io::TokenList& edges, const std::vector<Vec3>& vertices,
@@ -3190,7 +3238,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 std::cout << "Adding cell zones\n";
                 for (std::size_t z = 0; z < zn.size(); ++z) std::cout << "    " << z << '\t' << zn[z] << "\n";
             }
-            std::cout << "No patch pairs to merge\n";
+            if (mergePairs.empty()) std::cout << "No patch pairs to merge\n";
         }
         if (of13) {
             const int passes = mergePasses13(blocks, verts, patchFaceLists);
@@ -3588,10 +3636,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // mergePatchPairs (before the cell zones, as v1912 does): one
         // integral slidingInterface per pair in an attachPolyTopoChanger,
         // then attach(true) drops every patch left without faces.
-        if (!mergePairs.empty() && (of13 || g_esi2412))
-            io::refuse("blockMesh", "mergePatchPairs on OpenFOAM 13 and v2412 cases");
+        if (!mergePairs.empty() && of13) io::refuse("blockMesh", "mergePatchPairs on OpenFOAM 13 cases");
         if (!mergePairs.empty()) {
-            std::cout << "Creating merge patch pairs\n\n";
+            if (!g_esi2412) std::cout << "Creating merge patch pairs\n\n";
             mergePatchPairs(mesh, extras, mergePairs, wo.binary);
             ordered = true;  // the topology change writes every zone file
         } else if (!of13 && !g_esi2412) {
@@ -3663,6 +3710,18 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
                 std::cout << "  zone " << z << " (size: " << extras.cellZones[z].labels.size()
                           << ") name: " << extras.cellZones[z].name << "\n";
+        }
+        if (g_esi2412 && !extras.faceZones.empty()) {
+            std::cout << "----------------\nFace Zones\n----------------\n";
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z)
+                std::cout << "  zone " << z << " (size: " << extras.faceZones[z].labels.size()
+                          << ") name: " << extras.faceZones[z].name << "\n";
+        }
+        if (g_esi2412 && !extras.pointZones.empty()) {
+            std::cout << "----------------\nPoint Zones\n----------------\n";
+            for (std::size_t z = 0; z < extras.pointZones.size(); ++z)
+                std::cout << "  zone " << z << " (size: " << extras.pointZones[z].labels.size()
+                          << ") name: " << extras.pointZones[z].name << "\n";
         }
         std::cout << "----------------\nPatches\n----------------\n";
         for (std::size_t p = 0; p < mesh.patches.size(); ++p)

@@ -20,6 +20,9 @@ a graded radial direction) and whose outer faces are projected by
 (block face) pairs and by vertices.
 "cylinder": binary, a quarter-annulus block whose outer face and edges
 are projected onto a cylinder, one edge reversed.
+"merge": binary, three blocks with unequal divisions joined by two
+mergePatchPairs whose patches share points (v2412 attaches them one
+after the other); the merged patches and empty zones are removed.
 
 Usage: make_block_mesh2412_cases.py <out> [vertex shift]
 """
@@ -445,6 +448,48 @@ def ball_stl():
     return "\n".join(out) + "\n"
 
 
+MERGE = HEADER % "blockMeshDict" + """scale 0.01;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5)
+    (1 0 0) (2.2 0 0) (2.2 1 0) (1 1 0) (1 0 0.5) (2.2 0 0.5) (2.2 1 0.5) (1 1 0.5)
+    (0 1 0) (2.2 1 0) (2.2 1.4 0) (0 1.4 0) (0 1 0.5) (2.2 1 0.5) (2.2 1.4 0.5) (0 1.4 0.5)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) left (5 4 2) simpleGrading (1 1.3 1)
+    hex (8 9 10 11 12 13 14 15) right (6 3 2) simpleGrading (0.8 1 1)
+    hex (16 17 18 19 20 21 22 23) top (7 2 2) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    leftSide { type patch; faces ((1 2 6 5)); }
+    rightSide { type patch; faces ((8 12 15 11)); }
+    lower { type wall; faces ((2 3 7 6) (10 11 15 14)); }
+    upper { type wall; faces ((16 20 21 17)); }
+    walls
+    {
+        type wall;
+        faces
+        (
+            (0 4 7 3) (0 1 5 4) (0 3 2 1) (4 5 6 7)
+            (9 10 14 13) (8 9 13 12) (8 11 10 9) (12 13 14 15)
+            (16 19 23 20) (17 21 22 18) (19 18 22 23) (16 17 18 19) (20 23 22 21)
+        );
+    }
+);
+
+mergePatchPairs
+(
+    (leftSide rightSide)
+    (lower upper)
+);
+"""
+
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
@@ -453,6 +498,7 @@ CASES = {
     "cylinder": (CONTROL, CYLINDER),
     "spheroid": (CONTROL, SPHEROID),
     "trisurf": (CONTROL, TRISURF),
+    "merge": (CONTROL, MERGE),
 }
 
 

@@ -16,7 +16,8 @@
 # reversed and graded, and faces projected by (block face) and by vertices),
 # "cylinder" (a face and edges projected onto a cylinder) and "spheroid"
 # (the "project" cube in an ellipsoid, its radius read via "$[(vector) ..]"),
-# and "trisurf" (the cube projected onto a triangulated ball, STL).
+# "trisurf" (the cube projected onto a triangulated ball, STL), and "merge"
+# (two mergePatchPairs sharing points; its zone files are compared too).
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
 # points to the bit), and so must the log from "Create time" on (v2412's
@@ -38,8 +39,9 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge transform project cylinder spheroid trisurf"
+CASES="arcs wedge transform project cylinder spheroid trisurf merge"
 FILES="points faces owner neighbour boundary"
+files() { if [ "$1" = merge ]; then echo "$FILES cellZones faceZones pointZones"; else echo "$FILES"; fi; }
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/control" 0.8839
@@ -57,7 +59,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         d="$WORK/cases/$c"
         mkdir -p "$REF/$c"
         run "$d" || { echo "OpenFOAM failed for $c"; tail -5 "$d/log.blockMesh"; exit 1; }
-        for f in $FILES; do body < "$d/constant/polyMesh/$f" | gzip -9n > "$REF/$c/$f.gz"; done
+        for f in $(files "$c"); do body < "$d/constant/polyMesh/$f" | gzip -9n > "$REF/$c/$f.gz"; done
         sed -n '/^Create time/,$p' "$d/log.blockMesh" | gzip -9n > "$REF/$c/log.gz"
     done
     echo "reference written to $REF"
@@ -66,7 +68,7 @@ fi
 
 compare() {  # reference case, case dir -> 0 when the polyMesh files match
     local r=0 f
-    for f in $FILES; do
+    for f in $(files "$1"); do
         if [ ! -f "$2/constant/polyMesh/$f" ]; then echo "  $f missing"; r=1; continue; fi
         if ! cmp -s <(gunzip -c "$REF/$1/$f.gz") <(body < "$2/constant/polyMesh/$f"); then
             echo "  $f differs"; r=1
