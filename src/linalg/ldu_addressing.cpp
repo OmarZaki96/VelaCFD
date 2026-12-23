@@ -416,6 +416,105 @@ const Coloring& LduAddressing::coloring() const {
     return *coloring_;
 }
 
+const BlockColoring& LduAddressing::blockColoring(label blockSize) const {
+    if (blockColoring_ && blockColoring_->blockSize == blockSize) return *blockColoring_;
+    auto bc = std::make_unique<BlockColoring>();
+    const label B = std::max<label>(blockSize, 1);
+    bc->blockSize = B;
+    const auto n = static_cast<std::size_t>(nCells_);
+    auto twoSided = [&](label k) {
+        return hRowCols_[k] < nCells_ && hRowEntries_[k] < nFaces_ && hRowEntries_[k] >= -nFaces_;
+    };
+    // Blocks grown breadth-first (neighbours in row order).
+    std::vector<label> block(n, -1), members;
+    std::vector<label> memberStart{0};
+    label nb = 0;
+    for (label c0 = 0; c0 < nCells_; ++c0) {
+        if (block[c0] >= 0) continue;
+        const std::size_t first = members.size();
+        block[c0] = nb;
+        members.push_back(c0);
+        for (std::size_t h = first; h < members.size() && static_cast<label>(members.size() - first) < B; ++h) {
+            const label c = members[h];
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (static_cast<label>(members.size() - first) >= B) break;
+                if (!twoSided(k)) continue;
+                const label j = hRowCols_[k];
+                if (block[j] >= 0) continue;
+                block[j] = nb;
+                members.push_back(j);
+            }
+        }
+        std::sort(members.begin() + static_cast<std::ptrdiff_t>(first), members.end());
+        memberStart.push_back(static_cast<label>(members.size()));
+        ++nb;
+    }
+    // First-fit colouring of the block graph.
+    std::vector<label> color(static_cast<std::size_t>(nb), -1);
+    std::vector<char> used;
+    label nColors = 0;
+    for (label b = 0; b < nb; ++b) {
+        used.assign(static_cast<std::size_t>(nColors) + 1, 0);
+        for (label p = memberStart[b]; p < memberStart[b + 1]; ++p) {
+            const label c = members[p];
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (!twoSided(k)) continue;
+                const label ob = block[hRowCols_[k]];
+                if (ob != b && color[ob] >= 0) used[color[ob]] = 1;
+            }
+        }
+        label pick = 0;
+        while (used[pick]) ++pick;
+        color[b] = pick;
+        nColors = std::max(nColors, pick + 1);
+    }
+    bc->nBlocks = nb;
+    bc->nColors = nColors;
+    bc->hostColorStart.assign(static_cast<std::size_t>(nColors) + 1, 0);
+    for (label b = 0; b < nb; ++b) ++bc->hostColorStart[color[b] + 1];
+    for (label k = 0; k < nColors; ++k) bc->hostColorStart[k + 1] += bc->hostColorStart[k];
+    std::vector<label> order(static_cast<std::size_t>(nb));
+    {
+        std::vector<label> fill(bc->hostColorStart.begin(), bc->hostColorStart.end() - 1);
+        for (label b = 0; b < nb; ++b) order[fill[color[b]]++] = b;
+    }
+    std::vector<label> start(static_cast<std::size_t>(nb) + 1, 0), cells, rank(n);
+    cells.reserve(n);
+    for (label i = 0; i < nb; ++i) {
+        const label b = order[i];
+        for (label p = memberStart[b]; p < memberStart[b + 1]; ++p) {
+            rank[members[p]] = static_cast<label>(cells.size());
+            cells.push_back(members[p]);
+        }
+        start[i + 1] = static_cast<label>(cells.size());
+    }
+    std::vector<label> es(n + 1, 0), us(n), ec, er;
+    for (std::size_t p = 0; p < n; ++p) {
+        const label c = cells[p];
+        for (int upper = 0; upper < 2; ++upper) {
+            if (upper) us[p] = static_cast<label>(ec.size());
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (!twoSided(k)) continue;
+                const label j = hRowCols_[k];
+                if ((rank[j] > static_cast<label>(p)) == (upper != 0)) {
+                    ec.push_back(j);
+                    er.push_back(k);
+                }
+            }
+        }
+        es[p + 1] = static_cast<label>(ec.size());
+    }
+    bc->blockStart.assign(start);
+    bc->cells.assign(cells);
+    bc->rank.assign(rank);
+    bc->entStart.assign(es);
+    bc->upperStart.assign(us);
+    bc->entCol.assign(ec);
+    bc->entRow.assign(er);
+    blockColoring_ = std::move(bc);
+    return *blockColoring_;
+}
+
 const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
     if (blockSchedule_ && blockSchedule_->blockSize == blockSize) return *blockSchedule_;
     auto bs = std::make_unique<BlockSchedule>();

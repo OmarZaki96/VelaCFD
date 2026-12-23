@@ -265,4 +265,99 @@ void NaturalDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar>
     sweep(w, r, A_->upper().data(), A_->lower().data());
 }
 
+label blockDICSize() {
+    const char* e = std::getenv("VELA_BLOCK_DIC");
+    return e && *e ? std::max<label>(static_cast<label>(std::atol(e)), 0) : label(0);
+}
+
+void BlockColoredDILUPreconditioner::update(const LduMatrix& A) {
+    A_ = &A;
+    const label n = A.nCells();
+    if (rDinv_.size() != n) rDinv_ = Array<scalar>(n);
+    const BlockColoring& bc = A.addressing().blockColoring(blockSize_);
+    const LduMatrixView M = A.view();
+    const label nE = bc.entCol.size();
+    if (coef_.size() != nE) {
+        coef_ = Array<scalar>(nE);
+        coefT_ = Array<scalar>(nE);
+    }
+    const label* er = bc.entRow.data();
+    scalar* cf = coef_.data();
+    scalar* ct = coefT_.data();
+    parallel_for(
+        nE, VELA_LAMBDA(label k) {
+            const label e = M.addr.rowEntries[er[k]];
+            cf[k] = M.offDiag(e);
+            ct[k] = M.offDiag(~e);
+        });
+    const label* start = bc.blockStart.data();
+    const label* cells = bc.cells.data();
+    const label* es = bc.entStart.data();
+    const label* us = bc.upperStart.data();
+    const label* ec = bc.entCol.data();
+    const label* rank = bc.rank.data();
+    scalar* rDinv = rDinv_.data();
+    // rD[p] = a_cc - sum_{j earlier} a_cj a_jc / rD[j], block by block.
+    for (label k = 0; k < bc.nColors; ++k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b]; p < start[b + 1]; ++p) {
+                    scalar d = M.diag[cells[p]];
+                    for (label q = es[p]; q < us[p]; ++q) d -= cf[q] * ct[q] * rDinv[rank[ec[q]]];
+                    rDinv[p] = scalar(1) / d;
+                }
+            });
+    }
+}
+
+std::vector<const void*> BlockColoredDILUPreconditioner::graphKey() const {
+    const BlockColoring& bc = A_->addressing().blockColoring(blockSize_);
+    return {this, rDinv_.data(), coef_.data(), coefT_.data(), &A_->addressing(), bc.cells.data()};
+}
+
+void BlockColoredDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const {
+    const BlockColoring& bc = A_->addressing().blockColoring(blockSize_);
+    const label* start = bc.blockStart.data();
+    const label* cells = bc.cells.data();
+    const label* es = bc.entStart.data();
+    const label* us = bc.upperStart.data();
+    const label* ec = bc.entCol.data();
+    const scalar* cf = transposed ? coefT_.data() : coef_.data();
+    const scalar* rDinv = rDinv_.data();
+    scalar* pw = w.data();
+    const scalar* pr = r.data();
+    // Forward: (D* + L) y = r, earlier positions first.
+    for (label k = 0; k < bc.nColors; ++k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b]; p < start[b + 1]; ++p) {
+                    scalar s = pr[cells[p]];
+                    for (label q = es[p]; q < us[p]; ++q) s -= cf[q] * pw[ec[q]];
+                    pw[cells[p]] = rDinv[p] * s;
+                }
+            });
+    }
+    // Backward: (I + D*^{-1} U) w = y, later positions first.
+    for (label k = bc.nColors - 1; k >= 0; --k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b + 1] - 1; p >= start[b]; --p) {
+                    scalar s = 0;
+                    for (label q = us[p]; q < es[p + 1]; ++q) s += cf[q] * pw[ec[q]];
+                    pw[cells[p]] -= rDinv[p] * s;
+                }
+            });
+    }
+}
+
+void BlockColoredDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, false); }
+
+void BlockColoredDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, true); }
+
 }  // namespace vela::linalg
