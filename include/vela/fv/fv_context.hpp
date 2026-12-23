@@ -270,6 +270,12 @@ public:
     }
     void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
     const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
+    // The surface film over a pyrolysis region on a gas patch
+    // (filmPyrolysisVelocityCoupled): `what` "alpha" (one value per face of
+    // `patchi`) or "Us" (three per face), host values. Set by fireFoam.
+    using FilmPatchFn = std::function<std::vector<double>(label patchi, const std::string& what)>;
+    void setFilmPatchData(FilmPatchFn f) { filmPatchData_ = std::move(f); }
+    const FilmPatchFn& filmPatchData() const { return filmPatchData_; }
 
     // The thermophysicalProperties dictionary of the solver's thermo, for
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
@@ -323,6 +329,7 @@ private:
     std::map<std::string, CachedGrad> gradCache_;
     RegionPatchValuesFn regionPatchValues_;
     MappedFluxFn mappedFlux_;
+    FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
     std::string dataDir_, startTimeName_;

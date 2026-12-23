@@ -737,6 +737,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     const bool hasG = fs::exists(caseDir + "/constant/g");
     if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
     if (module == "fluid" || module == "isothermalFluid") {
+        // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
+        if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
     }
@@ -780,7 +782,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "XiFluid") return "XiFoam";
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
-    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "shockFluid") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "rhoCentralDyMFoam" : "rhoCentralFoam";
+    }
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
@@ -835,6 +846,7 @@ std::string applicationOf(const std::string& caseDir) {
             }
         }
         const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        if (steady) io::setFoundationSteadyCorrectors(true);
         io::setFoundationDialect(true);
         std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
         return app;
@@ -869,6 +881,10 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
     io::setEsiVersion(version);
     io::readOptimisationSwitches(caseDir);
+    // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
+    // where they differ from v1912's (wall distance across touching wall
+    // patches, ...).
+    if (forced.empty() && version >= 2306) io::setV2412Dialect(true);
     // v1912 is the default and prints nothing (v1912 logs stay as they were).
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("

@@ -191,6 +191,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
           s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          // OpenFOAM 13 shockFluid (rhoCentralDyMFoam) swaps meshes with the
+          // meshToMesh topology changer.
+          s.meshToMesh = movingMesh && algorithm == "central";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
@@ -317,9 +320,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
 
     K_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "K"));
     updateK();
-    // Rebuilt after a refinement: the mapped K (a merged cell's is the mean
-    // of its children's, not that of the mean U) and divrhoU.
-    if (io::caseOverlay() && refinement_) {
+    // Rebuilt after a refinement or a mesh swap (meshToMesh): the mapped K
+    // (a merged cell's is the mean of its children's, not that of the mean
+    // U), the thermo's own mapped fields and divrhoU.
+    if (io::caseOverlay() && (refinement_ || meshToMesh_)) {
         if (case_.hasField("K", startTimeName_)) {
             const auto k = makeVolField<scalar>(ctx, case_.readField("K", startTimeName_));
             K_->internal().assign(k.internalToHost());
@@ -1137,7 +1141,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();
-    if (baffles_) baffles_->update(alphat_.get());
+    if (baffles_) baffles_->update(alphat_.get(), keepsThermoCp() ? &thermoCpBoundary_ : nullptr);
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
@@ -1172,7 +1176,9 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         return fv::fvc::div(flux, f, s, g);
     };
 
-    if (transient_ || frozenFlow_) {
+    // OpenFOAM 13's fluid (steady too): + fvc::div(phi, K) of the stored K,
+    // + fvc::div(phi, p/rho) (e) or - dpdt (h).
+    if (transient_ || frozenFlow_ || foundationPressureWork_) {
         if (transient_) {
             // fvm::ddt(rho, he)
             he0_.ensure0(he.internal(), he.boundary());
@@ -1312,8 +1318,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             const fv::volScalarField divp = explicitConvection(phiv, *pt_, "div(phiv,p)");
             E.addSource(divp.internal(), -1);
         } else {
-            // - dpdt
-            if (dpdt_) E.addSource(dpdt_->internal(), 1);
+            // - dpdt (zero in a steady run)
+            if (dpdt_ && transient_) E.addSource(dpdt_->internal(), 1);
         }
     } else {
         // Steady: + fvc::div(phi, Ekp) (e) or + fvc::div(phi, K) (h), with
@@ -2742,6 +2748,34 @@ void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& j
     constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
     const scalar Prt = jp.Prt, kappa = jp.kappa, E = jp.E;
     scalar* ab = alphat_->boundary().data();
+    if (foundationStress_) {
+        // OpenFOAM 13: no heat flux; Pr = rho_w nu_w/alpha_w (nu_w the
+        // laminar mu/rhoThermo), alphat_w = alpha_w max(Pr yPlus/T+ - 1, 0)
+        // above the thermal sublayer (T+ = Prt (log(E yPlus)/kappa + P)),
+        // zero below it.
+        const fv::volScalarField* nuLam = laminarViscosityField();
+        const scalar* nub = nuLam->boundary().data();
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar alphaw = alb[b];
+                const scalar Pr = rb[b] * nub[b] / alphaw;
+                const scalar Prat = Pr / Prt;
+                const scalar yPlus = yp[b];
+                const scalar P = jayatillekeP(Prat);
+                const scalar yPlusTherm = jayatillekeYPlusTherm(P, Prat, kappa, E);
+                scalar at = 0;
+                if (yPlus > yPlusTherm) {
+                    const scalar Tplus = Prt * (std::log(E * yPlus) / kappa + P);
+                    const scalar alphaByAlphaEff = Tplus / Pr / yPlus;
+                    const scalar r = scalar(1) / alphaByAlphaEff - scalar(1);
+                    at = alphaw * (r > 0 ? r : scalar(0));
+                }
+                ab[b] = at;
+            });
+        (void)vSmall;
+        return;
+    }
     parallel_for(
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
@@ -2993,6 +3027,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    writeMeshToMeshMesh();
     if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
