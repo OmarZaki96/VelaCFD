@@ -299,8 +299,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const bool premixed = s.type == "heheuPsiThermo";
     const bool singleStep = mixture == "singleStepReactingMixture";
     const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
-    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
-        refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
+    const bool egr13 = premixed && mixture == "inhomogeneousEGRMixture" && io::foundationDialect();
+    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13)
+        refuseModel("mixture", mixture + " with heheuPsiThermo",
+                    io::foundationDialect() ? "homogeneousMixture, inhomogeneousMixture, inhomogeneousEGRMixture"
+                                            : "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
         refuseModel("mixture", mixture,
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
@@ -625,12 +628,17 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // burntProducts, and the stoichiometric air-fuel mass ratio.
         const bool homo = mixture == "homogeneousMixture";
         // OpenFOAM 13's inhomogeneousMixture transports fu as well: species
-        // {ft, fu, b}, mixture(ft, fu).
+        // {ft, fu, b}, mixture(ft, fu); its inhomogeneousEGRMixture also the
+        // exhaust gas fraction: {ft, fu, b, egr}, mixture(ft, fu, egr).
         const bool fu13 = !homo && io::foundationDialect();
-        s.premixed = homo ? homogeneousMixture : fu13 ? inhomogeneousFuMixture : inhomogeneousMixture;
-        s.species = homo   ? std::vector<std::string>{"b"}
-                    : fu13 ? std::vector<std::string>{"ft", "fu", "b"}
-                           : std::vector<std::string>{"ft", "b"};
+        s.premixed = homo    ? homogeneousMixture
+                     : egr13 ? inhomogeneousEGRMixture
+                     : fu13  ? inhomogeneousFuMixture
+                             : inhomogeneousMixture;
+        s.species = homo    ? std::vector<std::string>{"b"}
+                    : egr13 ? std::vector<std::string>{"ft", "fu", "b", "egr"}
+                    : fu13  ? std::vector<std::string>{"ft", "fu", "b"}
+                            : std::vector<std::string>{"ft", "b"};
         const std::vector<std::string> parts = homo ? std::vector<std::string>{"reactants", "products"}
                                                     : std::vector<std::string>{"fuel", "oxidant", "burntProducts"};
         for (const std::string& n : parts) s.speciesProps.push_back(readSpecie(s.dict.subDict(n)));
@@ -1262,6 +1270,41 @@ void FluidThermo::setUnburntToEnergy() {
                                   mp.size() * sizeof(scalar));
     }
     heu_->updateGhosts();
+}
+
+void FluidThermo::correctUnburnt() {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* huc = heu_->internal().data();
+    const scalar* hub = heu_->boundary().data();
+    scalar* Tuc = Tu_->internal().data();
+    scalar* Tub = Tu_->boundary().data();
+    Array<int> failed(1);
+    int* fail = failed.data();
+    parallel_for(1, VELA_LAMBDA(label) { fail[0] = 0; });
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar Tu = mv.reactantsCell(c).THE(huc[c], pc[c], Tuc[c]);
+            if (Tu < 0) fail[0] = 1;
+            Tuc[c] = Tu;
+        });
+    for (label i = 0; i < T_->nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = T_->patchField(i);
+        if (pf.size() == 0 || pf.isEmpty() || pf.fixesValue()) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(
+            pf.size(), VELA_LAMBDA(label k) {
+                const label b = b0 + k;
+                const scalar Tu = mv.reactantsFace(b).THE(hub[b], pb[b], Tub[b]);
+                if (Tu < 0) fail[0] = 1;
+                Tub[b] = Tu;
+            });
+    }
+    if (failed.toHost()[0])
+        throw std::runtime_error("thermo: unburnt temperature iteration did not converge (negative temperature)");
+    Tu_->updateGhosts();
 }
 
 io::FieldData FluidThermo::TuWriteData() const { return solvers::toFieldData(*Tu_, TuData_); }

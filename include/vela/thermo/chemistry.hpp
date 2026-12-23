@@ -208,6 +208,8 @@ public:
     scalar deltaTMin() const;
     // deltaTChem of one cell (initially initialChemicalTimeStep).
     scalar deltaTChem(label cell) const;
+    // The smallest deltaTChem of this process's cells.
+    scalar minDeltaTChem() const;
     // Chemical time scale per cell (StandardChemistryModel::tc): nReaction
     // sum(c) / sum over reactions and products of stoich pf cf; SMALL
     // without chemistry.

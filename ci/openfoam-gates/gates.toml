@@ -598,6 +598,20 @@ script = "tests/io/foundation_vof_damping_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRefiner"
+title = "OpenFOAM 13 refiner topology changer, alone, with a solidBody mover and with a floating rigid body (incompressibleVoF dam break, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_refiner_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "foundationMeshToMesh"
+title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_mesh_to_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationIsothermalFilm"
 title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -623,6 +637,13 @@ name = "foundationMulticomponentRegion"
 title = "OpenFOAM 13 multicomponentFluid region next to a film and a solid in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_multicomponent_region_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationReverseBurner"
+title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_reverse_burner_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -658,6 +679,13 @@ name = "foundationMotionSolverList"
 title = "OpenFOAM 13 motionSolverList mover (displacements of the listed solid-body solvers add up) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_motion_solver_list_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationMovingMesh"
+title = "OpenFOAM 13 movingMesh module (inverseDistance diffusivity, cellMotion face average) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/solvers/foundation_moving_mesh_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -697,7 +725,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationXiFluid"
-title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels incl. multi-cycle with EGR reset, transported fu and egr, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_xifluid_validation.sh"
 estimate = 1
@@ -1205,3 +1233,10 @@ title = "OpenFOAM 13 tutorial rules (backward ddt start-up, steady buoyant PIMPL
 shard = "multiphase-a"
 script = "tests/io/of13_tutorial_gaps_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "foundationZeroDimensional"
+title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry in a one-cell reactor against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_zero_dimensional_validation.sh"
+estimate = 1

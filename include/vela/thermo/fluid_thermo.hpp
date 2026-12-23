@@ -509,11 +509,14 @@ VELA_HD inline ThermoProperties mixSpecies(const ThermoProperties* sp, int n, co
 // (homogeneous) or fuel, oxidant, burnt products (inhomogeneous).
 // inhomogeneousFuMixture: OpenFOAM 13's inhomogeneousMixture, species
 // {ft, fu, b} with the fuel fraction fu transported.
+// inhomogeneousEGRMixture: OpenFOAM 13's, species {ft, fu, b, egr} with the
+// exhaust gas recirculation fraction egr.
 enum PremixedKind : int {
     notPremixed = 0,
     homogeneousMixture = 1,
     inhomogeneousMixture = 2,
-    inhomogeneousFuMixture = 3
+    inhomogeneousFuMixture = 3,
+    inhomogeneousEGRMixture = 4
 };
 
 // homogeneousMixture::mixture(b): the reactants above b = 0.999, the
@@ -552,6 +555,22 @@ VELA_HD inline ThermoProperties inhomogeneousMixFu(const ThermoProperties* sp, s
     return m;
 }
 
+// OpenFOAM 13 inhomogeneousEGRMixture::mixture(ft, fu, egr): the oxidant
+// below ft = 1e-4 and egr = 1e-4, else fu*fuel + ox*oxidant + pr*products
+// with ox = 1 - ft - egr - (ft - fu) stoic, pr = 1 - fu - ox.
+VELA_HD inline ThermoProperties inhomogeneousMixEGR(const ThermoProperties* sp, scalar stoic, scalar ft, scalar fu,
+                                                    scalar egr) {
+    if (ft < scalar(0.0001) && egr < scalar(0.0001)) return sp[1];
+    const scalar ox = 1 - ft - egr - (ft - fu) * stoic;
+    const scalar pr = 1 - fu - ox;
+    ThermoProperties m = scaledSpecie(sp[0]);
+    scalar Ym = fu;
+    mixAdd(m, Ym, scaledSpecie(sp[1]), ox);
+    mixAdd(m, Ym, scaledSpecie(sp[2]), pr);
+    m.R = m.RR / m.W;
+    return m;
+}
+
 // constant/thermophysicalProperties.
 struct ThermoSettings {
     std::string type;  // hePsiThermo | heRhoThermo
@@ -571,7 +590,8 @@ struct ThermoSettings {
     std::string fuel;
     io::Dictionary reactions;
     bool multiComponent() const { return !species.empty(); }
-    // heheuPsiThermo: the premixed mixture kind (species {b} or {ft, b},
+    // heheuPsiThermo: the premixed mixture kind (species {b}, {ft, b},
+    // {ft, fu, b} or {ft, fu, b, egr},
     // speciesProps the mixture's components) and inhomogeneousMixture's
     // stoichiometricAirFuelMassRatio.
     int premixed = notPremixed;
@@ -686,13 +706,18 @@ public:
             if (premixed == homogeneousMixture) return homogeneousMix(species, Y[0][i]);
             if (premixed == inhomogeneousMixture) return inhomogeneousMix(species, stoic, Y[0][i], Y[1][i]);
             if (premixed == inhomogeneousFuMixture) return inhomogeneousMixFu(species, stoic, Y[0][i], Y[1][i]);
+            if (premixed == inhomogeneousEGRMixture)
+                return inhomogeneousMixEGR(species, stoic, Y[0][i], Y[1][i], Y[3][i]);
             return n ? mixSpecies(species, n, Y, i) : pure;
         }
         VELA_HD ThermoProperties cell(label c) const { return at(Yc, c); }
         VELA_HD ThermoProperties face(label b) const { return at(Yb, b); }
         // The unburnt gas (OpenFOAM cellReactants / patchFaceReactants):
-        // homogeneous the reactants, inhomogeneous mixture(ft, 1).
+        // homogeneous the reactants, inhomogeneous mixture(ft, 1), EGR
+        // mixture(ft, ft, egr).
         VELA_HD ThermoProperties reactantsAt(const scalar* const* Y, label i) const {
+            if (premixed == inhomogeneousEGRMixture)
+                return inhomogeneousMixEGR(species, stoic, Y[0][i], Y[0][i], Y[3][i]);
             if (premixed == inhomogeneousMixture || premixed == inhomogeneousFuMixture)
                 return inhomogeneousMix(species, stoic, Y[0][i], scalar(1));
             return species[0];
@@ -771,6 +796,10 @@ public:
     fv::volScalarField muu() const;
     // heu = he on cells and all boundary faces (XiFoam before ignition).
     void setUnburntToEnergy();
+    // Tu from heu with the unburnt gas (cells, and the boundary faces where
+    // T is not fixed), as correct() does: OpenFOAM 13's XiFluid sets heu = he
+    // before it corrects the thermo.
+    void correctUnburnt();
 
     // Records old-time levels of the energy (start of a time step).
     void storeOldTimes();
