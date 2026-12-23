@@ -259,10 +259,30 @@ public:
     void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
         hFaceAreas_ = std::move(weights);
         hFaceMagSf_ = std::move(magSf);
+        dFaceAreas_ = Array<scalar>();
+        dFaceMagSf_ = Array<scalar>();
+    }
+    // The same, from device arrays: copied to the host only when a solver
+    // asks for them (GAMG agglomeration), not on every mesh move.
+    void setFaceAreas(Array<scalar> weights, Array<scalar> magSf) {
+        hFaceAreas_.clear();
+        hFaceMagSf_.clear();
+        dFaceAreas_ = std::move(weights);
+        dFaceMagSf_ = std::move(magSf);
     }
     const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        if (!dFaceAreas_.empty()) {
+            hFaceAreas_ = dFaceAreas_.toHost();
+            hFaceMagSf_ = dFaceMagSf_.empty() ? std::vector<scalar>{} : dFaceMagSf_.toHost();
+            dFaceAreas_ = Array<scalar>();
+            dFaceMagSf_ = Array<scalar>();
+        }
         return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
     }
+    // A new identity for the same structure (a mesh moved without changing
+    // its faces): caches keyed by the identity (GAMG hierarchies) build
+    // again, as they did when the addressing was rebuilt.
+    void renewId() { id_ = nextId(); }
 
 private:
     void build();
@@ -275,8 +295,9 @@ private:
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_, hRowDiagShares_;
-    std::vector<scalar> hFaceAreas_;
-    std::vector<scalar> hFaceMagSf_;
+    mutable std::vector<scalar> hFaceAreas_;
+    mutable std::vector<scalar> hFaceMagSf_;
+    mutable Array<scalar> dFaceAreas_, dFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;

@@ -459,6 +459,8 @@ private:
     // meshes with coupled patches add their new entries to it).
     std::unique_ptr<linalg::LduAddressing> faceAddressing_;
     std::uint64_t faceAddressingVersion_ = ~std::uint64_t(0);
+    // Topology version of the face-only addressing in ldu_ (no couplings).
+    std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
