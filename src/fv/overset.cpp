@@ -391,9 +391,44 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     nZones_ = 0;
     for (label z : dec_ ? dec_->zoneID : zoneID_) nZones_ = std::max(nZones_, z + 1);
     fringeFacesD_.assign(fringeFaces_);
+    fringeZoneD_.assign(fringeZone_);
+    fringeCountD_.assign(std::vector<label>(fringeCount_.begin(), fringeCount_.end()));
+    fringeSignD_.assign(std::vector<scalar>(fringeSign_.begin(), fringeSign_.end()));
     owner_ = mesh.owner;
     neighbour_ = mesh.neighbour;
+    {
+        std::vector<label> src(ct.size(), -1);
+        for (std::size_t f = 0; f < neighbour_.size(); ++f) {
+            const label o = owner_[f], nb = neighbour_[f];
+            if (ct[o] == overset::hole && ct[nb] == overset::calculated) {
+                src[static_cast<std::size_t>(o)] = nb;
+            } else if (ct[o] == overset::calculated && ct[nb] == overset::hole) {
+                src[static_cast<std::size_t>(nb)] = o;
+            }
+        }
+        std::vector<label> cells, from;
+        for (std::size_t c = 0; c < src.size(); ++c) {
+            if (src[c] < 0) continue;
+            cells.push_back(static_cast<label>(c));
+            from.push_back(src[c]);
+        }
+        holeCellsD_.assign(cells);
+        holeSrcD_.assign(from);
+    }
 }
+
+template <class T>
+bool Overset::copyHoleNeighbours(T* psi) const {
+    const label n = static_cast<label>(holeCellsD_.size());
+    if (n == 0) return false;
+    const label* cells = holeCellsD_.data();
+    const label* from = holeSrcD_.data();
+    parallel_for(n, VELA_LAMBDA(label i) { psi[cells[i]] = psi[from[i]]; });
+    return true;
+}
+
+template bool Overset::copyHoleNeighbours<scalar>(scalar*) const;
+template bool Overset::copyHoleNeighbours<Vec3>(Vec3*) const;
 
 void Overset::printAnalysis(std::ostream& os) const {
     const overset::CellCellStencil& st = stencil_;
@@ -550,24 +585,31 @@ void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) co
 }
 
 void Overset::adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) const {
-    const std::size_t nF = fringeFaces_.size();
+    (void)nInternalFaces;
+    const label nF = static_cast<label>(fringeFaces_.size());
     if (nF == 0 && !dec_) return;
-    const label nAll = dec_ ? nInternalFaces + ctx_.mesh().nGhosts() : nInternalFaces;
-    std::vector<scalar> ph(static_cast<std::size_t>(nAll));
-    mem::copyBackendToHost(ph.data(), phi, sizeof(scalar) * static_cast<std::size_t>(nAll));
-    scalar massIn = 0, massOut = 0;
-    for (std::size_t i = 0; i < nF; ++i) {
-        const label f = fringeFaces_[i];
-        const bool internal = f < nInternalFaces;
-        if (internal ? (zoneId != -1 && fringeZone_[i] != zoneId) : (fringeZone_[i] != zoneId || !fringeCount_[i]))
-            continue;
-        // Out of the calculated cell (fringeSign_ is +1 where the owner is).
-        const scalar flux = internal ? -fringeSign_[i] * ph[f] : ph[f];
-        if (flux < 0)
-            massIn -= flux;
-        else
-            massOut += flux;
-    }
+    // Internal fringe faces: flux out of the calculated cell; processor
+    // faces (after the polyMesh internal faces, oriented out of this
+    // processor's cell) count on their calculated side, in their zone only.
+    const label nPI = ctx_.mesh().nPolyInternalFaces();
+    const label* faces = fringeFacesD_.data();
+    const label* zone = fringeZoneD_.data();
+    const label* count = fringeCountD_.data();
+    const scalar* sign = fringeSignD_.data();
+    const SumsMaxes<2> m = parallel_sum<SumsMaxes<2>>(
+        nF, VELA_LAMBDA(label i) {
+            SumsMaxes<2> t;
+            const label f = faces[i];
+            const bool internal = f < nPI;
+            if (internal ? (zoneId != -1 && zone[i] != zoneId) : (zone[i] != zoneId || !count[i])) return t;
+            const scalar flux = internal ? -sign[i] * phi[f] : phi[f];
+            if (flux < 0)
+                t.v[0] -= flux;
+            else
+                t.v[1] += flux;
+            return t;
+        });
+    scalar massIn = m.v[0], massOut = m.v[1];
     if (dec_) {
         massIn = parallel::sum(massIn);
         massOut = parallel::sum(massOut);
@@ -575,22 +617,19 @@ void Overset::adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) co
     const scalar massCorr = massIn / (massOut + scalar(1e-15));
     if (nF == 0) return;
     const scalar r = std::sqrt(massCorr);
-    std::vector<scalar> scale(nF, scalar(1));
-    for (std::size_t i = 0; i < nF; ++i) {
-        const label f = fringeFaces_[i];
-        if (f < nInternalFaces) {
-            if (zoneId != -1 && fringeZone_[i] != zoneId) continue;
-            const scalar flux = -fringeSign_[i] * ph[f];
-            scale[i] = flux < 0 ? scalar(1) / r : r;
-        } else {
-            if (fringeZone_[i] != zoneId) continue;
-            const scalar flux = fringeSign_[i] > 0 ? ph[f] : -ph[f];
-            if (flux >= 0) scale[i] = massCorr;
-        }
-    }
-    Array<scalar> scaleD;
-    scaleD.assign(scale);
-    scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi);
+    parallel_for(
+        nF, VELA_LAMBDA(label i) {
+            const label f = faces[i];
+            if (f < nPI) {
+                if (zoneId != -1 && zone[i] != zoneId) return;
+                const scalar flux = -sign[i] * phi[f];
+                phi[f] = flux < 0 ? phi[f] / r : phi[f] * r;
+            } else {
+                if (zone[i] != zoneId) return;
+                const scalar flux = sign[i] > 0 ? phi[f] : -phi[f];
+                if (flux >= 0) phi[f] *= massCorr;
+            }
+        });
 }
 
 template <class T>

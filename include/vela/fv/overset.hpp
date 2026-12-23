@@ -85,6 +85,11 @@ public:
     // nCells + slot (slot < nRemote()).
     bool distributed() const { return dec_ != nullptr; }
     // Owner and neighbour of the internal faces (serial mesh).
+    // OpenFOAM v2412 after an overset solve: a hole cell next to a
+    // calculated cell takes the value of the last such neighbour in
+    // internal-face order (on the device). False when there is none.
+    template <class T>
+    bool copyHoleNeighbours(T* psi) const;
     const std::vector<label>& owners() const { return owner_; }
     const std::vector<label>& neighbours() const { return neighbour_; }
     label nRemote() const { return remote_ ? remote_->nSlots() : 0; }
@@ -157,7 +162,11 @@ private:
     label nZones_ = 0;
     // Host topology of the last update (for stabiliseNorm).
     std::vector<label> owner_, neighbour_;
-    Array<label> fringeFacesD_;
+    Array<label> fringeFacesD_, fringeZoneD_, fringeCountD_;
+    Array<scalar> fringeSignD_;
+    // Hole cells with a calculated neighbour, and that neighbour (the last
+    // in face order).
+    Array<label> holeCellsD_, holeSrcD_;
     label nBaseCoeffs_ = 0;
     // Decomposed runs.
     std::unique_ptr<Decomposition> dec_;

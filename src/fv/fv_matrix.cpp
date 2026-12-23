@@ -1052,26 +1052,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
     // to a calculated cell takes that cell's value, in internal-face order
     // (decomposed: this processor's internal faces, not its processor faces).
-    if (io::v2412Dialect()) {
-        const std::vector<label>& ct = ov.stencil().cellTypes;
-        const std::vector<label>& own = ov.owners();
-        const std::vector<label>& nei = ov.neighbours();
-        std::vector<T> h = psi_->internal().toHost();
-        bool changed = false;
-        for (std::size_t f = 0; f < nei.size(); ++f) {
-            const label o = own[f], nb = nei[f];
-            if (ct[o] == overset::hole && ct[nb] == overset::calculated) {
-                h[static_cast<std::size_t>(o)] = h[static_cast<std::size_t>(nb)];
-                changed = true;
-            } else if (ct[o] == overset::calculated && ct[nb] == overset::hole) {
-                h[static_cast<std::size_t>(nb)] = h[static_cast<std::size_t>(o)];
-                changed = true;
-            }
-        }
-        if (changed) {
-            psi_->internal().assign(h);
-            psi_->updateGhosts();
-        }
+    if constexpr (nc == 1 || nc == 3) {
+        if (io::v2412Dialect() && ov.copyHoleNeighbours(psi_->internal().data())) psi_->updateGhosts();
     }
     return perfs;
 }
