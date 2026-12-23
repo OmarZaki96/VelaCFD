@@ -27,6 +27,10 @@
 # comms/data.out before each energy equation. Must-fail control: the
 # external program's first values 300 -> 301.
 #
+# The case also runs wallHeatFlux and a later sets function object that
+# samples p and wallHeatFlux on lineFace sets (OpenFOAM 13 stores the
+# wallHeatFlux field, so the sample finds it); the .xy files are compared.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]
@@ -97,6 +101,20 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 2;
 writeControl timeStep; writeInterval 10; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+functions
+{
+    wallHeatFlux { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); executeControl writeTime; writeControl writeTime; }
+    sample
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPointFace;
+        setFormat raw; fields (p wallHeatFlux);
+        sets
+        {
+            floorLine { type lineFace; axis x; start (0.01 0 5.5); end (9.99 0 5.5); }
+            wallLine { type lineFace; axis y; start (0 0.01 5.5); end (10 4.99 5.5); }
+        }
+    }
+}
 EOF2
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -193,6 +211,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refCpl/$END/$f" > "$REF/coupled/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    mkdir -p "$REF/sample"
+    for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -215,6 +235,26 @@ if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" $NAMES; then
 else
     echo "FAIL hot room (buoyant fluid)"; fail=1
 fi
+for s in floorLine wallLine; do
+    if python3 - "$WORK/case/postProcessing/sample/$END/$s.xy" "$REF/sample/$s.xy" "$TOL" <<'EOF2'
+import sys
+def rows(p):
+    return [[float(x) for x in l.split()] for l in open(p) if l.strip() and not l.startswith('#')]
+def head(p):
+    return [l for l in open(p) if l.startswith('#')]
+a, b, tol = rows(sys.argv[1]), rows(sys.argv[2]), float(sys.argv[3])
+assert head(sys.argv[1]) == head(sys.argv[2]), (head(sys.argv[1]), head(sys.argv[2]))
+assert len(a) == len(b) and all(len(x) == len(y) for x, y in zip(a, b)), "row layout differs"
+d = max(abs(x - y) / max(abs(y), 1.0) for r, q in zip(a, b) for x, y in zip(r, q))
+print("  %s: max rel diff %.3e" % (sys.argv[1].split("/")[-1], d))
+sys.exit(0 if d < tol else 1)
+EOF2
+    then
+        echo "PASS sample $s (p, wallHeatFlux)"
+    else
+        echo "FAIL sample $s (p, wallHeatFlux)"; fail=1
+    fi
+done
 setUp "$WORK/control" 1.45
 runVela "$WORK/control"
 # shellcheck disable=SC2086

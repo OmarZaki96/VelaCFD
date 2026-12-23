@@ -1338,10 +1338,10 @@ void SetsOF13::write() {
     for (const std::string& n : fields_) {
         Field f;
         f.name = n;
-        if (const fv::volScalarField* s = reg.scalarField(n)) {
+        if (const fv::volScalarField* s = scalarField(n)) {
             f.cmpts = {""};
             addComponents(f, *s, {s->internalToHost()}, {s->boundaryToHost()});
-        } else if (const fv::volVectorField* v = reg.vectorField(n)) {
+        } else if (const fv::volVectorField* v = vectorField(n)) {
             f.cmpts = {"x", "y", "z"};
             const auto ci = v->internalToHost();
             const auto bi = v->boundaryToHost();
