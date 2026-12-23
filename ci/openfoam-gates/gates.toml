@@ -857,6 +857,13 @@ script = "tests/solvers/des2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "desBlendingFactor"
+title = "blendingFactor function object on a DEShybrid scheme (v1912 internal faces, 1 - minimum; v2412 all faces, minimum) against live v1912 and stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/des_blending_factor_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fieldAverage2412"
 title = "OpenFOAM v2412 windowed fieldAverage (exact and approximate windows, windowName, useNamePrefix) against stored v2412 results"
 shard = "heat-a"

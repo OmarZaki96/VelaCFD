@@ -498,27 +498,54 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     const scalar* nt = nutF ? nutF->internal().data() : nullptr;
     const scalar* nl = nuLamF ? nuLamF->internal().data() : nullptr;
     const scalar sqrt2 = std::sqrt(scalar(2));
+    // sigma from grad(U), nuEff (or nut and the laminar nu) and delta.
+    auto sigmaOf = [=] VELA_HD(const Tensor& gr, scalar nuE, scalar nuT0, scalar nuL, scalar dl) {
+        const scalar S = sqrt2 * std::sqrt(magSqr(symm(gr)));
+        const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(gr)));
+        const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+        const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
+        const scalar K = maxS(std::sqrt(S2O2), kMin);
+        scalar nuT = nuE;
+        if (gam) {
+            const scalar csd = Cs * dl;
+            nuT = maxS(nuT0, minS(csd * csd * S, nutLim * nuT0)) + nuL;
+        }
+        const scalar lTurb = std::sqrt(maxS(nuT / (c09 * K), scalar(0)));
+        const scalar B2 = B * B;
+        const scalar gB = std::tanh(B2 * B2);
+        const scalar A = CH2 * maxS(scalar(0), CDES * dl / maxS(lTurb * gB, lMin) - scalar(0.5));
+        return maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+    };
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
-            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
-            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
-            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
-            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
-            const scalar K = maxS(std::sqrt(S2O2), kMin);
-            scalar nuT = nu[c];
-            if (nt) {
-                const scalar csd = Cs * dl[c];
-                nuT = maxS(nt[c], minS(csd * csd * S, nutLim * nt[c])) + (nl ? nl[c] : nuLam0);
-            }
-            const scalar lTurb = std::sqrt(maxS(nuT / (c09 * K), scalar(0)));
-            const scalar B2 = B * B;
-            const scalar gB = std::tanh(B2 * B2);
-            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
-            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+            fc[c] = sigmaOf(g[c], nu[c], nt ? nt[c] : scalar(0), nl ? nl[c] : nuLam0, dl[c]);
         });
-    // Boundary values only feed boundary faces, where both schemes take the
-    // boundary value; coupled faces read the neighbour cells.
+    // Boundary values: OpenFOAM evaluates the same expression on the patch
+    // values of grad(U), nut, nu and the LES delta, whose uncoupled patches
+    // keep their initial SMALL (calculated). They feed the boundary faces
+    // (where both schemes take the boundary value, so only the
+    // blendingFactor function object sees them); coupled faces read the
+    // neighbour cells.
     factor.correctBoundaryConditions();
+    {
+        const Tensor* gb = gU->boundary().data();
+        const scalar* nub = nuEff->boundary().data();
+        const scalar* ntb = nutF ? nutF->boundary().data() : nullptr;
+        const scalar* nlb = nuLamF ? nuLamF->boundary().data() : nullptr;
+        scalar* fb = factor.boundary().data();
+        const scalar dSmall = scalar(1.0e-15);
+        const auto& patches = ctx.patches();
+        for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+            const Patch& p = patches[pi];
+            if (p.size == 0 || ctx.coupledPatch(static_cast<label>(pi))) continue;
+            const label b0 = p.start - ctx.nInternalFaces();
+            parallel_for(
+                p.size, VELA_LAMBDA(label i) {
+                    const label b = b0 + i;
+                    fb[b] = sigmaOf(gb[b], nub[b], ntb ? ntb[b] : scalar(0), nlb ? nlb[b] : nuLam0, dSmall);
+                });
+        }
+    }
     return fvc::interpolate(factor);
 }
 
@@ -1054,6 +1081,10 @@ void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
 
 // ==================================================================== fvc
 namespace fvc {
+
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    return desHybridFactor(ctx, d);
+}
 
 template <class T>
 SurfaceField<T> interpolate(const VolField<T>& vf) {

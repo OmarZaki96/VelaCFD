@@ -1671,6 +1671,9 @@ private:
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    // DEShybrid: the face blending factor is reduced to the cells.
+    std::shared_ptr<const fv::DesHybridScheme> des_;
+    double tolerance_ = 1e-3;
 };
 
 // nearWallFields: copies of fields whose values on the selected patches are

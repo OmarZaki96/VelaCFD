@@ -923,10 +923,15 @@ from its first step. Other condition types are refused.
   values alone. Other geometry types are refused.
 - `blendingFactor` (`field`, `phi`, `result`): `blendingFactor(<field>)`
   and `blendingFactor.dat` (cells using scheme 1, scheme 2 and blended).
-  None of VelaCFD's convection schemes is blended, so, as v1912 for such
-  schemes, the factor is 0 everywhere (zeroGradient patches) and every
-  cell counts as scheme 1; blended schemes (`localBlended`, `CoBlended`,
-  ...) are refused.
+  On a `DEShybrid` scheme the field is the minimum of the scheme's face
+  factor over each cell's faces: v1912 takes the internal faces and
+  writes 1 - minimum; v2412 also takes coupled and boundary faces (whose
+  factor comes from the patch values, with the LES delta at SMALL) and
+  writes the minimum. `tolerance` (default 1e-3) sorts the cells into the
+  three counts. Other convection schemes are not blended, so, as v1912
+  for such schemes, the factor is 0 everywhere (zeroGradient patches) and
+  every cell counts as scheme 1; the other blended schemes (`localBlended`,
+  `CoBlended`, ...) are refused.
 - `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
   copies of the fields whose values on the selected patches (written as
   `calculated`) are the cellPoint values at `distance` inside the domain

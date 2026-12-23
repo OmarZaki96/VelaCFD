@@ -1145,15 +1145,22 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
     const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
-    dict.getOrDefault<double>("tolerance", 1e-3);  // only matters for blended schemes
+    tolerance_ = dict.getOrDefault<double>("tolerance", 1e-3);
+    if (!(tolerance_ > 0 && tolerance_ < 1))
+        throw std::runtime_error(dict.path() + "/tolerance: must be in (0, 1)");
     const std::string term = "div(" + phi + "," + field_ + ")";
     const io::Dictionary& div = host.schemes().dict().subDict("divSchemes");
     const io::Entry* e = div.findEntry(term);
     if (!e) e = div.findEntry("default");
     if (!e || (e->stream().size() == 1 && e->stream()[0].isWord("none")))
         throw std::runtime_error(div.path() + ": entry '" + term + "' not found (blendingFactor " + name_ + ")");
+    {
+        const fv::DivScheme ds = host.schemes().div(term);
+        if (ds.interp.kind == fv::Interp::DEShybrid) des_ = ds.interp.des;
+    }
     for (const io::Token& t : e->stream()) {
         if (!t.isWord()) continue;
+        if (des_) break;
         if (t.text != "Gauss" && t.text != "bounded" && t.text.find("lended") != std::string::npos) {
             io::refuse("functionObjects", dict.path() + ": blendingFactor of the blended scheme " + t.text);
         }
@@ -1167,24 +1174,73 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     publish(*result_, &dims_);
 }
 
-void BlendingFactor::execute() {}
+// OpenFOAM blendingFactor on a DEShybrid scheme: the minimum of the face
+// factors of each cell (fvc::cellReduce, null value GREAT). v2412 reduces
+// over internal, coupled and uncoupled boundary faces and writes the
+// minimum; v1912 reduces over the internal faces only and writes
+// 1 - minimum (as for its other blended schemes).
+void BlendingFactor::execute() {
+    if (!des_) return;
+    const fv::FvContext& ctx = host_.context();
+    std::vector<scalar> ff = fv::fvc::desHybridBlendingFactor(ctx, *des_).values().toHost();
+    // The boundary faces of coupled patches are not faces of the cells
+    // here (their coupled faces are); keep them out of the minimum.
+    const auto& patches = ctx.patches();
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        if (!ctx.coupledPatch(static_cast<label>(pi))) continue;
+        const Patch& p = patches[pi];
+        for (label i = 0; i < p.size; ++i) ff[static_cast<std::size_t>(p.start + i)] = scalar(1e15);
+    }
+    Array<scalar> fd;
+    fd.assign(ff);
+    const FvMeshView v = ctx.view().m;
+    const scalar* fp = fd.data();
+    const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+    const label nFacesUsed = v2412 ? v.nFaces : ctx.mesh().nPolyInternalFaces();
+    scalar* out = result_->internal().data();
+    parallel_for(
+        v.nCells, VELA_LAMBDA(label c) {
+            scalar m = scalar(1e15);
+            for (label k = v.cellFaceOffsets[c]; k < v.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.cellFaces[k];
+                if (f >= nFacesUsed) continue;
+                const scalar x = fp[f];
+                if (x < m) m = x;
+            }
+            out[c] = v2412 ? m : 1 - m;
+        });
+    result_->correctBoundaryConditions();
+}
 
 void BlendingFactor::write() {
+    long long n1 = 0, n2 = 0, nb = 0;
+    if (des_) {
+        const std::vector<scalar> v = result_->internal().toHost();
+        for (label c = 0; c < host_.context().nCells(); ++c) {
+            if (v[c] < tolerance_) ++n1;
+            else if (v[c] > 1 - tolerance_) ++n2;
+            else ++nb;
+        }
+    } else {
+        n1 = static_cast<long long>(host_.context().nCells());
+    }
+    if (parallel::nRanks() > 1) {
+        scalar n[3] = {static_cast<scalar>(n1), static_cast<scalar>(n2), static_cast<scalar>(nb)};
+        parallel::sum(n, 3);
+        n1 = std::llround(n[0]);
+        n2 = std::llround(n[1]);
+        nb = std::llround(n[2]);
+    }
     if (log_) {
-        host_.log() << "--> VelaCFD Warning: " << scheme_ << " is not a blended scheme. Not calculating "
-                    << result_->name() << "\n";
+        if (!des_)
+            host_.log() << "--> VelaCFD Warning: " << scheme_ << " is not a blended scheme. Not calculating "
+                        << result_->name() << "\n";
         host_.log() << "    functionObjects::blendingFactor " << name_ << " writing field: " << result_->name() << "\n";
     }
     writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
-    double nCells = static_cast<double>(result_->internal().size());
-    if (parallel::nRanks() > 1) {
-        scalar n = static_cast<scalar>(nCells);
-        parallel::sum(&n, 1);
-        nCells = static_cast<double>(n);
-    }
-    const long long n1 = static_cast<long long>(std::llround(nCells));
     if (log_) {
-        host_.log() << "    scheme 1 cells :  " << n1 << "\n    scheme 2 cells :  0\n    blended cells  :  0\n\n";
+        host_.log() << "    scheme 1 cells :  " << n1 << "\n    scheme 2 cells :  " << n2 << "\n    blended cells  :  "
+                    << nb << "\n\n";
     }
     DatFile& f = file("blendingFactor");
     if (!headerWritten_) {
@@ -1193,7 +1249,7 @@ void BlendingFactor::write() {
         headerWritten_ = true;
     }
     f.time(host_.timeName());
-    f.os() << "\t" << n1 << "\t0\t0";
+    f.os() << "\t" << n1 << "\t" << n2 << "\t" << nb;
     f.endRow();
 }
 
