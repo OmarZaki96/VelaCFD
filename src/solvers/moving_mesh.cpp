@@ -31,6 +31,8 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/device_geometry.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/geometry_kernels.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -325,8 +327,46 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
         Array<Vec3>& up = mp->refValue();
         movingWallVelocity(v.Cf, mesh_->oldFaceCentresDevice().data(), v.Sf, ddtMeshPhi().data(), mp->start(),
                            mp->size(), static_cast<scalar>(dt), atRest, up.data());
+        if (!atRest && stitchedOriginalPatch(i)) stitchedWallVelocity(i, dt, up);
     }
     return any;
+}
+
+// Whether patch i is the original patch of a non-conformal couple that is
+// stitched again after each move.
+bool IncompressibleSolver::stitchedOriginalPatch(label i) const {
+    const auto& patches = ctx_->patches();
+    const std::string& name = patches[static_cast<std::size_t>(i)].name;
+    for (const Patch& p : patches)
+        if (p.type == "nonConformalCyclic" && p.coupling.stitchMoving && p.coupling.originalPatch == name) return true;
+    return false;
+}
+
+// OpenFOAM 13 movingWallVelocity on a stitched original patch: the wall
+// motion Up comes from the POLY face centres (polyPatch::faceCentres() and
+// face::centre(oldPoints)), not the stitched remainder's centre; only the
+// normal and the mesh flux are the stitched face's.
+void IncompressibleSolver::stitchedWallVelocity(label i, double dt, Array<Vec3>& up) {
+    const Patch& patch = ctx_->patches()[static_cast<std::size_t>(i)];
+    const MeshGeometry& g = mesh_->hostGeometry();
+    const std::vector<scalar> mph = ddtMeshPhi().toHost();
+    const std::vector<label>& polyFace = mesh_->polyFaces();
+    const PolyMesh& pm = *movedMesh_;
+    const bool foundation = foundationGeometry();
+    std::vector<Vec3> u(static_cast<std::size_t>(patch.size));
+    for (label k = 0; k < patch.size; ++k) {
+        const label f = patch.start + k;
+        const label pf = polyFace[static_cast<std::size_t>(f)];
+        Vec3 c1, c0, a;
+        geom::faceCentreAndArea(pm.face(pf), pm.faceSize(pf), pm.points.data(), foundation, c1, a);
+        geom::faceCentreAndArea(pm.face(pf), pm.faceSize(pf), stepStartPoints_.data(), foundation, c0, a);
+        const Vec3 Uc = (c1 - c0) / static_cast<scalar>(dt);
+        const scalar magSf = mag(g.faceAreas[f]);
+        const Vec3 nf = g.faceAreas[f] / magSf;
+        const scalar Un = mph[f] / (magSf + kVSmallMotion);
+        u[static_cast<std::size_t>(k)] = Uc + nf * (Un - dot(nf, Uc));
+    }
+    up.assign(u);
 }
 
 void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
@@ -830,7 +870,7 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
         if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;
         const std::string pt = p_->patchField(static_cast<label>(i)).type();
         if (pt != "nonConformalCyclic") refuse("a " + pt + " condition on " + p.name);
-        if (turbulence_ && turbulence_->type() != "laminar")
+        if (turbulence_ && turbulence_->type() != "laminar" && turbulence_->type() != "Stokes")
             for (const Patch& o : patches)
                 if (o.name == p.coupling.originalPatch && o.type == "wall")
                     refuse("a turbulence model with a wall original patch (" + o.name + ")");

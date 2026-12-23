@@ -552,6 +552,8 @@ public:
     // wherever OpenFOAM updates U's boundary coefficients.
     // Returns whether U has such a patch.
     bool updateMovingWallVelocity(bool atRest = false);
+    bool stitchedOriginalPatch(label i) const;
+    void stitchedWallVelocity(label i, double dt, Array<Vec3>& up);
     // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
     // Crank-Nicolson ddt(U): the coefficients update (one fvc::meshPhi(U)
     // call per patch) unless already updated since U's boundary was last
