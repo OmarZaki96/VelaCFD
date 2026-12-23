@@ -933,16 +933,35 @@ applied after each pass:
 Point patches: the mesh patches and the extra `meshPoint` patches of
 `constant/polyMesh/pointMesh/boundary` (as v2412's `surfaceMeshExtract
 -featureAngle` and `-extractZonePoints` write them). Point conditions:
-`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`.
+`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`,
+and the two that pull a mesh onto its geometry:
+
+- `surfaceSlipDisplacement` with `projectMode nearest` and one
+  `triSurfaceMesh` OBJ surface in `constant/triSurface`: each patch point
+  goes to its nearest point on the surface (polygons are split into
+  triangles from their first point, as v2412 reads them).
+- `edgeSlipDisplacement` with an edgeMesh (`.eMesh`) in
+  `constant/triSurface`: each point goes to its nearest point on the
+  edges, the move limited to `|velocity| deltaT` a step.
+
+Both project at the start of each step and again after every smoothing
+pass (in patch order, so a feature-edge patch listed after the surface
+patches has the last word on its points).
 
 Gate v2412PointSmoothing (tests/solvers/v2412_point_smoothing_validation.sh):
-the v2412 badMove tutorial (laplacian, relaxation) and a coarser
-faceZoneBlock (geometricElementTransform) on stored v2412 meshes match the
-stored v2412 points to the last bit.
+the v2412 badMove tutorial (laplacian, relaxation), a coarser
+faceZoneBlock (geometricElementTransform) and the pipe tutorial (surface
+and edge slip, plus a variant where the edge velocity limit binds) on
+stored v2412 meshes match the stored v2412 points to the last bit. The
+v2412 bendJunction tutorial (five OBJ surfaces, feature edges, 10
+laplacian passes) matches to the last bit too, but its 62,000-point mesh
+is too big to store.
 
 Not yet (refused with `[dynamicMesh]`): the equipotential and
-laplacianConstraint smoothers, `surfaceSlipDisplacement`,
-`edgeSlipDisplacement` and `pointAttraction` with this solver,
+laplacianConstraint smoothers, `surfaceSlipDisplacement` with
+`fixedNormal`/`pointNormal`, `frozenPointsZone`, `scale`, STL or several
+surfaces, `edgeSlipDisplacement` from an extendedFeatureEdgeMesh or with
+`frozenPointsZone`, `pointAttraction` with this solver,
 `multiDisplacement`, 2-D meshes and decomposed runs.
 
 ## Layer addition and removal

@@ -14,12 +14,20 @@
 #   coarser mesh (10 x 10 x 10, y grading 10): the points of a faceZone (a
 #   meshPoint patch) move with a table, geometricElementTransform smoother
 #   (transformationParameter 0.667), 10 passes; 6 steps.
-# The meshes and their point patches are stored as v2412 wrote them
-# (v2412's blockMesh, topoSet, surfaceMeshExtract -featureAngle); Vela and
-# v2412 agree to the last bit; tolerance 1e-12.
+# - pipe: the v2412 tutorial mesh/blockMesh/pipe (a bent pipe meshed by
+#   blockMesh onto a curve): every patch slides on the mesh's own surface
+#   (surfaceSlipDisplacement, nearest, an OBJ of quads) and the feature
+#   edges (meshPoint patches) on its edgeMesh (edgeSlipDisplacement),
+#   geometricElementTransform, 1 pass; 10 steps.
+# - pipeClip: the same with the laplacian smoother, 3 passes, and the edge
+#   moves clipped by a small edgeSlipDisplacement velocity; 3 steps.
+# The meshes, their point patches and the pipe's surface and edgeMesh are
+# stored as v2412 wrote them (v2412's blockMesh, topoSet,
+# surfaceMeshExtract -featureAngle, surfaceFeatureExtract); Vela and v2412
+# agree to the last bit; tolerance 1e-12.
 # (meshQuality holds v2412's etc/caseDicts/meshQualityDict values.)
 # Must-fail controls: badMove with the second relaxation factor 0.7, zoneBlock
-# with transformationParameter 0.6.
+# with transformationParameter 0.6, pipeClip with a 10% larger velocity.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412's environment (WM_PROJECT_DIR)
 # rewrites the stored meshes and points.
@@ -168,6 +176,48 @@ EOF2
     } > "$c/system/topoSetDict"
 }
 
+setUpPipe() {  # dir [smoother passes edge-velocity endTime]
+    local c=$1 smoother=${2:-geometricElementTransform} passes=${3:-1} vel=${4:-1} end=${5:-10}
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant/polyMesh" "$c/system"
+    controlDict "$c" "$end"
+    { header dictionary dynamicMeshDict
+      cat <<EOF2
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver displacementPointSmoothing;
+displacementPointSmoothingCoeffs
+{
+    pointSmoother $smoother;
+    transformationParameter 0.667;
+    nPointSmootherIter $passes;
+}
+EOF2
+    } > "$c/constant/dynamicMeshDict"
+    { header pointVectorField pointDisplacement
+      cat <<EOF2
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    wallsEdges { type edgeSlipDisplacement; file "blockMesh.eMesh"; velocity ($vel $vel $vel); }
+    boundaryEdges { \$wallsEdges; }
+    sideEdges { \$wallsEdges; }
+    ".*"
+    {
+        type surfaceSlipDisplacement; value uniform (0 0 0); projectMode nearest;
+        geometry { box { type triSurfaceMesh; file blockMesh.obj; } }
+    }
+}
+EOF2
+    } > "$c/0/pointDisplacement"
+    if [ -n "${MAKE_REFERENCE:-}" ]; then
+        local t="$WM_PROJECT_DIR/tutorials/mesh/blockMesh/pipe"
+        cp "$t/system/blockMeshDict" "$t/system/surfaceFeatureExtractDict" "$c/system/"
+        mkdir -p "$c/constant/geometry"
+        cp "$WM_PROJECT_DIR/tutorials/resources/geometry/curve2.vtk.gz" "$c/constant/geometry/"
+    fi
+}
+
 # The v2412 mesh (and its point patches): made by v2412 for the reference,
 # otherwise copied from the stored files.
 makeMesh() {  # dir case
@@ -176,7 +226,13 @@ makeMesh() {  # dir case
         (cd "$c" && blockMesh > log.blockMesh 2>&1)
         [ "$name" = zoneBlock ] && (cd "$c" && topoSet > log.topoSet 2>&1)
         mkdir -p "$c/constant/triSurface"
-        if [ "$name" = badMove ]; then
+        if [ "$name" = pipe ]; then
+            mkdir -p "$REF/$name/pointMesh"
+            (cd "$c" && surfaceMeshExtract -featureAngle 50 constant/triSurface/blockMesh.obj \
+                > log.surfaceMeshExtract 2>&1)
+            (cd "$c" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1)
+            for f in blockMesh.obj blockMesh.eMesh; do gzip -9nc "$c/constant/triSurface/$f" > "$REF/$name/$f.gz"; done
+        elif [ "$name" = badMove ]; then
             (cd "$c" && surfaceMeshExtract -featureAngle 45 -patches '(minX maxY)' constant/triSurface/blockMesh.obj \
                 > log.surfaceMeshExtract 2>&1)
         else
@@ -192,8 +248,12 @@ makeMesh() {  # dir case
         for f in $MESHFILES; do
             [ -f "$REF/$name/$f.gz" ] && gunzip -c "$REF/$name/$f.gz" > "$c/constant/polyMesh/$f"
         done
+        if [ "$name" = pipe ]; then
+            mkdir -p "$c/constant/triSurface"
+            for f in blockMesh.obj blockMesh.eMesh; do gunzip -c "$REF/$name/$f.gz" > "$c/constant/triSurface/$f"; done
+        fi
     fi
-    rm -f "$c/system/blockMeshDict" "$c/system/topoSetDict"
+    rm -f "$c/system/blockMeshDict" "$c/system/topoSetDict" "$c/system/surfaceFeatureExtractDict"
 }
 
 run() {  # dir
@@ -228,13 +288,15 @@ EOF2
 }
 
 fail=0
-check() {  # name setup times...
+check() {  # name setup times...  (setup: a command, \$c the case)
     local name=$1 setup=$2; shift 2
-    local c="$WORK/$name"
-    $setup "$c"
-    makeMesh "$c" "$name"
+    local c="$WORK/$name" mesh=$name
+    [ "$name" = pipeClip ] && mesh=pipe
+    eval "$setup"
+    makeMesh "$c" "$mesh"
     run "$c" || { echo "FAIL $name: the run failed"; tail -5 "$c/log.run"; fail=1; return; }
     if [ -n "${MAKE_REFERENCE:-}" ]; then
+        mkdir -p "$REF/$name"
         for t in "$@"; do gzip -9nc "$c/$t/polyMesh/points" > "$REF/$name/points.$t.gz"; done
         echo "wrote $REF/$name"
         return
@@ -250,9 +312,10 @@ check() {  # name setup times...
 
 mustFail() {  # name setup-command times...
     local name=$1 setup=$2; shift 2
-    local c="$WORK/$name"
+    local c="$WORK/$name" mesh=${name%%-*}
+    [ "$mesh" = pipeClip ] && mesh=pipe
     eval "$setup"
-    makeMesh "$c" "${name%%-*}"
+    makeMesh "$c" "$mesh"
     run "$c" || { echo "ok   $name: the control run fails"; return; }
     local d
     d=$(compare "$c" "${name%%-*}" "$@")
@@ -263,11 +326,14 @@ mustFail() {  # name setup-command times...
     fi
 }
 
-check badMove setUpBadMove 1 2 5 10
-check zoneBlock setUpZoneBlock 1 3 6
+check badMove 'setUpBadMove "$c"' 1 2 5 10
+check zoneBlock 'setUpZoneBlock "$c"' 1 3 6
+check pipe 'setUpPipe "$c"' 1 10
+check pipeClip 'setUpPipe "$c" laplacian 3 0.002 3' 1 3
 if [ -z "${MAKE_REFERENCE:-}" ]; then
     mustFail badMove-relax "setUpBadMove \"\$c\" '1.0 0.7 0.6 0.4 0.2 0.0'" 1 2 5 10
     mustFail zoneBlock-tp "setUpZoneBlock \"\$c\" 0.6" 1 3 6
+    mustFail pipeClip-velocity 'setUpPipe "$c" laplacian 3 0.0022 3' 1 3
 fi
 [ $fail = 0 ] && echo "== displacementPointSmoothing matches OpenFOAM v2412"
 exit $fail

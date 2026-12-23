@@ -17,16 +17,23 @@
 // Point patches: the mesh patches and the extra point patches of
 // constant/polyMesh/pointMesh/boundary (v2412 meshPoint patches, as
 // surfaceMeshExtract -featureAngle writes them). Point conditions: slip,
-// fixedValue, uniformFixedValue, zeroGradient and calculated.
+// fixedValue, uniformFixedValue, zeroGradient, calculated,
+// surfaceSlipDisplacement (projectMode nearest onto a triSurfaceMesh) and
+// edgeSlipDisplacement (nearest point of an edgeMesh, the move clipped to
+// velocity*deltaT).
 #include "point_smoothing_motion.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
+#include "../utilities/foam_octree.hpp"
+#include "../utilities/foam_tri_geometry.hpp"
 #include "../utilities/mesh_quality.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mesh_motion.hpp"
@@ -39,6 +46,8 @@ namespace vela::solvers {
 namespace {
 
 namespace fs = std::filesystem;
+namespace octree = utilities::octree;
+namespace trigeom = utilities::trigeom;
 constexpr scalar kSmall = 1e-15;        // OpenFOAM SMALL
 constexpr scalar kRootVSmall = 1e-150;  // OpenFOAM ROOTVSMALL
 constexpr scalar kVSmall = 1e-300;      // OpenFOAM VSMALL
@@ -169,6 +178,184 @@ std::vector<std::array<label, 2>> cellEdges(const PolyMesh& m, const std::vector
     return out;
 }
 
+// A file's text, refused (as missing) in the name of the motion solver.
+std::string readText(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open " + path);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// v2412 triSurfaceMesh as surfaceSlipDisplacement searches it: an OBJ read
+// as OBJsurfaceFormat reads it into triangles (points as listed, polygons
+// fanned from their first point), in an octree over the inflated bounding
+// box of the points (maxLevel 10, leaf size 10, duplicity 3), the nearest
+// point by triangle::nearestPoint.
+class NearestSurface {
+public:
+    explicit NearestSurface(const std::string& path) {
+        std::istringstream in(readText(path));
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto hash = line.find('#');
+            if (hash != std::string::npos) line.erase(hash);
+            std::istringstream ls(line);
+            std::vector<std::string> tok;
+            for (std::string w; ls >> w;) tok.push_back(w);
+            if (tok.size() < 2) continue;
+            if (tok[0] == "v") {
+                if (tok.size() < 4) throw std::runtime_error(path + ": bad vertex line: " + line);
+                pts_.push_back(octree::v3(std::strtod(tok[1].c_str(), nullptr), std::strtod(tok[2].c_str(), nullptr),
+                                          std::strtod(tok[3].c_str(), nullptr)));
+            } else if (tok[0] == "f") {
+                std::vector<label> f;
+                for (std::size_t k = 1; k < tok.size(); ++k)
+                    f.push_back(static_cast<label>(std::stol(tok[k].substr(0, tok[k].find('/')))) - 1);
+                for (std::size_t k = 1; k + 1 < f.size(); ++k) tris_.push_back({f[0], f[k], f[k + 1]});
+            }
+        }
+        if (tris_.empty()) throw std::runtime_error(path + ": no faces");
+        for (const auto& t : tris_)
+            for (label v : t)
+                if (v < 0 || v >= static_cast<label>(pts_.size()))
+                    throw std::runtime_error(path + ": face vertex out of range");
+        tree_.build(
+            octree::searchDomain(pts_), static_cast<label>(tris_.size()),
+            [&](label k, const octree::Box& b) {
+                const auto& t = tris_[static_cast<std::size_t>(k)];
+                return trigeom::triOverlapsBox(pts_[static_cast<std::size_t>(t[0])],
+                                               pts_[static_cast<std::size_t>(t[1])],
+                                               pts_[static_cast<std::size_t>(t[2])], b);
+            },
+            10, 10, 3.0);
+    }
+    bool nearest(const Vec3& sample, double distSqr, Vec3& hit) const {
+        const label k = tree_.findNearest(
+            sample, distSqr, [&](const std::vector<label>& shapes, const Vec3& smp, double& best, label& bi) {
+                for (label s2 : shapes) {
+                    const auto& t = tris_[static_cast<std::size_t>(s2)];
+                    const Vec3 np =
+                        trigeom::triNearest(pts_[static_cast<std::size_t>(t[0])], pts_[static_cast<std::size_t>(t[1])],
+                                            pts_[static_cast<std::size_t>(t[2])], smp);
+                    const Vec3 d = np - smp;
+                    const double dd = std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z);
+                    if (dd * dd < best) {
+                        best = dd * dd;
+                        bi = s2;
+                        hit_ = np;
+                    }
+                }
+            });
+        if (k < 0) return false;
+        hit = hit_;
+        return true;
+    }
+
+private:
+    std::vector<Vec3> pts_;
+    std::vector<std::array<label, 3>> tris_;
+    octree::Tree tree_;
+    mutable Vec3 hit_{};
+};
+
+// v2412 edgeSlipDisplacement's edge tree: an edgeMesh (.eMesh: points then
+// edges), an octree over the inflated bounding box of its points (maxLevel
+// 8, leaf size 10, duplicity 3), edges in the boxes their segment meets,
+// the nearest point by line::nearestDist.
+class NearestEdges {
+public:
+    explicit NearestEdges(const std::string& path) {
+        std::string text = readText(path);
+        // Past the FoamFile header, without comments or brackets.
+        const auto h = text.find("FoamFile");
+        if (h != std::string::npos) text.erase(0, text.find('}', h) + 1);
+        std::string clean;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text.compare(i, 2, "//") == 0) {
+                i = text.find('\n', i);
+                if (i == std::string::npos) break;
+            } else if (text.compare(i, 2, "/*") == 0) {
+                i = text.find("*/", i);
+                if (i == std::string::npos) break;
+                ++i;
+            } else {
+                clean += (text[i] == '(' || text[i] == ')') ? ' ' : text[i];
+            }
+        }
+        std::istringstream in(clean);
+        std::string w;
+        auto next = [&]() {
+            if (!(in >> w)) throw std::runtime_error(path + ": truncated edgeMesh");
+            return w;
+        };
+        const long nP = std::stol(next());
+        for (long i = 0; i < nP; ++i) {
+            const double x = std::strtod(next().c_str(), nullptr);
+            const double y = std::strtod(next().c_str(), nullptr);
+            const double z = std::strtod(next().c_str(), nullptr);
+            pts_.push_back(octree::v3(x, y, z));
+        }
+        const long nE = std::stol(next());
+        for (long i = 0; i < nE; ++i) {
+            const label a = static_cast<label>(std::stol(next()));
+            const label b = static_cast<label>(std::stol(next()));
+            if (a < 0 || b < 0 || a >= static_cast<label>(nP) || b >= static_cast<label>(nP))
+                throw std::runtime_error(path + ": edge point out of range");
+            edges_.push_back({a, b});
+        }
+        if (edges_.empty()) throw std::runtime_error(path + ": no edges");
+        tree_.build(
+            octree::searchDomain(pts_), static_cast<label>(edges_.size()),
+            [&](label k, const octree::Box& b) {
+                const auto& e = edges_[static_cast<std::size_t>(k)];
+                return b.intersectsSegment(pts_[static_cast<std::size_t>(e[0])], pts_[static_cast<std::size_t>(e[1])]);
+            },
+            8, 10, 3.0);
+    }
+    bool nearest(const Vec3& sample, double distSqr, Vec3& hit) const {
+        const label k = tree_.findNearest(
+            sample, distSqr, [&](const std::vector<label>& shapes, const Vec3& p, double& best, label& bi) {
+                for (label s2 : shapes) {
+                    const auto& e = edges_[static_cast<std::size_t>(s2)];
+                    const Vec3& a = pts_[static_cast<std::size_t>(e[0])];
+                    const Vec3& b = pts_[static_cast<std::size_t>(e[1])];
+                    const Vec3 v = b - a;
+                    const Vec3 w = p - a;
+                    const scalar c1 = v.x * w.x + v.y * w.y + v.z * w.z;
+                    Vec3 pb;
+                    if (c1 <= 0) {
+                        pb = a;
+                    } else {
+                        const scalar c2 = v.x * v.x + v.y * v.y + v.z * v.z;
+                        if (c2 <= c1) {
+                            pb = b;
+                        } else {
+                            const scalar f = c1 / c2;
+                            pb = Vec3{a.x + f * v.x, a.y + f * v.y, a.z + f * v.z};
+                        }
+                    }
+                    const Vec3 d = p - pb;
+                    const double dd = std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z);
+                    if (dd * dd < best) {
+                        best = dd * dd;
+                        bi = s2;
+                        hit_ = pb;
+                    }
+                }
+            });
+        if (k < 0) return false;
+        hit = hit_;
+        return true;
+    }
+
+private:
+    std::vector<Vec3> pts_;
+    std::vector<std::array<label, 2>> edges_;
+    octree::Tree tree_;
+    mutable Vec3 hit_{};
+};
+
 // OpenFOAM v2412 cellPointConnectivity: for each cell and each of its
 // points (cell::labels order), the points joined to it by the cell's edges
 // and the faces between them, in turn around the point.
@@ -284,8 +471,13 @@ private:
         std::vector<Vec3> constraintDirs;  // meshPoint: the constraints' directions
         std::vector<Vec3> value;
         std::unique_ptr<fv::Function1<Vec3>> uniformValue;
+        std::unique_ptr<NearestSurface> surface;  // surfaceSlipDisplacement
+        std::unique_ptr<NearestEdges> edges;      // edgeSlipDisplacement
+        Vec3 velocity{};                          // edgeSlipDisplacement
+        bool updated = false;                     // pointPatchField::updated()
     };
-    void evaluate(const PolyMesh& mesh, double t);
+    void evaluate(const PolyMesh& mesh, double t, double deltaT);
+    void updateCoeffs(PointPatch& pp, double t, double deltaT);
     std::vector<Vec3> patchNormals(const PolyMesh& mesh, const PointPatch& pp) const;
     void markAffectedFaces(const std::vector<char>& changed, std::vector<char>& affected) const;
     std::vector<label> toList(const std::vector<char>& f) const;
@@ -307,6 +499,7 @@ private:
     std::vector<scalar> relaxationFactors_;
     utilities::quality::Controls quality_;
     std::vector<char> facesToMove_;
+    double projectLen_ = 0;
     std::unique_ptr<CellPointConnectivity> connectivity_;
     io::FieldData pointData_;
 };
@@ -433,10 +626,49 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         } else if (pp.type == "uniformFixedValue") {
             pp.uniformValue = fv::Function1<Vec3>::New("uniformValue", d.dict);
             pp.value.assign(pp.points.size(), Vec3{0, 0, 0});
+        } else if (pp.type == "surfaceSlipDisplacement") {
+            const std::string where = path + "/" + pp.name;
+            for (const char* k : {"frozenPointsZone", "scale", "wedgePlane"})
+                if (d.dict.found(k))
+                    io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement " + k + " is not supported yet");
+            const std::string mode = d.dict.get<std::string>("projectMode");
+            if (mode != "nearest")
+                io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement projectMode " + mode +
+                                              " with displacementPointSmoothing is not supported yet (nearest is)");
+            const io::Dictionary* g = d.dict.findDict("geometry");
+            if (!g) throw std::runtime_error(where + ": surfaceSlipDisplacement needs a geometry dictionary");
+            const std::vector<std::string> names = g->keys();
+            if (names.size() != 1)
+                io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement with " + std::to_string(names.size()) +
+                                              " geometry surfaces is not supported yet (one is)");
+            const io::Dictionary& sd = *g->findDict(names[0]);
+            const std::string st = sd.get<std::string>("type");
+            if (st != "triSurfaceMesh")
+                io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement geometry type " + st +
+                                              " is not supported yet (triSurfaceMesh is)");
+            const std::string file = sd.get<std::string>("file");
+            if (file.size() < 4 || file.substr(file.size() - 4) != ".obj")
+                io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement surface " + file +
+                                              " is not supported yet (OBJ files are)");
+            pp.surface = std::make_unique<NearestSurface>(c.dir() + "/constant/triSurface/" + file);
+            io::markAllUsed(*d.dict.findEntry("geometry"));
+            // v2412 reads no velocity for this condition.
+            if (d.dict.found("velocity")) io::markAllUsed(*d.dict.findEntry("velocity"));
+        } else if (pp.type == "edgeSlipDisplacement") {
+            const std::string where = path + "/" + pp.name;
+            if (d.dict.found("frozenPointsZone"))
+                io::refuse("dynamicMesh", where + ": edgeSlipDisplacement frozenPointsZone is not supported yet");
+            const std::string file = d.dict.get<std::string>("file");
+            if (fs::exists(fs::path(c.dir()) / "constant" / "extendedFeatureEdgeMesh" / file))
+                io::refuse("dynamicMesh", where + ": edgeSlipDisplacement from an extendedFeatureEdgeMesh (" + file +
+                                              ") is not supported yet (constant/triSurface edgeMesh files are)");
+            pp.edges = std::make_unique<NearestEdges>(c.dir() + "/constant/triSurface/" + file);
+            pp.velocity = d.dict.get<Vec3>("velocity");
         } else if (pp.type != "slip" && pp.type != "zeroGradient" && pp.type != "calculated") {
             io::refuse("dynamicMesh", path + ": point condition " + pp.type + " on " + pp.name +
                                           " with displacementPointSmoothing is not supported yet (slip, fixedValue, "
-                                          "uniformFixedValue, zeroGradient and calculated are)");
+                                          "uniformFixedValue, zeroGradient, calculated, surfaceSlipDisplacement and "
+                                          "edgeSlipDisplacement are)");
         }
     }
 }
@@ -464,9 +696,13 @@ std::vector<Vec3> PointSmoothingMotion::patchNormals(const PolyMesh& mesh, const
 
 // pointConstraints::constrainDisplacement(pd, false) on a 3-D mesh without
 // constraint patches: the conditions evaluated in patch order.
-void PointSmoothingMotion::evaluate(const PolyMesh& mesh, double t) {
+void PointSmoothingMotion::evaluate(const PolyMesh& mesh, double t, double deltaT) {
     for (PointPatch& pp : patches_) {
-        if (pp.type == "slip") {
+        if (pp.surface || pp.edges) {
+            // pointPatchField::evaluate: updateCoeffs unless already updated.
+            if (!pp.updated) updateCoeffs(pp, t, deltaT);
+            pp.updated = false;
+        } else if (pp.type == "slip") {
             const std::vector<Vec3> n = patchNormals(mesh, pp);
             for (std::size_t k = 0; k < pp.points.size(); ++k) {
                 const Vec3 nh = n[k];
@@ -489,6 +725,41 @@ void PointSmoothingMotion::evaluate(const PolyMesh& mesh, double t) {
                 pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
         }
     }
+}
+
+// surfaceSlipDisplacement / edgeSlipDisplacement updateCoeffs: each patch
+// point (from points0 + its displacement) to its nearest point on the
+// surface or edges within the mesh's bounding-box diagonal; the edge move
+// clipped to |velocity*deltaT|. Values go into the field.
+void PointSmoothingMotion::updateCoeffs(PointPatch& pp, double, double deltaT) {
+    const double lenSqr = projectLen_ * projectLen_;
+    if (pp.surface) {
+        for (const label q : pp.points) {
+            const auto i = static_cast<std::size_t>(q);
+            const Vec3 start = points0_[i] + pd_[i];
+            Vec3 hit;
+            if (pp.surface->nearest(start, lenSqr, hit)) pd_[i] = hit - points0_[i];
+        }
+    } else {
+        const Vec3 clip{static_cast<scalar>(pp.velocity.x * deltaT), static_cast<scalar>(pp.velocity.y * deltaT),
+                        static_cast<scalar>(pp.velocity.z * deltaT)};
+        const scalar magClip = std::sqrt(clip.x * clip.x + clip.y * clip.y + clip.z * clip.z);
+        for (const label q : pp.points) {
+            const auto i = static_cast<std::size_t>(q);
+            const Vec3 cur = pd_[i];
+            Vec3 disp = cur;
+            Vec3 hit;
+            if (pp.edges->nearest(points0_[i] + cur, lenSqr, hit)) disp = hit - points0_[i];
+            Vec3 d = disp - cur;
+            const scalar magD = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (magD > scalar(1e-150)) {
+                d /= magD;
+                d *= std::min(magD, magClip);
+            }
+            pd_[i] = cur + d;
+        }
+    }
+    pp.updated = true;
 }
 
 // The faces of every cell around the points of the changed faces.
@@ -820,11 +1091,28 @@ void PointSmoothingMotion::relax(const PolyMesh& mesh) {
 }
 
 // displacementPointSmoothingMotionSolver::solve, then curPoints.
-std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t, double, const fv::FvSchemes&, bool,
-                                                  const MotionSolveServices&) {
-    // pointDisplacement.boundaryFieldRef().updateCoeffs(): the fixed
-    // conditions put their values in the field (valuePointPatchField).
+std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes&,
+                                                  bool, const MotionSolveServices&) {
+    // mesh.bounds().mag() of the current points (the projection reach).
+    {
+        Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
+                std::numeric_limits<scalar>::max()};
+        Vec3 hi = -1 * lo;
+        for (const Vec3& p : mesh.points) {
+            lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        const Vec3 span = hi - lo;
+        projectLen_ = std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+    }
+    // pointDisplacement.boundaryFieldRef().updateCoeffs() in patch order:
+    // the fixed conditions put their values in the field
+    // (valuePointPatchField), the slip-displacement ones project.
     for (PointPatch& pp : patches_) {
+        if (pp.surface || pp.edges) {
+            updateCoeffs(pp, t, deltaT);
+            continue;
+        }
         if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
         if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
         for (std::size_t k = 0; k < pp.points.size(); ++k) pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
@@ -838,11 +1126,11 @@ std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t
         for (std::size_t p = 0; p < nP; ++p) cur[p] = points0_[p] + pd_[p];
         correctGeometry(cur, faces);
         smooth(faces, cur);
-        evaluate(mesh, t);
+        evaluate(mesh, t, deltaT);
     }
     relax(mesh);
     for (std::size_t p = 0; p < nP; ++p) pd_[p] = relaxed_[p] - points0_[p];
-    evaluate(mesh, t);
+    evaluate(mesh, t, deltaT);
     for (std::size_t p = 0; p < nP; ++p) relaxed_[p] = points0_[p] + pd_[p];
     return relaxed_;
 }
