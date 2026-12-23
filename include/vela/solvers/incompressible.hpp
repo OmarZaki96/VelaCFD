@@ -880,6 +880,11 @@ protected:
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
 
+    // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
+    // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
+    // values until U is next solved (shockFluid).
+    bool moveKeepsUBoundary_ = false;
+
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;

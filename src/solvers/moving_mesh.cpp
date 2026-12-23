@@ -463,7 +463,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
-    if (walls && !correctPhi) U.correctFixedValueBoundaries();
+    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
