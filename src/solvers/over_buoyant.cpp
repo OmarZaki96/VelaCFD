@@ -559,8 +559,8 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
             parallel_for(
                 nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) > 0 ? (pg[f] + b[f]) / ra[f] : scalar(0); });
         }
+        // reconstruct's own correctBoundaryConditions interpolates rec.
         auto rec = fv::fvc::reconstruct(q);
-        if (v24) overset_->interpolate(rec.internal().data());
         {
             Vec3* ui = U.internal().data();
             const Vec3* hb = HbyA.internal().data();

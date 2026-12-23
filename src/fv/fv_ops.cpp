@@ -675,6 +675,13 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // tr(vf) by default (limitFuncs::magSqr).
         auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
         magSqrField(vf, l);
+        // v2412: the result of a field function corrects its local
+        // boundary conditions, and the overset patch's initEvaluate then
+        // interpolates the result (GeometricField::correctLocalBoundaryConditions).
+        if (io::v2412Dialect()) {
+            const Overset* ov = ctx.overset();
+            if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
+        }
         const auto g = fvc::grad(l, gs);
         tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else {
@@ -1154,16 +1161,19 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // v2412: the overset patch is coupled with weights 1, so its face
     // value in the interpolation is the current cell value, not the
     // stored patch value (stale after the mesh update's interpolation).
+    // Derived fields (magSqr(U) of the limiters, ...) have the overset
+    // patch too, since it is a constraint type: go by the mesh patch.
     Array<T> vbOverset;
     if (io::v2412Dialect() && ctx.overset()) {
+        const auto& mp = ctx.mesh().patches();
         bool any = false;
-        for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && vf.patchField(i).type() == "overset");
+        for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && mp[i].type == "overset");
         if (any) {
             vbOverset = vf.boundary().clone();
             T* ob = vbOverset.data();
             for (label i = 0; i < vf.nPatches(); ++i) {
                 const PatchField<T>& pf = vf.patchField(i);
-                if (pf.size() == 0 || pf.type() != "overset") continue;
+                if (pf.size() == 0 || mp[i].type != "overset") continue;
                 const label start = pf.start();
                 parallel_for(
                     pf.size(), VELA_LAMBDA(label j) {

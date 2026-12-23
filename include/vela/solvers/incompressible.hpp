@@ -1243,6 +1243,9 @@ private:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
+    // v2412: cellMask.oldTime() is first asked for after the first step's
+    // setCellMask, so that step's old mask is the new one.
+    bool oldMaskIsNew_ = false;
     bool courantStencilLive_ = true;
     bool adjustFringe_ = false;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM

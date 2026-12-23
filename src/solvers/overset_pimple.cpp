@@ -403,10 +403,13 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
         if (turbulence_->type() == "Stokes") overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         Array<scalar> m0(n + ctx_->nGhosts()), i0(n + ctx_->nGhosts());
         cellMaskKernel(n + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), m0.data(), i0.data());
-        // The first step's old mask is this one (cellMask.oldTime()).
         cellMask_ = m0.clone();
         interpolatedCells_ = i0.clone();
         masksSet_ = true;
+        // cellMask has no old time until correctPhiFaceMask asks for it,
+        // after the first step's setCellMask: that step's faceMaskOld is
+        // the new mask's (Uf kept on the faces of former holes).
+        oldMaskIsNew_ = true;
         // The Courant number before the first step sees cellMask and
         // interpolatedCells built from a stencil that is not computed yet
         // (every cell calculated, both masks 1): phiMask is 2 everywhere and
@@ -472,6 +475,12 @@ void OversetPimpleSolver::updateOverset() {
     // (not their boundaries), U a second time, U_0 and p once.
     overset_->interpolate(U_->internal().data());
     overset_->interpolate(U_->oldTimeRef().data());
+    // v2412, first step of a run without a stored U_0: U has no old time
+    // until the momentum equation asks for it, after this update, so U_0 is
+    // the updated U (former holes keep their hole value).
+    if (io::v2412Dialect() && oldMaskIsNew_ && !case_.hasField(U_->name() + "_0", startTimeName_)) {
+        U_->oldTimeRef() = U_->internal().clone();
+    }
     overset_->interpolate(p_->internal().data());
     interpolateModelFields(*overset_, *turbulence_, nc);
 
@@ -480,9 +489,10 @@ void OversetPimpleSolver::updateOverset() {
     Array<scalar> newMask(nc + ctx_->nGhosts());
     cellMaskKernel(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
                    interpolatedCells_.data());
-    cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
+    cellMaskOld_ = masksSet_ && !oldMaskIsNew_ ? std::move(cellMask_) : newMask.clone();
     cellMask_ = std::move(newMask);
     masksSet_ = true;
+    oldMaskIsNew_ = false;
 
     const Array<scalar> fmo = faceMask(cellMaskOld_);
     const Array<scalar> fm = faceMask(cellMask_);
@@ -666,8 +676,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         // operation's result (GeometricField correctLocalBoundaryConditions),
         // so each intermediate is interpolated at the acceptors: an acceptor
         // whose stencil holds another acceptor sees that one's interpolated
-        // value.
-        if (io::v2412Dialect()) overset_->interpolate(gp.internal().data());
+        // value. reconstruct's own correctBoundaryConditions has done that
+        // for gp.
         Array<Vec3> rhs(nb);
         correctUKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
                        U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),

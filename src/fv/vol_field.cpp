@@ -188,6 +188,17 @@ void VolField<T>::correctBoundaryConditions() {
             for (const auto& p : patches_) {
                 if (p->type() == "overset") {
                     ov->interpolate(internal_.data());
+                    // setHoleCellValue (v2412): the hole and special cells
+                    // take holeCellValue after the interpolation.
+                    if (const T* hv = p->oversetHoleCellValue()) {
+                        const T v = *hv;
+                        const label* types = ov->cellTypes().data();
+                        T* x = internal_.data();
+                        parallel_for(
+                            ctx_->nCells(), VELA_LAMBDA(label c) {
+                                if (types[c] == 2 || types[c] == 3) x[c] = v;
+                            });
+                    }
                     break;
                 }
             }

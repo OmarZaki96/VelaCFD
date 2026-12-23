@@ -829,6 +829,14 @@ public:
             else if (d.found("massCorrection"))
                 fluxCorrection_ = d.template get<bool>("massCorrection");
             if (d.found("zone")) zone_ = d.template get<label>("zone");
+            if (d.found("setHoleCellValue") && d.template get<bool>("setHoleCellValue")) {
+                if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                    holeValue_ = d.template get<T>("holeCellValue");
+                    setHole_ = true;
+                } else {
+                    io::refuse("overset", "overset setHoleCellValue: only scalar and vector fields");
+                }
+            }
         }
         if (fluxCorrection_ && FieldTraits<T>::nComponents != 1)
             io::refuse("overset", "overset fluxCorrection: only scalar fields");
@@ -837,10 +845,13 @@ public:
         zone = zone_;
         return fluxCorrection_;
     }
+    const T* oversetHoleCellValue() const override { return setHole_ ? &holeValue_ : nullptr; }
 
 private:
     bool fluxCorrection_ = false;
     label zone_ = -1;
+    bool setHole_ = false;
+    T holeValue_{};
 
 public:
     void valueInternalCoeffs(T* out) const override {

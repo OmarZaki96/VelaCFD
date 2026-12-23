@@ -29,6 +29,9 @@
 #                    with the v2412 tutorial's water and air thermo (as in
 #                    compressibleTwoSimpleRotors), kEpsilon, 5 steps
 #   movingBox        overBuoyantPimpleDyMFoam movingBox, 5 steps
+#   rotatingSquare   overPimpleDyMFoam rotatingSquare (v2412 tutorial; stored
+#                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
+#                    the same with limitedLinear, 2 steps
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -211,6 +214,140 @@ prep "$C" incompressible/overPimpleDyMFoam/simpleRotor
 tighten "$C" 0.00025 4
 run "$C" overPimpleDyMFoam
 check "$C" 0.001 U p cellTypes
+
+# ---- overPimpleDyMFoam rotatingSquare (v2412 only, so not in CI's v1912
+# tutorials): the mesh v2412's Allrun.pre made (stored), VelaCFD's own case
+# dictionaries for the tutorial's set-up, with the overset patch of U
+# setting a hole value. It has POROUS cells, holes that become calculated
+# cells, a moving wall around the hole and acceptors that are donors of
+# other acceptors.
+# rotatingSquare case divScheme nSteps
+RSQ_MESH="$REF/rotatingSquareMesh"
+rotatingSquare() {
+local c=$1 div=$2 n=$3 end
+end=$(python3 -c "print(repr(0.02 * $n))")
+rm -rf "$c"
+mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
+for f in points faces owner neighbour boundary cellZones; do gunzip -c "$RSQ_MESH/$f.gz" > "$c/constant/polyMesh/$f"; done
+gunzip -c "$RSQ_MESH/zoneID.gz" > "$c/0/zoneID"
+rsqHeader() { printf '/*  Version:  v2412  */\nFoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' "$1" "$2"; }
+{ rsqHeader dictionary controlDict; cat <<EOF
+application overPimpleDyMFoam;
+startFrom startTime;
+startTime 0;
+stopAt endTime;
+endTime $end;
+deltaT 0.02;
+writeControl timeStep;
+writeInterval $n;
+writeFormat ascii;
+writePrecision 12;
+timePrecision 6;
+runTimeModifiable false;
+adjustTimeStep no;
+EOF
+} > "$c/system/controlDict"
+{ rsqHeader dictionary fvSchemes; cat <<EOF
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) $div;
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+oversetInterpolation
+{
+    method inverseDistance;
+    searchBoxDivisions (200 200 1);
+    searchBox (0 -0.0021 -0.0001) (0.00701 0.00401 0.0101);
+}
+fluxRequired { default no; pcorr; p; }
+EOF
+} > "$c/system/fvSchemes"
+{ rsqHeader dictionary fvSolution; cat <<'EOF'
+solvers
+{
+    p { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    pFinal { $p; }
+    "U.*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE
+{
+    momentumPredictor yes;
+    correctPhi no;
+    nOuterCorrectors 1;
+    nCorrectors 2;
+    nNonOrthogonalCorrectors 0;
+    pRefPoint (0.0001 0.0001 0.001);
+    pRefValue 0;
+}
+relaxationFactors { equations { ".*" 1; } }
+EOF
+} > "$c/system/fvSolution"
+{ rsqHeader dictionary dynamicMeshDict; cat <<'EOF'
+dynamicFvMesh dynamicOversetFvMesh;
+solver multiSolidBodyMotionSolver;
+multiSolidBodyMotionSolverCoeffs
+{
+    movingZone
+    {
+        solidBodyMotionFunction rotatingMotion;
+        origin (0.005 0 0.005);
+        axis (0 0 1);
+        omega 20;
+    }
+}
+EOF
+} > "$c/constant/dynamicMeshDict"
+{ rsqHeader dictionary transportProperties; echo "transportModel Newtonian;"; echo "nu 1e-05;"; } > "$c/constant/transportProperties"
+{ rsqHeader dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$c/constant/turbulenceProperties"
+{ rsqHeader volVectorField U; cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (1 0 0);
+boundaryField
+{
+    overset { type overset; setHoleCellValue true; holeCellValue (0.5 0.25 0); }
+    walls { type fixedValue; value uniform (0 0 0); }
+    hole { type movingWallVelocity; value uniform (0 0 0); }
+    inlet { type fixedValue; value uniform (1 0 0); }
+    outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (1 0 0); }
+    frontAndBack { type empty; }
+}
+EOF
+} > "$c/0/U"
+{ rsqHeader volScalarField p; cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    overset { type overset; }
+    walls { type zeroGradient; }
+    hole { type zeroGradient; }
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    frontAndBack { type empty; }
+}
+EOF
+} > "$c/0/p"
+}
+
+C="$WORK/rotatingSquare"
+echo "== rotatingSquare"
+rotatingSquare "$C" "Gauss linear" 3
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+
+# limitedLinear limits on magSqr(U), a field result that v2412 interpolates
+# at the acceptors; 2 steps (from the 3rd a limiter flips on round-off).
+C="$WORK/rotatingSquareLimited"
+echo "== rotatingSquareLimited"
+rotatingSquare "$C" "Gauss limitedLinear 1" 2
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
 
 # ---- overInterDyMFoam / overInterPhaseChangeDyMFoam twoSimpleRotors
 C="$WORK/twoRotorsInter"
