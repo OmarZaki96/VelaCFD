@@ -326,6 +326,7 @@ MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
     };
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
+    services.gravity = gravityRead_ ? &g_ : nullptr;
     services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
                                  Vec3& F, Vec3& M) {
         std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];

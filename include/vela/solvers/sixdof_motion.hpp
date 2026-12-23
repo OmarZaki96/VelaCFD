@@ -60,6 +60,8 @@ public:
     // One solve with the fluid force and moment (about the current centre
     // of rotation); firstIter: the first of a time step.
     void solveBody(double deltaT, const Vec3& fluidForce, const Vec3& fluidMoment, bool firstIter);
+    // Gravity from outside the dictionary (v2412: the database's g).
+    void setGravity(const Vec3& g);
     // The body transform of a point given at the initial placement.
     Vec3 transformInitial(const Vec3& p) const;
     // OpenFOAM's sixDoFRigidBodyMotion::write entries (state, initial

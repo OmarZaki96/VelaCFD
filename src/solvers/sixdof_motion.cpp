@@ -436,6 +436,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     d.updatePoints();
 }
 
+void SixDoFMotion::setGravity(const Vec3& g) { d_->g = toV(g); }
+
 SixDoFMotion::SixDoFMotion(const io::Dictionary& c, BodyOnly, bool readG) : d_(std::make_unique<Impl>()) {
     Impl& d = *d_;
     readBody(d, c, nullptr, readG);
