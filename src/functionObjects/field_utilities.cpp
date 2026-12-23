@@ -1919,6 +1919,8 @@ void MultiFieldValue::write() {
     }
     if (log_) host_.log() << (ne == 0 ? "    none\n" : "") << "\n";
     file.endRow();
+}
+
 // ============================================================== power (OpenFOAM 13)
 
 namespace {
