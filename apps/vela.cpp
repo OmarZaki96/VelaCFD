@@ -58,6 +58,7 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/savage_hutter.hpp"
 #include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
@@ -147,6 +148,7 @@
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
 #include "vela/utilities/refinement_level.hpp"
+#include "vela/utilities/release_area_mapping.hpp"
 #include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/select_cells.hpp"
@@ -158,6 +160,7 @@
 #include "vela/utilities/set_waves.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/single_cell_mesh.hpp"
+#include "vela/utilities/slope_mesh.hpp"
 #include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/snappy_hex_mesh_config.hpp"
@@ -220,6 +223,7 @@ enum class Kind {
     surfactant,
     sphereSurfactant,
     liquidFilm,
+    savageHutter,
     compressibleInter,
     compressibleInterDyM,
     compressibleInterIso,
@@ -433,6 +437,7 @@ const std::vector<Application> applications = {
     {"surfactantFoam", Kind::surfactant, "finite-area passive scalar transport on a surface (constant/faMesh)"},
     {"sphereSurfactantFoam", Kind::sphereSurfactant, "surfactantFoam on a sphere with a set flow (constant/faMesh)"},
     {"liquidFilmFoam", Kind::liquidFilm, "finite-area thin liquid film driven by gravity and surface tension"},
+    {"faSavageHutterFoam", Kind::savageHutter, "finite-area shallow granular flow (avalanche module, Savage-Hutter)"},
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -886,45 +891,44 @@ std::string applicationOf(const std::string& caseDir) {
     return c.application;
 }
 
-// The OpenFOAM release that wrote the case's controlDict, from the banner
-// comment ("Version:  v2412"): 0 when there is none or it is not an ESI
-// vYYMM release.
-int esiBannerVersion(const std::string& caseDir) {
-    std::ifstream in(caseDir + "/system/controlDict");
-    std::string line;
-    for (int i = 0; i < 12 && std::getline(in, line); ++i) {
-        const auto at = line.find("Version:");
-        if (at == std::string::npos) continue;
-        std::size_t k = line.find_first_not_of(' ', at + 8);
-        if (k == std::string::npos || line[k] != 'v') return 0;
-        int v = 0, n = 0;
-        while (++k < line.size() && std::isdigit(static_cast<unsigned char>(line[k])) && n < 4) {
-            v = 10 * v + (line[k] - '0');
-            ++n;
-        }
-        return n == 4 ? v : 0;
-    }
-    return 0;
+// The ESI release whose forms a solver run follows where releases differ
+// (io::v2412Dialect()): the case's controlDict banner (v2412 or later:
+// v2412's forms; any other or none: v1912's), or VELA_OPENFOAM_DIALECT
+// (v1912|v2412). Set before the mesh and fields are built. Foundation
+// cases keep their own dialect.
+void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
+    if (io::foundationDialect()) return;
+    const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
+    const std::string forced = env ? env : "";
+    if (!forced.empty() && forced != "v1912" && forced != "v2412")
+        throw std::runtime_error("VELA_OPENFOAM_DIALECT must be v1912 or v2412, not '" + forced + "'");
+    const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
+    io::setEsiVersion(version);
+    // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
+    // where they differ from v1912's (wall distance across touching wall
+    // patches, ...).
+    if (forced.empty() && version >= 2306) io::setV2412Dialect(true);
+    // v1912 is the default and prints nothing (v1912 logs stay as they were).
+    if (io::v2412Dialect() || !forced.empty())
+        out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
+            << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
 }
 
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
-    // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
-    // where they differ from v1912's (wall distance across touching wall
-    // patches, ...).
-    if (esiBannerVersion(o.caseDir) >= 2306) io::setV2412Dialect(true);
     try {
         if (app.empty()) {
             app = applicationOf(o.caseDir);
         } else if (app == "dsmcFoam" || app == "dsmcInitialise") {
             // OpenFOAM 13 keeps these as legacy applications whose
             // controlDicts name no application (v1912's always do).
-            setenv("FOAM_EXECUTABLE", app.c_str(), 0);
+            platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
         }
+        selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
@@ -1003,6 +1007,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str(), out);
             case Kind::liquidFilm:
                 return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str(), out);
+            case Kind::savageHutter:
+                return apps::runSolver<solvers::SavageHutterSolver>(o, label.c_str(), out);
             case Kind::fire:
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str(), out);
             case Kind::inter:
@@ -1298,6 +1304,10 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshExport(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "singleCellMesh")
         return utilities::runSingleCellMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "slopeMesh")
+        return utilities::runSlopeMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "releaseAreaMapping")
+        return utilities::runReleaseAreaMapping(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToGMV")
         return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")

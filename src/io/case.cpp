@@ -323,7 +323,7 @@ bool& v2412Flag() {
 }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
-bool v2412Dialect() { return v2412Flag(); }
+bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
