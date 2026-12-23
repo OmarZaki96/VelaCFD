@@ -23,6 +23,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::devTwoSymmDdot;
 using detail::maxS;
@@ -483,7 +484,7 @@ void KOmegaSST::foundationOmegaWallFunction(Array<scalar>& G) {
     }
 }
 
-// OpenFOAM 13's boundOmega: omega >= k/(nutMaxCoeff nu) on the cells.
+// OpenFOAM 13's boundOmega: omega >= k/(nutMaxCoeff nu) on the cells ...
 void KOmegaSST::boundOmega13() {
     const label nc = k_.context().nCells();
     const scalar nutMax = nutMaxCoeff13_, nu0 = nu_;
@@ -495,6 +496,21 @@ void KOmegaSST::boundOmega13() {
             const scalar b = ki[c] / (nutMax * (nuc ? nuc[c] : nu0));
             if (wi[c] < b) wi[c] = b;
         });
+    // ... and on the patches that take an assignment.
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* wb = omega_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = kb[f] / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = wb[f] < b ? b : wb[f];
+        });
+    assignBoundaryValues(omega_, o);
 }
 
 void KOmegaSST::correct(bool finalIter) {
