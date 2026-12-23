@@ -170,6 +170,19 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "cellZone " + toString(z->stream()) + ";\n" + copyExcept(c, {"cellZone", "libs"}) + "}\n}\n";
         return true;
     }
+    if (type == "interRegionHeatTransfer" || type == "interRegionPorosityForce") {
+        // OpenFOAM 13's inter-region models (cells of two regions that
+        // overlap in space): the multi-region solver's own implementations,
+        // with every coefficient in <vela type>Coeffs (the porosity model has
+        // its own `type`).
+        const std::string vt = type == "interRegionHeatTransfer" ? "foundationInterRegionHeatTransfer"
+                                                                 : "foundationInterRegionPorosityForce";
+        const Dictionary& c = coeffsOf(o, type);
+        std::string body = copyExcept(o, {"type", "libs", (type + "Coeffs").c_str()});
+        if (&c != &o) body += copyExcept(c, {"libs"});
+        r.text += n + "\n{\ntype " + vt + ";\n" + vt + "Coeffs\n{\n" + body + "}\n}\n";
+        return true;
+    }
     if (type == "actuationDisk") {
         const Dictionary& c = coeffsOf(o, type);
         if (c.found("phase")) return false;

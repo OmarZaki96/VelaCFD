@@ -564,6 +564,13 @@ fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
 fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
 fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
 cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+# The tutorial's own fluxCorrectedVelocity outlet: with a mass flux the
+# normal component is phi/(rho |Sf|) (OpenFOAM v1912 divides by the patch
+# density).
+c="$WORK/ductLTSFluxCorrected"
+newCase "$WORK/ductLTS" "$c"
+fd -entry boundaryField/outlet -set '{ type fluxCorrectedVelocity; value uniform (0 0 0); inletValue uniform (0 0 0); }' "$c/0/U"
+cases+=("ductLTSFluxCorrected rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
 # Local time stepping across a cyclicAMI: the laminar cavity in two blocks
 # with different cell sizes (12x20 and 9x17 cells) joined by a
 # non-conformal cyclicAMI pair; rDeltaT smoothing crosses it (v1912's
