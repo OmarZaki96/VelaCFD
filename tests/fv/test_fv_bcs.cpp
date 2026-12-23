@@ -371,7 +371,7 @@ void testCodedFixedValue() {
         CHECK_NEAR(vals[i].y, 2 * cf.y, vela::test::tol(1e-12, 1e-5));
         CHECK_NEAR(vals[i].z, 2 * cf.z + 3, vela::test::tol(1e-12, 1e-5));
     }
-    CHECK(fs::exists(dir / "dynamicCode" / "testVector" / "code.C"));
+    CHECK(fs::exists(dir / "dynamicCode" / "_vela" / "testVector" / "code.C"));
 
     // Scalar: the patch area through a reduction (the unit xMin face).
     volScalarField q(*s.c.ctx, "q", std::vector<scalar>(s.c.mesh->nCells(), 0),
