@@ -1847,6 +1847,12 @@ void InterSolver::setRDeltaT() {
         const scalar* ab = alpha1_->boundary().data();
         const scalar rMaxDeltaT = static_cast<scalar>(1.0 / maxDeltaT);
         const bool alphaLimit = maxAlphaCo < maxCo;
+        // OpenFOAM 13 VoFSolver::setRDeltaT: the flow limit is
+        // surfaceSum(|phi|)/(2 maxCo V) (v1912 interFoam: rhoPhi/rho), and
+        // minDeltaT, when given, caps the reciprocal time step.
+        const bool volumetric = foundationVoF_;
+        const scalar rMinDeltaT =
+            foundationVoF_ && d.found("minDeltaT") ? static_cast<scalar>(1.0 / d.get<double>("minDeltaT")) : scalar(-1);
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar sRhoPhi = 0, sPhi = 0, sA = 0, sS = 0;
@@ -1866,7 +1872,9 @@ void InterSolver::setRDeltaT() {
                     sS += v.m.magSf[f];
                 }
                 const scalar V = v.m.V[c];
-                scalar x = maxS(rMaxDeltaT, sRhoPhi / ((2 * maxCo) * V * r[c]));
+                scalar x = volumetric ? maxS(sPhi / ((2 * maxCo) * V), rMaxDeltaT)
+                                      : maxS(rMaxDeltaT, sRhoPhi / ((2 * maxCo) * V * r[c]));
+                if (rMinDeltaT > 0) x = minS(x, rMinDeltaT);
                 if (alphaLimit) {
                     const scalar aBar = sA / sS;
                     const scalar near = (aBar - alphaSpreadMin >= 0 ? scalar(1) : scalar(0)) *

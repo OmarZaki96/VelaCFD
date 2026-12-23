@@ -22,6 +22,10 @@
 # mesh-flux velocity, rhoPhi is built from the end-of-step flux phi, and the
 # mesh flux's old level only exists once the Crank-Nicolson mesh flux first
 # asks for it (a copy of the current one in the second step).
+# A fourth case keeps the mesh still and runs local time stepping
+# (localEuler, OpenFOAM 13's reciprocal time step from |phi|) with
+# kOmegaSST and a nutkRoughWallFunction on the body (OpenFOAM 13's limits),
+# 3 steps.
 # Must-fail control: the cuboid mass 15 -> 15.03 kg (density 500 -> 501).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -43,6 +47,7 @@ END=0.02
 END3=0.03
 NAMES="U p_rgh alpha.water phi meshPhi pointDisplacement"
 NAMES3="U p_rgh alpha.water phi meshPhi"
+NAMESL="U p_rgh alpha.water phi k omega nut"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -200,6 +205,37 @@ EOF
     field "$c/0/pointDisplacement" pointVectorField '[0 1 0 0 0 0 0]' 'uniform (0 0 0)' \
         '"(stationaryWalls|atmosphere)" { type fixedValue; value uniform (0 0 0); }' \
         'floatingObject { type calculated; }'
+    if [ "${3:-}" = lts ]; then
+        rm -f "$c/constant/dynamicMeshDict"
+        sed -i "s/endTime $END;/endTime $END3;/; s/writeInterval 2;/writeInterval 3;/; s/deltaT 0.01;/deltaT 1;/" \
+            "$c/system/controlDict"
+        sed -i "s/endTime $END3;/endTime 3;/" "$c/system/controlDict"
+        sed -i 's/^ddtSchemes .*/ddtSchemes { default localEuler; }/' "$c/system/fvSchemes"
+        sed -i 's/^    div(rhoPhi,U) Gauss vanLeerV;/&\n    div(phi,k) Gauss upwind;\n    div(phi,omega) Gauss upwind;/' \
+            "$c/system/fvSchemes"
+        echo 'wallDist { method meshWave; }' >> "$c/system/fvSchemes"
+        sed -i 's/^adjustTimeStep no; maxCo 1; maxAlphaCo 1; maxDeltaT 1;/adjustTimeStep no;/' "$c/system/controlDict"
+        sed -i 's/tolerance 1e-300; relTol 0; maxIter 6;/tolerance 1e-16; relTol 0; maxIter 100;/g; s/^    "U.\*" {/    "(U|k|omega).*" {/; s/correctPhi yes; moveMeshOuterCorrectors yes;/maxCo 10; maxAlphaCo 1; rDeltaTSmoothingCoeff 0.05; rDeltaTDampingCoeff 0.5; nAlphaSpreadIter 0; nAlphaSweepIter 0; maxDeltaT 1;/; s/nOuterCorrectors 3;/nOuterCorrectors 1;/' \
+            "$c/system/fvSolution"
+        { header dictionary momentumTransport
+          echo 'simulationType RAS; RAS { model kOmegaSST; turbulence on; printCoeffs off; }'; } \
+            > "$c/constant/momentumTransport"
+        field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0.3 0.1 0)' \
+            'stationaryWalls { type noSlip; }' \
+            'atmosphere { type pressureInletOutletVelocity; value uniform (0 0 0); }' \
+            'floatingObject { type movingWallVelocity; value uniform (0 0 0); }'
+        field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 1.5e-4' \
+            '"(stationaryWalls|floatingObject)" { type kqRWallFunction; value uniform 1.5e-4; }' \
+            'atmosphere { type inletOutlet; inletValue uniform 1.5e-4; value uniform 1.5e-4; }'
+        field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 2' \
+            '"(stationaryWalls|floatingObject)" { type omegaWallFunction; value uniform 2; }' \
+            'atmosphere { type inletOutlet; inletValue uniform 2; value uniform 2; }'
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 7.5e-5' \
+            'stationaryWalls { type nutkWallFunction; value uniform 7.5e-5; }' \
+            'floatingObject { type nutkRoughWallFunction; Ks uniform 2e-3; Cs uniform 0.5; value uniform 7.5e-5; }' \
+            'atmosphere { type calculated; value uniform 7.5e-5; }'
+        return 0
+    fi
     [ "${3:-}" = forced ] || return 0
     { header dictionary waveProperties
       cat <<'EOF'
@@ -228,8 +264,8 @@ EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/forced"
-    mkdir -p "$REF/shaken"
-    for v in plain forced shaken; do
+    mkdir -p "$REF/shaken" "$REF/lts"
+    for v in plain forced shaken lts; do
         d="$REF"; [ $v != plain ] && d="$REF/$v"
         setUp "$WORK/ref-$v" 15 $v
         (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
@@ -237,6 +273,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
         if [ $v = shaken ]; then
             for f in $NAMES3; do gzip -9 -n -c "$WORK/ref-$v/$END3/$f" > "$d/$f.gz"; done
+            continue
+        fi
+        if [ $v = lts ]; then
+            for f in $NAMESL; do gzip -9 -n -c "$WORK/ref-$v/3/$f" > "$d/$f.gz"; done
             continue
         fi
         for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$d/$f.gz"; done
@@ -313,6 +353,18 @@ if python3 "$FIELDS" "$WORK/shaken/$END3" "$r" "$TOL" $NAMES3; then
     echo "PASS shaken tank"
 else
     echo "FAIL shaken tank"; fail=1
+fi
+
+r="$WORK/reference-lts/3"
+rm -rf "$WORK/reference-lts"; mkdir -p "$r"
+for f in $NAMESL; do gunzip -c "$REF/lts/$f.gz" > "$r/$f"; done
+setUp "$WORK/lts" 15 lts
+runVela "$WORK/lts"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/lts/3" "$r" "$TOL" $NAMESL; then
+    echo "PASS local time stepping, kOmegaSST, rough wall"
+else
+    echo "FAIL local time stepping, kOmegaSST, rough wall"; fail=1
 fi
 
 r="$WORK/reference/$END"
