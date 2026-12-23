@@ -252,7 +252,14 @@ using surfaceVectorField = SurfaceField<Vec3>;
 
 // OpenFOAM's fixedFluxPressure and fixedFluxExtrapolatedPressure, the
 // latter a fixedFluxPressure in every respect but constrainHbyA.
+// The conditions whose gradient the pressure equation sets
+// (constrainPressure): fixedFluxPressure, fixedFluxExtrapolatedPressure and
+// v2412's prghPermeableAlphaTotalPressure (OpenFOAM's updateableSnGrad).
 bool isFixedFluxPressure(const PatchField<scalar>& pf);
+// After the pressure equation wrote such a condition's refGrad: the rest of
+// its update (prghPermeableAlphaTotalPressure's total pressure and value
+// fraction). Nothing for the fixed-flux conditions.
+void snGradConstrained(MixedPatchField<scalar>& pf);
 // constrainHbyA: HbyA takes U's boundary values on the patches where U is
 // not assignable, except where the pressure p is
 // fixedFluxExtrapolatedPressure (HbyA keeps its extrapolated values there).

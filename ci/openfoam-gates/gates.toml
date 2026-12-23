@@ -1753,6 +1753,13 @@ script = "tests/multiphase/inter_density_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "permeableV2412"
+title = "OpenFOAM v2412 phase-permeable walls (prghPermeableAlphaTotalPressure, permeableAlphaPressureInletOutletVelocity; damBreak RAS) and the combined-wall near-wall distance against stored v2412 references"
+shard = "multiphase-b"
+script = "tests/multiphase/permeable_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"

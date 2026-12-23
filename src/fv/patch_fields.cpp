@@ -711,6 +711,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "rotatingTotalPressure",
             "plenumPressure (compressible solvers)",
             "prghTotalHydrostaticPressure (fireFoam)",
+            "prghPermeableAlphaTotalPressure, permeableAlphaPressureInletOutletVelocity (OpenFOAM v2412 interFoam)",
             "totalTemperature",
             "outletMappedUniformInletHeatAddition",
             "wallHeatTransfer",
@@ -1411,6 +1412,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
         }
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
+        if (t == "prghPermeableAlphaTotalPressure")
+            return std::make_unique<PrghPermeableAlphaTotalPressurePatchField>(ctx, patchi, spec);
         if (t == "prghEntrainmentPressure")
             return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
         if (t == "entrainmentPressure") return std::make_unique<EntrainmentPressurePatchField>(ctx, patchi, spec);
@@ -1476,6 +1479,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
+        if (t == "permeableAlphaPressureInletOutletVelocity")
+            return std::make_unique<PermeableAlphaPressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "movingWallSlipVelocity") return std::make_unique<MovingWallSlipVelocityPatchField>(ctx, patchi, spec);

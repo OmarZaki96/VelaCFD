@@ -516,6 +516,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 const scalar ubf = uf ? uf[b0 + k] : dot(v.m.Sf[f], ub[b0 + k]);
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
+        fv::snGradConstrained(*mp);
     }
     // The other conditions take their values for this step (updateCoeffs);
     // fixedFluxPressure keeps its previous (or, after a mesh refinement,
