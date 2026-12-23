@@ -653,7 +653,12 @@ for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
-    (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+    # The fields' #includeEtc "caseDicts/setConstraintTypes" must resolve to
+    # OpenFOAM 13's (with nonConformalCyclic/nonConformalError), not to a
+    # v1912 installation the environment points at (CI): VelaCFD then reads
+    # its own copy.
+    (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
 
 # phi on the coupled faces, in the stitched face order.
