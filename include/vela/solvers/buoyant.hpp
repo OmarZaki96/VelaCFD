@@ -31,6 +31,10 @@ public:
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
     // thermoPressure().
     const fv::volScalarField& pRgh() const { return *p_; }
+    // OpenFOAM 13: a fluid region without p_rgh is not buoyant (p is solved,
+    // g is ignored).
+    static bool foundationNonBuoyantRegion(const std::string& caseDir, const std::string& region);
+    bool nonBuoyant() const { return nonBuoyant_; }
     const fv::volScalarField& gh() const { return *gh_; }
 
     // Building blocks. Public because nvcc does not allow device lambdas in
@@ -77,6 +81,7 @@ protected:
     std::shared_ptr<RegionCloud> regionCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool nonBuoyant_ = false;
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;

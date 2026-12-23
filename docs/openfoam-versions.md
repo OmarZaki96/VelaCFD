@@ -140,6 +140,10 @@ Other region modules are refused. In such a case:
 - `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
   so p_rgh carries the level there); gravity in `constant/<region>/g` when
   there is no `constant/g`.
+- A transient fluid region without `p_rgh` is not buoyant, as in OpenFOAM
+  13: it solves p with the single-region fluid's momentum and pressure
+  equations, ignores g and writes no p_rgh (gate
+  foundationNonBuoyantRegion, 1e-10).
 - The `heatSource` fvModel (`q` per volume, or `Q` in total) is a
   scalarSemiImplicitSource on the region's energy; fvModels of a region
   that VelaCFD does not translate are refused.
