@@ -103,6 +103,10 @@ public:
             dt_ = dtFunction_(t_);
         }
     }
+    // OpenFOAM 13's functionObjectList::timeToNextAction (a function
+    // object's next action, such as the meshToMesh topology changer's next
+    // mesh): with adjustableRunTime the step lands on it as on a write time.
+    void setNextActionFunction(std::function<double(double)> f) { nextAction_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -130,6 +134,7 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    std::function<double(double)> nextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
@@ -139,6 +144,7 @@ private:
 // dynamicMotionSolverTopoFvMesh: the mesh modifiers and the motion
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
+struct MeshToMeshChanger;
 
 struct ResumeState {
     ResumeState();
@@ -146,6 +152,7 @@ struct ResumeState {
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<LayerTopology> layers;
+    std::shared_ptr<MeshToMeshChanger> meshToMesh;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -606,6 +613,16 @@ public:
     bool changeLayerTopology();
     // Writes the changed mesh (polyMesh, points0) at write times.
     void writeLayerMesh() const;
+
+    // ---- OpenFOAM 13 meshToMesh topology changer ----
+    // Reads topoChanger (a rebuilt solver continues the previous solver's).
+    void createMeshToMesh();
+    // Start of a time step (after the time increment): at the changer's
+    // times, the fields are mapped to the mesh of constant/meshes/<time>
+    // and the solver is rebuilt on it. True if so: run() must return.
+    bool changeMeshToMesh();
+    // Writes the swapped mesh at the first write time after a swap.
+    void writeMeshToMeshMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -680,6 +697,12 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // ... also a moving mesh (an OpenFOAM Foundation mover with the
+        // refiner topology changer; validated: incompressibleVoF).
+        bool movingRefinement = false;
+        // The solver swaps meshes (OpenFOAM 13's meshToMesh topology
+        // changer with a mover; pimpleFoam).
+        bool meshToMesh = false;
         // The solver adds and removes cell layers
         // (dynamicMotionSolverTopoFvMesh; pimpleFoam).
         bool layerChanges = false;
@@ -795,6 +818,13 @@ protected:
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
+    // A solver rebuilt after a refinement of a mesh moved by a body: the
+    // body state to continue from and the run's start time (its
+    // pointDisplacement conditions).
+    std::vector<double> carriedBodyState_;
+    std::vector<double> carriedBodyWeights_;     // OpenFOAM's mapped point weights
+    std::vector<Vec3> carriedBodyDisplacement_;  // and point displacements
+    std::string bodyStartTime_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
@@ -862,6 +892,7 @@ protected:
     // hands over.
     std::shared_ptr<MeshRefinement> refinement_;
     std::shared_ptr<LayerTopology> layers_;
+    std::shared_ptr<MeshToMeshChanger> meshToMesh_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;

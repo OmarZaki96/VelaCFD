@@ -26,6 +26,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           s.interfaceTracking = movingMesh;
           s.layerChanges = movingMesh;
           s.stitchMovingCouples = movingMesh;
+          s.meshToMesh = movingMesh;
           return s;
       }()) {}
 
@@ -160,7 +161,7 @@ int PimpleSolver::run() {
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
             if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh() || changeLayerTopology()) return 0;  // rebuilt on the new mesh
+            if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
         }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)

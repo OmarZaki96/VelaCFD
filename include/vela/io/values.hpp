@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "vela/core/config.hpp"
@@ -55,6 +56,15 @@ void readValue(TokenStream& ts, double& v);
 void readValue(TokenStream& ts, float& v);
 void readValue(TokenStream& ts, std::int32_t& v);
 void readValue(TokenStream& ts, std::int64_t& v);
+// `long` where it is a type of its own (32 bits on Windows): read as 64 bits.
+template <class L, std::enable_if_t<std::is_same_v<L, long> && !std::is_same_v<long, std::int64_t> &&
+                                        !std::is_same_v<long, std::int32_t>,
+                                    int> = 0>
+void readValue(TokenStream& ts, L& v) {
+    std::int64_t x = 0;
+    readValue(ts, x);
+    v = static_cast<long>(x);
+}
 // Accepts on/off, yes/no, true/false, y/n, t/f, none, 0/1.
 void readValue(TokenStream& ts, bool& v);
 // Word or quoted string.
