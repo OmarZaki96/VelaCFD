@@ -99,6 +99,12 @@ bool foundationSteadyCorrectors();
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
+// OpenFOAM v2412's OptimisationSwitches useCombinedWallPatch (default on):
+// wall distances treat every wall patch as one, so a wall face's neighbours
+// include the faces of touching wall patches. The case's controlDict can
+// switch it off; v1912 has no such switch (always per patch).
+void setCombinedWallPatch(bool on);
+bool combinedWallPatch();
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the

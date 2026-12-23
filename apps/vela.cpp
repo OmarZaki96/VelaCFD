@@ -884,6 +884,16 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     // where they differ from v1912's (wall distance across touching wall
     // patches, ...).
     if (forced.empty() && version >= 2306) io::setV2412Dialect(true);
+    // v2412's OptimisationSwitches of the case's controlDict that Vela follows.
+    if (io::v2412Dialect()) {
+        try {
+            const io::Dictionary cd = io::readDictionary(caseDir + "/system/controlDict");
+            if (const io::Dictionary* sw = cd.findDict("OptimisationSwitches"))
+                io::setCombinedWallPatch(sw->getOrDefault<bool>("useCombinedWallPatch", true));
+        } catch (const std::exception&) {
+            // The run reads (and reports) the controlDict itself.
+        }
+    }
     // v1912 is the default and prints nothing (v1912 logs stay as they were).
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("

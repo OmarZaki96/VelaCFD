@@ -157,7 +157,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     std::vector<std::vector<label>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
-        if (groups.empty() || !io::v2412Dialect()) groups.emplace_back();
+        if (groups.empty() || !io::combinedWallPatch()) groups.emplace_back();
         for (label f = patch.start; f < patch.start + patch.size; ++f) groups.back().push_back(f);
     }
     std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));

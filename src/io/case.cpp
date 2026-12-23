@@ -325,6 +325,14 @@ bool& v2412Flag() {
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+namespace {
+bool& combinedWallPatchFlag() {
+    static bool on = true;
+    return on;
+}
+}  // namespace
+void setCombinedWallPatch(bool on) { combinedWallPatchFlag() = on; }
+bool combinedWallPatch() { return v2412Dialect() && combinedWallPatchFlag(); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
