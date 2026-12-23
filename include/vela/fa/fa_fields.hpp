@@ -25,7 +25,19 @@
 
 namespace vela::fa {
 
-enum class BcKind { Calculated, FixedValue, ZeroGradient, Mixed, InletOutlet, Symmetry, Empty, Processor };
+// ClampedPlate: v2412 clampedPlate (a fixed value of zero that also zeroes
+// the face values beside the patch when evaluated).
+enum class BcKind {
+    Calculated,
+    FixedValue,
+    ZeroGradient,
+    Mixed,
+    InletOutlet,
+    Symmetry,
+    Empty,
+    Processor,
+    ClampedPlate
+};
 
 template <class T>
 struct PatchField {
@@ -141,6 +153,11 @@ public:
                 case BcKind::Symmetry:
                     for (std::size_t i = 0; i < n; ++i) pf.value[i] = symmetryValue(p, i);
                     break;
+                case BcKind::ClampedPlate:
+                    // clampedPlateFaPatchField<scalar>::evaluate.
+                    for (std::size_t i = 0; i < n; ++i) pf.value[i] = zeroValue<T>();
+                    for (std::size_t i = 0; i < n; ++i) internal[edgeFace(p, i)] = zeroValue<T>();
+                    break;
                 default:
                     break;
             }
@@ -155,6 +172,7 @@ public:
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
                 case BcKind::FixedValue:
+                case BcKind::ClampedPlate:
                     r[i] = zeroValue<T>();
                     break;
                 case BcKind::ZeroGradient:
@@ -182,6 +200,7 @@ public:
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
                 case BcKind::FixedValue:
+                case BcKind::ClampedPlate:
                     r[i] = pf.value[i];
                     break;
                 case BcKind::ZeroGradient:
@@ -211,6 +230,7 @@ public:
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
                 case BcKind::FixedValue:
+                case BcKind::ClampedPlate:
                     r[i] = -one() * dc(p, i);
                     break;
                 case BcKind::ZeroGradient:
@@ -238,6 +258,7 @@ public:
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
                 case BcKind::FixedValue:
+                case BcKind::ClampedPlate:
                     r[i] = dc(p, i) * pf.value[i];
                     break;
                 case BcKind::ZeroGradient:

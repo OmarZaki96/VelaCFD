@@ -7,12 +7,69 @@
 // in increasing magnitude; its sign is that of the last non-zero one.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <vector>
 
 namespace vela::utilities::delaunay::exact {
 
-using Exp = std::vector<double>;
+// An expansion's components: up to 48 kept inline (the predicates'
+// expansions mostly fit), more on the heap.
+class Exp {
+public:
+    Exp() = default;
+    Exp(std::initializer_list<double> l) {
+        for (double x : l) push_back(x);
+    }
+    Exp(const Exp& o) { assign(o); }
+    Exp& operator=(const Exp& o) {
+        if (this != &o) {
+            n_ = 0;
+            heap_.clear();
+            assign(o);
+        }
+        return *this;
+    }
+    Exp(Exp&& o) noexcept : n_(o.n_), heap_(std::move(o.heap_)) {
+        if (n_ <= kInline) std::copy(o.buf_, o.buf_ + n_, buf_);
+        o.n_ = 0;
+    }
+    Exp& operator=(Exp&& o) noexcept {
+        n_ = o.n_;
+        heap_ = std::move(o.heap_);
+        if (n_ <= kInline) std::copy(o.buf_, o.buf_ + n_, buf_);
+        o.n_ = 0;
+        return *this;
+    }
+    void reserve(std::size_t n) {
+        if (n > kInline) heap_.reserve(n);
+    }
+    void push_back(double x) {
+        if (n_ < kInline) {
+            buf_[n_++] = x;
+            return;
+        }
+        if (n_ == kInline) heap_.assign(buf_, buf_ + kInline);
+        heap_.push_back(x);
+        ++n_;
+    }
+    std::size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    const double* data() const { return n_ <= kInline ? buf_ : heap_.data(); }
+    double operator[](std::size_t i) const { return data()[i]; }
+    const double* begin() const { return data(); }
+    const double* end() const { return data() + n_; }
+
+private:
+    static constexpr std::size_t kInline = 48;
+    void assign(const Exp& o) {
+        for (double x : o) push_back(x);
+    }
+    std::size_t n_ = 0;
+    double buf_[kInline];
+    std::vector<double> heap_;
+};
 
 inline void twoSum(double a, double b, double& x, double& y) {
     x = a + b;
@@ -40,10 +97,32 @@ inline Exp grow(const Exp& e, double b) {
     return out;
 }
 
+// The sum of two expansions: their components merged by magnitude, then
+// summed in one pass with zero elimination (Shewchuk 1997, fast expansion
+// sum; exact with round-to-nearest-even).
 inline Exp add(const Exp& e, const Exp& f) {
-    Exp r = e;
-    for (double fi : f) r = grow(r, fi);
-    return r;
+    if (e.empty()) return f;
+    if (f.empty()) return e;
+    Exp g;
+    g.reserve(e.size() + f.size());
+    std::size_t i = 0, j = 0;
+    while (i < e.size() && j < f.size()) g.push_back(std::fabs(f[j]) < std::fabs(e[i]) ? f[j++] : e[i++]);
+    while (i < e.size()) g.push_back(e[i++]);
+    while (j < f.size()) g.push_back(f[j++]);
+    if (g.size() == 1) return g;
+    Exp out;
+    out.reserve(g.size());
+    double q = g[1] + g[0];
+    double hh = g[0] - (q - g[1]);
+    if (hh != 0) out.push_back(hh);
+    for (std::size_t k = 2; k < g.size(); ++k) {
+        double s;
+        twoSum(q, g[k], s, hh);
+        if (hh != 0) out.push_back(hh);
+        q = s;
+    }
+    if (q != 0 || out.empty()) out.push_back(q);
+    return out;
 }
 
 inline Exp scale(const Exp& e, double b) {
@@ -66,8 +145,9 @@ inline Exp scale(const Exp& e, double b) {
 }
 
 inline Exp mul(const Exp& e, const Exp& f) {
-    Exp r{0.0};
-    for (double fi : f) r = add(r, scale(e, fi));
+    if (f.empty()) return Exp{0.0};
+    Exp r = scale(e, f[0]);
+    for (std::size_t i = 1; i < f.size(); ++i) r = add(r, scale(e, f[i]));
     return r;
 }
 
@@ -79,8 +159,8 @@ inline Exp diff(double a, double b) {
 }
 
 inline int signOf(const Exp& e) {
-    for (auto it = e.rbegin(); it != e.rend(); ++it)
-        if (*it != 0) return *it > 0 ? 1 : -1;
+    for (std::size_t i = e.size(); i-- > 0;)
+        if (e[i] != 0) return e[i] > 0 ? 1 : -1;
     return 0;
 }
 
