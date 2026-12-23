@@ -576,6 +576,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `flowType` | `flux` | `fluxSummary` |
 | `forceCoeffs` | `forces` | `grad` |
 | `heatTransferCoeff` | `histogram` | `hydrostaticPressure` |
+| `interfaceHeight` | | |
 | `icoUncoupledKinematicCloud` | `Lambda2` | `lambVector` |
 | `limitFields` | `MachNo` | `mag` |
 | `magSqr` | `mapFields` | `momentum` |
