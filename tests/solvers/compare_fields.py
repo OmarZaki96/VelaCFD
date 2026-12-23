@@ -30,6 +30,9 @@ def read_internal(path):
         s = f.read()
     m = re.search(r"internalField\s+(uniform|nonuniform)\s+", s)
     if not m:
+        # A DimensionedField (class volScalarField::Internal): its top-level value.
+        m = re.search(r"^value\s+(uniform|nonuniform)\s+", s, re.M)
+    if not m:
         raise ValueError(f"{path}: no internalField")
     rest = s[m.end():]
     if m.group(1) == "uniform":

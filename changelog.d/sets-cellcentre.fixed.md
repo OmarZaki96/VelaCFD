@@ -1,0 +1,1 @@
+- Line sample sets (`face`, `midPoint`, `midPointAndFace`) now stop at an `end` point that lies on a face, and a `face` set samples its `start` point when it lies on a face of its cell, as OpenFOAM does.

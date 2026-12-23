@@ -238,6 +238,7 @@ the detailed entries come from the `changelog.d/` fragments (see
 
 ## Later
 
-- Prebuilt Linux and Windows binaries and a container image.
+- A GPU (CUDA) build and MPI for Windows; the Windows zip from 0.8.0 is
+  CPU-only (see [install.md](install.md)).
 - Benchmarks against OpenFOAM on all cores of a CPU node, with median
   step times over a fixed window.
