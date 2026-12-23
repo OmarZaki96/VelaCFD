@@ -439,6 +439,24 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         if (ctx_->nGhosts() > 0) p_->updateGhosts();
     }
     updateStaticPressure(false);
+    if (v24_) {
+        // v2412: p == p_rgh + rho*gh; rho*gh and the sum are field results
+        // (one acceptor pass each).
+        const label nc = ctx_->nCells();
+        const fv::Overset& ov = *overset_;
+        scalar* pi = pStatic_->internal().data();
+        const scalar* qi = p_->internal().data();
+        const fv::volScalarField& rho = pRghDensity();
+        const scalar* ri = rho.internal().data();
+        const scalar* gi = gh_->internal().data();
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+        ov.interpolate(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + tp[i]; });
+        ov.interpolate(pi);
+        if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();
+    }
 }
 
 // v2412 overInterPhaseChangeDyMFoam: p == p_rgh + rho*gh; if needReference
@@ -720,6 +738,12 @@ void OverInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     InterSolver::extraWriteData(data);
     detail::writeOversetFields(*ctx_, *overset_, data);
     if (lastRAU_) data.push_back(toFieldData(*lastRAU_, dimensions(-1, 3, 1)));
+}
+
+void OverInterSolver::ghAcceptorPasses(scalar* ghCells) {
+    if (!acceptorPasses()) return;
+    overset_->interpolate(ghCells);
+    overset_->interpolate(ghCells);
 }
 
 }  // namespace vela::solvers

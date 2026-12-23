@@ -378,6 +378,9 @@ public:
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
     void makeGh(bool log = true);
+    // Overset v2412: gh = (g & C) - ghRef is two field results, each
+    // interpolated at the acceptors once the stencil exists.
+    virtual void ghAcceptorPasses(scalar* /*ghCells*/) {}
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();

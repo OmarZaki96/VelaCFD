@@ -551,6 +551,13 @@ floatingBody, floatingBodyWithSpring, rigidBodyHull),
 overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
 (compressibleTwoSimpleRotors), overLaplacianDyMFoam and overPotentialFoam.
 
+- `fvc::correctRhoUf` (overRhoPimpleDyMFoam, overBuoyantPimpleDyMFoam):
+  v2412 interpolates the rho*U product at the acceptors before it forms the
+  face values, so the moving-mesh rhoUf follows. Faces between an acceptor
+  and a hole stay about 4e-8 from v2412's.
+- overInterDyMFoam's written `p` (`p_rgh + rho*gh`): v2412 interpolates
+  rho*gh and then the sum at the acceptors, and `gh` itself gets two passes
+  each time it is rebuilt after a mesh update.
 - `staticOversetFvMesh`: the stencil is built once and fields are not
   interpolated by a mesh update.
 - `fluxCorrection true` (or `massCorrection`) on a scalar overset patch, with

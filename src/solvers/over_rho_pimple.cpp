@@ -504,7 +504,10 @@ void OverRhoPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, const
     if (limitPressure()) p.correctBoundaryConditions();
     correctThermoRho(psip0);
     rhoFromThermo();
-    correctRhoUf();
+    // v2412: the rho*U result is interpolated at the acceptors.
+    correctRhoUf([this](Vec3* c) {
+        if (io::v2412Dialect()) overset_->interpolate(c);
+    });
     updateDpdt();
     const Array<scalar> fm = faceMask(cellMask_);
     scaleKernelORP(nf, fm.data(), phi_->values().data());

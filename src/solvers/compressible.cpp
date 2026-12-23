@@ -3252,7 +3252,7 @@ void CompressibleSolver::correctPhiAfterMotion() {
     }
 }
 
-void CompressibleSolver::correctRhoUf() {
+void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass) {
     const fv::FvView v = ctx_->view();
     fv::volVectorField rhoU(*ctx_, "(rho*U)", Vec3{}, "calculated");
     {
@@ -3264,6 +3264,7 @@ void CompressibleSolver::correctRhoUf() {
         Vec3* ob = rhoU.boundary().data();
         parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
         parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+        if (rhoUPass) rhoUPass(oc);
         rhoU.updateGhosts();
     }
     const auto ri = fv::fvc::interpolate(rhoU);

@@ -367,6 +367,7 @@ public:
     void step() override;
     // Building blocks (public for nvcc's device lambdas).
     void interpolateOversetFields() override;
+    void ghAcceptorPasses(scalar* ghCells) override;
     void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
     void phaseChangeStaticPressure();
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,

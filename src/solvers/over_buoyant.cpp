@@ -639,7 +639,10 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         correctThermoRho(psip0, false);  // thermo.correctRho(psi*p - psip0): no limits
     }
     rhoFromThermo();
-    correctRhoUf();
+    // v2412: the rho*U result is interpolated at the acceptors.
+    correctRhoUf([this](Vec3* c) {
+        if (io::v2412Dialect()) overset_->interpolate(c);
+    });
     updateDpdt();
     const Array<scalar> fm = faceMask(cellMask_);
     scaleKernelOB(nf, fm.data(), phi_->values().data());

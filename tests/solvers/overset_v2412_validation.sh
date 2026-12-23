@@ -158,7 +158,7 @@ check() {
     local c=$1 t=$2
     shift 2
     local name
-    name=$(basename "$c")
+    name=${CHECK_NAME:-$(basename "$c")}
     if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         rm -rf "${REF:?}/$name"
         mkdir -p "$REF/$name"
@@ -227,7 +227,7 @@ cp -r "$C" "$WORK/rotorsBase"
 tighten "$C" 0.0002 5
 sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulenceProperties"
 run "$C" overInterDyMFoam
-check "$C" 0.001 alpha.water U p_rgh cellTypes
+check "$C" 0.001 alpha.water U p_rgh p cellTypes
 
 C="$WORK/twoRotorsCavit"
 echo "== twoRotorsCavit"
@@ -378,6 +378,10 @@ TUT=$TUTSAVE
 tighten "$C" 0.001 5
 run "$C" overBuoyantPimpleDyMFoam
 check "$C" 0.005 U p_rgh T cellTypes
+# v2412 interpolates rho*U at the acceptors before correctRhoUf. Faces between
+# an acceptor and a hole keep a 4e-8 round-off difference, so rhoUf has its
+# own tolerance (without the rule it is 5e-5 off).
+CHECK_NAME=movingBoxRhoUf CASE_TOL=1e-7 check "$C" 0.005 rhoUf
 
 # ---- must-fail control: a faster first rotor
 if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
