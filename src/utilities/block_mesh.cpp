@@ -157,6 +157,11 @@ Grading readGrading(Cursor& c) {
     }
     c.open();
     while (!c.closeIf()) {
+        // (A gradingDescriptor read from a bare ratio: one whole segment.)
+        if (c.peek().isNumber()) {
+            g.push_back({1, 1, correctedRatio(c.number())});
+            continue;
+        }
         c.open();
         Segment s;
         s.length = c.number();
@@ -1894,6 +1899,27 @@ int mergePasses13(const std::vector<Block>& blocks, const std::vector<Vec3>& ver
     return nPasses;
 }
 
+// A v2412 sphere with per-axis radii: a sphere when they are equal, else a
+// spheroid of its shape.
+void setSphereRadii(Geometry& G, const std::array<double, 3>& radii) {
+    G.radii = radii;
+    // getOrdering: indices by decreasing radius (stable).
+    std::stable_sort(G.order.begin(), G.order.end(), [&](int a, int b) {
+        return G.radii[static_cast<std::size_t>(a)] > G.radii[static_cast<std::size_t>(b)];
+    });
+    const double ra = G.radii[static_cast<std::size_t>(G.order[0])];
+    const double rm = G.radii[static_cast<std::size_t>(G.order[1])];
+    const double rn = G.radii[static_cast<std::size_t>(G.order[2])];
+    if (spheroid::equal(ra, rn)) {
+        G.radius = ra;  // a sphere
+    } else {
+        G.spheroid = true;
+        G.shape = spheroid::equal(ra, rm)   ? Geometry::Shape::oblate
+                  : spheroid::equal(rm, rn) ? Geometry::Shape::prolate
+                                            : Geometry::Shape::general;
+    }
+}
+
 }  // namespace
 
 // v1912 blockMesh mergePatchPairs: zones <m><s><i>CutPointZone (point),
@@ -2062,6 +2088,14 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     extras.patches = std::move(keepEntries);
 }
 
+Vec3 sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, const Vec3& sample) {
+    Geometry G;
+    G.kind = Geometry::Kind::sphere;
+    G.p1 = origin;
+    setSphereRadii(G, radii);
+    return G.findNearest(sample, 1e15).pt;  // nearestDistSqr GREAT
+}
+
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region, meshName;
     bool noClean = false;
@@ -2205,22 +2239,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         if (!g_esi2412)
                             io::refuse("blockMesh",
                                        "geometry '" + G.name + "': a sphere with per-axis radii (spheroid)");
-                        G.radii = g.get<std::array<double, 3>>("radius");
-                        // getOrdering: indices by decreasing radius (stable).
-                        std::stable_sort(G.order.begin(), G.order.end(), [&](int a, int b) {
-                            return G.radii[static_cast<std::size_t>(a)] > G.radii[static_cast<std::size_t>(b)];
-                        });
-                        const double ra = G.radii[static_cast<std::size_t>(G.order[0])];
-                        const double rm = G.radii[static_cast<std::size_t>(G.order[1])];
-                        const double rn = G.radii[static_cast<std::size_t>(G.order[2])];
-                        if (spheroid::equal(ra, rn)) {
-                            G.radius = ra;  // a sphere
-                        } else {
-                            G.spheroid = true;
-                            G.shape = spheroid::equal(ra, rm)   ? Geometry::Shape::oblate
-                                      : spheroid::equal(rm, rn) ? Geometry::Shape::prolate
-                                                                : Geometry::Shape::general;
-                        }
+                        setSphereRadii(G, g.get<std::array<double, 3>>("radius"));
                     } else {
                         G.radius = g.get<double>("radius");
                     }

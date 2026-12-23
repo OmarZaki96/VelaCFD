@@ -7,7 +7,9 @@
 # (CI has no v2412). Synthetic dictionaries: "plain" (graded x/y/z, four
 # patches, two of them empty, no outer entry) and "outer" (an outer sphere
 # region, meshed with -no-outer: v2412 reports the outer controls and makes
-# the inner mesh only; vela refuses an active outer region without it).
+# the inner mesh only), "sphere" (the same region on the ground with a ratio
+# expansion, meshed: v2412 generates a blockMeshDict and meshes it) and
+# "box" (an outer box off the ground, uniform spacing, meshed).
 #
 # The log from "Creating PDRblockMesh" to "End" and every polyMesh file (from
 # the FoamFile line) must be identical.
@@ -25,7 +27,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/PDRblockMesh2412"
-CASES="plain outer"
+CASES="plain outer sphere box"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 BANNER='/*--------------------------------*- C++ -*----------------------------------*\
@@ -54,10 +56,13 @@ make_case() {  # dir, kind (plain | outer), last x point
             'defaultPatch { name defaultFaces; type wall; }' \
             'boundary (' '    outer { type patch; faces (0 1 2 3 5); }' '    merged { type wall; faces (); }' \
             '    blocked { type wall; faces (); }' '    ground { type wall; faces (4); }' ');'
-        if [ "$2" = outer ]; then
-            printf '%s\n' 'outer' '{' '    type sphere;' '    onGround true;' '    expansion relative;' \
-                '    ratios 1.1;' '    size 3;' '    nCells 10;' '}'
-        fi
+        case $2 in
+        outer) printf '%s\n' 'outer' '{' '    type sphere;' '    onGround true;' '    expansion relative;' \
+            '    ratios 1.1;' '    size 3;' '    nCells 10;' '}' ;;
+        sphere) printf '%s\n' 'outer' '{' '    type sphere;' '    onGround true;' '    expansion ratio;' \
+            '    ratios 1.1;' '    size (3 4);' '    nCells (6 8);' '}' ;;
+        box) printf '%s\n' 'outer' '{' '    type box;' '    onGround false;' '    size 2.5;' '    nCells 5;' '}' ;;
+        esac
     } > "$d/system/PDRblockMeshDict"
     [ "$2" = outer ] && echo "-no-outer" > "$d/args"
     return 0
