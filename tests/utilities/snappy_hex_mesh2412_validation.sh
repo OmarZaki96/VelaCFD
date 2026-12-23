@@ -53,7 +53,29 @@ make_case() {  # dir, ball radius [zone]
     local surf='ball { level (2 2); patchInfo { type wall; } }' steps='castellatedMesh true;
 snap true;
 addLayers true;' grow='' free=true plate=''
-    if [ -n "$zone" ]; then
+    local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
+    local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
+    expansionRatio 1.2; finalLayerThickness 0.4;'
+    if [ "$zone" = feat ]; then
+        # "feat": a box (the "ball" surface) whose edges and corners the
+        # implicit feature snap finds, then three layers (v2412 face-centre
+        # offsets and layer slice thickness change the last bits, so the
+        # points are written in binary).
+        ball="ball { type searchableBox; min (-0.31 -0.27 -0.29); max (0.33 0.29 0.31); }"
+        snapFeat='implicitFeatureSnap true;' fmt=binary
+        layers='nSurfaceLayers 3; } }
+    expansionRatio 1.3; finalLayerThickness 0.7;'
+    elif [ "$zone" = foil ]; then
+        # "foil": a synthetic aerofoil STL crossing a two-cell-thick box,
+        # snapped to its trailing edge (v2412 face-centre offsets).
+        ball='ball { type triSurfaceMesh; file "foil.stl"; }'
+        loc=0.01 nz=2 zmax=0.1 sides=' frontAndBack { type patch; faces ((0 3 2 1) (4 5 6 7)); }'
+        mkdir -p "$d/constant/triSurface"
+        python3 "$HERE/make_snappy2412_foil.py" "$d/constant/triSurface/foil.stl"
+        snapFeat='implicitFeatureSnap true;' fmt=binary
+        layers='nSurfaceLayers 3; } }
+    expansionRatio 1.3; finalLayerThickness 0.7;'
+    elif [ -n "$zone" ]; then
         # "zone": castellation only; the ball is a faceZone with an inside
         # cellZone that v2412 grows by one layer (nCellZoneErodeIter -1),
         # next to an unnamed box whose baffles the growth clears.
@@ -69,14 +91,16 @@ addLayers false;'
     mkdir -p "$d/system" "$d/constant"
     { header controlDict
       printf '%s\n' 'application snappyHexMesh;' 'startFrom startTime;' 'startTime 0;' 'stopAt endTime;' \
-          'endTime 1;' 'deltaT 1;' 'writeControl timeStep;' 'writeInterval 1;' 'writeFormat ascii;' \
+          'endTime 1;' 'deltaT 1;' 'writeControl timeStep;' 'writeInterval 1;' "writeFormat $fmt;" \
           'writePrecision 8;' 'writeCompression off;' 'timeFormat general;' 'timePrecision 6;'
     } > "$d/system/controlDict"
     { header blockMeshDict
-      printf '%s\n' 'vertices ((-0.8 -0.8 -0.8) (0.8 -0.8 -0.8) (0.8 0.8 -0.8) (-0.8 0.8 -0.8)' \
-          '(-0.8 -0.8 0.8) (0.8 -0.8 0.8) (0.8 0.8 0.8) (-0.8 0.8 0.8));' \
-          'blocks (hex (0 1 2 3 4 5 6 7) (12 12 12) simpleGrading (1 1 1));' \
-          'boundary ( walls { type wall; faces ((0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); } );'
+      local walls='(0 3 2 1) (4 5 6 7) ' nxy=12
+      [ -n "$sides" ] && walls='' nxy=16
+      printf '%s\n' "vertices ((-0.8 -0.8 -$zmax) (0.8 -0.8 -$zmax) (0.8 0.8 -$zmax) (-0.8 0.8 -$zmax)" \
+          "(-0.8 -0.8 $zmax) (0.8 -0.8 $zmax) (0.8 0.8 $zmax) (-0.8 0.8 $zmax));" \
+          "blocks (hex (0 1 2 3 4 5 6 7) ($nxy $nxy $nz) simpleGrading (1 1 1));" \
+          "boundary ( walls { type wall; faces (${walls}(0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }$sides );"
     } > "$d/system/blockMeshDict"
     { header fvSchemes
       printf '%s\n' 'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
@@ -86,16 +110,16 @@ addLayers false;'
     { header fvSolution; echo '{}' | sed 's/.*//'; } > "$d/system/fvSolution"
     { header snappyHexMeshDict
       printf '%s\n' "$steps" \
-          "geometry { ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; } $plate }" \
+          "geometry { $ball $plate }" \
           'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
           '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
           "    refinementSurfaces { $surf }" \
-          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 0.57); $grow" \
+          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 $loc); $grow" \
           "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; nFeatureSnapIter 10;' \
-          '    implicitFeatureSnap false; explicitFeatureSnap false; multiRegionFeatureSnap false; }' \
-          'addLayersControls { relativeSizes true; layers { ball { nSurfaceLayers 2; } }' \
-          '    expansionRatio 1.2; finalLayerThickness 0.4; minThickness 0.1; nGrow 0; featureAngle 60;' \
+          "    $snapFeat explicitFeatureSnap false; multiRegionFeatureSnap false; }" \
+          "addLayersControls { relativeSizes true; layers { ball { $layers" \
+          '    minThickness 0.1; nGrow 0; featureAngle 60;' \
           '    slipFeatureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3;' \
           '    nSmoothThickness 10; maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3;' \
           '    minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; }' \
@@ -119,18 +143,20 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
+make_case "$WORK/feat" 0.42 feat
+make_case "$WORK/foil" 0.42 foil
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { if [ "$(basename "$1")" = zone ]; then echo "$REF/zone"; else echo "$REF"; fi; }
+refdir() { case "$(basename "$1")" in zone | feat | foil) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone; do
+    for c in case zone feat foil; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -160,7 +186,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone; do
+for c in case zone feat foil; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

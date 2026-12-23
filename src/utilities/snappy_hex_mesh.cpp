@@ -2629,6 +2629,16 @@ struct LayerParameters {
         }
         return 0.0;
     }
+    // v2412 layerParameters::layerThickness(nLayers, thickness, expansion,
+    // layerStart, layerSize): the thickness of a slice of the layers.
+    double sliceThickness(label n, double thickness, double exp, label start, label size) const {
+        if (size == 0 || n == 0) return 0.0;
+        if (size > n || start >= n) throw std::runtime_error("layerParameters: illegal input for slice of layer");
+        if (std::abs(exp - 1) < fk::small()) return thickness * double(size) / double(n);
+        const double first = finalLayerThicknessRatio(n, exp) * thickness / std::pow(exp, double(n - 1));
+        const double startThickness = first * std::pow(exp, double(start));
+        return startThickness * (1.0 - std::pow(exp, double(size))) / (1.0 - exp);
+    }
     double firstLayerThicknessOf(label n, double first, double fin, double total, double exp) const {
         switch (spec) {
             case LayerSpec::firstAndExpansion:
@@ -2703,6 +2713,8 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
     lp.maxFaceThicknessRatio = dict.get<double>("maxFaceThicknessRatio");
     lp.nBufferCellsNoExtrude = dict.get<label>("nBufferCellsNoExtrude");
     lp.nLayerIter = dict.get<label>("nLayerIter");
+    if (io::v2412Dialect() && dict.getOrDefault<double>("nOuterIter", 1) != 1)
+        io::refuse(kTool, "addLayersControls nOuterIter other than 1");
     lp.additionalReporting = dict.getOrDefault<bool>("additionalReporting", false);
     lp.meshShrinker = dict.getOrDefault<std::string>("meshShrinker", "displacementMedialAxis");
     int nSpec = 0;
@@ -12710,6 +12722,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 }
                             }
                         }
+                        // v2412 turns the face centres into offsets from the
+                        // patch point before the sync and back after it (the
+                        // round trip changes the last bit).
+                        const bool esiCentreOffsets = io::v2412Dialect();
+                        if (esiCentreOffsets)
+                            for (std::size_t i = 0; i < nPP; ++i) {
+                                const Vec3 pt = mesh.points[static_cast<std::size_t>(pp.meshPoints[i])];
+                                for (Vec3& c : pfC[i]) c = c - pt;
+                            }
                         // syncPointList(listPlusEqOp): the master's lists get
                         // the slave's (rotated) appended; the slave gets the
                         // master's rotated back.
@@ -12755,6 +12776,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 pfP[ua] = std::move(mP);
                             }
                         }
+                        if (esiCentreOffsets)
+                            for (std::size_t i = 0; i < nPP; ++i) {
+                                const Vec3 pt = mesh.points[static_cast<std::size_t>(pp.meshPoints[i])];
+                                for (Vec3& c : pfC[i]) c = c + pt;
+                            }
                         for (std::size_t i = 0; i < nPP; ++i) {
                             const std::size_t n = pfC[i].size();
                             std::vector<double> key(n);
@@ -14260,6 +14286,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 std::cout << "\n";
             }
+            // v2412 adds the layers in outer iterations, each with the
+            // thickness of its slice of the layers (one slice: all of them,
+            // which still changes the last bit).
+            if (io::v2412Dialect())
+                for (std::size_t i = 0; i < nPP; ++i)
+                    thickness[i] =
+                        lp.sliceThickness(patchNLayers[i], thickness[i], expansionRatio[i], 0, patchNLayers[i]);
             std::vector<double> faceWantedThickness(static_cast<std::size_t>(mesh.nFaces()), 0.0);
             {
                 const std::vector<double> a = avgPointData(pp, thickness);
