@@ -86,15 +86,13 @@ std::vector<std::vector<T>> remoteSides(const NonConformalStitchLayout& L, const
         ++j;
     }
     ex.waitAll();
-    j = 0;
-    for (auto& [r, list] : to) {
+    for (j = 0; j < recvOrders.size(); ++j) {
         std::size_t at = 0;
         for (const std::size_t i : recvOrders[j]) {
             remote[i].assign(recvBufs[j].begin() + static_cast<std::ptrdiff_t>(at),
                              recvBufs[j].begin() + static_cast<std::ptrdiff_t>(at + side[i].size()));
             at += side[i].size();
         }
-        ++j;
     }
     return remote;
 }
