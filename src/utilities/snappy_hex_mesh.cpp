@@ -1078,6 +1078,8 @@ std::string labelListText(const std::vector<label>& v) {
 std::string ofHeader(const std::string& cls, const std::string& location, const std::string& object,
                      const io::WriteOptions& wo) {
     std::string s = io::fileHeader(cls, location, object, wo);
+    // v1912 writes arch after the class; v2412 keeps fileHeader's order.
+    if (io::v2412Dialect()) return s;
     if (const std::size_t a = s.find("    arch "); a != std::string::npos) {
         const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
         s.erase(a, archLine.size());
@@ -7913,6 +7915,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                           std::vector<label>* namedOut = nullptr, std::vector<char>* posOut = nullptr,
                           bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0,
                           bool intersectionsOnly = false) {
+            // v2412 adds the hole-closure points (only found with
+            // locationsOutsideMesh) to a "frozenPoints" pointZone, created
+            // empty otherwise.
+            if (io::esiVersion() >= 2412 && !io::foundationDialect()) {
+                if (!outsideLocations.empty())
+                    io::refuse(kTool, "locationsOutsideMesh with zoning on v2412 (hole-closure frozenPoints)");
+                if (findZone(st.extras.pointZones, "frozenPoints") < 0) {
+                    io::Zone nz;
+                    nz.name = "frozenPoints";
+                    nz.type = "pointZone";
+                    st.extras.pointZones.push_back(nz);
+                }
+            }
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             const std::vector<label> partner = coupledFacePartners(mesh);
             region1.assign(static_cast<std::size_t>(nF), -1);

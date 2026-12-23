@@ -955,6 +955,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                                            return end && *end == '\0' && v == 0.0;
                                        }),
                         times.end());
+        std::cout << "Create time\n\n";
         if (times.empty()) {
             const bool v24 = io::esiVersion() >= 2412;
             std::cout << "--> FOAM Warning : \n    From " << (v24 ? "" : "function ")

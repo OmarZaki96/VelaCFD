@@ -56,6 +56,72 @@ SetType setType(const std::string& type, const std::string& where) {
                              " (cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet or pointZoneSet)");
 }
 
+// The iteration order of a v2412 labelHashSet (topoSet::writeData writes
+// the set as it iterates): identity hash, power-of-two capacity (at least
+// 8), new keys at the head of their bucket, capacity doubled once the size
+// passes 0.8 of it, rehashed bucket by bucket.
+class LabelHashModel {
+public:
+    explicit LabelHashModel(label capacity = 0) { setCapacity(capacity); }
+    // HashTable::reserve: room for n entries at load 0.5.
+    void reserve(label n) {
+        if (n > size_ && 2 * n > static_cast<label>(table_.size())) setCapacity(2 * n);
+    }
+    bool contains(label k) const {
+        if (table_.empty()) return false;
+        const auto& b = table_[bucket(k)];
+        return std::find(b.begin(), b.end(), k) != b.end();
+    }
+    void insert(label k) {
+        if (contains(k)) return;
+        if (table_.empty()) setCapacity(128);  // v2412: an unsized table's first insert
+        auto& b = table_[bucket(k)];
+        b.insert(b.begin(), k);
+        ++size_;
+        if (static_cast<double>(size_) > 0.8 * static_cast<double>(table_.size()))
+            setCapacity(2 * static_cast<label>(table_.size()));
+    }
+    void erase(label k) {
+        if (table_.empty()) return;
+        auto& b = table_[bucket(k)];
+        auto it = std::find(b.begin(), b.end(), k);
+        if (it == b.end()) return;
+        b.erase(it);
+        --size_;
+    }
+    void clear() {
+        for (auto& b : table_) b.clear();
+        size_ = 0;
+    }
+    std::vector<label> keys() const {
+        std::vector<label> out;
+        for (const auto& b : table_) out.insert(out.end(), b.begin(), b.end());
+        return out;
+    }
+
+private:
+    static std::size_t canonical(label n) {
+        if (n < 1) return 0;
+        std::size_t c = 8;
+        while (c < static_cast<std::size_t>(n)) c *= 2;
+        return c;
+    }
+    void setCapacity(label n) {
+        const std::size_t c = canonical(n);
+        if (c == table_.size() || c == 0) return;
+        std::vector<std::vector<label>> nt(c);
+        for (const auto& b : table_)
+            for (label k : b) {
+                auto& to = nt[static_cast<std::size_t>(k) & (c - 1)];
+                to.insert(to.begin(), k);
+            }
+        table_.swap(nt);
+    }
+    std::size_t bucket(label k) const { return static_cast<std::size_t>(k) & (table_.size() - 1); }
+    std::vector<std::vector<label>> table_;
+    label size_ = 0;
+};
+
 void writeSetFile(const fs::path& dir, const std::string& location, const char* cls, const std::string& name,
                   const std::vector<label>& labels, io::WriteOptions o) {
     o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
@@ -321,6 +387,12 @@ int runTopoSet(const std::vector<std::string>& argv) {
 
             // Current contents (flip map for face zones).
             std::vector<char> in(n, 0), flip(n, 0);
+            // v2412 writes a set in hash order: model the table (created
+            // with 16384 buckets by new and clear).
+            const bool hashOrder = !st.zone && !io::foundationDialect() && io::esiVersion() >= 2412;
+            LabelHashModel hash(16384);
+            // The order a source inserts its labels in (ascending unless set).
+            std::vector<label> sourceOrder;
             if (action != "new" && action != "clear") {
                 if (st.zone && zoneIt != zones.end()) {
                     for (std::size_t k = 0; k < zoneIt->labels.size(); ++k) {
@@ -330,7 +402,14 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     }
                 } else if (!st.zone && (io::fileExists((setsDir / name).string()) ||
                                         io::fileExists((setsDir / name).string() + ".gz"))) {
-                    for (label l : io::readSetLabels((setsDir / name).string())) in[static_cast<std::size_t>(l)] = 1;
+                    const std::vector<label> read = io::readSetLabels((setsDir / name).string());
+                    // HashTable::readTable: reserve(size), then insert in file order.
+                    hash = LabelHashModel();
+                    hash.reserve(static_cast<label>(read.size()));
+                    for (label l : read) {
+                        in[static_cast<std::size_t>(l)] = 1;
+                        hash.insert(l);
+                    }
                 } else {
                     throw std::runtime_error(where + ": " + type + " " + name + " does not exist (action " + action +
                                              ")");
@@ -392,6 +471,19 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     std::cout << "    " << line << "\n";
                 }
                 std::cout << takeAfterMessage();
+                // boundaryToCell adds the owner of each boundary face in turn.
+                if (hashOrder && source == "boundaryToCell" && st.kind == SetKind::cell)
+                    for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f)
+                        if (sel[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
+                            sourceOrder.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+                if (hashOrder && action == "subset") {
+                    // topoSet: clear, apply the source as new, retain the old.
+                    hash.clear();
+                    for (label l : sourceOrder) hash.insert(l);
+                    for (std::size_t i = 0; i < n; ++i)
+                        if (sel[i]) hash.insert(static_cast<label>(i));
+                    sourceOrder.clear();
+                }
                 if (action == "new") std::fill(in.begin(), in.end(), 0);
                 for (std::size_t i = 0; i < n; ++i) {
                     if (action == "subset") {
@@ -409,6 +501,10 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 if (!st.zone && st.kind != SetKind::cell) syncCyclic(mesh, st.kind, in);
             } else if (action == "invert") {
                 std::cout << "    Inverting " << type << "\n";
+                // topoSet::invert: the table is moved out, then reserve(max(64, n - size)).
+                hash = LabelHashModel();
+                hash.reserve(std::max<label>(
+                    64, static_cast<label>(n - static_cast<std::size_t>(std::count(in.begin(), in.end(), 1)))));
                 for (std::size_t i = 0; i < n; ++i) in[i] = !in[i];
             } else if (action == "clear") {
                 std::fill(in.begin(), in.end(), 0);
@@ -426,7 +522,18 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 flipMap.push_back(flip[i] != 0);
             }
             std::cout << "    " << type << " " << name << " now size " << labels.size() << "\n";
-            writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
+            if (hashOrder) {
+                // Bring the table to the set: erase what left, insert what
+                // joined (in the source's order).
+                for (label l : hash.keys())
+                    if (!in[static_cast<std::size_t>(l)]) hash.erase(l);
+                for (label l : sourceOrder)
+                    if (in[static_cast<std::size_t>(l)]) hash.insert(l);
+                for (label l : labels) hash.insert(l);
+                writeSetFile(setsDir, setsLocation, st.setClass, name, hash.keys(), wo);
+            } else {
+                writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
+            }
             if (st.zone) {
                 io::Zone z;
                 z.name = name;

@@ -2168,6 +2168,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "Create time\n\n";
             if (g_esi2412) printOptimisationSwitches(control, "blockMesh");
+            if (!region.empty()) std::cout << "\nGenerating mesh for region " << region << "\n";
             std::cout << "Creating block mesh from \"" << fs::relative(dictPath, caseDir).string() << "\"\n";
         }
         io::ParseOptions popts;

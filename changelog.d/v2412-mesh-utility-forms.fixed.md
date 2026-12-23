@@ -1,0 +1,1 @@
+- v2412 mesh utilities: `topoSet` writes cell, face and point sets in v2412's hash-table order; `snappyHexMesh` writes the binary level files' header in v2412's order and creates v2412's empty `frozenPoints` point zone when it zones the mesh (`locationsOutsideMesh` with zoning is refused); `checkMesh` logs "Create time" and `blockMesh -region` logs "Generating mesh for region".
