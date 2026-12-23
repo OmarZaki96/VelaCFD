@@ -1067,6 +1067,13 @@ script = "tests/solvers/foundation_legacy_laplacian_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationGeneratedZone"
+title = "OpenFOAM 13 surfaceFieldValue with zone generators (box, patch) in place of a faceZone name against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/functionObjects/foundation_generated_zone_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationHopper"
 title = "OpenFOAM 13 functions module with a colliding cloud (hopper fill and emptying) and mapFieldsPar cloud mapping against stored OpenFOAM 13 results"
 shard = "heat-b"

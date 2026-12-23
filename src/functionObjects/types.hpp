@@ -528,6 +528,8 @@ private:
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
     std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
+    // OpenFOAM 13: the face zone of a `faceZone { type ...; }` generator.
+    std::unique_ptr<io::Zone> generatedZone_;
     std::string operation_, weightField_;
     std::vector<std::string> fields_;
     double scaleFactor_ = 1;
