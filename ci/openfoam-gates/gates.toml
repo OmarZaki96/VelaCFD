@@ -272,6 +272,13 @@ script = "tests/solvers/v2412_adiabatic_ddes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412WallDistPatchValues"
+title = "kOmegaSST wall distance on inlet and outlet patches: v2412 cell values against stored v2412 output, v1912 wave face distances against v1912"
+shard = "solvers-2"
+script = "tests/solvers/wall_distance_patch_values_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412PorousAxisAngle"
 title = "v2412 rhoPorousSimpleFoam with an axisAngle porosity frame, fluxSummary cellZoneAndDirection and per-surface formats and transforms against stored v2412 output"
 shard = "solvers-2"

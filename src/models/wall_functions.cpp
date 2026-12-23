@@ -519,7 +519,24 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // cell sets its value), then for the cells with a point on a wall
     // (correctBoundaryPointCells; the first wall point of a cell, in patch
     // point order, sets it).
-    if (!correctWalls) return d;
+    // OpenFOAM v2412's meshWave ends with y.correctBoundaryConditions(): the
+    // zeroGradient non-wall, non-coupled patches hold their cells' distance
+    // (seen in kOmegaSST's F2 on an inlet face beside a wall). v1912 keeps
+    // the wave's face distance there. Coupled patches keep the wave's.
+    const auto cellValuesOnPlainPatches = [&]() {
+        if (!io::v2412Dialect() || wallData || direction) return;
+        for (const Patch& p : mesh.patches) {
+            if (isWallPatchType(p.type) || p.type == "empty" || p.type.find("cyclic") != std::string::npos ||
+                p.type.find("processor") != std::string::npos || p.type.find("nonConformal") != std::string::npos ||
+                p.type == "overset")
+                continue;
+            for (label f = p.start; f < p.start + p.size; ++f) d.boundary[f - nIn] = d.cells[mesh.owner[f]];
+        }
+    };
+    if (!correctWalls) {
+        cellValuesOnPlainPatches();
+        return d;
+    }
     // Wall face groups: one per wall patch (v1912), or all wall faces as
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
@@ -628,6 +645,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             }
         }
     }
+    cellValuesOnPlainPatches();
     return d;
 }
 
