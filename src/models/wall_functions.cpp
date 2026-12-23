@@ -66,6 +66,29 @@ Vec3 faceCentre(const PolyMesh& mesh, label f) {
     return sumA > 1e-300 ? sumAc / (3 * sumA) : cp;
 }
 
+// The face centre nearWallDist's face::nearestPoint uses, rounded as
+// v1912 sprayFoam's near-wall distances show (the wall functions' y).
+Vec3 nearFaceCentre(const PolyMesh& mesh, label f) {
+    const label n = mesh.faceSize(f);
+    const label* fv = mesh.face(f);
+    const auto& P = mesh.points;
+    if (n == 3) return (P[fv[0]] + P[fv[1]] + P[fv[2]]) / scalar(3);
+    Vec3 cp{0, 0, 0};
+    for (label i = 0; i < n; ++i) cp += P[fv[i]];
+    cp /= static_cast<scalar>(n);
+    scalar sumA = 0;
+    Vec3 sumAc{0, 0, 0};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& a = P[fv[i]];
+        const Vec3& b = P[fv[(i + 1) % n]];
+        const Vec3 c = a + b + cp;
+        const scalar area = mag(cross(b - a, cp - a));
+        sumA += area;
+        sumAc += area * c;
+    }
+    return sumA > 1e-300 ? sumAc / (3 * sumA) : cp;
+}
+
 // Distance from p to face f (OpenFOAM face::nearestPoint: triangles
 // (p_i, p_i+1, centre) for polygons).
 scalar faceDistance(const PolyMesh& mesh, label f, const Vec3& ctr, const Vec3& p) {
@@ -137,7 +160,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
         std::vector<Vec3> ctr(static_cast<std::size_t>(patch.size));
         for (label i = 0; i < patch.size; ++i) {
             const label f = patch.start + i;
-            ctr[i] = faceCentre(mesh, f);
+            ctr[i] = nearFaceCentre(mesh, f);
             for (label k = 0; k < mesh.faceSize(f); ++k) pointFaces[mesh.face(f)[k]].push_back(i);
         }
         std::vector<label> nbrs;
