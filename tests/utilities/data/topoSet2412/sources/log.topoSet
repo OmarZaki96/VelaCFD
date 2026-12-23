@@ -1,0 +1,203 @@
+    mesh not changed.
+Created cellSet c1
+    Applying source boxToCell
+    Adding cells with centre within boxes 1((0 0 0) (0.8 0.5 1))
+    cellSet c1 now size 112
+Read set cellSet c1 size:112
+    Applying source sphereToCell
+    Adding cells within sphere, origin = (1.5 0.5 0.25), radius = 0.3, innerRadius = 0.1
+    cellSet c1 now size 160
+Read set cellSet c1 size:160
+    Applying source cylinderToCell
+    Removing cells with centres within cylinder, with point1 = (0.5 0 -1), point2 = (0.5 0 1), radius = 0.2
+    cellSet c1 now size 144
+Created cellSet c2
+    Applying source cylinderToCell
+    Adding cells with centres within cylinder, with point1 = (1 0.5 -1), point2 = (1 0.5 1), radius = 0.4, inner radius = 0.2
+    cellSet c2 now size 96
+Created cellSet c3
+    Applying source cellToCell
+    Adding all elements of cell sets: (c1)
+    cellSet c3 now size 144
+Read set cellSet c3 size:144
+    Applying source cellToCell
+    Removing all elements of cell sets: (c2)
+    cellSet c3 now size 118
+Read set cellSet c3 size:118
+    Inverting cellSet
+    cellSet c3 now size 394
+Created faceSet f1
+    Applying source patchToFace
+    Adding all faces of patches: (inlet) ...
+    Found matching patch inlet with 32 faces
+    faceSet f1 now size 32
+Read set faceSet f1 size:32
+    Applying source patchToFace
+    Adding all faces of patches: (outlet) ...
+    Found matching patch outlet with 32 faces
+    faceSet f1 now size 64
+Created faceSet f2
+    Applying source cellToFace
+    Adding faces according to cell sets: (c1)
+    faceSet f2 now size 558
+Created faceSet f3
+    Applying source cellToFace
+    Adding faces according to cell sets: (c1)
+    faceSet f3 now size 306
+Created faceSet f4
+    Applying source faceToFace
+    Adding all elements of face sets: (f2)
+    faceSet f4 now size 558
+Read set faceSet f4 size:558
+    Applying source faceToFace
+    Removing all elements of face sets: (f3)
+    faceSet f4 now size 252
+Created faceSet f5
+    Applying source boundaryToFace
+    Adding all boundary faces ...
+    faceSet f5 now size 448
+Created faceSet f6
+    Applying source normalToFace
+    Adding faces according to normal being aligned with (1 0 0) (to within 0.1) ...
+    faceSet f6 now size 512
+Created faceSet f7
+    Applying source labelToFace
+    Adding faces mentioned in dictionary ...
+    faceSet f7 now size 4
+Created faceSet f8
+    Applying source boxToFace
+    Adding faces with centre within boxes 1((0 0 0) (0.6 1 1))
+    faceSet f8 now size 572
+Created pointSet p1
+    Applying source cellToPoint
+    Adding points in cell sets: (c1)
+    pointSet p1 now size 298
+Created pointSet p2
+    Applying source faceToPoint
+    Adding face points in face sets: (f1)
+    pointSet p2 now size 90
+Created pointSet p3
+    Applying source boxToPoint
+    Adding points that are within boxes 1((0 0 0) (0.5 0.5 1)) ...
+    pointSet p3 now size 100
+Read set pointSet p3 size:100
+    Applying source pointToPoint
+    Removing all elements of point sets: (p2)
+    pointSet p3 now size 80
+Created cellSet c4
+    Applying source pointToCell
+    Adding cells according to point sets: (p3)
+    cellSet c4 now size 80
+Created cellSet c5
+    Applying source faceToCell
+    Adding cells according to face sets: (f1)
+    cellSet c5 now size 64
+Read set cellSet c5 size:64
+    Applying source faceToCell
+    Removing cells according to face sets: (f8)
+    cellSet c5 now size 32
+Created cellSet c6
+    Applying source patchToCell
+    Adding cells associated with patches: (outlet) ...
+    Found matching patch outlet with 32 faces
+    cellSet c6 now size 32
+Read set cellSet c6 size:32
+    Applying source boundaryToCell
+    Adding all boundary cells ...
+    cellSet c6 now size 344
+Created cellSet c7
+    Applying source labelToCell
+    Adding cells mentioned in dictionary ...
+    cellSet c7 now size 3
+Read set cellSet c7 size:3
+    Applying source nearestToCell
+    Adding cells nearest to 2((1 0.5 0.25) (0.1 0.1 0.1))
+    cellSet c7 now size 4
+Read set cellSet c7 size:4
+    Applying source rotatedBoxToCell
+    Adding cells with centre within rotated box
+    cellSet c7 now size 28
+Created cellSet c8
+    Applying source nbrToCell
+    Adding cells with only 4 or fewer neighbouring cells ...
+    cellSet c8 now size 96
+Created cellZoneSet z1
+    Applying source setToCellZone
+    Adding all cells from cell set: c1 ...
+    cellZoneSet z1 now size 144
+Read set cellZoneSet z1 size:144
+    Applying source setToCellZone
+    Removing all cells from cell set: c2 ...
+    cellZoneSet z1 now size 118
+Created faceZoneSet fz
+    Applying source setToFaceZone
+    Adding all faces from face set: f8 ...
+    faceZoneSet fz now size 572
+Created faceZoneSet fz2
+    Applying source setsToFaceZone
+    Adding all faces from face set: f1; orientation pointing away from cell set: c5 ...
+    faceZoneSet fz2 now size 64
+Created faceZoneSet fz3
+    Applying source setsToFaceZone
+    Adding all faces from face set: f1; orientation pointing into cell set: c5 ...
+    faceZoneSet fz3 now size 64
+Created faceZoneSet fz4
+    Applying source faceZoneToFaceZone
+    Adding all faces from face zone: fz2 ...
+    faceZoneSet fz4 now size 64
+Created pointZoneSet pz
+    Applying source setToPointZone
+    Adding all points from point set: p2 ...
+    pointZoneSet pz now size 90
+Created cellSet c9
+    Applying source zoneToCell
+    Adding all cells of cell zones: (z1) ...
+    Using zone z1 with 118 cells
+    cellSet c9 now size 118
+Created faceSet f9
+    Applying source zoneToFace
+    Adding all faces of face zones: (fz) ...
+    Using zone fz with 572 faces
+    faceSet f9 now size 572
+Created pointSet p4
+    Applying source zoneToPoint
+    Adding all points of point zones: (pz) ...
+    Using zone pz with 90 points
+    pointSet p4 now size 90
+Read set pointSet p4 size:90
+    Applying source nearestToPoint
+    Adding points nearest to 2((0.1 0 0) (2 1 0.5))
+    pointSet p4 now size 91
+Read set pointSet p4 size:91
+    Applying source labelToPoint
+    Adding points mentioned in dictionary ...
+    pointSet p4 now size 93
+Created faceSet f10
+    Applying source pointToFace
+    Adding faces according to point sets: (p1)
+    faceSet f10 now size 568
+Created faceSet f11
+    Applying source pointToFace
+    Adding faces according to point sets: (p1)
+    faceSet f11 now size 857
+Created cellSet c10
+    Applying source regionToCell
+    Adding all cells of connected region containing points 1((1.9 0.9 0.3)) ...
+    Loading cellSet c3 to delimit search region.
+    Found location (1.9 0.9 0.3) in cell 383 on processor 0 in global region 3 out of 7 regions.
+    cellSet c10 now size 376
+Created cellSet c11
+    Applying source boxToCell
+    Adding cells with centre within boxes 1((0 0 0) (1 1 1))
+    cellSet c11 now size 256
+Read set cellSet c11 size:256
+    Applying source boxToCell
+    Adding cells with centre within boxes 1((0.5 0 0) (2 1 1))
+    cellSet c11 now size 128
+Created cellZoneSet z2
+    Applying source setToCellZone
+    Adding all cells from cell set: c4 ...
+    cellZoneSet z2 now size 80
+    Removing set
+Removing zone z2 at index 1
+    Removing set

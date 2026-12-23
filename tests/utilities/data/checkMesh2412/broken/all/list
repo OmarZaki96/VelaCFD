@@ -1,0 +1,11 @@
+concaveCells
+concaveFaces
+highAspectRatioCells
+lowQualityTetFaces
+lowVolRatioFaces
+nonOrthoFaces
+skewFaces
+underdeterminedCells
+warpedFaces
+wrongOrientedFaces
+zeroVolumeCells

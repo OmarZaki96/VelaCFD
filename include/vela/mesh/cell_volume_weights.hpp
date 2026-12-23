@@ -26,9 +26,17 @@ struct CellVolumeWeights {
     std::vector<double> weights;  // normalised: sum 1 over each target cell with an overlap
     // Unnormalised intersection volumes (same layout), for diagnostics.
     std::vector<double> volumes;
+    // Volumes of the target cells (sums of their tetrahedra).
+    std::vector<double> targetVolumes;
 };
 
-CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& source);
+// Overlaps smaller than 1e-6 of a cell's volume are dropped: of the smaller
+// of the two cells (OpenFOAM's meshToMesh), or of the target's or the
+// source's cell (OpenFOAM 13's cellsToCells intersection: of the cell of the
+// mesh it maps from).
+enum class OverlapTolerance { smaller, target, source };
+CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& source,
+                                    OverlapTolerance tol = OverlapTolerance::smaller);
 
 // Volume of the intersection of two tetrahedra (vertices a[4], b[4], as
 // x,y,z triples). Exposed for tests.

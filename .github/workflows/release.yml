@@ -13,6 +13,10 @@ on:
       tag:
         description: "Tag to create on main and release, e.g. v0.1.0"
         required: true
+      windows_only:
+        description: "Only build the Windows zip and attach it to the existing release of this tag"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,6 +24,7 @@ permissions:
 
 jobs:
   release:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -167,6 +172,8 @@ jobs:
   windows:
     # Cross-compiled CPU zip; checked against the Linux package on the cavity.
     needs: [release, packages]
+    # windows_only attaches the zip to a release whose other jobs already ran.
+    if: ${{ !cancelled() && (inputs.windows_only || needs.packages.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -179,7 +186,8 @@ jobs:
       - name: Install MinGW-w64 and Wine
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64 \
+            libgomp1 libopenmpi3t64 libscotch-7.0  # the Linux package's runtime libraries, for the comparison
       - name: Build the zip
         run: |
           cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake \

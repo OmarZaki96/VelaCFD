@@ -1,0 +1,140 @@
+    mesh not changed.
+Created cellSet c1
+    Applying source boxToCell
+    Adding cells with centre within boxes 1((0 0 0) (0.8 0.5 1))
+    cellSet c1 now size 112
+Read set cellSet c1 size:112
+    Applying source haloToCell
+    Adding halo cells to the current set, using 2 step ...
+    Grow 112 by 60
+    Grow 172 by 68
+    cellSet c1 now size 240
+Created cellSet c2
+    Applying source boxToCell
+    Adding cells with centre within boxes 1((-1 0 0) (0.3 1 1))
+    cellSet c2 now size 96
+Read set cellSet c2 size:96
+    Applying source haloToCell
+    Removing cells on the perimeter of current set, using 1 step ...
+    Shrink 96 by 84
+    cellSet c2 now size 12
+Created cellSet c3
+    Applying source haloToCell
+    action=new option is not available for haloToCell
+    Cannot create new of halo (needs a starting set)
+    cellSet c3 now size 0
+Created faceSet f1
+    Applying source cellToFace
+    Adding faces according to cell sets: (c1)
+    faceSet f1 now size 260
+Created faceSet f2
+    Applying source cellToFace
+    Adding faces according to cell sets: (c2)
+    faceSet f2 now size 16
+Created faceSet f3
+    Applying source sphereToFace
+    Adding faces within sphere, origin = (1 0.5 0.25), radius = 0.4, innerRadius = 0.1
+    faceSet f3 now size 345
+Created faceSet f4
+    Applying source cylinderToFace
+    Adding faces with centres within cylinder, with point1 = (0 0.5 0.25), point2 = (2 0.5 0.25), radius = 0.2
+    faceSet f4 now size 360
+Created pointSet p1
+    Applying source sphereToPoint
+    Adding points within sphere, origin = (1 0.5 0.25), radius = 0.3
+    pointSet p1 now size 62
+Created pointSet p2
+    Applying source cylinderToPoint
+    Adding points within cylinder, with point1 = (1 0 0.25), point2 = (1 1 0.25), radius = 0.4, inner radius = 0.15
+    pointSet p2 now size 154
+Created cellSet c4
+    Applying source shapeToCell
+    Adding all hex cells ...
+    cellSet c4 now size 512
+Read set cellSet c4 size:512
+    Applying source shapeToCell
+    Removing all hex cells ...
+    cellSet c4 now size 0
+Created cellSet c5
+    Applying source targetVolumeToCell
+    Adding cells up to target volume 0.3 out of total volume 1
+    Selected 160 with actual volume 0.293417833905
+    cellSet c5 now size 160
+Created cellSet c6
+    Applying source targetVolumeToCell
+    Adding cells up to target volume 0.1 out of total volume 1
+    Operating on subset defined by cellSet c1
+    Selected 44 with actual volume 0.0888048204885
+    cellSet c6 now size 44
+Created faceZoneSet fz1
+    Applying source cellToFaceZone
+    Adding all faces on outside of cell sets: (c1); orientation pointing into cell sets
+    faceZoneSet fz1 now size 260
+Created faceZoneSet fz2
+    Applying source cellToFaceZone
+    Adding all faces on outside of cell sets: (c2 c5); orientation pointing away from cell sets
+    faceZoneSet fz2 now size 224
+Created cellSet c7
+    Applying source faceZoneToCell
+    Adding all front cells of face zones (fz1) ...
+    Using matching zone fz1 [front] cells: 260
+    cellSet c7 now size 172
+Created cellSet c8
+    Applying source faceZoneToCell
+    Adding all back cells of face zones (fz1 fz2) ...
+    Using matching zone fz1 : [back] cells: 260
+    Using matching zone fz2 : [back] cells: 224
+    cellSet c8 now size 188
+Created cellSet c9
+    Applying source faceZoneToCell
+    Adding all both cells of face zones (fz2) ...
+    Using matching zone fz2 : [front/back] cells: 224 224
+    cellSet c9 now size 188
+Created faceSet f5
+    Applying source regionToFace
+    Adding all faces of connected region of set f1 starting from point (0 0 0) ...
+    Loading subset f1 to delimit search region.
+    Found nearest face at (0.056964972064 0 0.0625) on processor 0 face 96 distance 0.084565111259
+    faceSet f5 now size 260
+Created faceSet f6
+    Applying source boundaryToFace
+    Adding all boundary faces ...
+    faceSet f6 now size 448
+Read set faceSet f6 size:448
+    Applying source regionToFace
+    Removing all cells of connected region of set f1 starting from point (2 1 0.5) ...
+    Loading subset f1 to delimit search region.
+    Found nearest face at (2 0.70010443039 0.4375) on processor 0 face 95 distance 0.306339032237
+    faceSet f6 now size 276
+Created faceSet f7
+    Applying source faceToCell
+    Adding cells according to face sets: (f1)
+    faceSet f7 now size 192
+Created faceSet f8
+    Applying source patchToFace
+    Adding all faces of patches: (walls missing) ...
+--> VelaCFD Warning:
+    Cannot find any patch or group names matching missing
+    Found matching patch walls with 384 faces
+    faceSet f8 now size 384
+Created faceSet f9
+    Applying source patchToFace
+    Adding all faces of patches: (nothere) ...
+--> VelaCFD Warning:
+    Cannot find any patch or group names matching nothere
+--> VelaCFD Warning:
+    Cannot find any patches matching (nothere)
+Valid names: (inlet outlet walls)
+    faceSet f9 now size 0
+Created cellSet c10
+    Applying source regionToCell
+    Adding all cells of connected region containing points 1((0.07 0.07 0.07)) ...
+    Loading cellSet c1 to delimit search region.
+    Found location (0.07 0.07 0.07) in cell 0 on processor 0 in global region 0 out of 2 regions.
+    cellSet c10 now size 240
+Created cellSet c11
+    Applying source regionToCell
+    Adding all cells of connected region containing points 1((1.93 0.93 0.43)) ...
+    Loading cellSet c2 to delimit search region.
+    Found location (1.93 0.93 0.43) in cell 511 on processor 0 in global region 0 out of 2 regions.
+    cellSet c11 now size 0

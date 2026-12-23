@@ -1,0 +1,1 @@
+- `vela reconstructParMesh` follows OpenFOAM v2412's default merge on v2412 cases (matched processor patches, all meshes added at once, v2412 point numbering, log and addressing layout); gate `reconstructParMesh2412`. gap_detection, turbineSiting, blob, flange and mixerVessel are bit-identical.

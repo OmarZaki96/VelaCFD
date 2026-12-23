@@ -741,6 +741,16 @@ void IsothermalFilmSolver::continuityPredictor() {
             nb, VELA_LAMBDA(label b) {
                 if (film[b] == scalar(0) && vb[b] != scalar(0)) ab[b] = db[b] / vb[b];
             });
+        // OpenFOAM 13's `==`: fixed-value patches take the new values too
+        // (a turbulentInlet delta changes every step).
+        for (label i = 0; i < alpha_->nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&alpha_->patchField(i));
+            if (!mp || mp->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue) continue;
+            const label n = mp->size(), b0 = mp->boundaryStart();
+            if (n == 0) continue;
+            scalar* rv = mp->refValue().data();
+            parallel_for(n, VELA_LAMBDA(label k) { rv[k] = ab[b0 + k]; });
+        }
     }
     // fvm::ddt(rho, alpha) + fvc::div(alphaRhoPhi) == 0: a diagonal equation.
     {

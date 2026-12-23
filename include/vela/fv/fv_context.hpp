@@ -238,6 +238,7 @@ public:
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const VolField<Tensor>& f);
+    void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
 
     // Null if no field of that name and type is registered.
@@ -245,6 +246,7 @@ public:
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    const VolField<SymmTensor>* symmTensorField(const std::string& name) const;
     // Every registered field, by registered name (aliases included).
     const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
     const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
@@ -268,6 +270,12 @@ public:
     }
     void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
     const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
+    // The surface film over a pyrolysis region on a gas patch
+    // (filmPyrolysisVelocityCoupled): `what` "alpha" (one value per face of
+    // `patchi`) or "Us" (three per face), host values. Set by fireFoam.
+    using FilmPatchFn = std::function<std::vector<double>(label patchi, const std::string& what)>;
+    void setFilmPatchData(FilmPatchFn f) { filmPatchData_ = std::move(f); }
+    const FilmPatchFn& filmPatchData() const { return filmPatchData_; }
 
     // The thermophysicalProperties dictionary of the solver's thermo, for
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
@@ -321,6 +329,7 @@ private:
     std::map<std::string, CachedGrad> gradCache_;
     RegionPatchValuesFn regionPatchValues_;
     MappedFluxFn mappedFlux_;
+    FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
     std::string dataDir_, startTimeName_;
@@ -351,6 +360,7 @@ private:
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
+    std::map<std::string, const VolField<SymmTensor>*> symmTensors_;
 };
 
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,

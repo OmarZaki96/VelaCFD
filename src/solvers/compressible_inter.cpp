@@ -170,8 +170,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                    "melting sources or a model per phase");
     bool otherModels = false;
     for (const auto& o : fvOptions_->options())
-        otherModels = otherModels ||
-                      (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping");
+        otherModels =
+            otherModels || (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping");
     if (foundation_ && otherModels)
         io::refuse("compressibleVoF",
                    "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
