@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -241,6 +242,14 @@ public:
     void add(const VolField<Tensor>& f);
     void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
+    // OpenFOAM 13 fvModel sources (<model><field>Su, cell values only):
+    // writeObjects writes them as OpenFOAM 13 does, "tmp<name>" of class
+    // vol<Type>Field::Internal, with these dimension exponents.
+    void setModelSource(const std::string& name, const std::array<double, 7>& dims) { modelSources_[name] = dims; }
+    const std::array<double, 7>* modelSource(const std::string& name) const {
+        const auto it = modelSources_.find(name);
+        return it == modelSources_.end() ? nullptr : &it->second;
+    }
 
     // Null if no field of that name and type is registered.
     const VolField<scalar>* scalarField(const std::string& name) const;
@@ -371,6 +380,7 @@ private:
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
+    std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
     std::map<std::string, const VolField<SymmTensor>*> symmTensors_;

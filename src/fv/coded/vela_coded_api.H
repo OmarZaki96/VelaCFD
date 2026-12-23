@@ -1197,6 +1197,9 @@ template <class T>
 class volField : public Field<T> {
 public:
     using Boundary = GeometricBoundaryField<T>;
+    // OpenFOAM's DimensionedField (cell values; lookupObject of an
+    // Internal finds the registered field, e.g. an fvModel's source).
+    using Internal = volField<T>;
     volField(Field<T> v, word name) : Field<T>(std::move(v)), name_(std::move(name)) {}
     volField(Field<T> v, word name, Boundary b, const dimensionSet& d, const fvMesh* mesh = nullptr)
         : Field<T>(std::move(v)), name_(std::move(name)), boundary_(std::move(b)), dims_(d), mesh_(mesh) {}

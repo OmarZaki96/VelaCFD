@@ -397,6 +397,20 @@ std::string foundationCopy(const Dictionary& d, std::initializer_list<const char
 }  // namespace
 
 namespace {
+// controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
+// temporaries (an fvModel's <model><field>Su) for function objects.
+bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
+    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(p)) return false;
+    ParseOptions po;
+    const Dictionary d = readDictionary(p.string(), po);
+    const Entry* e = d.findEntry("cacheTemporaryObjects");
+    if (!e || !e->isStream()) return false;
+    for (const Token& t : e->stream())
+        if (t.isStringOrWord() && t.text == name) return true;
+    return false;
+}
+
 // True when the field file 0/<region>/<name> (or its .orig) is a
 // volVectorField.
 bool foundationVectorField(const std::string& caseDir, const std::string& region, const std::string& name) {
@@ -445,7 +459,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
                                                      "sources"}) +
-                                  (foundationDialect() ? "foundationSuSp true;\n" : "") + "sources\n{\n" +
+                                  (foundationDialect() ? "foundationSuSp true;\n" : "") +
+                                  (foundationDialect() && cachedTemporaryObject(caseDir, n + fe->keyword() + "Su")
+                                       ? "foundationSuName " + n + fe->keyword() + "Su;\n"
+                                       : "") +
+                                  "sources\n{\n" +
                                   fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {

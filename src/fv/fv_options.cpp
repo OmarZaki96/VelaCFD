@@ -516,6 +516,15 @@ void reciprocalKernel(Array<scalar>& a) {
     parallel_for(a.size(), VELA_LAMBDA(label c) { p[c] = scalar(1) / p[c]; });
 }
 
+// field[c] = v on the selected cells (the rest keep their value).
+template <class T>
+void fillSelectedKernel(Array<T>& field, const CellSelection& sel, const T v) {
+    const label* cells = sel.dev.data();
+    T* f = field.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) { f[cells[i]] = v; });
+}
+
 // ============================================================== options
 
 // scalarSemiImplicitSource / vectorSemiImplicitSource.
@@ -601,6 +610,18 @@ public:
             SpFn_.emplace_back();
         }
         setFieldNames(std::move(names));
+        // OpenFOAM 13 registers the explicit source as <model><field>Su
+        // (per unit volume, zero outside the selection) while it assembles
+        // it; function objects look it up (moodyChart: gradPUSu).
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (const std::string suName = cd.getOrDefault<std::string>("foundationSuName", ""); !suName.empty()) {
+                suField_ = std::make_unique<VolField<T>>(host_.ctx, suName, T{}, "calculated");
+                host_.ctx.registry().add(*suField_);
+            }
+        }
+    }
+    ~SemiImplicitSource() override {
+        if (suField_) host_.ctx.registry().remove(suField_->name());
     }
 
     void apply(FvMatrix<T>& eqn, label fi) {
@@ -613,6 +634,16 @@ public:
             if (SpFn_[i]) sp = SpFn_[i]->value(t);
         }
         addExplicitKernel(eqn, sel_, su / VDash_);
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>)
+            if (suField_) {
+                fillSelectedKernel(suField_->internal(), sel_, T(su / VDash_));
+                // Equation dimensions per volume: momentum (U) is
+                // [0 1 -2] incompressible, [1 -2 -2] with a density.
+                if (fieldNames()[i] == "U")
+                    host_.ctx.registry().setModelSource(
+                        suField_->name(), host_.rho ? std::array<double, 7>{1, -2, -2, 0, 0, 0, 0}
+                                                    : std::array<double, 7>{0, 1, -2, 0, 0, 0, 0});
+            }
         if (sp != 0) addSuSpKernel(eqn, sel_, sp / VDash_, foundation_);
     }
     void addSup(fvScalarMatrix& eqn, label fi) override {
@@ -643,6 +674,8 @@ private:
     using Fn = std::conditional_t<std::is_same_v<T, SymmTensor>, Function1<scalar>, Function1<T>>;
     std::vector<std::shared_ptr<Fn>> SuFn_;
     std::vector<std::shared_ptr<Function1<scalar>>> SpFn_;
+    // OpenFOAM 13's registered <model><field>Su (scalar and vector only).
+    std::unique_ptr<VolField<T>> suField_;
 };
 
 // scalarFixedValueConstraint / vectorFixedValueConstraint.

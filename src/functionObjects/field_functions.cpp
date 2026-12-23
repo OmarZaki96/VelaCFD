@@ -2473,6 +2473,23 @@ void WriteObjects::write() {
             else if (o == "omega")
                 dims = solvers::dimensions(0, 0, -1);
             writeField(solvers::toFieldData(*f, dims));
+        } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
+                   sd && host_.context().registry().vectorField(o)) {
+            // An OpenFOAM 13 fvModel source: written as OpenFOAM 13 does,
+            // the cell values under "tmp<name>".
+            const std::vector<Vec3> v = host_.context().registry().vectorField(o)->internalToHost();
+            const std::size_t n = static_cast<std::size_t>(host_.context().nCells());
+            io::FieldData d;
+            d.name = "tmp<" + o + ">";
+            d.className = "volVectorField::Internal";
+            d.nComponents = 3;
+            d.dimensions.exponents = *sd;
+            d.internalUniform = true;
+            for (std::size_t c = 1; c < n && d.internalUniform; ++c)
+                d.internalUniform = v[c].x == v[0].x && v[c].y == v[0].y && v[c].z == v[0].z;
+            for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
+                d.internal.insert(d.internal.end(), {double(v[c].x), double(v[c].y), double(v[c].z)});
+            writeField(d);
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,
                                   "writeObjects: " + o + " is not a field of this run");
