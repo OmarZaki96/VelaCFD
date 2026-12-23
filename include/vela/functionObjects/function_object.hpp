@@ -382,6 +382,9 @@ public:
     // Called after every completed time step, once all objects have
     // executed and written (old-time levels of ddt).
     virtual void afterStep() {}
+    // OpenFOAM 13 functionObject::maxDeltaT: a limit on the next time step
+    // (seconds) given the time t, the solver's Courant number and its step.
+    virtual double maxDeltaT(double /*t*/, double /*co*/, double /*dt*/) const { return 1e300; }
     // Values of the last write by field (surfaceFieldValue, volFieldValue),
     // for fieldValueDelta: one or three components.
     const std::vector<std::pair<std::string, std::vector<double>>>& results() const { return results_; }
@@ -476,6 +479,8 @@ public:
     void execute();
     // After the last time step.
     void end();
+    // The smallest of the objects' maxDeltaT (OpenFOAM 13 foamRun).
+    double maxDeltaT(double t, double co, double dt) const;
     // Fields to write with the solver's fields.
     std::vector<io::FieldData> writeData() const;
     // Adaptive refinement (see FunctionObject::supportsMeshChange): the

@@ -29,6 +29,12 @@
 # function object with a step table in crank-angle degrees (1 CAD, 0.5 CAD
 # from 64 CAD on). Must-fail control: 0.5 CAD -> 0.25 CAD.
 #
+# Case "maxDeltaT": adjustTimeStep on with OpenFOAM 13's fluidMaxDeltaT
+# function object (maxCo and maxDeltaT as Function1s of crank angle:
+# maxDeltaT 1 CAD, maxCo 0.06 falling to 0.03 at 66 CAD), the steps growing by
+# at most 1.2 and landing on the write time. Must-fail control: maxCo at
+# 66 CAD 0.03 -> 0.033.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]
@@ -298,8 +304,27 @@ with open(c + "/constant/zonesGenerator", "w") as f:
 PYEOF
 }
 
+maxDtCase() {  # dir maxCo-at-66
+    engineCase "$1" 500
+    python3 - "$1" "$2" <<'PYEOF'
+import sys
+
+c, co = sys.argv[1], sys.argv[2]
+p = c + "/system/controlDict"
+with open(p) as f:
+    s = f.read()
+s = s.replace("writeControl timeStep;", "writeControl adjustableRunTime;")
+s = s.replace("deltaT 1;", "deltaT 0.25;")
+s += ("adjustTimeStep yes;\nfunctions\n{\n    maxDeltaT\n    {\n        type fluidMaxDeltaT;\n"
+      "        maxCo { type table; values ((60 0.06) (63 0.06) (66 %s)); outOfBounds clamp; "
+      "interpolationScheme linear; }\n        maxDeltaT 1;\n    }\n}\n" % co)
+with open(p, "w") as f:
+    f.write(s)
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/head"
+    rm -rf "${REF:?}"; mkdir -p "$REF/head" "$REF/maxDeltaT"
     engineCase "$WORK/ref" 500
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed"; exit 1; }
@@ -311,6 +336,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/refhead/$END/$f" > "$REF/head/$f.gz"; done
     gzip -9 -n -c "$WORK/refhead/$END/polyMesh/points" > "$REF/head/points.gz"
     grep "^Time = " "$WORK/refhead/log.foamRun" > "$REF/head/times.txt"
+    maxDtCase "$WORK/refmaxdt" 0.03
+    (cd "$WORK/refmaxdt" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed (maxDeltaT)"; exit 1; }
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/refmaxdt/$END/$f" > "$REF/maxDeltaT/$f.gz"; done
+    grep "^deltaT = " "$WORK/refmaxdt/log.foamRun" > "$REF/maxDeltaT/deltaT.txt"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -388,6 +418,39 @@ if comparePoints "$WORK/headControl/$END/polyMesh/points" "$WORK/reference/head/
     fail=1
 else
     echo "PASS must-fail control (setTimeStep 0.5 -> 0.25 CAD)"
+fi
+
+rm="$WORK/reference/maxDeltaT/$END"
+mkdir -p "$rm"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/maxDeltaT/$f.gz" > "$rm/$f"; done
+for v in maxDeltaT maxDeltaTControl; do
+    if [ "$v" = maxDeltaT ]; then maxDtCase "$WORK/$v" 0.03; else maxDtCase "$WORK/$v" 0.033; fi
+    runVela "$WORK/$v"
+done
+# The steps to 1e-12 (OpenFOAM writes them with 17 digits).
+stepsMatch() {  # log reference
+    python3 - "$1" "$2" <<'PY'
+import sys
+a = [float(l.split()[2]) for l in open(sys.argv[1]) if l.startswith("deltaT = ")]
+b = [float(l.split()[2]) for l in open(sys.argv[2]) if l.startswith("deltaT = ")]
+ok = len(a) == len(b) and all(abs(x - y) <= 1e-12 * abs(y) for x, y in zip(a, b))
+print("  time steps: %d, reference %d%s" % (len(a), len(b), "" if ok else " (differ)"))
+sys.exit(0 if ok else 1)
+PY
+}
+# shellcheck disable=SC2086
+if stepsMatch "$WORK/maxDeltaT/log.vela" "$REF/maxDeltaT/deltaT.txt" &&
+    python3 "$FIELDS" "$WORK/maxDeltaT/$END" "$rm" "$TOL" $FLUIDFIELDS; then
+    echo "PASS fluidMaxDeltaT time steps (fluid)"
+else
+    echo "FAIL fluidMaxDeltaT time steps (fluid)"
+    fail=1
+fi
+if stepsMatch "$WORK/maxDeltaTControl/log.vela" "$REF/maxDeltaT/deltaT.txt" > /dev/null 2>&1; then
+    echo "FAIL must-fail control (maxCo 0.03 -> 0.033) passed"
+    fail=1
+else
+    echo "PASS must-fail control (maxCo 0.03 -> 0.033)"
 fi
 
 [ $fail = 0 ] && echo "== foundation multiValveEngine validation: PASS" || echo "== foundation multiValveEngine validation: FAIL"

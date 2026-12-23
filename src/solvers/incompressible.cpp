@@ -446,10 +446,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum" && type != "setTimeStep")
+                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded, momentum and setTimeStep are supported");
+                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
             }
         }
     }

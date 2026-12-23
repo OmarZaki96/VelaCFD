@@ -553,6 +553,12 @@ void FunctionObjectList::writeState() const {
         false);
 }
 
+double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {
+    double r = 1e300;
+    for (const auto& it : items_) r = std::min(r, it->fo->maxDeltaT(t, co, dt));
+    return r;
+}
+
 void FunctionObjectList::end() {
     for (auto& it : items_) {
         if (it->executeControl.onEnd()) it->fo->execute();
@@ -640,6 +646,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "fluidMaxDeltaT",
                                   "fluxSummary",
                                   "flowType",
                                   "forceCoeffs",
@@ -732,6 +739,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "fluidMaxDeltaT") return std::make_unique<FluidMaxDeltaT>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);

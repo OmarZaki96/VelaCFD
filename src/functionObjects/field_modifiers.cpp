@@ -510,6 +510,23 @@ SetTimeStep::SetTimeStep(Host& host, std::string name, const io::Dictionary& dic
     host.setDeltaTFunction([f](double t) { return static_cast<double>(f->value(t)); });
 }
 
+// ============================================================== fluidMaxDeltaT
+
+FluidMaxDeltaT::FluidMaxDeltaT(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!host.compressible())
+        throw std::runtime_error(dict.path() + ": fluidMaxDeltaT needs a fluid solver (fluid, XiFluid, ...)");
+    maxCo_ = fv::Function1<scalar>::New("maxCo", dict);
+    maxDeltaT_ = fv::Function1<scalar>::New("maxDeltaT", dict);
+    scale_ = host.caseRef().userTimeScale();
+}
+
+double FluidMaxDeltaT::maxDeltaT(double t, double co, double dt) const {
+    double r = static_cast<double>(maxDeltaT_->value(t * scale_)) / scale_;
+    if (co > io::openfoamSmall()) r = std::min(r, static_cast<double>(maxCo_->value(t * scale_)) / co * dt);
+    return r;
+}
+
 }  // namespace vela::functionObjects
 
 namespace vela::functionObjects {

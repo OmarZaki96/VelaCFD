@@ -570,13 +570,16 @@ serial runs of `fluid`, `XiFluid` and `incompressibleFluid`. With it:
   `deltaT` Function1 (in crank-angle degrees, arguments and values) at the
   start of every step but the first, and only when `adjustTimeStep` is off
   (v1912's acts only when it is on);
+- OpenFOAM 13's `fluidMaxDeltaT` function object (engine2Valve2D) limits
+  the adjustable step to min(maxDeltaT(t), maxCo(t)/Co deltaT), both
+  Function1s of crank angle, with the solver's other limits;
 - `leanInhomogeneousMixture` (XiFluid) is v1912's inhomogeneousMixture:
   species ft and b, the fuel fraction from b.
 
 kivaTest matches OpenFOAM 13 to 2e-7 through its ignition (-180 to -12 CAD)
 with upwind schemes; with the tutorial's limitedLinear the limiters switch
 on round-off of its near-uniform fields. Gates
-`foundationMultiValveEngine` (cases "fluid" and "head") and
+`foundationMultiValveEngine` (cases "fluid", "head" and "maxDeltaT") and
 `foundationXiFluid` (case "lean").
 
 ### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)

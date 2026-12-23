@@ -3441,6 +3441,7 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
         const double maxCo13 = c.dict.found("maxCo") ? maxCo : 1e300;  // OpenFOAM 13: no default
         if (maxCo13 < 1e300 && co > io::openfoamSmall()) lim = std::min(lim, maxCo13 / co * dt);
         lim = std::min(lim, chemistryMaxDeltaT());
+        if (functionObjects_) lim = std::min(lim, functionObjects_->maxDeltaT(time_->value(), co, dt));
         if (initial) {
             if (time_->timeIndex() == 0 && lim < 1e150) time_->setDeltaT(std::min(dt, lim));
             return;
