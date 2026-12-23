@@ -142,9 +142,11 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                               const std::string& caseDir, const std::string& region, FoundationOptions& r,
                               const std::function<std::string(const Dictionary&)>& selection) {
     collectMacroNames(caseDir, region);
-    if (type == "clouds") {
-        // The Lagrangian clouds of constant/cloudProperties: the solver
-        // (reactingParcelFoam's Foundation mode) owns them.
+    if (type == "clouds" || type == "filmCloudTransfer") {
+        // The Lagrangian clouds of constant/cloudProperties, and the film
+        // side of their film transfer: the solvers (reactingParcelFoam's
+        // Foundation mode, a multicomponentFluid region; the film region)
+        // own them.
         for (const Entry* e : o.entries()) e->markUsed();
         return true;
     }
@@ -238,8 +240,9 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         r.text += n + "\n{\ntype foundationSolidThermalEquilibrium;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
-    if (type == "VoFTurbulenceDamping") {
-        // OpenFOAM 13 interface turbulence damping (incompressibleVoF).
+    if (type == "VoFTurbulenceDamping" || type == "compressible::VoFTurbulenceDamping") {
+        // OpenFOAM 13 interface turbulence damping (incompressibleVoF,
+        // compressibleVoF).
         const Dictionary& c = coeffsOf(o, type);
         r.text += n + "\n{\ntype foundationVoFTurbulenceDamping;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;

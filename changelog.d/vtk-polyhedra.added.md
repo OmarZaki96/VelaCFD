@@ -1,1 +1,0 @@
-- `vtkWrite` writes polyhedral cells (VTK face streams, as OpenFOAM v1912), so snappyHexMesh meshes such as the windAroundBuildings tutorial's no longer stop it.

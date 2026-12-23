@@ -1,1 +1,0 @@
-- `vela mirrorMesh` refuses a cyclic patch whose halves differ in size after mirroring, where OpenFOAM aborts.
