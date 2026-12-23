@@ -851,6 +851,8 @@ protected:
     // start step when read on a restart, with meshPhiCNStart_ two before)
     long long meshPhiCNHold_ = -1;
     bool meshPhiCNExists_ = false;
+    // OpenFOAM 13: meshPhi's old level exists (asked for once).
+    bool meshPhiOldSeen_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
     scalar meshPhiPsi_ = -1;  // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous

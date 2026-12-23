@@ -12,6 +12,16 @@
 # moved points follow it operation for operation. Between outer correctors
 # the body's viscous force reads the mixture viscosity of the last alpha
 # solve. Fields and the rigidBodyMotionState are compared.
+# A second case adds the waveForcing fvModel (Stokes5 waves, four forcing
+# regions, lambdaCoeff and lambdaBoundaryCoeff from the wave speed) and
+# Crank-Nicolson time stepping: the forcing scale follows the moving cell
+# centres, and the continuity term uses the moving-mesh forms of
+# fvc::ddt(rho) and div(phi + meshPhi).
+# A third case shakes the whole tank (solidBody oscillatingLinearMotion,
+# Crank-Nicolson, 3 steps): OpenFOAM 13's noSlip walls take the normal
+# mesh-flux velocity, rhoPhi is built from the end-of-step flux phi, and the
+# mesh flux's old level only exists once the Crank-Nicolson mesh flux first
+# asks for it (a copy of the current one in the second step).
 # Must-fail control: the cuboid mass 15 -> 15.03 kg (density 500 -> 501).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -30,7 +40,9 @@ REF="$HERE/data/of13FloatingBody"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_FLOATING_TOL:-1e-9}
 END=0.02
+END3=0.03
 NAMES="U p_rgh alpha.water phi meshPhi pointDisplacement"
+NAMES3="U p_rgh alpha.water phi meshPhi"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -48,8 +60,9 @@ field() {  # file class dims internal boundary...
     } > "$f"
 }
 
-setUp() {  # dir mass
-    local c=$1
+setUp() {  # dir mass [forced|shaken]
+    local c=$1 ddt=Euler
+    case "${3:-}" in forced|shaken) ddt="CrankNicolson 0.9" ;; esac
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -86,8 +99,8 @@ adjustTimeStep no; maxCo 1; maxAlphaCo 1; maxDeltaT 1;
 EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
+      echo "ddtSchemes { default $ddt; }"
       cat <<'EOF'
-ddtSchemes { default Euler; }
 gradSchemes { default Gauss linear; }
 divSchemes
 {
@@ -149,6 +162,23 @@ mover
 }
 EOF
     } > "$c/constant/dynamicMeshDict"
+    if [ "${3:-}" = shaken ]; then
+        { header dictionary dynamicMeshDict
+          cat <<'EOF'
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver solidBody;
+    cellZone all;
+    solidBodyMotionFunction oscillatingLinearMotion;
+    amplitude (0.02 0.01 0);
+    omega 20;
+}
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        sed -i "s/endTime $END;/endTime $END3;/; s/writeInterval 2;/writeInterval 3;/" "$c/system/controlDict"
+    fi
     { header dictionary phaseProperties; echo 'phases (water air); sigma 0;'; } > "$c/constant/phaseProperties"
     { header dictionary physicalProperties.water; echo 'viscosityModel constant; nu 1e-06; rho 998.2;'; } \
         > "$c/constant/physicalProperties.water"
@@ -170,17 +200,49 @@ EOF
     field "$c/0/pointDisplacement" pointVectorField '[0 1 0 0 0 0 0]' 'uniform (0 0 0)' \
         '"(stationaryWalls|atmosphere)" { type fixedValue; value uniform (0 0 0); }' \
         'floatingObject { type calculated; }'
+    [ "${3:-}" = forced ] || return 0
+    { header dictionary waveProperties
+      cat <<'EOF'
+origin (0 0 0.5);
+direction (1 1 0);
+waves (Stokes5 { length 0.5; amplitude 0.03; depth 0.5; phase 0; angle 0; });
+UMean (0 0 0);
+EOF
+    } > "$c/constant/waveProperties"
+    { header dictionary fvModels
+      cat <<'EOF'
+forcing
+{
+    type waveForcing;
+    libs ("libwaves.so");
+    liquidPhase water;
+    origins ((0 0.75 0.5) (0 0.25 0.5) (0.25 0 0.5) (0.75 0 0.5));
+    directions ((0 1 0) (0 -1 0) (-1 0 0) (1 0 0));
+    scale { type halfCosineRamp; start 0; duration 0.25; }
+    lambdaCoeff 5;
+    lambdaBoundaryCoeff 25;
+}
+EOF
+    } > "$c/constant/fvModels"
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    setUp "$WORK/ref" 15
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
-        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
-        { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref"/log.*; exit 1; }
-    for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
-    cp "$WORK/ref/$END/uniform/rigidBodyMotionState" "$REF/rigidBodyMotionState"
-    gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    rm -rf "${REF:?}"; mkdir -p "$REF/forced"
+    mkdir -p "$REF/shaken"
+    for v in plain forced shaken; do
+        d="$REF"; [ $v != plain ] && d="$REF/$v"
+        setUp "$WORK/ref-$v" 15 $v
+        (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+            setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
+        if [ $v = shaken ]; then
+            for f in $NAMES3; do gzip -9 -n -c "$WORK/ref-$v/$END3/$f" > "$d/$f.gz"; done
+            continue
+        fi
+        for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$d/$f.gz"; done
+        cp "$WORK/ref-$v/$END/uniform/rigidBodyMotionState" "$d/rigidBodyMotionState"
+    done
+    gzip -9 -n -c "$WORK/ref-plain/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -228,6 +290,32 @@ else
     echo "FAIL floating body"; fail=1
 fi
 
+r="$WORK/reference-forced/$END"
+rm -rf "$WORK/reference-forced"; mkdir -p "$r"
+for f in $NAMES; do gunzip -c "$REF/forced/$f.gz" > "$r/$f"; done
+setUp "$WORK/forced" 15 forced
+runVela "$WORK/forced"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/forced/$END" "$r" "$TOL" $NAMES &&
+    compareState "$WORK/forced/$END/uniform/rigidBodyMotionState" "$REF/forced/rigidBodyMotionState"; then
+    echo "PASS floating body with waveForcing"
+else
+    echo "FAIL floating body with waveForcing"; fail=1
+fi
+
+r="$WORK/reference-shaken/$END3"
+rm -rf "$WORK/reference-shaken"; mkdir -p "$r"
+for f in $NAMES3; do gunzip -c "$REF/shaken/$f.gz" > "$r/$f"; done
+setUp "$WORK/shaken" 15 shaken
+runVela "$WORK/shaken"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/shaken/$END3" "$r" "$TOL" $NAMES3; then
+    echo "PASS shaken tank"
+else
+    echo "FAIL shaken tank"; fail=1
+fi
+
+r="$WORK/reference/$END"
 setUp "$WORK/control" 15.03
 runVela "$WORK/control"
 # shellcheck disable=SC2086

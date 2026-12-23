@@ -14,6 +14,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "vela/fv/wave13.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
 
 namespace vela::fv {
 
@@ -36,57 +38,36 @@ public:
         const io::Dictionary& c = coeffs();
         UName_ = c.getOrDefault<std::string>("U", "U");
         setFieldNames({UName_});
-        if (c.found("lambdaCoeff"))
-            io::refuse("fvModels", name_ + ": lambdaCoeff (a forcing rate from the wave speed) is not supported yet");
-        lambda_ = c.get<double>("lambda");
-        lambdaBoundary_ = c.getOrDefault<double>("lambdaBoundary", 0.0);
         const bool sc = c.found("scale"), og = c.found("origin"), di = c.found("direction"), ogs = c.found("origins"),
                    dis = c.found("directions");
         const bool all = sc && ((og && di && !ogs && !dis) || (!og && !di && ogs && dis));
         if (!all)
             io::refuse("fvModels", name_ + ": needs scale with origin and direction (or origins and directions)" +
                                        " (OpenFOAM 13 then warns and applies no forcing)");
-        std::vector<Vec3> origins, dirs;
+        std::vector<Vec3> dirs;
         if (og) {
-            origins = {readVec(c, "origin")};
+            origins_ = {readVec(c, "origin")};
             dirs = {readVec(c, "direction")};
         } else {
-            c.readIfPresent("origins", origins);
+            c.readIfPresent("origins", origins_);
             c.readIfPresent("directions", dirs);
-            if (origins.empty() || origins.size() != dirs.size())
+            if (origins_.empty() || origins_.size() != dirs.size())
                 io::refuse("fvModels", name_ + ": the same, non-zero number of origins and directions is needed");
         }
-        const auto scale = Function1<scalar>::New("scale", c);
-        const auto& C = host_.ctx.mesh().hostGeometry().cellCentres;
-        const label nc = host_.ctx.nCells();
-        std::vector<scalar> s(static_cast<std::size_t>(nc), 0);
-        for (std::size_t i = 0; i < origins.size(); ++i) {
-            const double m = std::sqrt(double(dirs[i].x) * dirs[i].x + double(dirs[i].y) * dirs[i].y +
-                                       double(dirs[i].z) * dirs[i].z);
-            const Vec3 d{scalar(dirs[i].x / m), scalar(dirs[i].y / m), scalar(dirs[i].z / m)};
-            for (label k = 0; k < nc; ++k) {
-                const Vec3 r = C[static_cast<std::size_t>(k)] - origins[i];
-                const scalar x = r.x * d.x + r.y * d.y + r.z * d.z;
-                const scalar v = scale->value(x);
-                if (s[static_cast<std::size_t>(k)] < v) s[static_cast<std::size_t>(k)] = v;
-            }
+        for (const Vec3& d : dirs) {
+            const double m = std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z);
+            directions_.push_back(Vec3{scalar(d.x / m), scalar(d.y / m), scalar(d.z / m)});
         }
-        std::vector<scalar> fc(s.size());
-        for (std::size_t k = 0; k < s.size(); ++k) fc[k] = static_cast<scalar>(lambda_) * s[k];
-        if (lambdaBoundary_ > 0) {
-            const PolyMesh& pm = host_.polyMesh;
-            for (const Patch& p : pm.patches) {
-                if (p.type == "empty" || p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0 ||
-                    p.type.rfind("nonConformal", 0) == 0)
-                    continue;
-                for (label f = p.start; f < p.start + p.size; ++f) {
-                    const auto o = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)]);
-                    fc[o] = static_cast<scalar>(lambdaBoundary_) * s[o];
-                }
-            }
+        scaleFn_ = Function1<scalar>::New("scale", c);
+        // The cells next to non-coupled boundaries (lambdaBoundary).
+        const PolyMesh& pm = host_.polyMesh;
+        for (const Patch& p : pm.patches) {
+            if (p.type == "empty" || p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0 ||
+                p.type.rfind("nonConformal", 0) == 0)
+                continue;
+            for (label f = p.start; f < p.start + p.size; ++f)
+                boundaryCells_.push_back(pm.owner[static_cast<std::size_t>(f)]);
         }
-        forceCoeff_.assign(fc);
-        scale_.assign(s);
     }
 
 protected:
@@ -96,21 +77,75 @@ protected:
         if (v.size() != 3) io::refuse("fvModels", d.path() + "/" + key + ": expected a vector");
         return Vec3{scalar(v[0]), scalar(v[1]), scalar(v[2])};
     }
+    void readLambda() {
+        lambda_ = coeffs().get<double>("lambda");
+        lambdaBoundary_ = coeffs().getOrDefault<double>("lambdaBoundary", 0.0);
+    }
+    // forcing::scale(): the largest scale(x) over the (origin, direction)
+    // pairs, x = (C - origin) & direction at the current cell centres.
+    std::vector<scalar> cellScale() const {
+        const auto& C = host_.ctx.mesh().hostGeometry().cellCentres;
+        const label nc = host_.ctx.nCells();
+        std::vector<scalar> s(static_cast<std::size_t>(nc), 0);
+        for (std::size_t i = 0; i < origins_.size(); ++i) {
+            const Vec3 d = directions_[i];
+            for (label k = 0; k < nc; ++k) {
+                const Vec3 r = C[static_cast<std::size_t>(k)] - origins_[i];
+                const scalar v = scaleFn_->value(r.x * d.x + r.y * d.y + r.z * d.z);
+                if (s[static_cast<std::size_t>(k)] < v) s[static_cast<std::size_t>(k)] = v;
+            }
+        }
+        return s;
+    }
+    // The scale at the current cell centres (again after a move) and
+    // forceCoeff = lambda scale (lambdaBoundary scale next to boundaries).
+    virtual bool scaleFollowsMesh() const { return true; }
+    void refresh() {
+        const auto& C = host_.ctx.mesh().hostGeometry().cellCentres;
+        bool moved = C.size() != scaleCentres_.size();
+        for (std::size_t i = 0; !moved && i < C.size(); ++i)
+            moved = C[i].x != scaleCentres_[i].x || C[i].y != scaleCentres_[i].y || C[i].z != scaleCentres_[i].z;
+        if (moved && (scaleCentres_.empty() || scaleFollowsMesh())) {
+            scaleHost_ = cellScale();
+            scale_.assign(scaleHost_);
+            scaleCentres_ = C;
+        }
+        updateLambda();
+        if (!moved && lambda_ == coefLambda_ && lambdaBoundary_ == coefLambdaBoundary_ && forceCoeff_.size() > 0)
+            return;
+        std::vector<scalar> fc(scaleHost_.size());
+        for (std::size_t k = 0; k < fc.size(); ++k) fc[k] = static_cast<scalar>(lambda_) * scaleHost_[k];
+        if (lambdaBoundary_ > 0)
+            for (label o : boundaryCells_)
+                fc[static_cast<std::size_t>(o)] =
+                    static_cast<scalar>(lambdaBoundary_) * scaleHost_[static_cast<std::size_t>(o)];
+        forceCoeff_.assign(fc);
+        coefLambda_ = lambda_;
+        coefLambdaBoundary_ = lambdaBoundary_;
+    }
+    virtual void updateLambda() {}
     std::string UName_;
-    double lambda_ = 0, lambdaBoundary_ = 0;
+    double lambda_ = 0, lambdaBoundary_ = 0, coefLambda_ = -1, coefLambdaBoundary_ = -1;
+    std::vector<Vec3> origins_, directions_, scaleCentres_;
+    std::unique_ptr<Function1<scalar>> scaleFn_;
+    std::vector<label> boundaryCells_;
+    std::vector<scalar> scaleHost_;
     Array<scalar> forceCoeff_, scale_;
 };
 
 class FoundationIsotropicDamping final : public FoundationForcing {
 public:
     FoundationIsotropicDamping(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
-        : FoundationForcing(std::move(name), std::move(type), dict, host), value_(readVec(coeffs(), "value")) {}
+        : FoundationForcing(std::move(name), std::move(type), dict, host), value_(readVec(coeffs(), "value")) {
+        readLambda();
+    }
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
 private:
     // eqn == -fvm::Sp(c, U) + c value
     void apply(fvVectorMatrix& eqn, const scalar* rho) {
+        refresh();
         const FvView v = eqn.context().view();
         scalar* diag = eqn.ldu().diag().data();
         Vec3* src = eqn.source().data();
@@ -131,6 +166,7 @@ class FoundationVerticalDamping final : public FoundationForcing {
 public:
     FoundationVerticalDamping(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FoundationForcing(std::move(name), std::move(type), dict, host) {
+        readLambda();
         io::ParseOptions po;
         po.caseDir = host.caseDir;
         const std::filesystem::path gp = std::filesystem::path(host.caseDir) / "constant" / "g";
@@ -151,6 +187,7 @@ public:
 private:
     // eqn == -forceCoeff (gg & rho U)
     void apply(fvVectorMatrix& eqn, const scalar* rho) {
+        refresh();
         const FvView v = eqn.context().view();
         Vec3* src = eqn.source().data();
         const Vec3* U = eqn.psi().internal().data();
@@ -180,9 +217,19 @@ public:
         alphaName_ = "alpha." + c.get<std::string>("liquidPhase");
         setFieldNames({alphaName_, UName_});
         if (c.getOrDefault<bool>("writeForceFields", false))
-            io::refuse("fvModels", name_ + ": writeForceFields is not supported");
-        if (host_.ctx.mesh().moving())
-            io::refuse("fvModels", name_ + ": waveForcing on a moving mesh is not supported yet");
+            io::notices().ignored(c, "writeForceFields",
+                                  "the forcing:scale and forcing:forceCoeff fields are not written");
+        if (c.found("lambdaCoeff")) {
+            lambdaCoeff_ = c.get<double>("lambdaCoeff");
+            lambdaBoundaryCoeff_ = c.getOrDefault<double>("lambdaBoundaryCoeff", 0.0);
+            regionLength_ = regionLength();
+            std::ostringstream os;
+            os.precision(17);
+            os << "    Volume average region length " << regionLength_ << "\n";
+            host_.log << os.str();
+        } else {
+            readLambda();
+        }
     }
     const std::string& phaseFraction() const override { return alphaName_; }
     void correctVoF() override {
@@ -202,6 +249,7 @@ public:
     // Su = fc alphaWaves, Sp = -fc.
     void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) override {
         needCorrected();
+        refresh();
         const label nc = host_.ctx.nCells();
         Su = Array<scalar>(nc);
         Sp = Array<scalar>(nc);
@@ -220,6 +268,7 @@ public:
     }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
         needCorrected();
+        refresh();
         if (!host_.vofMixture) io::refuse("fvModels", name_ + ": waveForcing needs a two-phase VoF solver");
         const OptionsHost::VoFMixture mix = host_.vofMixture();
         if (!mix.continuity) io::refuse("fvModels", name_ + ": this solver does not provide ddt(rho) + div(rhoPhi)");
@@ -243,6 +292,70 @@ public:
     }
 
 private:
+    // lambdaCoeff: lambda = lambdaCoeff maxWaveSpeed / regionLength (OpenFOAM
+    // 13 evaluates the wave speed at the time deltaT).
+    void updateLambda() override {
+        if (lambdaCoeff_ <= 0) return;
+        const double ws = waves13::superposition(host_.ctx).maxWaveSpeed(host_.deltaT ? host_.deltaT() : 0);
+        lambda_ = lambdaCoeff_ * ws / regionLength_;
+        lambdaBoundary_ = lambdaBoundaryCoeff_ * ws / regionLength_;
+    }
+    // forcing::regionLength: sum domainIntegrate(scale) over sum
+    // domainIntegrate(direction & grad(scale)), Gauss linear on the start
+    // mesh, the boundary values scale(x) at the face centres.
+    double regionLength() const {
+        const PolyMesh& pm = host_.polyMesh;
+        for (const Patch& p : pm.patches)
+            if (p.size > 0 && (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0 ||
+                               p.type.rfind("nonConformal", 0) == 0))
+                io::refuse("fvModels", name_ + ": lambdaCoeff with coupled patches is not supported");
+        const MeshGeometry g = computeGeometry(pm);
+        const std::size_t nc = g.cellVolumes.size();
+        const label nif = pm.nInternalFaces();
+        double vs = 0, vgrads = 0;
+        for (std::size_t i = 0; i < origins_.size(); ++i) {
+            const Vec3 d = directions_[i];
+            const auto xOf = [&](const Vec3& c) {
+                const Vec3 r = c - origins_[i];
+                return r.x * d.x + r.y * d.y + r.z * d.z;
+            };
+            std::vector<double> sc(nc);
+            for (std::size_t k = 0; k < nc; ++k) sc[k] = scaleFn_->value(xOf(g.cellCentres[k]));
+            std::vector<Vec3> gr(nc, Vec3{0, 0, 0});
+            for (label f = 0; f < nif; ++f) {
+                const auto o = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)]);
+                const auto n = static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)]);
+                const Vec3& Sf = g.faceAreas[static_cast<std::size_t>(f)];
+                const Vec3& Cf = g.faceCentres[static_cast<std::size_t>(f)];
+                const Vec3 a = Cf - g.cellCentres[o], b = g.cellCentres[n] - Cf;
+                const double SfdOwn = std::abs(Sf.x * a.x + Sf.y * a.y + Sf.z * a.z);
+                const double SfdNei = std::abs(Sf.x * b.x + Sf.y * b.y + Sf.z * b.z);
+                const double w = SfdNei / (SfdOwn + SfdNei);
+                const double sf = w * (sc[o] - sc[n]) + sc[n];
+                gr[o] = gr[o] + scalar(sf) * Sf;
+                gr[n] = gr[n] - scalar(sf) * Sf;
+            }
+            for (const Patch& p : pm.patches) {
+                if (p.type == "empty") continue;
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const auto o = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)]);
+                    const double sf = scaleFn_->value(xOf(g.faceCentres[static_cast<std::size_t>(f)]));
+                    gr[o] = gr[o] + scalar(sf) * g.faceAreas[static_cast<std::size_t>(f)];
+                }
+            }
+            double a = 0, b = 0;
+            for (std::size_t k = 0; k < nc; ++k) a += g.cellVolumes[k] * sc[k];
+            for (std::size_t k = 0; k < nc; ++k) {
+                const double V = g.cellVolumes[k];
+                const Vec3 gk{scalar(gr[k].x / V), scalar(gr[k].y / V), scalar(gr[k].z / V)};
+                b += V * (d.x * gk.x + d.y * gk.y + d.z * gk.z);
+            }
+            vs += a;
+            vgrads += b;
+        }
+        return vs / vgrads;
+    }
+    double lambdaCoeff_ = 0, lambdaBoundaryCoeff_ = 0, regionLength_ = 0;
     void needCorrected() const {
         if (!corrected_) throw std::logic_error("waveForcing: sources asked for before correct()");
     }

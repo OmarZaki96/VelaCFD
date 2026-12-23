@@ -1328,7 +1328,20 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         const scalar w = scalar(1) - cnCoeff, rc = scalar(1) / cnCoeff;
         parallel_for(nf, VELA_LAMBDA(label f) { ap[f] = (ap[f] - w * a0[f]) * rc; });
     }
-    rhoPhiFromAlphaFlux(eulerMomentum ? phiCN : phi);
+    // OpenFOAM 13 incompressibleVoF: rhoPhi = alphaPhi1 rho1 + alphaPhi2 rho2
+    // with alphaPhi2 = phi - alphaPhi1, the end-of-step flux phi whatever
+    // ddt(rho,U) is.
+    if (foundationVoF_) {
+        const fv::FvView v = ctx.view();
+        scalar* o = rhoPhi_->values().data();
+        const scalar* ap = alphaPhi10_->values().data();
+        const scalar* ph = phi.values().data();
+        const scalar r1 = rho1_, r2 = rho2_;
+        parallel_for(
+            nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ap[f] * r1 + (ph[f] - ap[f]) * r2 : scalar(0); });
+    } else {
+        rhoPhiFromAlphaFlux(eulerMomentum ? phiCN : phi);
+    }
     logPhaseFraction();
 }
 
@@ -1382,8 +1395,20 @@ bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar
         }
     }
     if (!any) return false;
-    if (meshMoving()) io::refuse("fvModels", "phase-fraction sources on a moving mesh are not supported yet");
-    divU = fv::fvc::div(phiCN).internal().clone();
+    if (meshMoving()) {
+        // divU = fvc::div(phiCN + mesh.phi()), the mesh flux itself (not
+        // fvc::meshPhi's Crank-Nicolson average).
+        fv::surfaceScalarField absPhi(*ctx_, "phiCN+meshPhi");
+        absPhi.values() = phiCN.values().clone();
+        {
+            scalar* a = absPhi.values().data();
+            const scalar* m = meshPhi_.data();
+            parallel_for(absPhi.values().size(), VELA_LAMBDA(label f) { a[f] += m[f]; });
+        }
+        divU = fv::fvc::div(absPhi).internal().clone();
+    } else {
+        divU = fv::fvc::div(phiCN).internal().clone();
+    }
     return true;
 }
 
@@ -1410,20 +1435,49 @@ Array<scalar> InterSolver::waveContinuity() {
             fillArray(ddt0Rho_, nc, scalar(0));
             rhoCnStart_ = rhoCnIndex_ = ti;
         }
+        const bool moving = meshMoving();
+        if (moving) mesh_->requestV00();
+        const fv::FvView v = ctx_->view();
+        const scalar* V = v.m.V;
+        const scalar* V0 = v.m.V0;
+        const scalar* V00 = moving ? mesh_->view().V00cn : nullptr;
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         if (ti != rhoCnIndex_ && dt0 > 0) {
             rhoCnIndex_ = ti;
             const scalar c0 = (ti > rhoCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0;
             scalar* d = ddt0Rho_.data();
             const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
-            parallel_for(nc, VELA_LAMBDA(label c) { d[c] = c0 * (r0[c] - r00[c]) - psi * d[c]; });
+            if (moving) {
+                // (c0 (V0 rho0 - V00 rho00) - V00 psi ddt0)/V0
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        d[c] = (c0 * (V0[c] * r0[c] - V00[c] * r00[c]) - V00[c] * (psi * d[c])) / V0[c];
+                    });
+            } else {
+                parallel_for(nc, VELA_LAMBDA(label c) { d[c] = c0 * (r0[c] - r00[c]) - psi * d[c]; });
+            }
         }
         const scalar c = (ti > rhoCnStart_ ? 1 + psi : scalar(1)) * rDt;
         const scalar* d = ddt0Rho_.data();
-        parallel_for(nc, VELA_LAMBDA(label i) { o[i] += c * (r[i] - r0[i]) - psi * d[i]; });
+        if (moving) {
+            // (c (V rho - V0 rho0) - V0 psi ddt0)/V
+            parallel_for(
+                nc,
+                VELA_LAMBDA(label i) { o[i] += (c * (V[i] * r[i] - V0[i] * r0[i]) - V0[i] * (psi * d[i])) / V[i]; });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label i) { o[i] += c * (r[i] - r0[i]) - psi * d[i]; });
+        }
     } else if (ds.kind == fv::DdtScheme::Kind::Euler) {
         const scalar* rdc = lts_ ? rDeltaT_.data() : nullptr;
-        parallel_for(nc, VELA_LAMBDA(label i) { o[i] += (rdc ? rdc[i] : rDt) * (r[i] - r0[i]); });
+        if (meshMoving()) {
+            // (V rho - V0 rho0)/(V dt)
+            const fv::FvView v = ctx_->view();
+            const scalar* V = v.m.V;
+            const scalar* V0 = v.m.V0;
+            parallel_for(nc, VELA_LAMBDA(label i) { o[i] += rDt * (r[i] - r0[i] * V0[i] / V[i]); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label i) { o[i] += (rdc ? rdc[i] : rDt) * (r[i] - r0[i]); });
+        }
     } else {
         io::refuse("ddtSchemes", "ddt(rho) for waveForcing: only Euler and CrankNicolson are supported");
     }

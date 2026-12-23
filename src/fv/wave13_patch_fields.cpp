@@ -40,13 +40,35 @@ struct State : RegistryObject {
     MeshGeometry geo;
     std::unique_ptr<WaveMesh> faces;  // faces only
     std::unique_ptr<WaveMesh> cells;  // with the tet decomposition
+    std::vector<Vec3> points;         // the points geo was computed from
 };
 
 const char* kKey = "waveSuperposition13";
 
+// A moving mesh: the geometry and the points of the cut cells and faces
+// follow the current points (the tet base points stay, as OpenFOAM keeps
+// them on a move).
+void followPoints(State& s, const PolyMesh& pm) {
+    const std::vector<Vec3>& pts = pm.points;
+    bool same = s.mesh == &pm && s.points.size() == pts.size();
+    for (std::size_t i = 0; same && i < pts.size(); ++i)
+        same = s.points[i].x == pts[i].x && s.points[i].y == pts[i].y && s.points[i].z == pts[i].z;
+    if (same) return;
+    s.mesh = &pm;
+    s.points = pts;
+    s.geo = computeGeometry(pm);
+    std::vector<P3> p(pts.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) p[i] = toP(pts[i]);
+    if (s.faces) s.faces->points = p;
+    if (s.cells) s.cells->points = p;
+}
+
 State& state(const FvContext& ctx) {
     FieldRegistry& reg = ctx.registry();
-    if (auto o = std::dynamic_pointer_cast<State>(reg.object(kKey))) return *o;
+    if (auto o = std::dynamic_pointer_cast<State>(reg.object(kKey))) {
+        if (const PolyMesh* pm = reg.polyMesh()) followPoints(*o, *pm);
+        return *o;
+    }
     const PolyMesh* pm = reg.polyMesh();
     if (!pm) io::refuse("waveProperties", "this solver does not provide the mesh the OpenFOAM 13 wave models need");
     const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
@@ -62,6 +84,7 @@ State& state(const FvContext& ctx) {
     auto s = std::make_shared<State>();
     s->waves = std::make_unique<WaveSuperposition>(props, P3{double(g.x), double(g.y), double(g.z)}, std::cout, 6);
     s->mesh = pm;
+    s->points = pm->points;
     s->geo = computeGeometry(*pm);
     s->faces = std::make_unique<WaveMesh>(*pm, s->geo, false);
     reg.storeObject(kKey, s);
