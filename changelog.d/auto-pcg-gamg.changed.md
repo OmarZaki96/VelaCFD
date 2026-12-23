@@ -1,1 +1,0 @@
-- `solverSelection auto` (the default) now also runs PCG entries with a GAMG preconditioner on systems of at least 500000 cells (`VELA_AUTO_PCG_GAMG_MIN_CELLS`, 0 turns it off). On an A100, buoyantPimpleFoam hotRoom at 1M cells runs 2.4x faster per step and interFoam damBreak at 1M 1.3x faster. Smaller systems and `solverSelection exact` keep OpenFOAM's preconditioner.

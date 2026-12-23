@@ -1,1 +1,0 @@
-- The wedge point correction of the Laplacian motion solvers uses OpenFOAM's wedge normal (the plain average of the face unit normals, not normalised again), so moved wedge meshes keep OpenFOAM's points to the last bit.

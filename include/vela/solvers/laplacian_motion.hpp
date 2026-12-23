@@ -73,7 +73,21 @@ public:
     static std::unique_ptr<LaplacianMotion> New(const fv::FvContext& ctx, const PolyMesh& mesh,
                                                 const std::vector<Vec3>& points0, const io::Case& c,
                                                 const std::string& startTime, const fv::MeshMotion& motion);
+    // snappyHexMesh's displacementMotionSolver shrinker: a
+    // displacementLaplacian solver on its own copy of `mesh` (moved along
+    // in newPoints), points0 = mesh.points, with the point conditions given
+    // per patch (fixedValue, zeroFixedValue, slip or the patch's constraint
+    // type) instead of read from a time directory. coeffs holds the
+    // diffusivity (displacementLaplacianCoeffs); the cell field is read
+    // from <timeName>/cellDisplacement when present.
+    static std::unique_ptr<LaplacianMotion> NewOwnMesh(const PolyMesh& mesh, const io::Case& c,
+                                                       const std::string& timeName, const io::Dictionary& coeffs,
+                                                       const std::vector<std::string>& pointPatchTypes);
     virtual ~LaplacianMotion() = default;
+
+    // The point displacement after newPoints (vector displacement solvers;
+    // null otherwise).
+    virtual const std::vector<Vec3>* pointDisplacement() const { return nullptr; }
 
     // Solves for the motion on the current mesh (ctx at the current points,
     // mesh.points) and returns the new points after a step deltaT ending at
