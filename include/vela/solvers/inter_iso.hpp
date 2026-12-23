@@ -52,6 +52,9 @@ public:
     void porousRhoPhi();
     // porousCourantNo.H: the pore volume (alpha Courant in InterSolver).
     void courantNumber(scalar& mean, scalar& max) const override;
+    // alpha from the mapped plicRDF planes after a refinement. Public for
+    // nvcc device lambdas.
+    void mapPlicAlpha();
 
 protected:
     void readAlphaControls() override;
@@ -74,7 +77,6 @@ private:
     std::vector<scalar> isoV0_;
     bool writeIsoFields_ = false;  // v2412 writeFields
     bool plicMapPending_ = false;  // rebuilt after a refinement with mapped planes
-    void mapPlicAlpha();
     // v2412 porosity: the porosity field (0/porosity, written with the
     // results) and the JensenEtAl2014 coefficients.
     void readPorosity();
