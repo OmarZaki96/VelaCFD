@@ -160,6 +160,10 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
             // VelaCFD's own ISAT, as for v1912: results agree with OpenFOAM
             // 13's to about the tolerance, not to round-off.
             s.tabulation = true;
+            io::notices().approximated(tab, "method",
+                                       "OpenFOAM 13 ISAT runs with VelaCFD's own table (its v1912-style tree and "
+                                       "growth rules): retrieve/grow/add decisions differ from OpenFOAM 13's, so "
+                                       "fields agree to about the ISAT tolerance, not to round-off");
             s.isatTolerance = tab.getOrDefault<double>("tolerance", 1e-4);
             const io::Dictionary& sf = tab.subDict("scaleFactor");
             s.scaleOther = sf.get<double>("otherSpecies");
