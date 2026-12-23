@@ -4565,10 +4565,11 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         if (s == "-overwrite") overwrite = true;
         serial.push_back(s);
     }
-    if (!overwrite)
-        io::refuse(kTool, "-parallel without -overwrite (meshes per stage in the processor time directories)");
     fs::path root = fs::absolute(caseDir).lexically_normal();
     if (root.filename().empty()) root = root.parent_path();
+    // (OpenFOAM 13 overwrites unless -noOverwrite.)
+    if (io::isFoundationCase(root.string()) && std::find(argv.begin(), argv.end(), "-noOverwrite") == argv.end())
+        overwrite = true;
     if (io::fileHandler::hasCollated(root.string())) io::refuse(kTool, "-parallel with collated processor data");
     label nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
@@ -4618,20 +4619,41 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
     }
     const int rc = runSnappyHexMesh(sargs);
     if (rc != 0) return rc;
-    // Decomposed again, quietly, into the case's processor meshes.
-    fs::copy(merged / "constant" / "polyMesh", split / "constant" / "polyMesh", fs::copy_options::recursive);
-    // The fields it wrote (cellLevel, pointLevel in the start time) are
-    // decomposed with it, as each processor writes its own.
+    // Decomposed again, quietly, into the case's processor meshes: the
+    // mesh in constant (-overwrite) or each mesh written in a time
+    // directory, with the fields written beside it (cellLevel, pointLevel),
+    // as each processor writes its own.
+    const auto isTime = [](const std::string& n) {
+        return !n.empty() && (std::isdigit(static_cast<unsigned char>(n[0])) || n[0] == '-');
+    };
     std::vector<std::string> timeDirs;
-    for (const auto& e : fs::directory_iterator(merged)) {
-        const std::string n = e.path().filename().string();
-        if (e.is_directory() && !n.empty() && (std::isdigit(static_cast<unsigned char>(n[0])) || n[0] == '-')) {
-            fs::copy(e.path(), split / n, fs::copy_options::recursive);
-            timeDirs.push_back(n);
-        }
+    for (const auto& e : fs::directory_iterator(merged))
+        if (e.is_directory() && isTime(e.path().filename().string())) timeDirs.push_back(e.path().filename().string());
+    std::sort(timeDirs.begin(), timeDirs.end());
+    // (instance, mesh source, the time directories whose fields go with it)
+    std::vector<std::tuple<std::string, fs::path, std::vector<std::string> > > meshes;
+    if (overwrite) {
+        meshes.emplace_back("constant", merged / "constant" / "polyMesh", timeDirs);
+    } else {
+        for (const std::string& t : timeDirs)
+            if (fs::is_directory(merged / t / "polyMesh"))
+                meshes.emplace_back(t, merged / t / "polyMesh", std::vector<std::string>{t});
     }
-    {
-        std::vector<std::string> dargs = {"-case", split.string()};
+    for (std::size_t k = 0; k < meshes.size(); ++k) {
+        const auto& [instance, meshSrc, fieldTimes] = meshes[k];
+        const fs::path sp = split / ("mesh" + std::to_string(k));
+        fs::create_directories(sp / "constant");
+        fs::copy(split / "system", sp / "system", fs::copy_options::recursive);
+        for (const auto& e : fs::directory_iterator(split / "constant"))
+            if (e.path().filename() != "polyMesh") fs::create_symlink(e.path(), sp / "constant" / e.path().filename());
+        fs::copy(meshSrc, sp / "constant" / "polyMesh", fs::copy_options::recursive);
+        for (const std::string& t : fieldTimes) {
+            fs::create_directories(sp / t);
+            for (const auto& e : fs::directory_iterator(merged / t))
+                if (e.path().filename() != "polyMesh")
+                    fs::copy(e.path(), sp / t / e.path().filename(), fs::copy_options::recursive);
+        }
+        std::vector<std::string> dargs = {"-case", sp.string()};
         if (!decompDict.empty()) {
             dargs.push_back("-decomposeParDict");
             dargs.push_back(fs::path(decompDict).is_absolute() ? decompDict : (root / decompDict).string());
@@ -4647,23 +4669,23 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         }
         std::cout.rdbuf(old);
         if (drc != 0) throw std::runtime_error("-parallel: decomposing the mesh failed");
-    }
-    label nNew = 0;
-    while (fs::is_directory(split / ("processor" + std::to_string(nNew)))) ++nNew;
-    if (nNew != nProcs)
-        throw std::runtime_error("-parallel: the decomposeParDict gives " + std::to_string(nNew) +
-                                 " processors, the case has " + std::to_string(nProcs));
-    for (label p = 0; p < nProcs; ++p) {
-        const std::string pn = "processor" + std::to_string(p);
-        fs::remove_all(root / pn / "constant" / "polyMesh");
-        fs::copy(split / pn / "constant" / "polyMesh", root / pn / "constant" / "polyMesh",
-                 fs::copy_options::recursive);
-        for (const std::string& t : timeDirs)
-            if (fs::is_directory(split / pn / t)) {
-                fs::create_directories(root / pn / t);
-                fs::copy(split / pn / t, root / pn / t,
-                         fs::copy_options::recursive | fs::copy_options::overwrite_existing);
-            }
+        label nNew = 0;
+        while (fs::is_directory(sp / ("processor" + std::to_string(nNew)))) ++nNew;
+        if (nNew != nProcs)
+            throw std::runtime_error("-parallel: the decomposeParDict gives " + std::to_string(nNew) +
+                                     " processors, the case has " + std::to_string(nProcs));
+        for (label p = 0; p < nProcs; ++p) {
+            const std::string pn = "processor" + std::to_string(p);
+            fs::remove_all(root / pn / instance / "polyMesh");
+            fs::create_directories(root / pn / instance);
+            fs::copy(sp / pn / "constant" / "polyMesh", root / pn / instance / "polyMesh", fs::copy_options::recursive);
+            for (const std::string& t : fieldTimes)
+                if (fs::is_directory(sp / pn / t)) {
+                    fs::create_directories(root / pn / t);
+                    fs::copy(sp / pn / t, root / pn / t,
+                             fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+                }
+        }
     }
     fs::remove_all(work);
     io::notices().print(std::cerr, false);
