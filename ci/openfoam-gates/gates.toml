@@ -1249,6 +1249,13 @@ script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "v2412VibrationShell"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/vibration_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
 shard = "solvers-2"

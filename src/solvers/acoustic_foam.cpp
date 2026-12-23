@@ -74,6 +74,10 @@ AcousticSolver::AcousticSolver(const std::string& caseDir, std::ostream& log)
     if (!pimple) throw std::runtime_error(case_.dir() + "/system/fvSolution: acousticFoam needs a PIMPLE dictionary");
     solvePrimary_ = pimple->getOrDefault<bool>("solvePrimaryRegion", true);
     nCorr_ = std::max<label>(pimple->getOrDefault<label>("nCorrectors", 1), 1);
+    // pimpleControl reads the outer and non-orthogonal corrector counts
+    // too (acousticFoam's loop runs only the correctors).
+    (void)pimple->getOrDefault<label>("nOuterCorrectors", 1);
+    (void)pimple->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
 
     log_ << "\nReading transportProperties\n";
     const std::string file = case_.constantDir() + "/transportProperties";
