@@ -136,6 +136,10 @@ struct AmiTopology {
     std::string snapshotDir;
     // The volumes the rebuilt mesh's first move keeps as V0 and V00.
     std::vector<scalar> V0, V00;
+    // Decomposed: the undecomposed face of each of this processor's source
+    // and target faces (faceProcAddressing), so that the gathered pair is
+    // walked in the serial face order (empty: process order).
+    std::vector<label> globalSrc, globalTgt;
     AmiTopology() = default;
     AmiTopology(const AmiTopology&) = delete;
     AmiTopology& operator=(const AmiTopology&) = delete;
@@ -1871,6 +1875,26 @@ void IncompressibleSolver::createAmiTopology() {
         return;
     }
     a->points0 = polyMesh_->points;
+    if (parallel::active()) {
+        const std::string f = case_.dataDir() + "/constant/polyMesh/faceProcAddressing";
+        const bool have = io::fileExists(f);
+        if (!parallel::any(!have)) {
+            const std::vector<label> addr = io::readSetLabels(f);
+            const Patch& sp = a->base.patches[static_cast<std::size_t>(a->src)];
+            const Patch& tp = a->base.patches[static_cast<std::size_t>(a->tgt)];
+            if (static_cast<label>(addr.size()) == a->base.nFaces()) {
+                for (label i = 0; i < sp.size; ++i) a->globalSrc.push_back(std::abs(addr[sp.start + i]) - 1);
+                for (label i = 0; i < tp.size; ++i) a->globalTgt.push_back(std::abs(addr[tp.start + i]) - 1);
+            }
+        }
+        if (parallel::any(a->globalSrc.size() !=
+                              static_cast<std::size_t>(a->base.patches[static_cast<std::size_t>(a->src)].size) ||
+                          a->globalTgt.size() !=
+                              static_cast<std::size_t>(a->base.patches[static_cast<std::size_t>(a->tgt)].size))) {
+            a->globalSrc.clear();
+            a->globalTgt.clear();
+        }
+    }
     {
         std::random_device rd;
         const fs::path dir =
@@ -1977,8 +2001,68 @@ bool IncompressibleSolver::changeAmiTopology() {
         bOld.points = om.points;
         const MeshGeometry gOld = computeGeometry(bOld);
         const parallel::GatheredAmiPair go = parallel::gatherAmiPair(bOld, gOld, a.src, a.tgt);
-        const AmiAddressing sa = amiAddressing(gn.mesh, gn.geometry, 0);
-        const AmiAddressing ta = amiAddressing(gn.mesh, gn.geometry, 1);
+        AmiAddressing sa, ta;
+        if (a.globalSrc.empty()) {
+            sa = amiAddressing(gn.mesh, gn.geometry, 0);
+            ta = amiAddressing(gn.mesh, gn.geometry, 1);
+        } else {
+            // The serial face order (the AMI walk's order of a face's
+            // overlaps follows it, and with it which copy meets which face).
+            const std::vector<label> gS0 = parallel::allGathervOf(a.globalSrc);
+            const std::vector<label> gT0 = parallel::allGathervOf(a.globalTgt);
+            const label nA = gn.nA, nB = gn.mesh.nCells - gn.nA;
+            std::vector<label> permS(static_cast<std::size_t>(nA)), permT(static_cast<std::size_t>(nB));
+            for (label i = 0; i < nA; ++i) permS[static_cast<std::size_t>(i)] = i;
+            for (label i = 0; i < nB; ++i) permT[static_cast<std::size_t>(i)] = i;
+            std::stable_sort(permS.begin(), permS.end(), [&](label x, label y) {
+                return gS0[static_cast<std::size_t>(x)] < gS0[static_cast<std::size_t>(y)];
+            });
+            std::stable_sort(permT.begin(), permT.end(), [&](label x, label y) {
+                return gT0[static_cast<std::size_t>(x)] < gT0[static_cast<std::size_t>(y)];
+            });
+            // The pair with its faces (and their one-face cells) in that order.
+            PolyMesh q;
+            MeshGeometry qg;
+            q.points = gn.mesh.points;
+            q.faceOffsets.push_back(0);
+            auto add = [&](label f) {
+                const label* v = gn.mesh.face(f);
+                q.faceVertices.insert(q.faceVertices.end(), v, v + gn.mesh.faceSize(f));
+                q.faceOffsets.push_back(static_cast<label>(q.faceVertices.size()));
+                q.owner.push_back(static_cast<label>(q.owner.size()));
+                qg.faceAreas.push_back(gn.geometry.faceAreas[f]);
+                qg.faceCentres.push_back(gn.geometry.faceCentres[f]);
+                qg.cellCentres.push_back(gn.geometry.cellCentres[gn.mesh.owner[f]]);
+                qg.cellVolumes.push_back(gn.geometry.cellVolumes[gn.mesh.owner[f]]);
+            };
+            for (label i : permS) add(i);
+            for (label i : permT) add(nA + i);
+            q.nCells = nA + nB;
+            q.patches = gn.mesh.patches;
+            const AmiAddressing qa = amiAddressing(q, qg, 0);
+            const AmiAddressing qb = amiAddressing(q, qg, 1);
+            // Back to the gathered numbering.
+            auto back = [](const AmiAddressing& x, const std::vector<label>& rowPerm,
+                           const std::vector<label>& colPerm) {
+                const label n = static_cast<label>(rowPerm.size());
+                std::vector<label> inv(static_cast<std::size_t>(n));
+                for (label i = 0; i < n; ++i) inv[static_cast<std::size_t>(rowPerm[static_cast<std::size_t>(i)])] = i;
+                AmiAddressing y;
+                y.offsets.push_back(0);
+                for (label r = 0; r < n; ++r) {
+                    const label i = inv[static_cast<std::size_t>(r)];
+                    for (label k = x.offsets[i]; k < x.offsets[i + 1]; ++k) {
+                        y.faces.push_back(colPerm[static_cast<std::size_t>(x.faces[k])]);
+                        y.weights.push_back(x.weights[k]);
+                    }
+                    y.offsets.push_back(static_cast<label>(y.faces.size()));
+                    if (!x.coverage.empty()) y.coverage.push_back(x.coverage[i]);
+                }
+                return y;
+            };
+            sa = back(qa, permS, permT);
+            ta = back(qb, permT, permS);
+        }
         const int nr = parallel::nRanks(), me = parallel::myRank();
         const label gS = gn.nA, gT = gn.mesh.nCells - gn.nA;
         // Per gathered face its process and local index.

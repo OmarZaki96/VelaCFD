@@ -4058,7 +4058,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         // between processor counts): the mesh each processor has at a time
         // (its addressing into the undecomposed mesh).
         std::map<std::string, std::unique_ptr<Proc>> instances;
+        bool splitAmiActive = false;  // procs hold this time's split-AMI meshes (below)
         auto procAtTime = [&](int p, const std::string& t) -> const Proc& {
+            if (splitAmiActive) return procs[static_cast<std::size_t>(p)];
             const std::string inst = io::meshInstanceDir(procDir(p).string(), "", t);
             if (fs::path(inst).parent_path().filename() == "constant") return procs[static_cast<std::size_t>(p)];
             auto it = instances.find(inst);
@@ -4073,7 +4075,214 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
             return *it->second;
         };
+        // v2412 dynamicMotionSolverFvMeshAMI: processor meshes whose cyclicAMI
+        // faces were split (createAMIFaces) at a time. The cells and points
+        // are the decomposed ones; the split faces are put together as a
+        // serial run splits them (the originals, then each original's copies
+        // in its order), and this time's fields reconstruct onto that mesh.
+        std::unique_ptr<PolyMesh> baseMesh;
+        std::vector<PolyMesh> baseProcMeshes;
+        std::vector<io::MeshExtras> baseProcExtras;
+        std::vector<std::vector<label>> baseFaceAddr;
+        auto restoreSplitAmi = [&]() {
+            if (!baseMesh) return;
+            splitAmiActive = false;
+            mesh = std::move(*baseMesh);
+            baseMesh.reset();
+            for (int p = 0; p < nProcs; ++p) {
+                procs[p].mesh = std::move(baseProcMeshes[static_cast<std::size_t>(p)]);
+                procs[p].extras = std::move(baseProcExtras[static_cast<std::size_t>(p)]);
+                procs[p].faceAddr = std::move(baseFaceAddr[static_cast<std::size_t>(p)]);
+            }
+        };
+        auto splitAmiTime = [&](const std::string& t, const fs::path& tdir) -> bool {
+            std::vector<PolyMesh> pm(static_cast<std::size_t>(nProcs));
+            std::vector<io::MeshExtras> pe(static_cast<std::size_t>(nProcs));
+            {
+                struct Toggle {
+                    Toggle() { io::setReadSplitAmiFaces(true); }
+                    ~Toggle() { io::setReadSplitAmiFaces(false); }
+                } toggle;
+                for (int p = 0; p < nProcs; ++p) {
+                    const std::string d = (procDir(p) / t / rdir / "polyMesh").string();
+                    if (!io::fileExists(d + "/faces")) return false;
+                    pm[p] = io::readPolyMesh(d, &pe[p], false);
+                }
+            }
+            bool anySplit = false;
+            for (int p = 0; p < nProcs; ++p) {
+                const PolyMesh& o = procs[p].mesh;
+                const PolyMesh& n = pm[p];
+                if (n.nCells != o.nCells || n.points.size() != o.points.size() ||
+                    n.patches.size() != o.patches.size() || n.nInternalFaces() != o.nInternalFaces())
+                    return false;
+                for (std::size_t k = 0; k < n.patches.size(); ++k) {
+                    const bool split = n.patches[k].coupling.amiSplitRead;
+                    anySplit = anySplit || split;
+                    if (split ? n.patches[k].size < o.patches[k].size : n.patches[k].size != o.patches[k].size)
+                        return false;
+                }
+            }
+            if (!anySplit) return false;
+            const label nGlobalPatches = static_cast<label>(mesh.patches.size());
+            // Per processor face: the old local face it copies, and for a
+            // copy (a split patch's face past the originals) which copy of
+            // its original it is (1, 2, ...).
+            std::vector<std::vector<label>> oldFace(static_cast<std::size_t>(nProcs));
+            std::vector<std::vector<label>> copyNo(static_cast<std::size_t>(nProcs));
+            // Per global split patch face: its number of copies.
+            std::vector<std::vector<label>> nCopies(static_cast<std::size_t>(nGlobalPatches));
+            for (label k = 0; k < nGlobalPatches; ++k)
+                nCopies[static_cast<std::size_t>(k)].assign(
+                    static_cast<std::size_t>(mesh.patches[static_cast<std::size_t>(k)].size), 0);
+            for (int p = 0; p < nProcs; ++p) {
+                const PolyMesh& o = procs[p].mesh;
+                const PolyMesh& n = pm[p];
+                std::vector<label>& of = oldFace[static_cast<std::size_t>(p)];
+                std::vector<label>& cn = copyNo[static_cast<std::size_t>(p)];
+                of.assign(static_cast<std::size_t>(n.nFaces()), -1);
+                cn.assign(static_cast<std::size_t>(n.nFaces()), 0);
+                for (label f = 0; f < n.nInternalFaces(); ++f) of[static_cast<std::size_t>(f)] = f;
+                for (std::size_t k = 0; k < n.patches.size(); ++k) {
+                    const Patch& np = n.patches[k];
+                    const Patch& op = o.patches[k];
+                    std::map<std::vector<label>, label> byVertices;
+                    std::vector<label> seen(static_cast<std::size_t>(op.size), 0);
+                    for (label i = 0; i < np.size; ++i) {
+                        const label f = np.start + i;
+                        if (i < op.size) {
+                            of[static_cast<std::size_t>(f)] = op.start + i;
+                            if (np.coupling.amiSplitRead) {
+                                const label* v = n.face(f);
+                                byVertices.emplace(std::vector<label>(v, v + n.faceSize(f)), i);
+                            }
+                            continue;
+                        }
+                        const label* v = n.face(f);
+                        const auto it = byVertices.find(std::vector<label>(v, v + n.faceSize(f)));
+                        if (it == byVertices.end() || n.owner[f] != n.owner[np.start + it->second])
+                            throw std::runtime_error("processor" + std::to_string(p) + "/" + t +
+                                                     "/polyMesh: split face " + std::to_string(i) + " of " + np.name +
+                                                     " copies no original face");
+                        of[static_cast<std::size_t>(f)] = op.start + it->second;
+                        cn[static_cast<std::size_t>(f)] = ++seen[static_cast<std::size_t>(it->second)];
+                        // Its global original (split patches are no processor
+                        // patches: their faces are this processor's own).
+                        const label pk = procs[p].patchAddr.empty() ? static_cast<label>(k) : procs[p].patchAddr[k];
+                        const label gf =
+                            std::abs(procs[p].faceAddr[static_cast<std::size_t>(op.start + it->second)]) - 1;
+                        const Patch& gp = mesh.patches[static_cast<std::size_t>(pk)];
+                        label& c = nCopies[static_cast<std::size_t>(pk)][static_cast<std::size_t>(gf - gp.start)];
+                        c = std::max(c, cn[static_cast<std::size_t>(f)]);
+                    }
+                }
+            }
+            // The complete mesh: the faces of the undecomposed mesh with each
+            // split patch's copies after its originals.
+            PolyMesh g;
+            g.nCells = mesh.nCells;
+            g.points.assign(mesh.points.size(), Vec3{});
+            for (int p = 0; p < nProcs; ++p)
+                for (std::size_t i = 0; i < pm[p].points.size(); ++i)
+                    g.points[static_cast<std::size_t>(procs[p].pointAddr[i])] = pm[p].points[i];
+            g.faceOffsets.push_back(0);
+            auto addFace = [&](label f) {
+                const label* v = mesh.face(f);
+                g.faceVertices.insert(g.faceVertices.end(), v, v + mesh.faceSize(f));
+                g.faceOffsets.push_back(static_cast<label>(g.faceVertices.size()));
+                g.owner.push_back(mesh.owner[f]);
+            };
+            for (label f = 0; f < mesh.nInternalFaces(); ++f) addFace(f);
+            g.neighbour = mesh.neighbour;
+            std::vector<label> newIndex(static_cast<std::size_t>(mesh.nFaces()), -1);  // old global -> new
+            // Per split patch and original face: the new index of its first copy.
+            std::vector<std::vector<label>> firstCopy(static_cast<std::size_t>(nGlobalPatches));
+            for (label f = 0; f < mesh.nInternalFaces(); ++f) newIndex[static_cast<std::size_t>(f)] = f;
+            label nSrcSplit = -1;
+            for (label k = 0; k < nGlobalPatches; ++k) {
+                Patch q = mesh.patches[static_cast<std::size_t>(k)];
+                const label start = g.nFaces();
+                for (label i = 0; i < q.size; ++i) {
+                    newIndex[static_cast<std::size_t>(q.start + i)] = g.nFaces();
+                    addFace(q.start + i);
+                }
+                const std::vector<label>& nc = nCopies[static_cast<std::size_t>(k)];
+                bool split = false;
+                for (int p = 0; p < nProcs && !split; ++p) {
+                    for (std::size_t lk = 0; lk < pm[p].patches.size(); ++lk) {
+                        const label pk = procs[p].patchAddr.empty() ? static_cast<label>(lk) : procs[p].patchAddr[lk];
+                        if (pk == k && pm[p].patches[lk].coupling.amiSplitRead) split = true;
+                    }
+                }
+                std::vector<label>& fc = firstCopy[static_cast<std::size_t>(k)];
+                fc.assign(static_cast<std::size_t>(q.size), -1);
+                for (label i = 0; i < q.size; ++i) {
+                    fc[static_cast<std::size_t>(i)] = g.nFaces();
+                    for (label c = 0; c < nc[static_cast<std::size_t>(i)]; ++c) addFace(q.start + i);
+                }
+                if (split) {
+                    // v2412 cyclicAMIPolyPatch::write: the owner side's
+                    // original source and target sizes, 0 on the other.
+                    const Patch* nb = nullptr;
+                    for (const Patch& r : mesh.patches)
+                        if (r.name == q.coupling.neighbourPatch) nb = &r;
+                    const bool owner = nb && nb > &mesh.patches[static_cast<std::size_t>(k)];
+                    q.coupling.amiSplitRead = true;
+                    q.coupling.amiSrcSize = owner ? q.size : 0;
+                    q.coupling.amiTgtSize = owner && nb ? nb->size : 0;
+                    nSrcSplit = std::max(nSrcSplit, k);
+                }
+                q.start = start;
+                q.size = g.nFaces() - start;
+                g.patches.push_back(std::move(q));
+            }
+            (void)nSrcSplit;
+            // The processors' new addressing (1-based, negative where the
+            // processor sees the face from the neighbour side).
+            std::vector<std::vector<label>> faceAddr(static_cast<std::size_t>(nProcs));
+            for (int p = 0; p < nProcs; ++p) {
+                const PolyMesh& n = pm[p];
+                std::vector<label>& fa = faceAddr[static_cast<std::size_t>(p)];
+                fa.resize(static_cast<std::size_t>(n.nFaces()));
+                for (label f = 0; f < n.nFaces(); ++f) {
+                    const label o = oldFace[static_cast<std::size_t>(p)][static_cast<std::size_t>(f)];
+                    const label v = procs[p].faceAddr[static_cast<std::size_t>(o)];
+                    const label gf = std::abs(v) - 1;
+                    const label c = copyNo[static_cast<std::size_t>(p)][static_cast<std::size_t>(f)];
+                    label nf = newIndex[static_cast<std::size_t>(gf)];
+                    if (c > 0) {
+                        label pk = -1;
+                        for (label k = 0; k < nGlobalPatches; ++k) {
+                            const Patch& gp = mesh.patches[static_cast<std::size_t>(k)];
+                            if (gf >= gp.start && gf < gp.start + gp.size) pk = k;
+                        }
+                        const Patch& gp = mesh.patches[static_cast<std::size_t>(pk)];
+                        nf = firstCopy[static_cast<std::size_t>(pk)][static_cast<std::size_t>(gf - gp.start)] + c - 1;
+                    }
+                    fa[static_cast<std::size_t>(f)] = v < 0 ? -(nf + 1) : nf + 1;
+                }
+            }
+            baseMesh = std::make_unique<PolyMesh>(std::move(mesh));
+            baseProcMeshes.resize(static_cast<std::size_t>(nProcs));
+            baseProcExtras.resize(static_cast<std::size_t>(nProcs));
+            baseFaceAddr.resize(static_cast<std::size_t>(nProcs));
+            for (int p = 0; p < nProcs; ++p) {
+                baseProcMeshes[static_cast<std::size_t>(p)] = std::move(procs[p].mesh);
+                baseProcExtras[static_cast<std::size_t>(p)] = std::move(procs[p].extras);
+                baseFaceAddr[static_cast<std::size_t>(p)] = std::move(procs[p].faceAddr);
+                procs[p].mesh = std::move(pm[p]);
+                procs[p].extras = std::move(pe[p]);
+                procs[p].faceAddr = std::move(faceAddr[static_cast<std::size_t>(p)]);
+            }
+            mesh = std::move(g);
+            splitAmiActive = true;
+            io::WriteOptions mo = opts;
+            fs::create_directories(tdir / "polyMesh", ec);
+            io::writePolyMesh(mesh, (tdir / "polyMesh").string(), mo, &extras, t + rsuf + "/polyMesh");
+            return true;
+        };
         for (const std::string& t : times) {
+            restoreSplitAmi();
             if (a.newTimes && fs::is_directory(root / t, ec)) {
                 if (esi24r) std::cout << "Skipping time " << t << "\n\n";
                 continue;
@@ -4106,9 +4315,12 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 bool moved = true;
                 for (int p = 0; p < nProcs && moved; ++p)
                     moved = io::fileExists((procDir(p) / t / rdir / "polyMesh/points").string());
-                if (io::fileExists((pt / "polyMesh/faces").string()))
-                    io::refuse(tool, "processor meshes with a changed topology at time " + t);
-                if (moved) {
+                bool splitAmi = false;
+                if (io::fileExists((pt / "polyMesh/faces").string())) {
+                    splitAmi = esi24r && splitAmiTime(t, tdir);
+                    if (!splitAmi) io::refuse(tool, "processor meshes with a changed topology at time " + t);
+                }
+                if (moved && !splitAmi) {
                     std::vector<Vec3> pts(static_cast<std::size_t>(mesh.nPoints()));
                     for (int p = 0; p < nProcs; ++p) {
                         const auto pp = io::readPoints((procDir(p) / t / rdir / "polyMesh/points").string());

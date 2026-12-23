@@ -108,6 +108,9 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
     return zones;
 }
 
+// setReadSplitAmiFaces.
+thread_local bool tlReadSplitAmi = false;
+
 // cyclic / cyclicAMI settings of a boundary-file entry.
 void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("neighbourPatch", c.neighbourPatch);
@@ -135,7 +138,11 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     if (d.readIfPresent("maxIter", v)) c.maxIter = static_cast<int>(v);
     // v2412 createAMIFaces (a mesh written by dynamicMotionSolverFvMeshAMI):
     // the split faces are not reconstructed from the file.
-    if (d.getOrDefault<bool>("createAMIFaces", false)) {
+    if (d.getOrDefault<bool>("createAMIFaces", false) && tlReadSplitAmi) {
+        c.amiSplitRead = true;
+        d.readIfPresent("srcSize", c.amiSrcSize);
+        d.readIfPresent("tgtSize", c.amiTgtSize);
+    } else if (d.getOrDefault<bool>("createAMIFaces", false)) {
         refuse("dynamicMesh", d.path() +
                                   ": a cyclicAMI mesh written with createAMIFaces (a restart of a "
                                   "dynamicMotionSolverFvMeshAMI run) is not supported yet");
@@ -303,6 +310,7 @@ thread_local bool tlNonConformalAsAMI = true;
 }
 
 void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
+void setReadSplitAmiFaces(bool on) { tlReadSplitAmi = on; }
 bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
@@ -762,7 +770,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         }
     }
     // v2412 cyclicAMIPolyPatch::write with split faces (createAMIFaces).
-    if (type == "cyclicAMI" && (!p.coupling.amiPartner.empty() || p.coupling.amiPartnerGlobal)) {
+    if (type == "cyclicAMI" &&
+        (!p.coupling.amiPartner.empty() || p.coupling.amiPartnerGlobal || p.coupling.amiSplitRead)) {
         d.setText("createAMIFaces", "1");
         d.setText("srcSize", std::to_string(p.coupling.amiSrcSize));
         d.setText("tgtSize", std::to_string(p.coupling.amiTgtSize));

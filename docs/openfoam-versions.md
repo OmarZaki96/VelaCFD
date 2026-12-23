@@ -148,8 +148,16 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   originals, then its copies), and a face's partner may sit on another
   processor (one-donor halo; the target side's mesh fluxes come from the
   gathered source side). The tutorial on 2 and 4 processors matches
-  v2412's decomposed runs to 2e-11 over 10 steps; reconstructPar does not
-  reassemble the split processor meshes yet.
+  v2412's decomposed runs to 2e-11 over 10 steps. The gathered pair is
+  walked in the undecomposed face order (from faceProcAddressing), so each
+  processor's split is the serial run's split restricted to it (v2412's
+  distributed AMI orders some faces' overlaps differently, which only
+  permutes the copies of those faces). `vela reconstructPar` puts the
+  split processor meshes together as the serial run splits them and
+  reconstructs the fields onto that mesh (v2412's reconstructPar stops on
+  the missing pointProcAddressing, and its reconstructParMesh aborts on
+  such a case); the reconstructed 2- and 4-processor runs match the serial
+  v2412 run, mesh and AMI face values included.
   A restart from such a mesh, other motion solvers,
   cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
   overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5

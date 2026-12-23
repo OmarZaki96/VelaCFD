@@ -93,6 +93,12 @@ std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std:
 void setNonConformalAsAMI(bool on);
 bool nonConformalAsAMIEnabled();
 
+// Whether a cyclicAMI patch written with v2412's createAMIFaces (split
+// faces) may be read: as its faces only (PatchCoupling::amiSplitRead,
+// srcSize/tgtSize kept, no partners), for reconstructPar. Off by default:
+// the solvers refuse such meshes. Per thread.
+void setReadSplitAmiFaces(bool on);
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 

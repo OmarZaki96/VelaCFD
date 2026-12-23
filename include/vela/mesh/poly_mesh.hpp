@@ -60,6 +60,8 @@ struct PatchCoupling {
     // all processes (process order, each process's faces in its order), and
     // the patch is split on every process (also where it has no faces).
     bool amiPartnerGlobal{false};
+    // Read from a mesh written with createAMIFaces (reconstructPar only).
+    bool amiSplitRead{false};
     // The number of original faces, and srcSize/tgtSize as v2412 writes
     // them (the owner side's source and target sizes, 0 on the neighbour).
     label amiOriginalSize{0};

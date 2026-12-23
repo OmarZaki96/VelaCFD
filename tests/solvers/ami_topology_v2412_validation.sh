@@ -199,9 +199,10 @@ echo "== dynamicMotionSolverFvMeshAMI (must PASS)"
 compare split || { echo "FAIL: amiTopology2412"; exit 1; }
 # The same decomposed (2 processors, the cut through the AMI ring): v2412
 # splits each processor's faces with the AMI of the gathered pair, and a
-# face's partner can be on the other processor. reconstructPar cannot
-# reassemble the split processor meshes, so the cells are compared by their
-# processor addressing. Skipped where mpirun is missing.
+# face's partner can be on the other processor. reconstructPar puts the
+# split processor meshes together as the serial run splits them, so the
+# reconstructed fields (U, p and phi, AMI faces included) compare with the
+# same serial reference. Skipped where mpirun is missing.
 if command -v mpirun > /dev/null; then
     MPIRUN=${MPIRUN:-mpirun --oversubscribe}
     [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -210,13 +211,11 @@ if command -v mpirun > /dev/null; then
         'numberOfSubdomains 2;' 'method hierarchical;' 'coeffs { n (2 1 1); order xyz; }' \
         > "$WORK/parallel/system/decomposeParDict"
     (cd "$WORK/parallel" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
         { echo "decomposed vela failed"; tail -20 "$WORK/parallel"/log.*; exit 1; }
-    echo "== dynamicMotionSolverFvMeshAMI on 2 processors (must PASS)"
-    for t in $TIMES; do
-        python3 "$HERE/compare_decomposed_cells.py" "$WORK/ref/$t" "$WORK/parallel" "$t" "$TOL" U p ||
-            { echo "FAIL: amiTopology2412 decomposed"; exit 1; }
-    done
+    echo "== dynamicMotionSolverFvMeshAMI on 2 processors, reconstructed (must PASS)"
+    compare parallel || { echo "FAIL: amiTopology2412 decomposed"; exit 1; }
 fi
 run plain dynamicMotionSolverFvMesh
 echo "== dynamicMotionSolverFvMesh, no split faces (must FAIL)"
