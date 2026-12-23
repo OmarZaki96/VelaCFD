@@ -226,6 +226,28 @@ private:
     fv::volScalarField nuEff_;
 };
 
+// simulationType laminar, laminar model generalizedNewtonian (OpenFOAM
+// v2412): nuEff = viscosityModel(nu, sqrt(2)|symm(grad(U))|), written as
+// generalizedNewtonian:nu (powerLaw viscosity model).
+class LaminarGeneralizedNewtonian : public LaminarStokes {
+public:
+    LaminarGeneralizedNewtonian(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "generalizedNewtonian"; }
+    bool supportsMeshMotion() const override { return false; }
+    const fv::volScalarField& nuEff() const override { return gnNu_; }
+    void correct(bool finalIter) override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "generalizedNewtonian:nu") return &gnNu_;
+        return LaminarStokes::findField(name);
+    }
+
+private:
+    void update();
+    fv::volScalarField gnNu_;
+    scalar n_ = 1, nuMin_ = 0, nuMax_ = 0;
+};
+
 // simulationType laminar, laminarModel Maxwell (OpenFOAM v1912
 // laminarModels::Maxwell): upper-convected Maxwell viscoelastic stress sigma
 // (read from <time>/sigma), transported by

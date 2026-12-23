@@ -59,6 +59,7 @@ interIsoFoam sections below.
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
+| `laminar { model generalizedNewtonian; viscosityModel powerLaw; n ..; nuMin ..; nuMax ..; }` | runs as v2412: nu = max(nuMin, min(nuMax, nu sr^(n-1))) with sr = sqrt(2)\|symm(grad(U))\| and the transport nu (mu/rho in compressible solvers), written as `generalizedNewtonian:nu`; the other viscosity models are refused. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
 ## v2412 computations selected by the case's banner

@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_validation.sh"
 estimate = 75
 
 [[gate]]
+name = "v2412GeneralizedNewtonian"
+title = "Laminar generalizedNewtonian powerLaw (v2412) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_generalized_newtonian_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "kinematicParcel"
 title = "kinematicParcelFoam (v2412) against a stored v2412 reference and v1912 pimpleFoam"
 shard = "compressible-2"
