@@ -25,8 +25,18 @@
 #                  adjustPhi counts cyclic fluxes (only processor patches
 #                  are left out), so the extrapolated wall flux of
 #                  fixedFluxExtrapolatedPressure is no fatal imbalance.
+#   pitzDaily      fluid kEqn LES with backward ddt and a waveTransmissive
+#                  outlet, 3 steps (turbulentInlet as fixedValue): OpenFOAM
+#                  13's backward scheme is Euler only for a field's first
+#                  ddt of the run's first step (deltaT0_ is great while the
+#                  field has no old-old level, and every backward evaluation
+#                  makes that level), so the later ddt(rho) of the pressure
+#                  equation and the outer correctors are already backward;
+#                  the advective condition's backward form makes it for p
+#                  and U before their own ddt; LES kMin defaults to small
+#                  (DBL_EPSILON).
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
-# ductSecondaryFlow nu x1.01.
+# ductSecondaryFlow nu x1.01, pitzDaily mu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -41,7 +51,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -63,6 +73,7 @@ control() {  # case dir: the must-fail change
         T3A) sed -i 's/^nu  *1\.5e-5;/nu 1.515e-5;/' "$2/constant/physicalProperties" ;;
         diffuserIntake) sed -i 's/Cv  *717;/Cv 724;/' "$2/constant/physicalProperties" ;;
         ductSecondaryFlow) sed -i 's/^nu  *1e-6;/nu 1.01e-6;/' "$2/constant/physicalProperties" ;;
+        pitzDaily) sed -i 's/mu  *1\.8e-05;/mu 1.818e-05;/' "$2/constant/physicalProperties" ;;
     esac
 }
 

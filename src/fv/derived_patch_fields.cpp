@@ -4200,6 +4200,17 @@ void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
             break;
         case DdtScheme::Kind::backward:
             scheme = 1;
+            // OpenFOAM 13: the backward form reads the field's old-old
+            // boundary, which makes its old-old level, so the field's next
+            // backward ddt, even on the first step, is backward (see
+            // VolField::markBackwardDdt).
+            if (io::foundationDialect()) {
+                if constexpr (std::is_same_v<T, scalar>) {
+                    if (const VolField<scalar>* f = reg.scalarField(fieldName_)) f->markBackwardDdt();
+                } else {
+                    if (const VolField<Vec3>* f = reg.vectorField(fieldName_)) f->markBackwardDdt();
+                }
+            }
             break;
         case DdtScheme::Kind::localEuler: {
             scheme = 2;

@@ -2258,7 +2258,7 @@ estimate = 1
 
 [[gate]]
 name = "of13TutorialGaps2"
-title = "OpenFOAM 13 rules of T3A (kOmegaSSTLM order, bound on patches, kMin), diffuserIntake (shockFluid energy from old fields, vanAlbada clip) and ductSecondaryFlow (meanVelocityForce boundary values, adjustPhi over cyclics) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 rules of T3A (kOmegaSSTLM order, bound on patches, kMin), diffuserIntake (shockFluid energy from old fields, vanAlbada clip) ductSecondaryFlow (meanVelocityForce boundary values, adjustPhi over cyclics) and fluid pitzDaily (backward first-step rule, LES kMin) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/of13_tutorial_gaps2_validation.sh"
 estimate = 40
