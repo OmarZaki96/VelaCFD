@@ -1089,6 +1089,33 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
                   bool isIdentity, label tIndex, Couplings& cp,
                   const std::vector<PeriodicImage>& images = {PeriodicImage{}}) {
     const PatchCoupling& c = p.coupling;
+    if (!c.amiPartner.empty()) {
+        // v2412 createAMIFaces: one face of the neighbour per face, weight 1
+        // (cyclicAMIFvPatch::makeWeights and ::delta with the 1-to-1 AMI;
+        // the face areas are the split ones).
+        if (static_cast<label>(c.amiPartner.size()) != p.size)
+            throw std::logic_error("cyclicAMI patch " + p.name + ": split faces do not match");
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            const label fn = nb.start + c.amiPartner[i];
+            const label o = mesh.owner[f], on = mesh.owner[fn];
+            const Vec3 nf = g.faceAreas[f] / mag(g.faceAreas[f]);
+            const Vec3 nn = g.faceAreas[fn] / mag(g.faceAreas[fn]);
+            const Vec3 d = g.faceCentres[f] - g.cellCentres[o];
+            const Vec3 dn = g.faceCentres[fn] - g.cellCentres[on];
+            const scalar di = std::abs(dot(nf, d)), dni = std::abs(dot(nn, dn));
+            cp.weight.push_back(dni / (di + dni));
+            cp.delta.push_back(isIdentity ? d - dn : d - dot(R, dn));
+            cp.ghostFace.push_back(f);
+            cp.ghostTransform.push_back(tIndex);
+            cp.donorCells.push_back(on);
+            cp.donorWeights.push_back(1);
+            cp.donorFaces.push_back(fn);
+            cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+            ++cp.nGhosts;
+        }
+        return;
+    }
     const bool acmi = p.type == "cyclicACMI";
     const PointMap toThisSide = pointMap(g, p, nb, R, isIdentity);
     if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
@@ -1550,6 +1577,24 @@ FaceAreaWeights faceAreaWeights(const std::vector<std::vector<Vec3>>& src, const
         w.offsets.push_back(static_cast<label>(w.faces.size()));
     }
     return w;
+}
+
+AmiAddressing amiAddressing(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
+    const Patch& p = mesh.patches.at(static_cast<std::size_t>(patchIndex));
+    const Patch* nb = nullptr;
+    for (const Patch& q : mesh.patches)
+        if (q.name == p.coupling.neighbourPatch) nb = &q;
+    if (!nb || p.type != "cyclicAMI" || nb->type != "cyclicAMI")
+        throw std::runtime_error("patch " + p.name + ": not a cyclicAMI pair");
+    bool isIdentity = true;
+    const Tensor R = forwardTransform(mesh, g, p, *nb, isIdentity);
+    const AmiWeights w = amiWeights(mesh, g, p, *nb, pointMap(g, p, *nb, R, isIdentity));
+    AmiAddressing a;
+    a.offsets = w.offsets;
+    a.faces = w.faces;
+    a.weights = w.weights;
+    a.coverage = w.coverage;
+    return a;
 }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }

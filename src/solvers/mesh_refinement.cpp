@@ -45,6 +45,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/dynamic_refinement.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/layer_addition_removal.hpp"
@@ -127,7 +128,31 @@ struct LayerTopology {
 // with (mesh_to_mesh_change.cpp).
 std::shared_ptr<MeshToMeshChanger>& carriedMeshToMesh();
 
+struct AmiTopology {
+    PolyMesh base;              // the original faces (its points are not kept)
+    label src = -1, tgt = -1;   // the cyclicAMI pair (src: the owner, lower index)
+    std::vector<Vec3> points0;  // the motion's reference points
+    std::string snapshotDir;
+    // The volumes the rebuilt mesh's first move keeps as V0 and V00.
+    std::vector<scalar> V0, V00;
+    AmiTopology() = default;
+    AmiTopology(const AmiTopology&) = delete;
+    AmiTopology& operator=(const AmiTopology&) = delete;
+    ~AmiTopology() {
+        if (snapshotDir.empty()) return;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(snapshotDir, ec)) fs::remove(e.path(), ec);
+        fs::remove(snapshotDir, ec);
+    }
+};
+
 namespace {
+
+// The split-AMI topology a solver built from an overlay continues with.
+std::shared_ptr<AmiTopology>& carriedAmi() {
+    static thread_local std::shared_ptr<AmiTopology> a;
+    return a;
+}
 
 // The refinement a solver built from an overlay continues with.
 std::shared_ptr<MeshRefinement>& carriedRefinement() {
@@ -1365,11 +1390,13 @@ std::unique_ptr<ResumeState> IncompressibleSolver::takeResumeState() {
         carriedRefinement() = resumeOut_->refinement;
         carriedLayers() = resumeOut_->layers;
         carriedMeshToMesh() = resumeOut_->meshToMesh;
+        carriedAmi() = resumeOut_->amiTopology;
     } else {
         io::setCaseOverlay(nullptr);
         carriedRefinement().reset();
         carriedLayers().reset();
         carriedMeshToMesh().reset();
+        carriedAmi().reset();
     }
     return std::move(resumeOut_);
 }
@@ -1488,6 +1515,11 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         Vec3* uf = Uf_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
         UfOld_ = Uf_.clone();
+    }
+    if (amiTopo_ && !amiTopo_->V0.empty()) {
+        mesh_->presetTopoChangeOldVolumes(std::move(amiTopo_->V0), std::move(amiTopo_->V00));
+        amiTopo_->V0.clear();
+        amiTopo_->V00.clear();
     }
 }
 
@@ -1779,6 +1811,267 @@ void IncompressibleSolver::writeLayerMesh() const {
     io::writePolyMesh(*movedMesh_, tdir + "/polyMesh", opts, &case_.meshExtras(), tname + "/polyMesh");
     io::writePoints(layers_->points0, tdir + "/polyMesh", tname + "/polyMesh", opts, "points0");
     layers_->engine->write(tdir + "/polyMesh", tname + "/polyMesh", opts);
+}
+
+// ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) -------------------------
+
+void IncompressibleSolver::createAmiTopology() {
+    if (io::caseOverlay() && carriedAmi()) {
+        amiTopo_ = carriedAmi();
+        meshPoints0_ = amiTopo_->points0;
+        // The motion from the reference points (the overlay mesh is at the
+        // current ones).
+        PolyMesh ref = *polyMesh_;
+        ref.points = amiTopo_->points0;
+        motion_ = fv::MeshMotion::New(case_.dir(), ref, case_.meshExtras());
+        return;
+    }
+    if (!setup_.layerChanges) io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI works in pimpleFoam only so far");
+    if (!io::v2412Dialect())
+        io::refuse("dynamicMesh",
+                   "dynamicMotionSolverFvMeshAMI is an OpenFOAM v2412 mesh: give the case a v2412 "
+                   "banner (or a v2412 controlDict)");
+    if (!motion_->solidBody() || motion_->list() || motion_->multi() || motion_->bodyMotion())
+        io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI with the " + motion_->solver() +
+                                      " motion solver is not supported yet (solidBody is)");
+    if (parallel::active())
+        io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI in a decomposed run is not supported yet");
+    for (const io::Zone& z : case_.meshExtras().faceZones)
+        if (!z.labels.empty())
+            io::refuse("dynamicMesh",
+                       "dynamicMotionSolverFvMeshAMI with face zones (" + z.name + ") is not supported yet");
+    auto a = std::make_shared<AmiTopology>();
+    a->base = *polyMesh_;
+    for (label pi = 0; pi < static_cast<label>(a->base.patches.size()); ++pi) {
+        const Patch& p = a->base.patches[static_cast<std::size_t>(pi)];
+        if (p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI")
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI with " + p.type + " patches is not supported yet");
+        if (p.type != "cyclicAMI") continue;
+        if (!p.coupling.amiPartner.empty())
+            io::refuse("dynamicMesh", "patch " + p.name +
+                                          ": a mesh written with createAMIFaces (a restart of a "
+                                          "dynamicMotionSolverFvMeshAMI run) is not supported yet");
+        if (p.coupling.transform == "rotational" || p.coupling.transform == "translational")
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI with a " + p.coupling.transform +
+                                          " cyclicAMI is not supported yet");
+        if (p.coupling.lowWeightCorrection > 0)
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI with lowWeightCorrection is not supported yet");
+        label ni = -1;
+        for (label q = 0; q < static_cast<label>(a->base.patches.size()); ++q)
+            if (a->base.patches[static_cast<std::size_t>(q)].name == p.coupling.neighbourPatch) ni = q;
+        if (ni < pi) continue;
+        if (a->src >= 0)
+            io::refuse("dynamicMesh",
+                       "dynamicMotionSolverFvMeshAMI with more than one cyclicAMI pair is not "
+                       "supported yet");
+        a->src = pi;
+        a->tgt = ni;
+    }
+    if (a->src < 0) {
+        // No cyclicAMI: v2412 moves the mesh only.
+        return;
+    }
+    a->points0 = polyMesh_->points;
+    {
+        std::random_device rd;
+        const fs::path dir =
+            fs::temp_directory_path() / ("vela-ami-" + std::to_string(::getpid()) + "-" + std::to_string(rd()));
+        fs::create_directories(dir);
+        a->snapshotDir = dir.string();
+    }
+    amiTopo_ = std::move(a);
+}
+
+bool IncompressibleSolver::changeAmiTopology() {
+    if (!amiTopo_) return false;
+    AmiTopology& a = *amiTopo_;
+    const PolyMesh& om = *movedMesh_;  // the current mesh (split by the last update, or the original)
+    // The AMI of the original faces at the new points (cyclicAMIPolyPatch::
+    // setTopology: resetAMI(topoChange.points())).
+    PolyMesh bNew = a.base;
+    bNew.points = motion_->points(time_->value());
+    const MeshGeometry gNew = computeGeometry(bNew);
+    const AmiAddressing sa = amiAddressing(bNew, gNew, a.src);
+    const AmiAddressing ta = amiAddressing(bNew, gNew, a.tgt);
+    // The new mesh at the current points: the original faces, then per
+    // source face a copy for each target face after its first (and the
+    // same on the target side), as polyTopoChange orders them.
+    PolyMesh bOld = a.base;
+    bOld.points = om.points;
+    const MeshGeometry gOld = computeGeometry(bOld);
+    const Patch& sp = a.base.patches[static_cast<std::size_t>(a.src)];
+    const Patch& tp = a.base.patches[static_cast<std::size_t>(a.tgt)];
+    const label nS = sp.size, nT = tp.size;
+    std::vector<std::vector<label>> srcIds(static_cast<std::size_t>(nS)), tgtIds(static_cast<std::size_t>(nT));
+    std::vector<label> srcMaster, tgtMaster;  // per added face, the original face
+    for (label s = 0; s < nS; ++s) {
+        const label n = sa.offsets[s + 1] - sa.offsets[s];
+        if (n == 0)
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(s) + " of " + sp.name +
+                                          " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
+        srcIds[static_cast<std::size_t>(s)].push_back(s);
+        for (label k = 1; k < n; ++k) {
+            srcIds[static_cast<std::size_t>(s)].push_back(nS + static_cast<label>(srcMaster.size()));
+            srcMaster.push_back(s);
+        }
+    }
+    for (label t = 0; t < nT; ++t) {
+        const label n = ta.offsets[t + 1] - ta.offsets[t];
+        if (n == 0)
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(t) + " of " + tp.name +
+                                          " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
+        tgtIds[static_cast<std::size_t>(t)].push_back(t);
+        for (label k = 1; k < n; ++k) {
+            tgtIds[static_cast<std::size_t>(t)].push_back(nT + static_cast<label>(tgtMaster.size()));
+            tgtMaster.push_back(t);
+        }
+    }
+    const label nS1 = nS + static_cast<label>(srcMaster.size()), nT1 = nT + static_cast<label>(tgtMaster.size());
+    // cyclicAMIPolyPatch::setAMIFaces: each (source, target) overlap pairs
+    // a source face with a target face; the source face's area is its
+    // original's (at the current points) times the weight, the target's
+    // the opposite.
+    std::vector<label> srcPartner(static_cast<std::size_t>(nS1), -1), tgtPartner(static_cast<std::size_t>(nT1), -1);
+    std::vector<Vec3> srcArea(static_cast<std::size_t>(nS1)), tgtArea(static_cast<std::size_t>(nT1));
+    for (label s = 0; s < nS; ++s) {
+        const Vec3 A = gOld.faceAreas[sp.start + s];
+        for (label k = 0; k < sa.offsets[s + 1] - sa.offsets[s]; ++k) {
+            const label t = sa.faces[sa.offsets[s] + k];
+            label kt = -1;
+            for (label q = ta.offsets[t]; q < ta.offsets[t + 1]; ++q)
+                if (ta.faces[q] == s) {
+                    kt = q - ta.offsets[t];
+                    break;
+                }
+            if (kt < 0)
+                throw std::runtime_error("dynamicMotionSolverFvMeshAMI: unable to find source face " +
+                                         std::to_string(s) + " in the target addressing (OpenFOAM: the same)");
+            const label s1 = srcIds[static_cast<std::size_t>(s)][static_cast<std::size_t>(k)];
+            const label t1 = tgtIds[static_cast<std::size_t>(t)][static_cast<std::size_t>(kt)];
+            srcPartner[static_cast<std::size_t>(s1)] = t1;
+            tgtPartner[static_cast<std::size_t>(t1)] = s1;
+            srcArea[static_cast<std::size_t>(s1)] = A * sa.weights[sa.offsets[s] + k];
+            tgtArea[static_cast<std::size_t>(t1)] = -srcArea[static_cast<std::size_t>(s1)];
+        }
+    }
+    for (label j = 0; j < nT1; ++j)
+        if (tgtPartner[static_cast<std::size_t>(j)] < 0)
+            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(j) + " of " + tp.name +
+                                          " has no source face (v2412 shrinks it): not supported yet");
+
+    PolyMesh nm;
+    nm.points = om.points;
+    nm.nCells = a.base.nCells;
+    nm.faceOffsets.push_back(0);
+    auto addFace = [&](label f) {
+        const label* v = a.base.face(f);
+        nm.faceVertices.insert(nm.faceVertices.end(), v, v + a.base.faceSize(f));
+        nm.faceOffsets.push_back(static_cast<label>(nm.faceVertices.size()));
+        nm.owner.push_back(a.base.owner[f]);
+    };
+    for (label f = 0; f < a.base.nInternalFaces(); ++f) addFace(f);
+    nm.neighbour = a.base.neighbour;
+    // The map: every new face copies an old one (internal faces and the
+    // original patch faces their own, the added faces their original's).
+    HexRefinementMap map;
+    map.cellMap.resize(static_cast<std::size_t>(nm.nCells));
+    for (label c = 0; c < nm.nCells; ++c) map.cellMap[static_cast<std::size_t>(c)] = c;
+    map.cellSources.resize(static_cast<std::size_t>(nm.nCells));
+    map.reverseCellMap = map.cellMap;
+    map.addedCell.assign(static_cast<std::size_t>(nm.nCells), 0);
+    map.pointMap.resize(static_cast<std::size_t>(nm.nPoints()));
+    for (label q = 0; q < nm.nPoints(); ++q) map.pointMap[static_cast<std::size_t>(q)] = q;
+    for (label f = 0; f < a.base.nInternalFaces(); ++f) map.faceMap.push_back(f);
+    for (std::size_t pi = 0; pi < a.base.patches.size(); ++pi) {
+        Patch p = a.base.patches[pi];
+        const label start = nm.nFaces();
+        const label oStart = om.patches[pi].start;
+        for (label i = 0; i < p.size; ++i) {
+            addFace(p.start + i);
+            map.faceMap.push_back(oStart + i);
+        }
+        const bool isSrc = static_cast<label>(pi) == a.src, isTgt = static_cast<label>(pi) == a.tgt;
+        if (isSrc || isTgt) {
+            for (const label m : isSrc ? srcMaster : tgtMaster) {
+                addFace(p.start + m);
+                map.faceMap.push_back(oStart + m);
+            }
+            p.coupling.amiOriginalSize = p.size;
+            p.coupling.amiSrcSize = isSrc ? nS : 0;
+            p.coupling.amiTgtSize = isSrc ? nT : 0;
+            p.coupling.amiPartner = isSrc ? srcPartner : tgtPartner;
+            p.coupling.amiFaceAreas = isSrc ? srcArea : tgtArea;
+        }
+        p.start = start;
+        p.size = nm.nFaces() - start;
+        nm.patches.push_back(std::move(p));
+    }
+    map.faceKind.assign(map.faceMap.size(), HexRefinementMap::FaceKind::copy);
+    map.faceSources.resize(map.faceMap.size());
+    log_ << "AMI: Patch " << sp.name << " additional faces: " << srcMaster.size() << "\n"
+         << "AMI: Patch " << tp.name << " additional faces: " << tgtMaster.size() << "\n";
+
+    std::vector<io::FieldData> data = collectFieldData(true);
+    for (io::FieldData& f : data) {
+        if (const fv::volScalarField* sf = ctx_->registry().scalarField(f.name)) {
+            fillBoundaryValues(*sf, f);
+        } else if (const fv::volVectorField* vf = ctx_->registry().vectorField(f.name)) {
+            fillBoundaryValues(*vf, f);
+        }
+    }
+    const std::vector<scalar> Vold = mesh_->hostGeometry().cellVolumes;
+    const MeshGeometry gNewMesh = computeGeometry(nm);
+    const MeshChange ch{&om, &nm, &map};
+    auto mapOne = [&](io::FieldData& f) {
+        if (f.className.rfind("point", 0) == 0) return;  // the points are the same
+        mapField(f, ch, Vold, &gNewMesh);
+    };
+    for (io::FieldData& f : data) mapOne(f);
+    const std::string& dir = a.snapshotDir;
+    {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) fs::remove(e.path(), ec);
+    }
+    io::WriteOptions wo;
+    wo.binary = true;
+    for (const io::FieldData& f : data) io::writeField(dir + "/" + f.name, f, time_->timeName(), wo);
+
+    // fvMesh::updateMesh: V0 the volumes before the change (the cells are
+    // the same), V00 the previous V0.
+    a.V0 = Vold;
+    a.V00 = mesh_->moving() ? mesh_->V0().toHost() : Vold;
+
+    auto overlay = std::make_shared<io::CaseOverlay>();
+    overlay->time = io::TimeDir{time_->value(), time_->timeName()};
+    overlay->mesh = std::move(nm);
+    overlay->extras = case_.meshExtras();
+    overlay->fieldDir = dir;
+
+    auto st = std::make_unique<ResumeState>();
+    st->time = std::move(time_);
+    st->amiTopology = amiTopo_;
+    st->overlay = std::move(overlay);
+    st->nIterations = nIterations_;
+    st->cumulativeContErr = cumulativeContErr_;
+    st->unreadScanned = unreadScanned_;
+    st->setupSeconds = setupSeconds_;
+    st->writeSeconds = writeSeconds_;
+    st->cpu0 = cpu0_;
+    st->start = start_;
+    st->loopStart = loopStart_;
+    st->lastMark = lastMark_;
+    carryFunctionObjects(*st, mapOne);
+    oldTimeLevelNames(st->oldTimeLevels);
+    resumeOut_ = std::move(st);
+    return true;
+}
+
+void IncompressibleSolver::writeAmiMesh() const {
+    if (!amiTopo_ || amiTopo_->src < 0) return;
+    const std::string tname = time_->timeName();
+    const std::string tdir = case_.dataDir() + "/" + tname;
+    io::writePolyMesh(*movedMesh_, tdir + "/polyMesh", case_.control().writeOptions(), &case_.meshExtras(),
+                      tname + "/polyMesh");
 }
 
 }  // namespace vela::solvers

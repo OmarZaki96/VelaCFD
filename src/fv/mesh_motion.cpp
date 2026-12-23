@@ -580,12 +580,15 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         dict.findDict("topoChanger")->readIfPresent("type", topo);
         io::markAllUsed(*dict.findEntry("topoChanger"));
         (topo == "meshToMesh" ? m->meshToMesh_ : m->refiner_) = true;
+    } else if (type == "dynamicMotionSolverFvMeshAMI") {
+        m->amiTopoChanger_ = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
-                                      " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
-                                      "dynamicMotionSolverTopoFvMesh, dynamicMultiMotionSolverFvMesh, "
-                                      "interfaceTrackingFvMesh and, with the overset solvers, dynamicOversetFvMesh "
-                                      "are)");
+        io::refuse("dynamicMesh",
+                   "constant/dynamicMeshDict: dynamicFvMesh " + type +
+                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
+                       "dynamicMotionSolverTopoFvMesh, dynamicMotionSolverFvMeshAMI, dynamicMultiMotionSolverFvMesh, "
+                       "interfaceTrackingFvMesh and, with the overset solvers, dynamicOversetFvMesh "
+                       "are)");
     }
     m->parse(dict, mesh, extras);
     return m;

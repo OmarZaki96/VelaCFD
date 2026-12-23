@@ -130,6 +130,15 @@ struct AmiFaceStats {
 };
 AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
 
+// The AMI of the cyclicAMI patch `patchIndex` over its neighbour: per face
+// (CSR offsets), the neighbour faces it overlaps in OpenFOAM's walk order
+// (the source's srcAddress, the target's tgtAddress) and the normalised
+// weights, and the covered fraction of each face.
+struct AmiAddressing {
+    std::vector<label> offsets, faces;
+    std::vector<scalar> weights, coverage;
+};
+AmiAddressing amiAddressing(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
 // Area of the overlap of two planar polygons projected onto the plane with
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);

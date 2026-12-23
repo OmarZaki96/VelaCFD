@@ -465,7 +465,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                   "load balancing between processors is not done (the mesh does not change)");
         }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
-                                type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
+                                type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh" ||
+                                type == "dynamicMotionSolverFvMeshAMI";
         const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
                                (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))

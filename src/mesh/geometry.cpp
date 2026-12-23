@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
 #include "vela/core/host_parallel.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
@@ -113,6 +115,16 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
             g.cellCentres[c] = cEst[c];
         }
         g.cellVolumes[c] *= scalar(1) / scalar(3);
+    }
+    // v2412 createAMIFaces: the split faces' areas (the cells above keep
+    // the raw geometry of the copies, as v2412's fvGeometryScheme builds
+    // them before cyclicAMIPolyPatch::restoreScaledGeometry).
+    for (const Patch& p : mesh.patches) {
+        const std::vector<Vec3>& a = p.coupling.amiFaceAreas;
+        if (a.empty()) continue;
+        if (static_cast<label>(a.size()) != p.size)
+            throw std::logic_error("computeGeometry: patch " + p.name + ": split AMI face areas do not match");
+        for (label i = 0; i < p.size; ++i) g.faceAreas[p.start + i] = a[i];
     }
     return g;
 }

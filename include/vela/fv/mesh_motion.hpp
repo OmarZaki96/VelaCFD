@@ -137,6 +137,10 @@ public:
     // plus the topology changers of constant/polyMesh/meshModifiers
     // (vela/mesh/layer_addition_removal.hpp).
     bool topoChanger() const { return topoChanger_; }
+    // dynamicMotionSolverFvMeshAMI (OpenFOAM v2412): the motion of a
+    // dynamicMotionSolverFvMesh, with the cyclicAMI faces split 1-to-1 at
+    // every update (createAMIFaces).
+    bool amiTopoChanger() const { return amiTopoChanger_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -185,6 +189,7 @@ private:
     bool topoChanger_ = false;
     bool refiner_ = false;
     bool meshToMesh_ = false;
+    bool amiTopoChanger_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

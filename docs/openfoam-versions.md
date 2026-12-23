@@ -121,6 +121,27 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
+  cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
+  update, the first included, the AMI of the original faces at the new
+  points splits the pair's faces 1-to-1: each face with more than one
+  overlap gets a copy per further overlap (same points and cell), the
+  copies after the original faces. As in v2412, a source face's area is
+  its original's at the old points times the AMI weight, the target's the
+  opposite; the face centres stay those of the points (v2412 reads
+  `moveFaceCentres` only from a mesh that it wrote with `createAMIFaces`);
+  the cells keep the volumes and centres the copies give them (v2412
+  builds the cell geometry before it sets the split areas, so the cells
+  next to the AMI come out larger); V0 is the previous mesh's volumes;
+  the mesh fluxes of the source side scale by the split area over the
+  face's geometric area and the target's are the opposite of their
+  partner's; U is interpolated to Uf before CorrectPhi. The mesh is
+  written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
+  `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
+  A restart from such a mesh, decomposed runs, other motion solvers,
+  cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
+  overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
+  steps, 1e-13; the same case without the split fails it).
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the

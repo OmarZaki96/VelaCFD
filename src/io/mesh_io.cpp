@@ -133,6 +133,13 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
     if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);
     if (d.readIfPresent("maxIter", v)) c.maxIter = static_cast<int>(v);
+    // v2412 createAMIFaces (a mesh written by dynamicMotionSolverFvMeshAMI):
+    // the split faces are not reconstructed from the file.
+    if (d.getOrDefault<bool>("createAMIFaces", false)) {
+        refuse("dynamicMesh", d.path() +
+                                  ": a cyclicAMI mesh written with createAMIFaces (a restart of a "
+                                  "dynamicMotionSolverFvMeshAMI run) is not supported yet");
+    }
 }
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
@@ -753,6 +760,13 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
             for (const Token& t : w->stream()) text += (text.empty() ? "" : " ") + t.toString();
             w->stream() = TokenList{Token::makeWord(text)};
         }
+    }
+    // v2412 cyclicAMIPolyPatch::write with split faces (createAMIFaces).
+    if (type == "cyclicAMI" && !p.coupling.amiPartner.empty()) {
+        d.setText("createAMIFaces", "1");
+        d.setText("srcSize", std::to_string(p.coupling.amiSrcSize));
+        d.setText("tgtSize", std::to_string(p.coupling.amiTgtSize));
+        d.setText("moveFaceCentres", "0");
     }
     return d;
 }
