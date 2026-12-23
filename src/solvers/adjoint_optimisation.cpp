@@ -4496,6 +4496,19 @@ void AdjointOptimisationSolver::computeSensitivities() {
         }
     }
     ft.updateGhosts();
+    // Each v2412 sensitivity type owns its gradDxDbMult: the adjoint eikonal
+    // term one adds with its mesh movement must not reach the next (an SI
+    // after an ESI). Every type starts from this copy.
+    std::vector<Tensor> ftInit;
+    mem::synchronize();
+    ftInit.assign(ft.internal().data(), ft.internal().data() + nc);
+    ftInit.insert(ftInit.end(), ft.boundary().data(), ft.boundary().data() + ctx.view().nBoundaryFaces);
+    const auto resetFt = [&] {
+        mem::synchronize();
+        std::copy(ftInit.begin(), ftInit.begin() + nc, ft.internal().data());
+        std::copy(ftInit.begin() + nc, ftInit.end(), ft.boundary().data());
+        ft.updateGhosts();
+    };
 
     // The initial ma and da: every sensitivity type solves them afresh.
     std::vector<Vec3> maInit;
@@ -4533,6 +4546,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // (times the face area when includeSurfaceArea): the adjoint eikonal
     // and mesh movement equations first.
     const auto surfaceFaceSens = [&](const SensitivitySpec& sp) {
+        if (v2412Layout_) resetFt();
         std::vector<Vec3> distanceSens;
         if (sp.includeDistance) {
             solveEikonal(sp);
@@ -5155,6 +5169,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 const auto g = fv::fvc::grad(mF, gs);
                 mem::synchronize();
                 const Tensor* G = g.internal().data();
+                if (v2412Layout_) resetFt();  // FI: gradDxDbMult without another type's eikonal term
                 const Tensor* M = ft.internal().data();
                 scalar sf = 0, sd = 0;
                 for (label c = 0; c < nc; ++c) {
