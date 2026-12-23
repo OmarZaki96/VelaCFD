@@ -44,7 +44,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (CuthillMcKee, random, manual; serial and -parallel) |
-| `vela refineMesh` | refineMesh | done (global coordinates; OpenFOAM 13 zones and fieldBased; not cuts through vertices) |
+| `vela refineMesh` | refineMesh | done (global coordinates; OpenFOAM 13 zones and fieldBased; cuts through vertices) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
@@ -3903,12 +3903,24 @@ Topological cuts take cells that are not hexahedra (next to cells split
 before) through the geometric cut, as OpenFOAM's hexCellLooper does. A
 shared edge takes the cut of the last cell in OpenFOAM's visiting order.
 
+Cuts OpenFOAM resolves in further iterations go through the cell cutter
+that snappyHexMesh's directional refinement uses (geomCellLooper: a plane
+passing within 0.1 of a vertex cuts through the vertex): a loop that does
+not fit the loops before it (an edge cut more than 0.1 times the edge
+length, as a weight, from an earlier cut) is dropped with OpenFOAM's
+warning ("Found loop on cell N that resulted in an unexpected bad cut.")
+and the cell is cut again on the refined mesh, iterated as OpenFOAM's
+refinementIterator does (including its list compaction, which drops the
+cells left before the first cut cell; they stop the refinement, and Vela
+refuses the case). The `refinedCells` set follows OpenFOAM's hash tables
+through every iteration and pass.
+
 Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
 cuts them with the cell loopers), `patchLocal` and
-`fieldBased` coordinate systems, `writeMesh true`, cuts OpenFOAM resolves
-in further iterations (a cell cutting a shared edge more than 0.1 times the
-edge length, as a weight, from an earlier cut; planes passing close to a
-vertex), coupled and wedge patches, `-parallel`.
+`fieldBased` coordinate systems, `writeMesh true`, loops dropped as bad
+cuts outside the v2412 dialect, cuts through vertices on an OpenFOAM 13
+case, cells the iterations leave uncut, coupled and wedge patches,
+`-parallel`.
 
 ### Validation
 
@@ -3969,8 +3981,12 @@ written as v2412's labelIOLists (a blank line before the size; a short
 list ends at its bracket). The `refineMesh2412` gate
 (`tests/utilities/refine_mesh2412_validation.sh`) compares files and logs
 with stored v2412 output for a cellSet in all directions, one cell split
-in one direction and a binary whole-mesh refinement into the next time;
-all 3 refineMesh calls of the v2412 tutorials that run are identical.
+in one direction, a binary whole-mesh refinement into the next time, and
+two sheared blocks cut geometrically (cuts through vertices, loops dropped
+as bad cuts and cut again, 47 and 42 warnings); all 3 refineMesh calls of
+the v2412 tutorials that run are identical, and so are all nine steps of
+mesh/refineMesh/refineFieldDirs (six tiers and three ranges, logs
+included).
 
 ## setAlphaField
 
