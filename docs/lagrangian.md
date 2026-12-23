@@ -22,8 +22,8 @@ summary and patch statistics are copied back to the host.
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
-| `vela` | `sprayDyMFoam` | done: sprayFoam on a moving mesh (`dynamicMeshDict`; no mesh refinement), with `rhoUf`, CorrectPhi and the mesh-relative flux; validated on the reduced aachenBomb with a compressing piston (velocityComponentLaplacian), a translation, a restart and correctPhi off |
-| `vela` | `engineFoam` | done: sprayFoam on a layered engine mesh (`engineGeometry`, crank-angle time): the piston motion, injection times in crank-angle degrees, sprayDyMFoam's pressure equation and the `logSummary` engine summary; validated on the kivaTest engine with aachenBomb's spray, and a restart |
+| `vela` | `sprayDyMFoam` | done: sprayFoam on a moving mesh (`dynamicMeshDict`; no mesh refinement), with `rhoUf`, CorrectPhi and the mesh-relative flux; validated on the reduced aachenBomb with a compressing piston (velocityComponentLaplacian), a translation, a restart, correctPhi off and decomposed (`-parallel`) |
+| `vela` | `engineFoam` | done: sprayFoam on a layered engine mesh (`engineGeometry`, crank-angle time): the piston motion, injection times in crank-angle degrees, sprayDyMFoam's pressure equation and the `logSummary` engine summary; validated on the kivaTest engine with aachenBomb's spray, a restart and decomposed (`-parallel`; each processor writes its own `logSummary`, as v1912) |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady coal cloud (devolatilisation, char burnout, parcel radiation in P1); validated on a channel with the simplifiedSiwek coal physics (v1912 has no tutorial) |
 | `vela` | `MPPICInterFoam` | two immiscible incompressible fluids (VOF, as interFoam) carrying an MPPIC cloud, two-way coupled, with the interface force; laminar, kEpsilon or kOmegaSST mixture; validated on the twoPhasePachuka tutorial's physics |
@@ -61,7 +61,8 @@ moves through it. Supported:
   `poissonsRatio` are only used by collision models);
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
-  carrier volume fraction `alphac` of DPMFoam), and `gravity`;
+  carrier volume fraction `alphac` of DPMFoam), `TomiyamaDrag` (v2412,
+  kinematic clouds), and `gravity`;
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
@@ -107,7 +108,12 @@ moves through it. Supported:
   injection and patch-interaction state) is read back, and VelaCFD writes
   the same files OpenFOAM does (the collision fields `f`, `torque`,
   `angularMomentum` and the collision records included), so either code
-  can continue the other's run.
+  can continue the other's run. With `writeFormat binary` the parcel files
+  are binary as in OpenFOAM (collision records as compact offset-and-value
+  lists, `<type>FieldCompactField`; in ASCII as lists of lists), and
+  binary clouds are read back. With `pairCollision` the
+  `uniform/lagrangian/referredParticleCloud/cloudProperties` of v1912's
+  referred-parcel cloud is written too.
 
 cellPoint interpolation of a vector carrier field applies volPointInterpolation's
 point constraints: on symmetry and symmetryPlane patches a point value is
@@ -140,10 +146,24 @@ share become one, kept by the lowest-numbered processor, and the faces
 and their values follow in processor order. Pair collisions and MPPIC
 clouds run decomposed too (see their sections); `processorCyclic` patches
 are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
-(MPPICFoam column) and `dpmCollide` (DPMFoam, parcels in contact across
-the processor boundary and with the walls next to it) in
-`tests/parallel/parallel_validation.sh` compare decomposed runs parcel by
-parcel with OpenFOAM's on every processor.
+(MPPICFoam column), `dpmCollide` (DPMFoam, parcels in contact across
+the processor boundary and with the walls next to it) and `coalSiwek`
+(coalChemistryFoam) in `tests/parallel/parallel_validation.sh` compare
+decomposed runs parcel by parcel with OpenFOAM's on every processor.
+coalChemistryFoam's `cellSet` fvOptions read each processor's own sets,
+and its P1 radiation takes v1912's processor-face gammaRad: the clouds'
+absorption has zero values on processor patches, so the face value there
+is not the neighbour cell's. The cloud summaries (temperature range,
+transferred masses, particles per parcel) are those of all processors.
+Steady clouds (simpleReactingParcelFoam, simpleSprayFoam,
+simpleCoalParcelFoam) run decomposed as well: the steady injection's
+parcel count and the spray's average parcel mass come from the master's
+draw, the restored cloud's generator is reseeded with the processor
+number (v1912 `Random(rnd, true)`), and when a cloud function's per-parcel
+hit slots overflow every processor starts the evolve again together. The
+`parallel`, `parallelSpray` (simple_reacting_validation.sh) and `parallel`
+(simple_coal_validation.sh) cases compare them with OpenFOAM `-parallel`,
+the channel split across its central inlet.
 OpenFOAM 13 clouds (the `clouds` fvModel) run decomposed as OpenFOAM 13
 does: each processor's generators are seeded with
 (UINT64_MAX/nProcs)*myProcNo added, the patch area fraction and the disc
@@ -278,8 +298,10 @@ v1912 details reproduced: the `O2` coefficient is not read (the carrier
 specie must be named O2); each `F<i>` file holds the last parcel's value
 for every parcel; a restart reads `F0` only and every parcel burns again
 (`canCombust 1`); the reaction mass is written as
-`heterogeneousReactionModel { mass ...; }`. Not supported: other
-heterogeneous models, surface films and `-parallel`.
+`heterogeneousReactionModel { mass ...; }`. Decomposed runs (`-parallel`)
+are supported; each processor's `F<i>` files hold its own last parcel's
+value, as v1912's. Not supported: other heterogeneous models and surface
+films.
 
 ## Particle collisions (pairCollision)
 
@@ -316,9 +338,12 @@ velocity of the kept faces; a referred parcel is located in the first tet
 of the first nearby cell as v1912 does (its position goes through that
 tet's barycentric coordinates), and its contacts with real parcels follow
 their real-real contacts. Collision records hold the other parcel's
-`origProc` and `origId`. As in v1912 each processor counts its own
-sub-cycles; a run whose processors need different counts is refused
-(v1912 then pairs up exchanges of different sub-cycles).
+`origProc` and `origId`. The number of move-collide sub-cycles is the
+largest any processor needs (v1912 reduces the pair and wall models'
+counts with max). The cells near each cell are listed in the order v1912's
+octree search returns them (a hash table sized for a hundredth of the
+cells), so parcels meet their partners, and the collision records come out,
+in v1912's order on every processor.
 
 Refused: other pair and wall models, cohesion between parcels, a `U`
 field name other than the solver's carrier velocity (`U`, or `U.air` in
@@ -443,8 +468,10 @@ sub-cycle of the first step (the time index continues from
 `uniform/time` on restart); and `ddt(alphac rho, U)` takes its first old
 level from `alphac` as read (zero on a fresh start).
 
-Refused: local time stepping, time schemes other than Euler, moving
-meshes, `fvOptions`, coupled patches and `-parallel`.
+Decomposed runs (`-parallel`) are supported and follow OpenFOAM v1912's
+(a processor without parcels still takes part in the stochastic isotropy
+model's averages). Refused: local time stepping, time schemes other than
+Euler, moving meshes, `fvOptions` and coupled (cyclic, AMI) patches.
 
 The twoPhasePachuka tutorial's curved mesh cannot serve as a reference:
 OpenFOAM v1912 diverges on it within two steps. The gate uses the

@@ -15,8 +15,10 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.5 released, early development.** `vela` runs 69 OpenFOAM v1912 applications, each checked
-> against OpenFOAM on its tutorials (see each page's Validation section).
+> **Status: 0.7 released, early development.** `vela` runs 102 of OpenFOAM v1912's 103 solver
+> applications and 154 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
+> the [supported-features matrix](docs/features.md)). Cases written for OpenFOAM v2412 and the
+> Foundation's v11 to v13 are read too ([newer versions](docs/openfoam-versions.md)).
 > Settings VelaCFD does not apply exactly are reported, never skipped
 > silently. On a 1M-cell case an A100 runs about 18x faster than one
 > OpenFOAM core ([details](docs/solvers.md#performance)). See the
@@ -26,15 +28,19 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
 | Area | OpenFOAM applications and features | Docs |
 |---|---|---|
-| Incompressible | simpleFoam, pimpleFoam, pisoFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam, SRFPimpleFoam, adjointShapeOptimizationFoam, scalarTransportFoam, potentialFoam | [solvers](docs/solvers.md) |
+| Incompressible | simpleFoam, pimpleFoam, pisoFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRF solvers, boundaryFoam, scalarTransportFoam, potentialFoam, laplacianFoam, shallowWaterFoam, dnsFoam | [solvers](docs/solvers.md) |
 | Turbulence | RAS (k-epsilon family, k-omega family incl. SST/SAS/LM, Spalart-Allmaras, v2f, LRR, SSG), LES and DES/DDES/IDDES, wall functions | [solvers](docs/solvers.md#turbulence-models) |
-| Compressible | rhoSimpleFoam, rhoPimpleFoam, rhoCentralFoam | [compressible](docs/compressible.md) |
-| Heat transfer | buoyant Boussinesq and compressible solvers, chtMultiRegionFoam / chtMultiRegionSimpleFoam, P1 / fvDOM / view-factor radiation, thermal baffles | [heat transfer](docs/heat-transfer.md), [multi-region](docs/multi-region.md) |
-| Multiphase | interFoam, compressibleInterFoam, interPhaseChangeFoam, multiphaseInterFoam, driftFluxFoam, twoLiquidMixingFoam | [multiphase](docs/multiphase.md) |
-| Combustion | reactingFoam, rhoReactingFoam (finite-rate chemistry) | [combustion](docs/combustion.md) |
-| Solids | solidDisplacementFoam, solidEquilibriumDisplacementFoam | [solvers](docs/solvers.md) |
-| Meshes | cyclic, cyclicAMI and periodic patches, moving meshes (solid body, mesh motion), adaptive refinement | [solvers](docs/solvers.md#moving-meshes) |
-| Sources | fvOptions, MRF, coded boundary conditions and sources | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
+| Compressible | rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam, sonicFoam, sonicLiquidFoam, rhoPimpleAdiabaticFoam, acousticFoam (v2412) | [compressible](docs/compressible.md) |
+| Heat transfer | buoyant Boussinesq and compressible solvers, chtMultiRegionFoam / chtMultiRegionSimpleFoam / chtMultiRegionTwoPhaseEulerFoam, thermoFoam, P1 / fvDOM / view-factor / solar / laserDTRM radiation, thermal baffles | [heat transfer](docs/heat-transfer.md), [multi-region](docs/multi-region.md) |
+| Multiphase | interFoam, interIsoFoam, compressibleInterFoam, interPhaseChangeFoam, multiphaseInterFoam, cavitatingFoam, driftFluxFoam, potentialFreeSurfaceFoam and the rest of the VOF family; twoPhaseEulerFoam, multiphaseEulerFoam and the reacting Euler solvers | [multiphase](docs/multiphase.md) |
+| Combustion | reactingFoam, rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, PDRFoam, engine solvers (coldEngineFoam, XiEngineFoam, engineFoam) | [combustion](docs/combustion.md), [engine](docs/engine.md) |
+| Particles | DPMFoam, MPPICFoam, reactingParcelFoam, sprayFoam, coal solvers and the other Lagrangian solvers, with collisions, injection, breakup and surface films; dsmcFoam and mdFoam | [Lagrangian](docs/lagrangian.md), [DSMC](docs/dsmc.md), [MD](docs/md.md) |
+| Films and surfaces | surface-film regions, finite-area solvers (surfactantFoam, liquidFilmFoam) | [finite area](docs/finite-area.md) |
+| Optimisation | adjointShapeOptimizationFoam, adjointOptimisationFoam (sensitivity maps and shape optimisation) | [solvers](docs/solvers.md) |
+| Other physics | solid displacement, electrostatic, MHD and magnetic solvers, financialFoam | [solvers](docs/solvers.md), [electromagnetics](docs/electromagnetics.md) |
+| Meshes | cyclic, cyclicAMI and periodic patches, moving meshes (solid body, mesh motion, 6-DoF), adaptive refinement, overset meshes | [solvers](docs/solvers.md#moving-meshes) |
+| Meshing and utilities | blockMesh, snappyHexMesh, mesh importers and exporters, setFields, decomposePar / reconstructPar and most other v1912 utilities as `vela <utility>` | [utilities](docs/utilities.md), [meshing](docs/meshing.md) |
+| Sources | fvOptions, MRF, coded boundary conditions and sources, `#codeStream` | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
 | Post-processing | dozens of function objects (forces, probes, sets, surfaces, fieldAverage, streamLine, vtkWrite, ...) and `-postProcess` | [function objects](docs/function-objects.md) |
 | Scale | decomposed multi-GPU runs with `mpirun -np N vela -parallel` | [parallel](docs/parallel.md) |
 | Sweeps | many small cases at once on one GPU with `vela ensemble`, each bit-identical to its single run | [ensemble](docs/ensemble.md) |
@@ -64,6 +70,11 @@ for supported settings and validation results, and
 post-processing (forces, force coefficients, y+, wall shear stress, ...).
 `vela setFields` sets initial fields from `system/setFieldsDict` without
 OpenFOAM installed ([docs/utilities.md](docs/utilities.md)).
+
+## Installing
+
+Ubuntu packages (CPU or NVIDIA GPU), container images and a Windows
+build: see [docs/install.md](docs/install.md).
 
 ## Building
 

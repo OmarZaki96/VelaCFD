@@ -1,1 +1,0 @@
-- `vela postChannel` averages channel-flow statistics (UMean, UPrime2Mean, pPrime2Mean) over the mesh layers into `graphs/<time>`, matching OpenFOAM v1912's postChannel log and graph files (raw, gnuplot, xmgr, jplot).

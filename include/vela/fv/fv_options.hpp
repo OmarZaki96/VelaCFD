@@ -85,6 +85,12 @@ struct OptionsHost {
         const volScalarField* alpha1 = nullptr;
         const volScalarField* alpha2 = nullptr;
         scalar nu1 = 0, nu2 = 0;
+        // Compressible VoF (OpenFOAM 13 compressible::VoFTurbulenceDamping):
+        // the phases' densities and dynamic viscosities (nu_i = mu_i/rho_i).
+        const volScalarField* rho1 = nullptr;
+        const volScalarField* rho2 = nullptr;
+        const volScalarField* mu1 = nullptr;
+        const volScalarField* mu2 = nullptr;
     };
     std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
@@ -186,6 +192,10 @@ public:
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.
     virtual bool addMassSource(scalar* /*S*/) { return false; }
+    // Constraints of the pressure equation itself (OpenFOAM 13
+    // zeroDimensionalFixedPressure), after its sources; false when the
+    // option has none.
+    virtual bool constrainPressure(fvScalarMatrix& /*pEqn*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -302,6 +312,10 @@ public:
     // device array of the cells); false when no option has one.
     bool addMassSource(scalar* S);
     bool hasMassSources() const;
+    // The options' constraints of the pressure equation (pEqn of the
+    // compressible solvers); false when none applies.
+    bool constrainPressure(fvScalarMatrix& pEqn);
+    bool hasPressureConstraints() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -370,6 +384,22 @@ scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key)
 // Orthonormal axes (rows e1, e2, e3) of a coordinateSystem dictionary.
 void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3);
 }  // namespace options_detail
+
+// type topOSource (OpenFOAM v2412 adjoint topology optimisation): the
+// Brinkman sink Sp(betaMax*f(beta), psi) of the named fields, beta the
+// design's indicator field. Only adjointOptimisationFoam's topology
+// optimisation provides beta; it binds the option through bindTopOSource.
+struct TopOBinding {
+    std::function<const scalar*()> beta;  // per cell (device-accessible)
+    scalar betaMax = 0;                   // the design's betaMax (unless the option sets one)
+};
+// Binds `o` if it is a topOSource; false otherwise.
+bool bindTopOSource(FvOption& o, const TopOBinding& b);
+// topOSource::postProcessSens: sens *= betaMax f'(beta) when `o` is a
+// topOSource applied to `field`; false otherwise.
+bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n, scalar* sens);
+std::unique_ptr<FvOption> makeTopOSourceOption(const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const OptionsHost& host);
 
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,

@@ -324,7 +324,8 @@ namespace {
 // The entry text of an OpenFOAM Foundation #includeFunc / #includeConstraint
 // template call "name(arg, key=value, ...)", for the templates whose result
 // changes a run: fieldAverage (its <field>Mean fields may be read by other
-// function objects) and the limitPressure / limitLowPressure /
+// function objects), adjustTimeStepToChemistry (the time step) and the
+// limitPressure / limitLowPressure /
 // limitTemperature constraints. The defaults are those of OpenFOAM 13's
 // etc/caseDicts templates. Returns "" for other templates.
 std::string expandIncludeTemplate(const std::string& directive, const std::string& rest) {
@@ -380,6 +381,16 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         std::string text = key + "type fieldAverage;\nwriteControl writeTime;\nfields (";
         for (const auto& f : positional) text += " \"" + f + "\" { mean yes; prime2Mean no; }";
         return text + " );\n}\n";
+    }
+    if (directive == "includeFunc" && name == "adjustTimeStepToChemistry" && positional.empty()) {
+        // Changes the run's time steps (the chemistry's deltaTChem).
+        std::string text = key + "type adjustTimeStepToChemistry;\n";
+        for (const auto& [k, v] : named) text += k + " " + v + ";\n";
+        return text + "}\n";
+    }
+    if (directive == "includeModel" && name == "clouds" && open == std::string::npos) {
+        // OpenFOAM 13 etc/caseDicts/fvModels/clouds.
+        return "clouds\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n}\n";
     }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;

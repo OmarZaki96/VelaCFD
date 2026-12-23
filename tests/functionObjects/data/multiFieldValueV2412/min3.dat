@@ -1,0 +1,12 @@
+# Group0            
+#   - min3:a:areaAverage(inlet,p)
+#   - min3:b:areaAverage(outlet,p)
+#   - min3:c:areaAverage(upperWall,p)
+# Operation         : min
+# Time              	Group0              
+1                   	0.000000000000e+00
+2                   	0.000000000000e+00
+3                   	0.000000000000e+00
+4                   	-7.587384699922e-02
+5                   	0.000000000000e+00
+6                   	0.000000000000e+00

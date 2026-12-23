@@ -1253,7 +1253,12 @@ if [ -z "${MPIRUN:-}" ]; then
 fi
 parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kappaCtl"
     "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
-    "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001")
+    "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001"
+    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001")
+# The tutorial's decomposed run (4 processors): the master gathers the
+# processors' patch rows and merged patch geometry into the comms files
+# (compareRegions also compares those with OpenFOAM's).
+slave[externalCoupledHeaterPimple_par]="T heater_topAir/coupleGroup 350"
 if ! command -v mpirun > /dev/null || ! command -v reconstructPar > /dev/null; then
     echo "== decomposed runs: SKIPPED (mpirun or reconstructPar not found)"
 elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
@@ -1279,14 +1284,16 @@ EOF
         for k in vela control; do
             rm -rf "${o}_$k" && cp -r "$o" "${o}_$k"
         done
-        (cd "$o" && $MPIRUN -np "$n" "$ofSolver" -parallel > "log.$ofSolver" 2>&1 &&
-            reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+        # shellcheck disable=SC2086 # MPIRUN holds its options
+        (runCase "$o" "log.$ofSolver" $MPIRUN -np "$n" env LD_PRELOAD="$PRELOAD" "$ofSolver" -parallel &&
+            cd "$o" && reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
             { echo "$name: OpenFOAM decomposed run failed"; tail "$o/log.$ofSolver"; fail=1; continue; }
         echo "== ${name}_par ($n processors, vela -parallel as $ofSolver, t = $t)"
         scaleEntry "${o}_control/$ctlFile" "$ctlKey" "$ctlFactor"
         for k in vela control; do
-            (cd "${o}_$k" && $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
-                reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+            # shellcheck disable=SC2086 # MPIRUN holds its options
+            (runCase "${o}_$k" log.vela $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict &&
+                cd "${o}_$k" && reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
                 { echo "$name: vela decomposed run ($k) failed"; tail "${o}_$k/log.vela"; fail=1; continue 2; }
         done
         compareRegions "${o}_vela/$t" "$o/$t" || fail=1

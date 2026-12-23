@@ -26,6 +26,9 @@
 #              both codes, to 0.2 s (the time index continues from
 #              uniform/time, which decides when alphac's old level is
 #              refreshed)
+#   parallel   the interface case on 2 processors (split across y, parcels
+#              on both), against OpenFOAM -parallel: summaries, each
+#              processor's parcels and the reconstructed fields
 # (Typical: 1e-9 in the fields, 1e-15 in the parcels.)
 #
 # Must-fail controls (VelaCFD copies): the interface force coefficient
@@ -185,6 +188,40 @@ check of_iface vela_iface 0.2 200 1e-7
 echo "-- restart: both codes continue OpenFOAM's 0.1 s output to 0.2 s"
 check of_restart vela_restart 0.2 100 1e-7
 
+# Decomposed: the interface case on 2 processors split across y (parcels
+# on both and crossing between them), against OpenFOAM -parallel.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+copy of_iface of_par
+copy of_iface vela_par
+copy of_iface vela_ctl_par
+edit "$WORK/vela_ctl_par/constant/kinematicCloudProperties" "re.sub(r'\n(\s+)C(\s+)-10;', r'\n\g<1>C\g<2>-10.01;', s)"
+for c in of_par vela_par vela_ctl_par; do
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (1 2 1); delta 0.001; }\n' \
+        > "$WORK/$c/system/decomposeParDict"
+    (cd "$WORK/$c" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $c"; exit 1; }
+done
+(cd "$WORK/of_par" && OMP_NUM_THREADS=1 $MPIRUN -np 2 MPPICInterFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/of_par/log.of"; exit 1; }
+for c in vela_par vela_ctl_par; do
+    (OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 < /dev/null &&
+        cd "$WORK/$c" && reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "vela -parallel failed ($c)"; tail -20 "$WORK/$c/log.vela"; exit 1; }
+done
+grep -q "^nProcs : 2" "$WORK/vela_par/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+echo "-- parallel: the interface case on 2 processors, against OpenFOAM -parallel"
+python3 "$HERE/compare_cloud_log.py" "$WORK/of_par/log.of" "$WORK/vela_par/log.vela" --min-steps 200 --tol 1e-7 || fail=1
+for p in 0 1; do
+    [ -f "$WORK/of_par/processor$p/0.2/lagrangian/kinematicCloud/origId" ] ||
+        { echo "processor$p has no parcels at 0.2 s"; fail=1; }
+    python3 "$HERE/compare_cloud.py" "$WORK/of_par/processor$p/0.2/lagrangian/kinematicCloud" \
+        "$WORK/vela_par/processor$p/0.2/lagrangian/kinematicCloud" 1e-8 || fail=1
+done
+# shellcheck disable=SC2086
+python3 "$SOLVERS/compare_fields.py" "$WORK/vela_par/0.2" "$WORK/of_par/0.2" 1e-7 $FIELDS || fail=1
+
 control() {  # control <of> <vela> <time> <what>
     # shellcheck disable=SC2086
     if python3 "$SOLVERS/compare_fields.py" "$WORK/$2/$3" "$WORK/$1/$3" 1e-7 $FIELDS > "$WORK/$2.txt"; then
@@ -196,5 +233,6 @@ control() {  # control <of> <vela> <time> <what>
 }
 control of_iface vela_ctl_c 0.2 "interface force C -10 -> -10.01"
 control of_level vela_ctl_rho 0.05 "parcel density 1200 -> 1201"
+control of_par vela_ctl_par 0.2 "decomposed, interface force C -10 -> -10.01"
 
 [ "$fail" = 0 ] && echo "== MPPICInterFoam validation: PASS" || { echo "== MPPICInterFoam validation: FAIL"; exit 1; }

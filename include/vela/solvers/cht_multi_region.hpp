@@ -67,6 +67,7 @@ public:
     // mappedFilmPressure and the fluid's mappedValue velocity.
     void setUpFilmSurfaces();
     struct FilmSurfaceLink;
+    void evolveRegionCloud(Region& r);
     std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);

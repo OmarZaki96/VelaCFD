@@ -1,1 +1,0 @@
-- GPU benchmark: SPUMA is now built for a portable CPU target (`-tp=haswell`, `SPUMA_TP` to change it). A build on an Intel Granite Rapids runner made every SPUMA run on an AMD GPU pod die with an illegal instruction.

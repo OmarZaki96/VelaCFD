@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/notices.hpp"
 
+#include "vela/io/file_handler.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -92,7 +94,7 @@ std::string Notices::relative(const std::string& file) const {
     if (fs::path(file).is_relative() && file.rfind(caseDir_, 0) != 0) return file;
     std::error_code ec;
     const fs::path rel = fs::relative(fs::absolute(fs::path(file), ec), fs::absolute(fs::path(caseDir_), ec), ec);
-    if (ec || rel.empty() || rel.native().rfind("..", 0) == 0) return file;
+    if (ec || rel.empty() || rel.generic_string().rfind("..", 0) == 0) return file;
     return rel.generic_string();
 }
 
@@ -369,7 +371,9 @@ bool knownLibraries(const Entry& e) {
                                                     "turbulenceModelSchemes",
                                                     "OpenFOAM",
                                                     "finiteVolume",
-                                                    "fvOptions"};
+                                                    "fvOptions",
+                                                    "laserDTRM",  // laserDTRM reflection needs both
+                                                    "IncompressibleMultiphaseSystems"};
         if (known.count(lib) == 0) allKnown = false;
     }
     return allKnown;
@@ -435,7 +439,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
         // distributor alone only rebalances a decomposed run's processors
         // (the mesh and the solution are the same).
-        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        // A refiner kept with a motion (readDynamicMeshDict) is read by
+        // solvers that both move and refine meshes.
+        const bool movingRefiner =
+            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && refiningMesh;
+        const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
             notices().ignored("constant/dynamicMeshDict", "distributor",
@@ -460,8 +468,14 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     const bool hasProcessors = fs::exists(c / "processor0");
     if (parallel::active()) {
         // Decomposed run: one rank per processor directory.
-        int nProc = 0;
-        while (fs::exists(c / ("processor" + std::to_string(nProc)))) ++nProc;
+        // (processor<N>, collated processors<n>[_a-b], or each rank's own
+        // directory under its -roots root.)
+        int nProc = fileHandler::nProcessors(c.string());
+        if (!fileHandler::settings().roots.empty() || fileHandler::staging()) {
+            const bool missing =
+                !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
+            nProc = parallel::any(missing) ? 0 : parallel::nRanks();
+        }
         if (nProc == 0)
             refuse("parallel",
                    "-parallel was given but the case has no processor* directories; run decomposePar first");

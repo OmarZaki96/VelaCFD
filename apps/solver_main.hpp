@@ -8,6 +8,8 @@
 //   -notices all       also list defaulted settings and unused entries
 //   -strict            stop if any setting is ignored or unread
 //   -parallel          decomposed run: mpirun -np <n> <solver> -parallel
+//   -fileHandler <uncollated|masterUncollated|collated>, -ioRanks '(0 r ...)',
+//   -roots '("dir" ...)'  decomposed file layout (see io/file_handler.hpp)
 //   -postProcess       run the function objects on existing time directories
 //                      (-time <list>, -latestTime, -noZero select them)
 //   -help, -version
@@ -26,6 +28,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -153,6 +156,9 @@ inline const char* commonUsage() {
            "  -strict          stop if any setting is ignored or not read (useful in scripts and CI)\n"
            "  -parallel        run a decomposePar case, one process per processor directory and GPU:\n"
            "                   mpirun -np <n> vela -parallel\n"
+           "  -fileHandler <h> decomposed files: uncollated (processor<N>/, default), masterUncollated or\n"
+           "                   collated (processors<n>/, one file per object); -ioRanks '(0 r ...)' groups\n"
+           "                   the collated files, -roots '(\"dir\" ...)' gives the case roots of ranks 1, 2, ...\n"
            "  -world <name>    one case of a multi-world run (OpenFOAM v2412 mappedMixedField with\n"
            "                   sampleWorld): mpirun -app <schema>, one line per world, e.g.\n"
            "                   -np 1 vela -case left -world left\n"
@@ -265,6 +271,15 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
     io::notices().setShowAll(o.noticesAll);
     io::notices().setStrict(o.strict);
     try {
+        // -fileHandler collated: this rank's files staged in a processor
+        // directory before the run, gathered into the collated ones after.
+        struct FileHandlerRun {
+            explicit FileHandlerRun(const std::string& dir) { io::fileHandler::beginRun(dir); }
+            int finish(int rc) {
+                io::fileHandler::endRun();
+                return rc;
+            }
+        } fileHandlerRun(o.caseDir);
         if (o.postProcess) {
             const std::vector<std::string> times = selectTimes(o);
             io::setStartTimeOverride(times.front());
@@ -279,7 +294,7 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
             solver.postProcess(times);
             io::notices().printSummary(out);
             out << "End\n\n" << std::flush;
-            return 0;
+            return fileHandlerRun.finish(0);
         }
         if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
             // Adaptive refinement rebuilds the solver on each new mesh; the
@@ -295,10 +310,15 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
                 solver->resume(std::move(state));
                 rc = solver->run();
             }
-            return rc;
+            solver.reset();
+            return fileHandlerRun.finish(rc);
         } else {
-            Solver solver(o.caseDir, out);
-            return solver.run();
+            int rc = 0;
+            {
+                Solver solver(o.caseDir, out);
+                rc = solver.run();
+            }
+            return fileHandlerRun.finish(rc);
         }
     } catch (const io::UnsupportedError& e) {
         return fatal(name, e, 2, o.noticesAll);
@@ -310,6 +330,12 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
 template <class Solver>
 int solverMain(int argc, char** argv, const char* name, const char* description) {
     Options o;
+    try {
+        io::fileHandler::takeOptions(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << name << ": " << e.what() << "\n";
+        return 1;
+    }
     if (!parseOptions(argc, argv, name, false, o)) return 1;
     if (o.version) {
         std::cout << "VelaCFD " << VELA_VERSION_STRING << "\n";

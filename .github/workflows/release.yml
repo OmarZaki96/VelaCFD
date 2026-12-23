@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  packages: write  # container images on ghcr.io
 
 jobs:
   release:
@@ -85,6 +86,17 @@ jobs:
             echo "::error::No '## [$VER]' section found in CHANGELOG.md"
             exit 1
           fi
+          # GitHub refuses a release body over 125,000 characters, and the
+          # generated PR list is added to it. A longer section is cut to its
+          # Highlights with a link to the full section.
+          if [ "$(wc -c < notes.md)" -gt 90000 ]; then
+            # GitHub's anchor of "## [0.7.0] - 2026-12-22" is 070---2026-12-22.
+            anchor=$(grep -m1 "^## \[$VER\]" CHANGELOG.md | tr '[:upper:]' '[:lower:]' | sed 's/^## //; s/[^a-z0-9 -]//g; s/ /-/g')
+            awk '/^### / && seen++ {exit} {print}' notes.md > short.md
+            printf '\nThe full list of changes is in [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md#%s).\n' \
+              "$GITHUB_REPOSITORY" "$TAG" "$anchor" >> short.md
+            mv short.md notes.md
+          fi
           cat notes.md
 
       - name: Create source archive
@@ -105,3 +117,98 @@ jobs:
             --generate-notes \
             --verify-tag $PRE \
             velacfd-*.tar.gz SHA256SUMS
+
+  # Ready-to-install builds (docs/install.md): a .deb and a .tar.gz per
+  # backend attached to the release, and container images on ghcr.io. The
+  # packages are taken from the image's build stage, so both come from the
+  # same build.
+  packages:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [cpu, cuda]
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Build the packages and the image
+        run: |
+          docker build -f packaging/docker/Dockerfile.${{ matrix.flavour }} --target build -t vela-build .
+          docker build -f packaging/docker/Dockerfile.${{ matrix.flavour }} -t vela-image .
+          id=$(docker create vela-build)
+          mkdir -p dist
+          docker cp "$id:/build/." build-out
+          cp build-out/velacfd-*.deb build-out/velacfd-*.tar.gz dist/
+          docker rm "$id"
+          ls -la dist
+      - name: Check the image runs
+        run: docker run --rm vela-image -help | head -5
+      - name: Attach the packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS-${{ matrix.flavour }})
+          gh release upload "$TAG" dist/*
+      - name: Push the image to ghcr.io
+        if: ${{ !contains(env.TAG, '-') }}
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          repo="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          for t in "${TAG#v}-${{ matrix.flavour }}" "latest-${{ matrix.flavour }}"; do
+            docker tag vela-image "$repo:$t"
+            docker push "$repo:$t"
+          done
+
+  windows:
+    # Cross-compiled CPU zip; checked against the Linux package on the cavity.
+    needs: [release, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Install MinGW-w64 and Wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64
+      - name: Build the zip
+        run: |
+          cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake \
+                -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF \
+                -DVELA_BUILD_TESTS=OFF -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF \
+                -DCMAKE_SKIP_INSTALL_ALL_DEPENDENCY=ON
+          cmake --build build-win -j"$(nproc)" --target vela_cli
+          (cd build-win && cpack)
+          if x86_64-w64-mingw32-objdump -p build-win/vela.exe | grep "DLL Name" | grep -viE "kernel32|msvcrt"; then
+            echo "::error::vela.exe needs DLLs that the zip does not ship"; exit 1
+          fi
+      - name: Check the cavity against the Linux package
+        run: |
+          apt-get download openfoam-examples
+          dpkg-deb -x openfoam-examples_*.deb ofex
+          cav=$(find ofex -type d -path '*icoFoam/cavity/cavity' | head -1)
+          gh release download "$TAG" -p 'velacfd-*-linux-x86_64-cpu.tar.gz' -D linux
+          tar -xzf linux/*.tar.gz -C linux
+          lvela=$(find linux -name vela -type f | head -1)
+          cp -r "$cav" win && cp -r "$cav" lin
+          export WINEDEBUG=-all WINEPREFIX="$PWD/wineprefix"
+          (cd win && /usr/lib/wine/wine64 "$GITHUB_WORKSPACE/build-win/vela.exe" blockMesh > log.blockMesh && /usr/lib/wine/wine64 "$GITHUB_WORKSPACE/build-win/vela.exe" > log.vela)
+          (cd lin && "$GITHUB_WORKSPACE/$lvela" blockMesh > log.blockMesh && "$GITHUB_WORKSPACE/$lvela" > log.vela)
+          for f in U p; do
+            diff <(sed 1,3d win/0.5/$f | tr -d '\r') <(sed 1,3d lin/0.5/$f)
+          done
+          echo "Windows and Linux cavity results are identical"
+      - name: Attach the zip to the release
+        run: |
+          mkdir -p dist && cp build-win/velacfd-*-windows-*.zip dist/
+          (cd dist && sha256sum * > SHA256SUMS-windows)
+          gh release upload "$TAG" dist/*
