@@ -121,6 +121,11 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **Mesh motion**: `surfaceDisplacement` clips each point's move to the
+  length of `deltaT*velocity` (v1912: each component to that component),
+  and `displacementSBRStress` updates the cellMotion boundary values before
+  it takes the gradient of the cell displacement (v1912 uses the previous
+  solve's values). Gate `moveDynamicMesh2412` (SnakeRiverCanyon).
 - **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
   cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
   update, the first included, the AMI of the original faces at the new
