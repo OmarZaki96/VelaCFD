@@ -14,6 +14,7 @@
 #include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/velocity_film_shell_patch_field.hpp"
+#include "vela/fv/vibration_shell_patch_field.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -749,6 +750,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
             "velocityFilmShell (OpenFOAM v2412 kinematicThinFilm)",
+            "vibrationShell (OpenFOAM v2412 KirchhoffShell)",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
@@ -769,6 +771,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "humidityTemperatureCoupledMixed (multi-region cases)",
             "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed (chtMultiRegionTwoPhaseEulerFoam cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
+            "externalTemperature (OpenFOAM Foundation multi-region cases)",
             "filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film over a pyrolysis region)",
             "inclinedFilmNusseltHeight, inclinedFilmNusseltInletVelocity, filmHeightInletVelocity (surface-film "
             "region inlets)",
@@ -924,6 +927,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "vector");
         } else {
             return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "vibrationShell") {
+        if constexpr (!std::is_same_v<T, scalar>) {
+            wrongRank<T>(t, p, "scalar");
+        } else {
+            return std::make_unique<VibrationShellPatchField>(ctx, patchi, spec);
         }
     }
     if (t == "velocityFilmShell") {
@@ -1222,12 +1232,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                             t == "acousticWaveTransmissive");
         }
     }
-    if (t == externalWallTemperatureType()) {
+    if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {
         if (!regionCoupling)
-            io::refuse("externalWallHeatFluxTemperature",
-                       "patch " + p.name +
-                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
-                           "chtMultiRegionFoam) only");
+            io::refuse(t, "patch " + p.name +
+                              ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
+                              "chtMultiRegionFoam) only");
         // As v1912: a restart's refValue/refGradient/valueFraction, else
         // the value with value fraction 1; the solver sets the coefficients.
         if (spec.refValue.empty()) {
@@ -1235,9 +1244,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             spec.refGradient = {FieldTraits<T>::uniform(0)};
             spec.valueFraction = {scalar(1)};
         }
+        // The solver reads the coefficients (OpenFOAM 13's externalTemperature
+        // has no mode and takes the region's own conductivity).
+        const bool v1912 = t == externalWallTemperatureType();
         if (spec.dict)
-            for (const char* k : {"mode", "Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation",
-                                  "emissivity", "qrRelaxation", "qr", "qrPrevious", "kappaMethod", "kappa"})
+            for (const char* k : {"Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation", "emissivity",
+                                  "qrRelaxation", "qr", "qrPrevious"})
+                if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+        if (spec.dict && v1912)
+            for (const char* k : {"mode", "kappaMethod", "kappa"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }

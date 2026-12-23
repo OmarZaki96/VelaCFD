@@ -338,8 +338,9 @@ public:
     // `extension` is ".dat" for tables; probes write one file per field
     // with no extension.
     // timeDir: the time directory, if not the start time.
+    // open false: nothing is written (writeToFile false).
     DatFile(const Host& host, const std::string& foName, const std::string& fileName,
-            const std::string& extension = ".dat", const std::string& timeDir = "");
+            const std::string& extension = ".dat", const std::string& timeDir = "", bool open = true);
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
@@ -449,6 +450,8 @@ protected:
     std::string name_;
     io::Dictionary dict_;
     bool log_ = true;
+    // writeToFile (OpenFOAM writeFile): false keeps the tables unwritten.
+    bool toFile_ = true;
     bool nested_ = false;
     std::vector<std::pair<std::string, std::vector<double>>> results_;
     std::map<std::string, std::vector<double>> namedResults_;

@@ -404,7 +404,8 @@ static void testOpenFoamNumberReading() {
 static void testFoundationUnits() {
     const char* text =
         "nu 1e-05 [m^2/s]; d 2 [mm]; w 60 [rpm]; p 1.5 [bar]; c (1 2 3) [cm]; h 5 [W/m^2/K];"
-        " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;";
+        " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;"
+        " A 6.7e12 [(mol/cm^3)^-0.5/s]; Ea 48.4 [kcal/mol]; W 16 [kg/kmol]; t 2 [hr];";
     const Dictionary ese = parseDictionary(text, "units");
     CHECK(ese.lookupStream("d").size() == 4);  // ESI: the bracket stays as written
     setFoundationDialect(true);
@@ -421,6 +422,11 @@ static void testFoundationUnits() {
     CHECK(d.lookupStream("dims").size() == 9);
     CHECK(d.get<double>("k") == 3000);
     CHECK(d.get<int>("n") == 4);
+    // The mole dimension is in kmol: mol = 1e-3.
+    CHECK(std::abs(d.get<double>("A") / (6.7e12 / std::sqrt(1e3)) - 1) < 1e-14);
+    CHECK(std::abs(d.get<double>("Ea") / (48.4 * 4.184e6) - 1) < 1e-14);
+    CHECK(d.get<double>("W") == 16);
+    CHECK(d.get<double>("t") == 7200);
 }
 
 static void run() {

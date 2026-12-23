@@ -72,6 +72,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/core/platform.hpp"
 
 namespace vela::utilities {
 
@@ -356,8 +357,7 @@ std::string header(const std::string& cls, const std::string& location, const st
 
 std::string isoNow() {
     const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    localtime_r(&t, &tm);
+    const std::tm tm = platform::localTime(t);
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
     return buf;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.7.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.8.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -134,6 +134,7 @@ set(VELA_CUDA_SOURCES
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
+  src/fv/vibration_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -231,6 +232,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
+  src/solvers/mesh_to_mesh_change.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
@@ -364,6 +366,8 @@ set(VELA_CUDA_SOURCES
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
   src/fa/kinematic_thin_film.cpp
+  src/fa/external_file_source.cpp
+  src/fa/kirchhoff_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
@@ -397,6 +401,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/cfmesh_tools.cpp
+  src/utilities/surface_wrap.cpp
+  src/utilities/delaunay_mesh.cpp
+  src/utilities/fms_io.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
@@ -534,6 +542,13 @@ if(VELA_SINGLE_PRECISION)
 endif()
 
 # zlib is optional: it enables reading/writing compressed (*.gz) case files.
+if(WIN32)
+  # M_PI and friends; big object files for the large translation units (MinGW).
+  target_compile_definitions(vela PUBLIC _USE_MATH_DEFINES NOMINMAX)
+  if(MINGW)
+    target_compile_options(vela PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>)
+  endif()
+endif()
 find_package(ZLIB)
 if(ZLIB_FOUND)
   target_compile_definitions(vela PRIVATE VELA_HAVE_ZLIB)
@@ -590,18 +605,27 @@ endif()
 # Solver executables
 # ---------------------------------------------------------------------------
 option(VELA_BUILD_APPS "Build the solver executables" ON)
+# The per-solver executables (velaSimple, ...) repeat what `vela` runs from
+# controlDict, each a full copy of the library: packages leave them out.
+option(VELA_INSTALL_SOLVER_EXECUTABLES "Install velaSimple and the other per-solver executables next to vela" ON)
 if(VELA_BUILD_APPS)
   # `vela` picks the solver from controlDict; the library target is
   # already called vela, so the executable target is vela_cli.
   add_executable(vela_cli apps/vela.cpp)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
+  if(MINGW)
+    # One self-contained vela.exe: no MinGW runtime, OpenMP or zlib DLLs to ship.
+    target_link_options(vela_cli PRIVATE -static)
+  endif()
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
   foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaDPM velaMPPIC velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
-    install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    if(VELA_INSTALL_SOLVER_EXECUTABLES)
+      install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    endif()
   endforeach()
 endif()
 
@@ -632,3 +656,55 @@ else()
   set(_vela_backend "cpu")
 endif()
 message(STATUS "VelaCFD ${PROJECT_VERSION}: backend=${_vela_backend} single_precision=${VELA_SINGLE_PRECISION}")
+
+# ---------------------------------------------------------------------------
+# Packages (cpack): a .tar.gz and a Debian/Ubuntu .deb of the executables
+# and the documentation. See docs/install.md.
+# ---------------------------------------------------------------------------
+set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory")
+include(GNUInstallDirs)
+install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+
+if(VELA_ENABLE_CUDA)
+  set(_vela_pkg_flavour "cuda")
+else()
+  set(_vela_pkg_flavour "cpu")
+endif()
+if(VELA_SINGLE_PRECISION)
+  string(APPEND _vela_pkg_flavour "-sp")
+endif()
+set(CPACK_PACKAGE_NAME "velacfd")
+set(CPACK_PACKAGE_VENDOR "Omar Zaki")
+set(CPACK_PACKAGE_CONTACT "https://github.com/OmarZaki96/VelaCFD/issues")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/OmarZaki96/VelaCFD")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+if(WIN32)
+  set(_vela_pkg_os windows)
+else()
+  set(_vela_pkg_os linux)
+endif()
+set(CPACK_PACKAGE_FILE_NAME "velacfd-${PROJECT_VERSION}-${_vela_pkg_os}-${CMAKE_SYSTEM_PROCESSOR}-${_vela_pkg_flavour}")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE.md")
+if(WIN32)
+  set(CPACK_GENERATOR "ZIP")
+else()
+  set(CPACK_GENERATOR "TGZ;DEB")
+endif()
+set(CPACK_STRIP_FILES ON)
+# Debian: shared-library dependencies (OpenMP, zlib, MPI, Scotch) are found
+# by dpkg-shlibdeps from the built executables.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+# velacfd-cpu and velacfd-cuda both install /usr/bin/vela: one at a time.
+set(CPACK_DEBIAN_PACKAGE_NAME "velacfd-${_vela_pkg_flavour}")
+set(CPACK_DEBIAN_PACKAGE_PROVIDES "velacfd")
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS "velacfd")
+set(CPACK_DEBIAN_PACKAGE_REPLACES "velacfd")
+set(CPACK_DEBIAN_FILE_NAME "${CPACK_PACKAGE_FILE_NAME}.deb")
+set(CPACK_DEBIAN_PACKAGE_SECTION "science")
+set(CPACK_DEBIAN_PACKAGE_LICENSE "PolyForm-Noncommercial-1.0.0")
+if(VELA_ENABLE_CUDA)
+  # The CUDA runtime is linked statically; only the NVIDIA driver is needed.
+  set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${PROJECT_DESCRIPTION}.\n Needs an NVIDIA driver for CUDA 12 (no CUDA toolkit).")
+endif()
+include(CPack)

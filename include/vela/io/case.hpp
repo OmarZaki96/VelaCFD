@@ -128,6 +128,9 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
+    // corrects the radiation model while it assembles the energy equation.
+    bool radiation = false;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -203,6 +206,9 @@ struct TurbulenceProperties {
     bool turbulence = true;
     bool printCoeffs = false;
     Dictionary coeffs;  // <model>Coeffs if present
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
+    // number (0: unity Lewis number).
+    double Sct = 0;
     std::string file;
     Dictionary dict;
 };

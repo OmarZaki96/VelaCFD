@@ -483,7 +483,8 @@ void Sets::buildSets() {
         Set set;
         set.name = e->keyword();
         set.type = d.get<std::string>("type");
-        set.axis = d.get<std::string>("axis");
+        // OpenFOAM v2412's cellCentre set has axis xyz by default.
+        set.axis = set.type == "cellCentre" ? d.getOrDefault<std::string>("axis", "xyz") : d.get<std::string>("axis");
         static const char* axes[] = {"x", "y", "z", "xyz", "distance"};
         if (std::find(std::begin(axes), std::end(axes), set.axis) == std::end(axes)) {
             throw std::runtime_error(d.path() + ": axis " + set.axis + " (x, y, z, xyz or distance)");
@@ -550,7 +551,11 @@ void Sets::buildSets() {
             // the mesh, the face where the line leaves its cell (as OpenFOAM
             // v1912, which samples the whole cell holding the end point).
             std::vector<Hit> unique;
+            // Tracking stops at the first face at (within ROOTSMALL) or past
+            // the end point.
+            const double tEnd = 1 - 3.1622776601683794e-8 / std::max(double(mag(dir)), 1e-300);
             for (const Hit& h : hits) {
+                if (!unique.empty() && unique.back().t > tEnd) break;
                 if (!unique.empty() && h.t - unique.back().t <= 1e-10) continue;
                 if (h.t > 1 + 1e-12) {
                     const label f = unique.empty() ? -1 : unique.back().face;
@@ -560,6 +565,33 @@ void Sets::buildSets() {
                     break;
                 }
                 unique.push_back(h);
+            }
+            // A start point inside the mesh on a face of its cell (within
+            // ROOTSMALL*|end - start|, any face, even one along the line)
+            // is sampled too, in its cell (OpenFOAM's faceOnlySet: the
+            // first tracking point, findNearFace).
+            if (unique.empty() || unique[0].t > 1e-10) {
+                const label c0 = findCells(host, std::vector<Vec3>{set.start})[0];
+                bool near = false;
+                const double small = 3.1622776601683794e-8 * mag(dir);
+                for (label f = 0; c0 >= 0 && f < mesh.nFaces() && !near; ++f) {
+                    if (mesh.owner[static_cast<std::size_t>(f)] != c0 &&
+                        (f >= nInt || mesh.neighbour[static_cast<std::size_t>(f)] != c0))
+                        continue;
+                    const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+                    const Vec3 Cf = geo.faceCentres[static_cast<std::size_t>(f)];
+                    if (std::abs(dot(set.start - Cf, Sf)) >= small * mag(Sf)) continue;
+                    double t0 = 0;
+                    // In the face: a ray through the point along the normal.
+                    near = intersectFace(mesh, geo, f, set.start - Sf / mag(Sf) * scalar(small), Sf / mag(Sf), t0);
+                }
+                if (near) {
+                    if (set.type != "midPoint") samples.push_back({0.0, set.start, c0, 1});
+                    if (set.type != "face" && !unique.empty()) {
+                        const double tm = 0.5 * unique[0].t;
+                        samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, c0, 1});
+                    }
+                }
             }
             // Cell entered and left at each crossing.
             for (std::size_t i = 0; i < unique.size(); ++i) {
@@ -578,12 +610,44 @@ void Sets::buildSets() {
                     samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, entered, 1});
                 }
             }
+        } else if (set.type == "cellCentre") {
+            // OpenFOAM v2412 cellCentreSet: every cell centre (inside
+            // `bounds`, if given) in cell order; its distance is the global
+            // cell index.
+            const bool bounded = d.found("bounds");
+            Vec3 lo{}, hi{};
+            if (bounded) {
+                // boundBox: "(minx miny minz) (maxx maxy maxz)".
+                std::vector<double> v;
+                for (const io::Token& t : d.lookupStream("bounds")) {
+                    if (t.type == io::Token::Type::Label || t.type == io::Token::Type::Scalar)
+                        v.push_back(t.number());
+                    else if (!t.isPunct('(') && !t.isPunct(')'))
+                        v.clear(), v.resize(7);
+                }
+                if (v.size() != 6) throw std::runtime_error(d.path() + ": bounds (min) (max) expected");
+                lo = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+                hi = Vec3{static_cast<scalar>(v[3]), static_cast<scalar>(v[4]), static_cast<scalar>(v[5])};
+            }
+            long long offset = 0;
+            if (parallel::active()) {
+                const std::vector<long long> n = parallel::allGather(static_cast<long long>(mesh.nCells));
+                for (int p = 0; p < parallel::myRank(); ++p) offset += n[static_cast<std::size_t>(p)];
+            }
+            for (label c = 0; c < mesh.nCells; ++c) {
+                const Vec3& x = geo.cellCentres[static_cast<std::size_t>(c)];
+                if (bounded &&
+                    !(x.x >= lo.x && x.y >= lo.y && x.z >= lo.z && x.x <= hi.x && x.y <= hi.y && x.z <= hi.z))
+                    continue;
+                samples.push_back({static_cast<double>(offset + c), x, c, 1});
+            }
+            set.keyDistance = true;
         } else {
             if (!firstBuild) continue;
             io::notices().ignored(
                 file, scope + "/sets/" + set.name,
                 "sets: set type " + set.type +
-                    " is not implemented (uniform, cloud, face, midPoint, midPointAndFace) and is not "
+                    " is not implemented (uniform, cloud, face, midPoint, midPointAndFace, cellCentre) and is not "
                     "written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
@@ -735,6 +799,8 @@ void Sets::write() {
                 c.push_back(r[4]);
             } else if (set.axis == "xyz") {
                 c.insert(c.end(), r + 2, r + 5);
+            } else if (set.keyDistance) {
+                c.push_back(r[0]);
             } else if (set.cumulative) {
                 if (j > 0) run += mag(x - prev);
                 c.push_back(run);
