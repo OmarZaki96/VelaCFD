@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -729,6 +730,20 @@ void printHelp() {
 // select a solver module with `solver`; the Vela application that solves
 // the same equations. Steady modules (ddtSchemes default steadyState) map
 // to the SIMPLE applications.
+// True for an OpenFOAM 13 legacy application's case (laplacianFoam,
+// potentialFoam, ...): its controlDict names no application and no solver,
+// and its FoamFile header has no version entry, which v1912 requires.
+bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) {
+    if (!c.application.empty() || c.dict.findEntry("solver")) return false;
+    std::ifstream in(caseDir + "/system/controlDict");
+    const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::size_t h = s.find("FoamFile");
+    if (h == std::string::npos) return false;
+    const std::size_t open = s.find('{', h), close = s.find('}', h);
+    if (open == std::string::npos || close == std::string::npos || close < open) return false;
+    return s.substr(open, close - open).find("version") == std::string::npos;
+}
+
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -942,6 +957,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
+        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir))) {
+            io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under

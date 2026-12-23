@@ -1060,6 +1060,13 @@ script = "tests/lagrangian/foundation_md_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLegacyLaplacian"
+title = "OpenFOAM 13 legacy laplacianFoam case (no application, no header version, physicalProperties) on non-planar faces against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/solvers/foundation_legacy_laplacian_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationHopper"
 title = "OpenFOAM 13 functions module with a colliding cloud (hopper fill and emptying) and mapFieldsPar cloud mapping against stored OpenFOAM 13 results"
 shard = "heat-b"
