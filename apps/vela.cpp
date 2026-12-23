@@ -385,7 +385,7 @@ const std::vector<Application> applications = {
     {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
      "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
-     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects (-functionObjects), "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
@@ -1217,7 +1217,9 @@ int runCase(const apps::Options& o, std::ostream& out) {
                     po.writephi = po.writephi || f == "writephi";
                     po.writePhi = po.writePhi || f == "writePhi";
                     po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
-                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
+                    // (OpenFOAM 13 names it -functionObjects.)
+                    po.withFunctionObjects =
+                        po.withFunctionObjects || f == "withFunctionObjects" || f == "functionObjects";
                 }
                 if (!o.pName.empty()) po.pName = o.pName;
                 if (a.kind == Kind::overPotential)

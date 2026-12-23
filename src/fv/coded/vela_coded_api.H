@@ -1433,6 +1433,8 @@ public:
             if (p_[static_cast<std::size_t>(i)].name() == name) return i;
         return -1;
     }
+    // OpenFOAM 13's name for findPatchID.
+    label findIndex(const word& name) const { return findPatchID(name); }
 
 private:
     std::vector<polyPatch> p_;
