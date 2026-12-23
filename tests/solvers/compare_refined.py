@@ -6,8 +6,9 @@
 # have the same cells and faces but may number them differently:
 #   compare_refined.py <caseA> <timeA> <caseB> <timeB> <rtol> field...
 # Each time uses the newest <time>/polyMesh at or before it (else
-# constant/polyMesh). Cells are matched by the mean of their points, faces
-# by the mean of theirs; fluxes (surfaceScalarFields) change sign where the
+# constant/polyMesh), with the newest points (a moving mesh). Cells are
+# matched by the mean of their points, faces by the mean of theirs; fluxes
+# (surfaceScalarFields) change sign where the
 # two meshes orient a face differently. The meshes must have the same cells
 # (the check fails otherwise), and every field's largest difference must be
 # below rtol times the largest magnitude in B. Exit code 0 when all pass.
@@ -44,14 +45,14 @@ def read_faces(path):
     return [[int(x) for x in t.split()] for t in re.findall(r"\d+\s*\(([^()]*)\)", s)[:n]]
 
 
-def mesh_dir(case, time):
+def mesh_dir(case, time, name="faces"):
     best = None
     for d in os.listdir(case):
         try:
             t = float(d)
         except ValueError:
             continue
-        if t <= float(time) * (1 + 1e-12) + 1e-300 and os.path.exists(f"{case}/{d}/polyMesh/faces"):
+        if t <= float(time) * (1 + 1e-12) + 1e-300 and os.path.exists(f"{case}/{d}/polyMesh/{name}"):
             if best is None or t > best[0]:
                 best = (t, d)
     return f"{case}/{best[1]}/polyMesh" if best else f"{case}/constant/polyMesh"
@@ -64,7 +65,9 @@ def key(pts, ids, scale):
 
 def geometry(case, time):
     d = mesh_dir(case, time)
-    pts, faces = read_points(f"{d}/points"), read_faces(f"{d}/faces")
+    # A moving mesh writes its points at every write time, the faces only
+    # after a topology change.
+    pts, faces = read_points(f"{mesh_dir(case, time, 'points')}/points"), read_faces(f"{d}/faces")
     own, nbr = read_labels(f"{d}/owner"), read_labels(f"{d}/neighbour")
     lo = [min(p[k] for p in pts) for k in range(3)]
     hi = [max(p[k] for p in pts) for k in range(3)]

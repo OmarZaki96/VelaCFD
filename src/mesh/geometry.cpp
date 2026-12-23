@@ -35,7 +35,8 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
     const label nF = mesh.nFaces();
     std::vector<scalar> sv(static_cast<std::size_t>(nF), scalar(0));
     hostParallelFor(nF, [&](label f) {
-        sv[f] = geom::faceSweptVolume(mesh.face(f), mesh.faceSize(f), oldPoints.data(), newPoints.data());
+        sv[f] = geom::faceSweptVolume(mesh.face(f), mesh.faceSize(f), oldPoints.data(), newPoints.data(),
+                                       foundationGeometryFlag());
     });
     return sv;
 }

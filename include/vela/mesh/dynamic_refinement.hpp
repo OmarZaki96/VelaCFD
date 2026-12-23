@@ -28,6 +28,11 @@ struct DynamicRefinementControls {
     // correctFluxes: (flux field, velocity field or "none").
     std::vector<std::pair<std::string, std::string>> correctFluxes;
     bool dumpLevel = false;
+    // OpenFOAM.org's refiner (Foundation dialect): candidates are cells with
+    // lower <= value <= upper, the buffer layers grow the candidates before
+    // refining, and every split point without a candidate cell around it is
+    // unrefined (no unrefineLevel).
+    bool foundation = false;
 };
 
 class DynamicRefinement {
@@ -81,6 +86,10 @@ public:
     }
 
 private:
+    bool updateFoundation(const std::vector<scalar>& field,
+                          const std::function<void(const PolyMesh&, std::vector<Vec3>&, std::vector<Vec3>&)>& geometry,
+                          const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log);
+
     DynamicRefinementControls controls_;
     HexRefinement hex_;
 };
