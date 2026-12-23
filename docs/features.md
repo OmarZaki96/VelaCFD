@@ -630,6 +630,6 @@ Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but Vela
 
 `fvSolution` solvers. See [numerics.md](numerics.md#linear-solvers-fvsolution).
 
-- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG
+- PCG (PPCG, PPCR as PCG), PBiCGStab, PBiCG (as PBiCGStab across cyclic or processor interfaces), smoothSolver, GAMG
 - preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG
 - smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)

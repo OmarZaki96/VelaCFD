@@ -1,0 +1,1 @@
+- `solver PBiCG` runs preconditioned bi-conjugate gradients, as OpenFOAM's PBiCG, instead of PBiCGStab (still PBiCGStab across cyclic or processor interfaces). PBiCGStab broke down to NaN on a species equation whose source sits in one cell (DLR_A_LTS's HO2) where PBiCG converges in 6 iterations.

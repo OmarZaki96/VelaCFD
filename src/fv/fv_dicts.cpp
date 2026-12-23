@@ -185,8 +185,6 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     auto& n = io::notices();
     if (c.solver == "PPCG" || c.solver == "PPCR")
         n.approximated(d, "solver", c.solver + " runs as PCG (same answer, different iteration path)");
-    if (c.solver == "PBiCG")
-        n.approximated(d, "solver", "PBiCG runs as PBiCGStab (same answer, different iteration path)");
     if (c.preconditioner == "FDIC")
         n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
     if (!swappedFrom.empty()) {
