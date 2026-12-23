@@ -303,6 +303,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
     ParseOptions po;
     po.caseDir = caseDir;
     const std::initializer_list<const char*> sel = {"type", "libs", "selectionMode", "cellZone", "cellSet", "points"};
+    bool zeroDimModel = false, zeroDimConstraint = false;
     for (const char* f : {"fvModels", "fvConstraints"}) {
         for (const char* top : {"constant", "system"}) {
             fs::path p = fs::path(caseDir) / top;
@@ -359,6 +360,18 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const char* k : {"type", "libs"})
                         if (o.found(k)) o.lookupStream(k);
                     r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
+                } else if (type == "zeroDimensionalFixedPressure") {
+                    // OpenFOAM 13: the fvModel (mass sources) and the
+                    // fvConstraint (pressure, p, rho) act as one option.
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    if (std::string(f) == "fvModels") {
+                        zeroDimModel = true;
+                    } else {
+                        zeroDimConstraint = true;
+                        r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
+                                  foundationCopy(o, {"type", "libs"}) + "}\n";
+                    }
                 } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                     r.vofCavitationTypes.push_back(type);
@@ -367,12 +380,16 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
+                    r.radiation = true;
                 } else if (!translateFoundationModel(n, type, o, caseDir, region, r, foundationSelection)) {
                     r.untranslated.push_back(n + " (" + type + ")");
                 }
             }
         }
     }
+    if (zeroDimModel != zeroDimConstraint)
+        r.untranslated.push_back(std::string("zeroDimensionalFixedPressure (needs both its fvModel and its ") +
+                                 "fvConstraint)");
     if (!r.text.empty()) r.text = "options\n{\n" + r.text + "}\n";
     return r;
 }
@@ -656,15 +673,25 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         notices().watch(d, file);
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
-        if (const Dictionary* sub = d.findDict(type)) {
+        const Dictionary* sub = d.findDict(type);
+        if (sub) {
             sub->readIfPresent("model", model);
             sub->readIfPresent("Prt", prt);
         }
-        const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity")
+        const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
+                                     model == "nonUnityLewisEddyDiffusivity")
                                   : (model == "Fourier" || model == "unityLewisFourier");
         if (!ok)
-            refuse("thermophysicalTransport",
-                   file + ": " + type + " model " + model + " is not supported (eddyDiffusivity/Fourier only)");
+            refuse("thermophysicalTransport", file + ": " + type + " model " + model +
+                                                  " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
+                                                  "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+        // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
+        // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
+        if (model == "nonUnityLewisEddyDiffusivity") {
+            if (!sub || !sub->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
+            t.Sct = sub->get<double>("Sct");
+            if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
+        }
     }
     if (turbulent && !t.coeffs.found("Prt")) {
         std::ostringstream os;

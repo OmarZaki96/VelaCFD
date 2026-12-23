@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "particleDragV2412"
+title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/particle_drag_v2412_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -249,6 +256,13 @@ title = "Function object validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
+
+[[gate]]
+name = "multiFieldValueV2412"
+title = "v2412 multiFieldValue function object (pitzDaily) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/functionObjects/multi_field_value_v2412_validation.sh"
+estimate = 30
 
 [[gate]]
 name = "hydrostaticPressure"
@@ -542,6 +556,13 @@ script = "tests/io/file_handler_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "redistributePar"
+title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct"
+shard = "heat-a"
+script = "tests/parallel/redistribute_par_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"
@@ -637,6 +658,13 @@ name = "foundationMulticomponentRegion"
 title = "OpenFOAM 13 multicomponentFluid region next to a film and a solid in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_multicomponent_region_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationReverseBurner"
+title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_reverse_burner_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1212,3 +1240,10 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "foundationZeroDimensional"
+title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry in a one-cell reactor against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_zero_dimensional_validation.sh"
+estimate = 1
