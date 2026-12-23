@@ -166,6 +166,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
   src/fv/fv_option_atm.cpp
+  src/fv/sorption_patch_fields.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp

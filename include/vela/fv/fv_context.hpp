@@ -20,6 +20,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
+struct FieldData;
 }  // namespace vela::io
 
 namespace vela::parallel {
@@ -98,6 +99,9 @@ public:
     // Writes the object's state for time directory timeDir (full path) of
     // time timeName, if it has any.
     virtual void write(const std::string& /*timeDir*/, const std::string& /*timeName*/, int /*precision*/) const {}
+    // Fields the object adds to the solver's written fields (OpenFOAM's
+    // auto-written fields that conditions create), if any.
+    virtual void appendFieldData(std::vector<io::FieldData>& /*out*/) const {}
 };
 
 // The turbulence model's terms that OpenFOAM v2412's atmospheric fvOptions
@@ -317,6 +321,19 @@ public:
     using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
     void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
     const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
+    // Specie properties of that mixture (OpenFOAM v2412 speciesSorption and
+    // enthalpySorption): a specie's index (-1 if none) and molecular weight,
+    // the mixture molecular weight thermo.W() at n cells, and a specie's
+    // sensible enthalpy Hs(p, T) at n points (device arrays). Unset without
+    // a multi-component mixture.
+    struct SpecieThermo {
+        std::function<label(const std::string&)> index;
+        std::function<scalar(label)> W;
+        std::function<void(label n, const label* cells, scalar* W)> cellW;
+        std::function<void(label k, label n, const scalar* p, const scalar* T, scalar* Hs)> Hs;
+    };
+    void setSpecieThermo(SpecieThermo s) { specieThermo_ = std::move(s); }
+    const SpecieThermo& specieThermo() const { return specieThermo_; }
 
     // Shared objects by name (null if absent).
     std::shared_ptr<RegistryObject> object(const std::string& name) const {
@@ -324,6 +341,9 @@ public:
         return it == objects_.end() ? nullptr : it->second;
     }
     void storeObject(const std::string& name, std::shared_ptr<RegistryObject> o) { objects_[name] = std::move(o); }
+    void appendObjectFieldData(std::vector<io::FieldData>& out) const {
+        for (const auto& [name, o] : objects_) o->appendFieldData(out);
+    }
     void writeObjects(const std::string& timeDir, const std::string& timeName, int precision) const {
         for (const auto& [name, o] : objects_) o->write(timeDir, timeName, precision);
     }
@@ -352,6 +372,7 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
+    SpecieThermo specieThermo_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;

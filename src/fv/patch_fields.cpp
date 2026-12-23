@@ -1373,6 +1373,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleMassFraction")
             return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
+        if (t == "speciesSorption") return std::make_unique<SpeciesSorptionPatchField>(ctx, patchi, spec);
+        if (t == "enthalpySorption") return std::make_unique<EnthalpySorptionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);

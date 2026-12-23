@@ -270,6 +270,19 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             for (label i = 0; i < thermo_->nSpecies(); ++i) y.push_back(&thermo_->Y(i));
             return y;
         });
+        fv::FieldRegistry::SpecieThermo st;
+        st.index = [this](const std::string& n) -> label {
+            const auto& sp = thermo_->settings().species;
+            for (std::size_t i = 0; i < sp.size(); ++i)
+                if (sp[i] == n) return static_cast<label>(i);
+            return -1;
+        };
+        st.W = [this](label k) { return thermo_->settings().speciesProps[static_cast<std::size_t>(k)].W; };
+        st.cellW = [this](label n, const label* cells, scalar* W) { thermo_->cellW(n, cells, W); };
+        st.Hs = [this](label k, label n, const scalar* p, const scalar* T, scalar* Hs) {
+            thermo_->specieHs(k, n, p, T, Hs);
+        };
+        ctx_->registry().setSpecieThermo(std::move(st));
     }
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
@@ -3031,6 +3044,7 @@ void CompressibleSolver::writeFieldsRho() {
     if (radiation_) {
         for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
     }
+    ctx_->registry().appendObjectFieldData(data);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());

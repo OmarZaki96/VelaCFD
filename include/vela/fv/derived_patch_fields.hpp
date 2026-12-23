@@ -276,6 +276,67 @@ private:
     scalar gamma_ = 1;
 };
 
+// A condition with a source on its face cells (OpenFOAM v2412's
+// boundarySourcePatch, read by the patchCellsSource fvOption): per face, a
+// rate per unit volume of the face cell.
+class BoundarySourcePatch {
+public:
+    virtual ~BoundarySourcePatch() = default;
+    virtual Array<scalar> patchSource() const = 0;
+};
+
+// speciesSorption (v2412): zeroGradient mass fraction of a specie adsorbed
+// by the patch (Langmuir equilibrium cEq = max kl X p/(1 + kl X p), X the
+// face cells' mole fraction, PseudoFirstOrder kinetics dfldp = kabs (cEq -
+// mass), mass += dfldp dt at every update, as OpenFOAM: once per equation
+// built on the field and at every evaluation after one). The source on the
+// face cells is -dfldp (thickness magSf rhoS) W 1e-3/V [kg/m3/s].
+class SpeciesSorptionPatchField : public MixedPatchField<scalar>, public BoundarySourcePatch {
+public:
+    SpeciesSorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    ~SpeciesSorptionPatchField() override;
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    bool batchableEvaluate() const override { return false; }
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    Array<scalar> patchSource() const override;
+    const Array<scalar>& mass() const { return mass_; }
+
+private:
+    void update(const scalar* internal) const;
+
+    std::string fieldName_, pName_ = "p";
+    scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
+    Array<scalar> thickness_;
+    Array<label> cells_;
+    mutable Array<scalar> dfldp_, mass_;
+    mutable bool updated_ = false;
+};
+
+// enthalpySorption (v2412): zeroGradient temperature of a patch whose
+// speciesSorption specie releases dhdt per kg (estimated -C Hvap, or
+// calculated from the enthalpyTable Function1 of the adsorbed mass); the
+// source on the face cells is (dhdt + Hs(p, T)) times the specie's source.
+class EnthalpySorptionPatchField : public MixedPatchField<scalar>, public BoundarySourcePatch {
+public:
+    EnthalpySorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    Array<scalar> patchSource() const override;
+
+private:
+    const SpeciesSorptionPatchField& specie() const;
+    void update() const;
+
+    bool calculated_ = true, includeHs_ = true;
+    scalar C_ = 0, Hvap_ = 0;
+    std::string speciesName_, pName_ = "p", TName_ = "T";
+    std::unique_ptr<Function1<scalar>> table_;
+    mutable std::vector<scalar> dhdt_;
+};
+
 // syringePressure: the pressure of a syringe of volume Vs(t) (piston area
 // Ap, speed Sp, accelerating over [tas, tae], decelerating over [tds, tde])
 // holding the gas mass ams, which changes with the patch flux:

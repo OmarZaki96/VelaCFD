@@ -441,6 +441,10 @@ std::unique_ptr<FvOption> makeSolidThermalEquilibriumOption(const std::string& n
 // OpenFOAM v2412 atmospheric sources (atmCoriolisUSource, atmPlantCanopy*,
 // atmAmbientTurbSource, atmBuoyancyTurbSource, atmLengthScaleTurbSource);
 // null for other types and outside the v2412 forms.
+// OpenFOAM v2412 patchCellsSource (fv/sorption_patch_fields.cpp); null for
+// other types.
+std::unique_ptr<FvOption> makePatchCellsSourceOption(const std::string& name, const std::string& type,
+                                                     const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeAtmOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                         const OptionsHost& host);
 std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name, const std::string& type,
