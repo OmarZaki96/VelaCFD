@@ -2031,3 +2031,10 @@ title = "v2412 probe file layout (left-aligned columns, includeOutOfBounds) vs s
 shard = "solvers-2"
 script = "tests/functionObjects/probes_v2412_validation.sh"
 estimate = 5
+
+[[gate]]
+name = "interfaceHeightV2412"
+title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it) vs stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/interface_height_v2412_validation.sh"
+estimate = 2

@@ -882,6 +882,14 @@ from its first step. Other condition types are refused.
   is (value - min)/width truncated towards zero, so values up to one width
   below `min` count in the first bin (as v1912); others outside the range
   are left out.
+- `interfaceHeight` (OpenFOAM v2006 and later; `locations`, `alpha`,
+  `liquid`, `direction`, `interpolationScheme` cell or cellPoint): along a
+  line through each location in the gravity direction (or `direction`),
+  the integral of alpha (or 1 - alpha when `liquid` is false) over a
+  midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
+  above the location) and `position.dat` (the interface point), laid out
+  as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
+  `writePrecision` is not read. Serial runs only.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
