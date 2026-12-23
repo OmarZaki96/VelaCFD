@@ -379,9 +379,12 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
             return maxS(minS(minS(2 * r, scalar(0.5) * r + scalar(0.5)), 2), 0);
         case Interp::Minmod:
             return maxS(minS(minS(r, 1), 2), 0);
-        case Interp::vanAlbada:
-            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
-            return r * (r + 1) / (r * r + 1);
+        case Interp::vanAlbada: {
+            // van Albada: (r^2 + r)/(r^2 + 1); OpenFOAM 13 (k < 0) first
+            // clips r at 0, v1912 does not.
+            const scalar rr = k < 0 ? maxS(r, 0) : r;
+            return rr * (rr + 1) / (rr * rr + 1);
+        }
         case Interp::SuperBee:
             return maxS(maxS(minS(2 * r, 1), minS(r, 2)), 0);
         case Interp::UMIST:

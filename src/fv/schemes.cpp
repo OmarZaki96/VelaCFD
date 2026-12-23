@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -174,9 +175,12 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::MUSCL;
     else if (n == "Minmod")
         s.kind = Interp::Minmod;
-    else if (n == "vanAlbada")
+    else if (n == "vanAlbada") {
         s.kind = Interp::vanAlbada;
-    else if (n == "SuperBee")
+        // OpenFOAM 13 clips r at 0 (limiter >= 0); v1912/v2412 do not.
+        // coeff (unused by vanAlbada otherwise) carries the choice.
+        s.coeff = io::foundationDialect() ? scalar(-1) : scalar(1);
+    } else if (n == "SuperBee")
         s.kind = Interp::SuperBee;
     else if (n == "UMIST")
         s.kind = Interp::UMIST;

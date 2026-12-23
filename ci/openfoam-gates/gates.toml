@@ -2257,6 +2257,13 @@ script = "tests/utilities/mesh_tidy2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13TutorialGaps2"
+title = "OpenFOAM 13 rules of T3A (kOmegaSSTLM order, bound on patches, kMin) and diffuserIntake (shockFluid energy from old fields, vanAlbada clip) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/of13_tutorial_gaps2_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "foundationZeroDimensional"
 title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry in a one-cell reactor against stored OpenFOAM 13 results"
 shard = "heat-b"

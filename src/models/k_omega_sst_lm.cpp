@@ -10,6 +10,7 @@
 // the intermittency equation are solved. All field work runs in device
 // kernels.
 #include <cmath>
+#include <limits>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -157,6 +158,12 @@ void KOmegaSSTLM::epsilonByk(const fv::volScalarField& F1, const fv::volTensorFi
 }
 
 void KOmegaSSTLM::correct(bool finalIter) {
+    // OpenFOAM 13 corrects ReThetat and gammaInt first (from the old k and
+    // omega; the new gammaIntEff then scales this iteration's k equation);
+    // v1912 after the SST update.
+    if (foundation_) {
+        return;
+    }
     KOmegaSST::correct(finalIter);
     correctReThetatGammaInt(finalIter);
 }
@@ -166,7 +173,8 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
     const LMCoeffs lm = lm_;
-    const scalar small = detail::kSmall;
+    // deltaU: OpenFOAM 13 small (DBL_EPSILON), v1912 SMALL.
+    const scalar small = foundation_ ? std::numeric_limits<scalar>::epsilon() : detail::kSmall;
 
     Array<scalar> Omega(nc), S(nc), Us(nc), dUsds(nc), Fthetat(nc);
     {

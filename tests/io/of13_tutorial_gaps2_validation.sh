@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of more OpenFOAM 13 rules found by the OpenFOAM 13 tutorial
+# sweep (tutorials that ran but did not match), against stored OpenFOAM 13
+# results of coarsened tutorial meshes with tight linear solvers:
+#   T3A            incompressibleFluid kOmegaSSTLM (one SIMPLE iteration):
+#                  OpenFOAM 13 corrects ReThetat and gammaInt before k and
+#                  omega (v1912 after); bound() force-assigns every patch
+#                  max(max(psi_b, patchInternal*pos0(-psi_b)), min), so the
+#                  plate's fixed k of 0 becomes the cell value; RAS kMin
+#                  defaults to small (DBL_EPSILON);
+#   diffuserIntake shockFluid kOmegaSST, 3 steps (upwind turbulence: the
+#                  limitedLinear ties on the uniform start are round-off):
+#                  one energy equation whose conductivity and non-orthogonal
+#                  correction come from the fields before the update (also
+#                  the momentum matrix and devTau's correction); vanAlbada
+#                  clips r at 0.
+# Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724.
+#
+# Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "of13_tutorial_gaps2_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/of13TutorialGaps2"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_OF13_GAPS_TOL:-1e-7}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+unset VELA_V1912_FORMS
+
+refFields() {
+    (cd "$DATA/$1/ref" && find . -name '*.gz' | sed 's|^\./||; s|\.gz$||' | sort)
+}
+
+# unpack <case> <dir>
+unpack() {
+    rm -rf "$2"; mkdir -p "$2"
+    (cd "$DATA/$1/input" && find . -name '*.gz' | sed 's|^\./||') | while read -r f; do
+        mkdir -p "$2/$(dirname "$f")"
+        gunzip -c "$DATA/$1/input/$f" > "$2/${f%.gz}"
+    done
+}
+
+control() {  # case dir: the must-fail change
+    case $1 in
+        T3A) sed -i 's/^nu  *1\.5e-5;/nu 1.515e-5;/' "$2/constant/physicalProperties" ;;
+        diffuserIntake) sed -i 's/Cv  *717;/Cv 724;/' "$2/constant/physicalProperties" ;;
+    esac
+}
+
+# compare <case> <dir>: 0 when every stored field matches
+compare() {
+    local t ok=0 r
+    t=$(cat "$DATA/$1/endTime")
+    r="$WORK/ref-$1"; rm -rf "$r"
+    for f in $(refFields "$1"); do
+        mkdir -p "$r/$(dirname "$f")"
+        gunzip -c "$DATA/$1/ref/$f.gz" > "$r/$f"
+    done
+    for f in $(refFields "$1"); do
+        local sub=${f%/*} name=${f##*/}
+        [ "$sub" = "$f" ] && sub=.
+        python3 "$FIELDS" "$2/$t/$sub" "$r/$sub" "$TOL" "$name" || ok=1
+    done
+    return $ok
+}
+
+solverArgs() { true; }
+
+run() {  # case dir
+    # shellcheck disable=SC2046
+    (cd "$2" && VELA_SOLVER_SELECTION=exact "$BUILD/vela" -case . $(solverArgs "${1%-control}") > log.vela 2>&1) ||
+        { echo "FAIL: $1 did not run"; tail -20 "$2/log.vela"; return 1; }
+}
+
+status=0
+for k in $CASES; do
+    echo "== $k"
+    unpack "$k" "$WORK/$k"
+    run "$k" "$WORK/$k" || { status=1; continue; }
+    if compare "$k" "$WORK/$k"; then echo "PASS: $k"; else echo "FAIL: $k"; status=1; fi
+    unpack "$k" "$WORK/$k-control"
+    control "$k" "$WORK/$k-control"
+    run "$k-control" "$WORK/$k-control" || { status=1; continue; }
+    if compare "$k" "$WORK/$k-control" > "$WORK/$k-control.cmp" 2>&1; then
+        echo "FAIL: $k control matched the reference (gate cannot detect a change)"
+        status=1
+    else
+        echo "PASS: $k control differs"
+    fi
+done
+exit $status
