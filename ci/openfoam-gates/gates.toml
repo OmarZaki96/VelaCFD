@@ -237,6 +237,13 @@ script = "tests/solvers/v2412_atmospheric_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412AtmosphericModels"
+title = "v2412 atmosphericModels (atm fvOptions, atm wall functions, kL, ObukhovLength) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_atmospheric_models_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412PatchExpressions"
 title = "v2412 PatchFunction1 expression and uniformMixed against stored v2412 output"
 shard = "solvers-2"

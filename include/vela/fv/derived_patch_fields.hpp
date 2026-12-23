@@ -1033,6 +1033,40 @@ public:
     std::unique_ptr<Function1<T>> gradient_;
 };
 
+// OpenFOAM v2412 atmTurbulentHeatFluxTemperature: fixed gradient
+// q/(Cp0 alphaEff + SMALL) (heatSource flux) or q/(A Cp0 alphaEff + SMALL)
+// (power, A the patch area), alphaEff the patch values of the registered
+// field `alphaEff`; Cp0 a Function1 of time, q a fixed patch field.
+// g = q/(c alphaEff + SMALL) (a free function: it holds a device lambda).
+void atmHeatFluxGradient(scalar* g, const scalar* q, const scalar* alphaEff, label n, scalar c);
+class AtmTurbulentHeatFluxTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    AtmTurbulentHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    bool power_ = true;
+    std::string alphaEffName_;
+    std::unique_ptr<Function1<scalar>> Cp0_;
+    Array<scalar> q_;
+    scalar area_ = 0;
+};
+
+// freestream with a freestreamBC sub-condition (v2412): inletOutlet whose
+// inlet value is, at every update, the sub-condition's evaluated value.
+// to[i] = from[i] on the device (a free function: it holds a device lambda).
+template <class T>
+void copyPatchSlice(const T* from, T* to, label n);
+
+template <class T>
+class FreestreamBCPatchField : public MixedPatchField<T> {
+public:
+    FreestreamBCPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<PatchField<T>> inner_;
+    Array<T> work_;  // [nBoundaryFaces] the sub-condition's values
+};
+
 // fixedProfile: fixed value profile(d . Cf - origin), profile a Function1 of
 // the distance along the unit `direction` (OpenFOAM's
 // fixedProfileFvPatchField); set at construction.

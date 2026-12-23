@@ -219,10 +219,7 @@ GradScheme parseGradScheme(const std::string& entry) {
     GradScheme g;
     std::size_t i = 0;
     if (i < t.size() && (t[i] == "cellLimited" || t[i] == "cellMDLimited")) {
-        if (t[i] == "cellMDLimited")
-            io::notices().approximated("system/fvSchemes", entry,
-                                       "cellMDLimited is applied as cellLimited (one limiter per cell, not per "
-                                       "direction)");
+        g.multiDirectional = t[i] == "cellMDLimited";
         g.cellLimited = true;
         ++i;
         if (i < t.size() && t[i] == "minmod") ++i;  // limiter function (default)

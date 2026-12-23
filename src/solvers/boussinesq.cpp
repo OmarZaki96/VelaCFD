@@ -11,9 +11,12 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
@@ -31,7 +34,8 @@ fv::volScalarField calcField(const fv::FvContext& ctx, const std::string& name) 
 // thermal y+ where the linear and logarithmic profiles meet (Newton
 // iterations from 11, at most 10, to within 0.01, as OpenFOAM).
 VELA_HD inline scalar jayatillekeP(scalar Prat) {
-    return scalar(9.24) * (std::pow(Prat, scalar(0.75)) - scalar(1)) * (scalar(1) + scalar(0.28) * std::exp(scalar(-0.007) * Prat));
+    return scalar(9.24) * (std::pow(Prat, scalar(0.75)) - scalar(1)) *
+           (scalar(1) + scalar(0.28) * std::exp(scalar(-0.007) * Prat));
 }
 VELA_HD inline scalar jayatillekeYPlusTherm(scalar P, scalar Prat, scalar kappa, scalar E) {
     constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
@@ -102,12 +106,33 @@ BoussinesqSolver::BoussinesqSolver(const std::string& caseDir, std::ostream& log
                                 static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41)),
                                 static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8))};
             jayatilleke_.push_back(jp);
+        } else if (pd.type == "atmAlphatkWallFunction" && io::v2412Dialect()) {
+            if (!isWallPatchType(ctx.patches()[i].type))
+                throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
+                                         ": atmAlphatkWallFunction needs a patch of type wall, not " +
+                                         ctx.patches()[i].type);
+            const std::string t = "alphat patch " + ctx.patches()[i].name + ": atmAlphatkWallFunction";
+            AtmAlphatkPatch ap;
+            ap.patchi = i;
+            ap.Cmu = static_cast<scalar>(pd.dict.getOrDefault<double>("Cmu", 0.09));
+            ap.kappa = static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41));
+            if (!(ap.Cmu >= scalar(1e-15)) || !(ap.kappa >= scalar(1e-15)))
+                throw std::runtime_error(t + ": Cmu and kappa must be positive");
+            ap.Pr = fv::Function1<scalar>::New("Pr", pd.dict)->value(time_ ? time_->value() : 0.0);
+            const label n = ctx.patches()[i].size;
+            const std::vector<double> prt =
+                io::readPatchFunction1Constant(pd.dict, "Prt", 1, static_cast<std::size_t>(n));
+            const std::vector<double> z0 =
+                io::readPatchFunction1Constant(pd.dict, "z0", 1, static_cast<std::size_t>(n));
+            ap.Prt.assign(std::vector<scalar>(prt.begin(), prt.end()));
+            ap.z0.assign(std::vector<scalar>(z0.begin(), z0.end()));
+            atmAlphatk_.push_back(std::move(ap));
         } else if (pd.type.find("alphat") != std::string::npos) {
             io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
                                  " is not implemented (alphatJayatillekeWallFunction is)");
         }
     }
-    if (!jayatilleke_.empty()) {
+    if (!jayatilleke_.empty() || !atmAlphatk_.empty()) {
         wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
         yPlusB_.resize(ctx.nBoundaryFaces());
     }
@@ -186,15 +211,17 @@ void BoussinesqSolver::updateAlphat() {
         parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = 0; });
         parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = 0; });
     }
-    // Fixed-value patches keep their values.
+    // Fixed-value patches keep their values; calculated patches take the
+    // assignment (OpenFOAM's alphat = nut/Prt sets them).
     const scalar* kb = keep.data();
     for (label i = 0; i < alphat_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = alphat_->patchField(i);
-        if (!pf.fixesValue()) continue;
+        if (!pf.fixesValue() || alphatData_.patches[static_cast<std::size_t>(i)].type == "calculated") continue;
         const label b0 = pf.boundaryStart();
         parallel_for(pf.size(), VELA_LAMBDA(label k) { ab[b0 + k] = kb[b0 + k]; });
     }
     for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp.patchi, jp.Prt, jp.kappa, jp.E);
+    for (const AtmAlphatkPatch& ap : atmAlphatk_) atmAlphatkWallFunction(ap);
     for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixAlphatPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
 }
@@ -240,6 +267,35 @@ void BoussinesqSolver::alphatJayatillekeWallFunction(label patchi, scalar Prt, s
         });
 }
 
+// v2412 atmAlphatkWallFunction: alphat = u* kappa y/(Prt ln(max(E', 1 +
+// 1e-4))) + nu/Pr with u* = Cmu^0.25 sqrt(k), E' = (y + z0)/(z0 + 1e-4),
+// then at least 0.01 (Pr a Function1 read at the start time).
+void BoussinesqSolver::atmAlphatkWallFunction(const AtmAlphatkPatch& ap) {
+    const FvMeshView m = ctx_->mesh().view();
+    const Patch& p = ctx_->patches()[ap.patchi];
+    if (p.size == 0) return;
+    const fv::volScalarField* kf = turbulence_->findField("k");
+    if (!kf) io::refuse("bc", "alphat patch " + p.name + ": atmAlphatkWallFunction needs a turbulence model with k");
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu = turbulence_->nu(), Pr = ap.Pr, kappa = ap.kappa;
+    const scalar Cmu25 = std::sqrt(std::sqrt(ap.Cmu));
+    const scalar* ki = kf->internal().data();
+    const scalar* y = wallY_.data();
+    const scalar* prt = ap.Prt.data();
+    const scalar* z0 = ap.z0.data();
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label b = bstart + i;
+            const scalar uStar = Cmu25 * std::sqrt(ki[m.owner[start + i]]);
+            const scalar Edash = (y[b] + z0[i]) / (z0[i] + scalar(1e-4));
+            const scalar a =
+                ((uStar * kappa) * y[b]) / (prt[i] * std::log(Edash > scalar(1 + 1e-4) ? Edash : scalar(1 + 1e-4))) +
+                nu / Pr;
+            ab[b] = a > scalar(0.01) ? a : scalar(0.01);
+        });
+}
+
 void BoussinesqSolver::solveTemperature(bool transient, bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
@@ -257,6 +313,13 @@ void BoussinesqSolver::solveTemperature(bool transient, bool finalIter) {
         parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = nu * rPr + ab[i]; });
         if (ctx.nGhosts() > 0) alphaEff.updateGhosts();
     }
+    // OpenFOAM's alphaEff is a registered field for the T conditions that
+    // read it (atmTurbulentHeatFluxTemperature).
+    ctx_->registry().add(alphaEff);
+    struct Unregister {
+        fv::FieldRegistry& r;
+        ~Unregister() { r.remove("alphaEff"); }
+    } unregister{ctx_->registry()};
     const fv::DivScheme ds = schemes_.div("div(phi,T)");
     const fv::GradScheme gs = schemes_.grad("grad(T)");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);

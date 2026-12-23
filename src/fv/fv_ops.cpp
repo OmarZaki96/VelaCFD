@@ -52,6 +52,17 @@ VELA_HD inline void scaleGradCmpt(Tensor& g, int j, scalar s) {
     g[6 + j] *= s;
 }
 VELA_HD inline void scaleGradCmpt(SymmTensorGrad& g, int j, scalar s) { g.c[j] *= s; }
+// The gradient of component j of the field (a vector).
+VELA_HD inline Vec3 gradCmpt(const Vec3& g, int) { return g; }
+VELA_HD inline Vec3 gradCmpt(const Tensor& g, int j) { return {g[j], g[3 + j], g[6 + j]}; }
+VELA_HD inline Vec3 gradCmpt(const SymmTensorGrad& g, int j) { return g.c[j]; }
+VELA_HD inline void setGradCmpt(Vec3& g, int, const Vec3& v) { g = v; }
+VELA_HD inline void setGradCmpt(Tensor& g, int j, const Vec3& v) {
+    g[j] = v.x;
+    g[3 + j] = v.y;
+    g[6 + j] = v.z;
+}
+VELA_HD inline void setGradCmpt(SymmTensorGrad& g, int j, const Vec3& v) { g.c[j] = v; }
 
 // ------------------------------------------------------- interpolation
 template <class T>
@@ -166,6 +177,64 @@ void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradTyp
             GradType<T> Gl = G;
             for (int d = 0; d < nc; ++d) scaleGradCmpt(Gl, d, lim[d]);
             g[c] = Gl;
+        });
+}
+
+// OpenFOAM cellMDLimitedGrad: per cell, max/min of the neighbours less the
+// cell value, widened by (1/k - 1)(max - min); then, face by face in face
+// order, each component's gradient g moves along d = Cf - C by
+// d (limit - d.g)/|d|^2 when d.g leaves [min, max].
+template <class T>
+void cellMDLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradType<T>* g) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            const T vP = vi[c];
+            scalar mx[nc], mn[nc];
+            for (int d = 0; d < nc; ++d) mx[d] = mn[d] = FieldTraits<T>::cmpt(vP, d);
+            for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
+                const label f = v.m.cellFaces[q];
+                T vn;
+                if (f < v.m.nInternalFaces) {
+                    vn = vi[v.m.otherCell(c, f)];
+                } else {
+                    const label bf = f - v.m.nInternalFaces;
+                    if (v.boundaryActive[bf] == 0) continue;
+                    vn = vb[bf];
+                }
+                for (int d = 0; d < nc; ++d) {
+                    const scalar x = FieldTraits<T>::cmpt(vn, d);
+                    mx[d] = maxS(mx[d], x);
+                    mn[d] = minS(mn[d], x);
+                }
+            }
+            for (int d = 0; d < nc; ++d) {
+                mx[d] -= FieldTraits<T>::cmpt(vP, d);
+                mn[d] -= FieldTraits<T>::cmpt(vP, d);
+                if (k < 1) {
+                    const scalar mm = (scalar(1) / k - 1) * (mx[d] - mn[d]);
+                    mx[d] += mm;
+                    mn[d] -= mm;
+                }
+            }
+            GradType<T> G = g[c];
+            for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
+                const label f = v.m.cellFaces[q];
+                if (f >= v.m.nInternalFaces && v.boundaryActive[f - v.m.nInternalFaces] == 0) continue;
+                const Vec3 dcf = v.m.Cf[f] - v.m.C[c];
+                for (int d = 0; d < nc; ++d) {
+                    Vec3 gi = gradCmpt(G, d);
+                    const scalar e = dot(dcf, gi);
+                    if (e > mx[d]) {
+                        gi = gi + dcf * (mx[d] - e) / magSqr(dcf);
+                        setGradCmpt(G, d, gi);
+                    } else if (e < mn[d]) {
+                        gi = gi + dcf * (mn[d] - e) / magSqr(dcf);
+                        setGradCmpt(G, d, gi);
+                    }
+                }
+            }
+            g[c] = G;
         });
 }
 
@@ -1321,7 +1390,11 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         }
     };
     interp();
-    if (s.cellLimited) {
+    if (s.cellLimited && s.multiDirectional) {
+        // OpenFOAM returns the unlimited gradient for k < SMALL.
+        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        interp();
+    } else if (s.cellLimited) {
         cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
         interp();
     }
@@ -1366,8 +1439,8 @@ namespace {
 thread_local GradReuse* innermostReuse = nullptr;
 
 bool sameScheme(const GradScheme& a, const GradScheme& b) {
-    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff &&
-           a.pointLinear == b.pointLinear;
+    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.multiDirectional == b.multiDirectional &&
+           a.limitCoeff == b.limitCoeff && a.pointLinear == b.pointLinear;
 }
 }  // namespace
 
@@ -1407,7 +1480,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         return gradUncached(vf, s);
     }
     using G = VolField<GradType<T>>;
-    const int kind = static_cast<int>(s.kind);
+    const int kind = static_cast<int>(s.kind) + (s.multiDirectional ? 16 : 0);
     const auto it = cache.find(name);
     if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() && it->second.kind == kind &&
         it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {

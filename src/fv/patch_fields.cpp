@@ -853,20 +853,22 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec, JumpCyclicPatchField::Kind::energyJump,
                                                               t == "energyJumpAMI");
         }
-        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" || t == "porousBafflePressure") {
+        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" ||
+            t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {
                 using J = JumpCyclicPatchField;
-                const J::Kind k = t == "fixedJump"     ? J::Kind::fixedJump
-                                  : t == "uniformJump" ? J::Kind::uniformJump
-                                  : t == "fan"         ? J::Kind::fan
+                const J::Kind k = t == "fixedJump"         ? J::Kind::fixedJump
+                                  : t == "uniformJump"     ? J::Kind::uniformJump
+                                  : t == "fan"             ? J::Kind::fan
                                   : t == "fanPressureJump" ? J::Kind::fanPressureJump
-                                                       : J::Kind::porousBafflePressure;
+                                                           : J::Kind::porousBafflePressure;
                 return std::make_unique<J>(ctx, patchi, spec, k);
             } else if constexpr (std::is_same_v<T, Vec3>) {
                 using J = JumpCyclicVectorPatchField;
                 if (t == "fixedJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::fixedJump);
                 if (t == "uniformJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::uniformJump);
-                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on vector fields is not available (v1912 "
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t +
+                                             " on vector fields is not available (v1912 "
                                              "defines it for scalar fields only)");
             } else {
                 io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
@@ -1067,6 +1069,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
         }
     }
+    if (t == "atmTurbulentHeatFluxTemperature" && io::v2412Dialect()) {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<AtmTurbulentHeatFluxTemperaturePatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
+    }
     if (t == "fixedMeanOutletInlet" || t == "uniformFixedGradient" || t == "fixedProfile" ||
         t == "outletMappedUniformInlet") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
@@ -1154,7 +1163,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.value.empty()) {
             const std::vector<double> pa = io::readPatchEntry(*spec.dict, "pa", 1, static_cast<std::size_t>(p.size));
             spec.value.resize(pa.size());
-            for (std::size_t k = 0; k < pa.size(); ++k) spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
+            for (std::size_t k = 0; k < pa.size(); ++k)
+                spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
         }
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     }
@@ -1167,6 +1177,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
         t == "nutkAtmRoughWallFunction" || t == "atmNutkWallFunction" || t == "nutURoughWallFunction" ||
         t == "nutTabulatedWallFunction" || t == "epsilonWallFunction" || t == "omegaWallFunction" ||
+        t == "atmEpsilonWallFunction" || t == "atmOmegaWallFunction" || t == "atmAlphatkWallFunction" ||
         t == "v2WallFunction" || t == "fWallFunction" || t == "compressible::alphatWallFunction" ||
         t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
         t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
@@ -1194,8 +1205,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 if (tok.isNumber()) {
                     nums.push_back(tok.number());
                 } else if (tok.isWord() && tok.toString() != "constant" && tok.toString() != "uniform") {
-                    io::refuse("uniformInletOutlet", "patch " + p.name + ": uniformInletOutlet of a tensor field "
-                                                     "with a " + tok.toString() + " uniformInletValue");
+                    io::refuse("uniformInletOutlet", "patch " + p.name +
+                                                         ": uniformInletOutlet of a tensor field "
+                                                         "with a " +
+                                                         tok.toString() + " uniformInletValue");
                 }
             }
             if (static_cast<int>(nums.size()) != FieldTraits<T>::nComponents)
@@ -1335,9 +1348,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "freestream") {
         // inletOutlet towards freestreamValue.
-        if (spec.dict && spec.dict->found("freestreamBC")) {
-            io::refuse("freestreamBC",
-                       "patch " + p.name + ": freestream with freestreamBC is not supported yet; give freestreamValue");
+        if (spec.dict && spec.dict->found("freestreamBC") && !spec.dict->found("freestreamValue")) {
+            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                return std::make_unique<FreestreamBCPatchField<T>>(ctx, patchi, spec);
+            } else {
+                io::refuse("freestreamBC",
+                           "patch " + p.name + ": freestream with freestreamBC on tensor fields is not supported");
+            }
         }
         if (!spec.dict || !spec.dict->found("freestreamValue")) {
             throw std::runtime_error("patch " + p.name + ": freestream needs freestreamValue");

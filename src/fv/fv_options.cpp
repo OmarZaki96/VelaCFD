@@ -943,6 +943,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
             if (!o) o = makeVoFTurbulenceDampingOption(n, type, d, host_);
+            if (!o) o = makeAtmOption(n, type, d, host_);
             if (!o) o = makeSolidThermalEquilibriumOption(n, type, d, host_);
         }
         if (!o) {

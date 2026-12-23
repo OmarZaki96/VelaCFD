@@ -300,6 +300,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "kL" && io::v2412Dialect()) {
+        return std::make_unique<KL>(mc, props.coeffs);
+    }
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);
     }

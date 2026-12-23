@@ -38,6 +38,13 @@ public:
     void updateRhok();
     // incompressible alphatJayatillekeWallFunction on patch patchi.
     void alphatJayatillekeWallFunction(label patchi, scalar Prt, scalar kappa, scalar E);
+    // OpenFOAM v2412 atmAlphatkWallFunction patches (Prt and z0 per face).
+    struct AtmAlphatkPatch {
+        label patchi;
+        scalar Cmu, kappa, Pr;
+        Array<scalar> Prt, z0;
+    };
+    void atmAlphatkWallFunction(const AtmAlphatkPatch& ap);
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rhok_; }
@@ -53,6 +60,7 @@ protected:
         scalar Prt, kappa, E;
     };
     std::vector<JayatillekePatch> jayatilleke_;
+    std::vector<AtmAlphatkPatch> atmAlphatk_;
     Array<scalar> wallY_, yPlusB_;
 };
 

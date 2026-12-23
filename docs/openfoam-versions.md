@@ -48,6 +48,24 @@ and the table `postProcessing/<disk>/<start>/actuationDiskSource.dat`
 (`writeToFile`, `writeFileStart`, `writeFileEnd`); `sink false` stops, as
 in v2412. In decomposed runs v2412 actuation disks are refused.
 
+v2412's atmosphericModels library (gate `v2412AtmosphericModels`): the
+`atmCoriolisUSource`, `atmAmbientTurbSource`, `atmBuoyancyTurbSource`,
+`atmLengthScaleTurbSource` and `atmPlantCanopy{U,T,Turb}Source` options
+with kEpsilon and kOmegaSST (they act on every cell whatever the
+selection, read `Cmu`, `C1` and `C2` from the model's coefficients, and
+read `Cd`, `LAD` and `qPlant` from the start time once for the case);
+`atmEpsilonWallFunction` and `atmOmegaWallFunction` (log law at y + z0),
+`atmAlphatkWallFunction` and `atmTurbulentHeatFluxTemperature` (`flux` or
+`power`, with the solver's `alphaEff`); the `kL` model (k transported, L
+from kappa y and the stratification, nut = Cmu(Rt) sqrt(k) L); the
+`ObukhovLength` function object (`ObukhovLength` and `Ustar` fields);
+`freestream` with a `freestreamBC` sub-condition; and the
+`directionalMeshWave` wall distance, which takes for each cell the wall
+point nearest once the component along `normal` is removed. Where the
+temperature is uniform, kL's choice between its stable and unstable length
+scale follows the sign of round-off in grad(T), in v2412 too, so such
+cases (the atmFlatTerrain kL setups) only match where T varies.
+
 ## OpenFOAM v2412 (ESI) syntax
 
 | Case file entry | Handling |

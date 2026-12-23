@@ -659,10 +659,10 @@ private:
     std::string type_, resultName_;
     std::vector<std::string> fields_;
     std::vector<Result> results_;
-    double rhoRef_ = 1;  // derivedFields
+    double rhoRef_ = 1;              // derivedFields
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
-    bool done_ = false;  // results made and published
+    bool done_ = false;              // results made and published
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
@@ -697,6 +697,22 @@ private:
 // PecletNo: the face Peclet number |phi| / (|Sf| nuEff_f deltaCoeff), with
 // nuEff linearly interpolated (surfaceScalarField "Pe"); compressible
 // solvers: the mass flux over muEff = mu + rho nut.
+// OpenFOAM v2412 ObukhovLength (atmospheric stability): fields
+// ObukhovLength and Ustar from nut, alphat, T and U (see obukhov_length.cpp).
+class ObukhovLength : public FunctionObject {
+public:
+    ObukhovLength(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "ObukhovLength"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string UName_, resultName1_, resultName2_;
+    scalar rhoRef_ = 1, kappa_ = 0.4, beta_ = 3e-3;
+    Vec3 g_{0, 0, 0};
+    std::unique_ptr<fv::volScalarField> L_, Ustar_;
+};
+
 class PecletNo : public FunctionObject {
 public:
     PecletNo(Host& host, std::string name, const io::Dictionary& dict);

@@ -20,7 +20,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
-}
+}  // namespace vela::io
 
 namespace vela::parallel {
 class ProcessorHalo;
@@ -98,6 +98,22 @@ public:
     // Writes the object's state for time directory timeDir (full path) of
     // time timeName, if it has any.
     virtual void write(const std::string& /*timeDir*/, const std::string& /*timeName*/, int /*precision*/) const {}
+};
+
+// The turbulence model's terms that OpenFOAM v2412's atmospheric fvOptions
+// read (the model's <type>:GbyNu, :gamma and :beta objects and its
+// coefficients). The options store it in the registry under
+// turbulenceSourceTerms::registryName; the RAS models that publish these
+// terms fill it before their epsilon/omega equation (model stays empty for
+// the others).
+struct TurbulenceSourceTerms : RegistryObject {
+    static constexpr const char* registryName = "turbulenceSourceTerms";
+    std::string model;              // kEpsilon or kOmegaSST once filled
+    bool epsilon = true;            // the model solves epsilon (else omega)
+    scalar Cmu = 0;                 // Cmu (kEpsilon) or betaStar (kOmegaSST)
+    scalar C1 = 0, C2 = 0, C3 = 0;  // kEpsilon only
+    Array<scalar> GbyNu;            // [nCells] gradU && dev(twoSymm(gradU)) as the epsilon/omega source uses it
+    Array<scalar> gamma, beta;      // [nCells] kOmegaSST blended gamma and beta
 };
 
 class FieldRegistry {

@@ -165,6 +165,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_atm.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
@@ -184,6 +185,7 @@ set(VELA_CUDA_SOURCES
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
+  src/models/k_l.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/les_filter.cpp
@@ -321,6 +323,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
+  src/functionObjects/obukhov_length.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp

@@ -20,6 +20,9 @@ struct GradScheme {
     Kind kind = Kind::gaussLinear;
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
+    // cellMDLimited: the limiter moves the gradient face by face (OpenFOAM
+    // cellMDLimitedGrad's limitFace) rather than scaling it once.
+    bool multiDirectional = false;
     scalar limitCoeff = 1;
     // Gauss pointLinear: linear face values plus OpenFOAM's pointLinear
     // correction from the cell-to-point interpolated values.

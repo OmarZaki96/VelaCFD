@@ -41,6 +41,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   OpenFOAM's cubic correction, built from the Gauss linear gradient of each
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
+  `cellMDLimited <grad> <k>` is OpenFOAM's multi-directional limiter: the
+  neighbour bounds widened by (1/k - 1)(max - min), then for each face of
+  the cell in face order, where d.grad leaves a bound, grad moves along d
+  by just enough to meet it (k below SMALL leaves the gradient unlimited).
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
   `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`

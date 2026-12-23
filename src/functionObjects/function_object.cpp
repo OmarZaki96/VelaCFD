@@ -503,11 +503,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             if (region != "region0") {
                 Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
                 if (!rh)
-                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
-                                                           (RegionHost::supports(type)
-                                                                ? std::string("this case has no such region")
-                                                                : "a " + type + " function object in another region") +
-                                                           " is not supported)");
+                    io::refuse("functionObjectRegion",
+                               "functions/" + name + ": region " + region + " (" +
+                                   (RegionHost::supports(type) ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                   " is not supported)");
                 foHost = rh;
             }
         }
@@ -676,6 +676,7 @@ std::vector<std::string> availableTypes() {
                                   "Lambda2",
                                   "MachNo",
                                   "mapFields",
+                                  "ObukhovLength",
                                   "PecletNo",
                                   "Q",
                                   "XiReactionRate",
@@ -890,6 +891,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
+    if (type == "ObukhovLength" && io::v2412Dialect()) return std::make_unique<ObukhovLength>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
     if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
