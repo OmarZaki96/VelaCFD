@@ -174,6 +174,18 @@ private:
     Array<scalar> nbrPhi_;
 };
 
+// filmPyrolysisVelocityCoupled (fireFoam, a surface film over a pyrolysis
+// region): alpha Us + (1 - alpha) (-phiGas/(rho magSf)) nf from the film's
+// wet fraction and surface velocity and the pyrolysis gas flux.
+class FilmPyrolysisVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FilmPyrolysisVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string phiName_ = "phi", rhoName_ = "rho";
+};
+
 class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
 public:
     PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);

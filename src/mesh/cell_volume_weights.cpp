@@ -162,7 +162,7 @@ double tetTetOverlapVolume(const double (*a)[3], const double (*b)[3]) {
     return overlap(ta, tb);
 }
 
-CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& source) {
+CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& source, OverlapTolerance tol) {
     const CellTets T = decompose(target), S = decompose(source);
     const label nt = target.nCells, ns = source.nCells;
     // Uniform bucket grid of the source cells' boxes.
@@ -201,6 +201,7 @@ CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& sour
     };
     const std::vector<double> VT = volumes(T, nt), VS = volumes(S, ns);
     CellVolumeWeights w;
+    w.targetVolumes = VT;
     w.offsets.assign(static_cast<std::size_t>(nt) + 1, 0);
     std::vector<label> cand;
     for (label t = 0; t < nt; ++t) {
@@ -232,7 +233,11 @@ CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& sour
                         continue;
                     v += overlap(T.tets[static_cast<std::size_t>(a)], S.tets[static_cast<std::size_t>(b)]);
                 }
-            if (v > 1e-6 * std::min(VT[static_cast<std::size_t>(t)], VS[static_cast<std::size_t>(s)])) {
+            const double vt = VT[static_cast<std::size_t>(t)], vs = VS[static_cast<std::size_t>(s)];
+            const double ref = tol == OverlapTolerance::target   ? vt
+                               : tol == OverlapTolerance::source ? vs
+                                                                 : std::min(vt, vs);
+            if (v > 1e-6 * ref) {
                 w.cells.push_back(s);
                 w.volumes.push_back(v);
                 sum += v;
