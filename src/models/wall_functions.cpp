@@ -496,7 +496,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    if (io::v2412Dialect()) {
+    if (io::v2412Dialect() && io::useCombinedWallPatch()) {
         groups.emplace_back();
         for (label pi : wallPatches) {
             const Patch& p = mesh.patches[pi];
