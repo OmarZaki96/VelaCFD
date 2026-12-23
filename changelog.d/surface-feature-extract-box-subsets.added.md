@@ -1,0 +1,1 @@
+- `vela surfaceFeatureExtract` supports `geometricTestOnly`, `insideBox`/`outsideBox` subsets (with OpenFOAM's `subsetBox.obj`/`deleteBox.obj`), and skips OBJ records other than `v`/`g`/`f` (such as `vn`) as OpenFOAM does; the OBJ reader shared by other tools no longer refuses them.

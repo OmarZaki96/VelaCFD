@@ -1,0 +1,1 @@
+- `vela blockMesh` on OpenFOAM v2412 cases projects onto spheroids (a `sphere` geometry with a vector `radius`) as v2412 does, and `#eval` reads `$[(vector) name]` casts; the spheroidProjected and spheroid7Projected tutorials are identical (gate `blockMesh2412`, new "spheroid" case).

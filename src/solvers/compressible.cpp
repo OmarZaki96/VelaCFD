@@ -191,6 +191,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
           s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          // OpenFOAM 13 shockFluid (rhoCentralDyMFoam) swaps meshes with the
+          // meshToMesh topology changer.
+          s.meshToMesh = movingMesh && algorithm == "central";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
@@ -317,9 +320,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
 
     K_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "K"));
     updateK();
-    // Rebuilt after a refinement: the mapped K (a merged cell's is the mean
-    // of its children's, not that of the mean U) and divrhoU.
-    if (io::caseOverlay() && refinement_) {
+    // Rebuilt after a refinement or a mesh swap (meshToMesh): the mapped K
+    // (a merged cell's is the mean of its children's, not that of the mean
+    // U), the thermo's own mapped fields and divrhoU.
+    if (io::caseOverlay() && (refinement_ || meshToMesh_)) {
         if (case_.hasField("K", startTimeName_)) {
             const auto k = makeVolField<scalar>(ctx, case_.readField("K", startTimeName_));
             K_->internal().assign(k.internalToHost());
@@ -3023,6 +3027,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    writeMeshToMeshMesh();
     if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());

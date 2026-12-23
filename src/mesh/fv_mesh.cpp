@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
 
@@ -379,6 +380,18 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     uploadCouplings();
     geometryStale_ = true;
     return true;
+}
+
+std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
+    const label n = cells.size();
+    Array<Vec3> out(n);
+    if (n > 0) {
+        const Vec3* C = C_.data();
+        const label* idx = cells.data();
+        Vec3* o = out.data();
+        parallel_for(n, VELA_LAMBDA(label i) { o[i] = C[idx[i]]; });
+    }
+    return out.toHost();
 }
 
 void FvMesh::refreshHostGeometry() const {

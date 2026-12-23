@@ -7,6 +7,7 @@
 #include <map>
 #include <sstream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 
 namespace vela::io {
@@ -101,6 +102,11 @@ void readValue(TokenStream& ts, std::int64_t& v) {
         v = static_cast<std::int64_t>(t.scalarValue);
         return;
     }
+    // v2412 also accepts values within 1e-4 of an integer (rounded).
+    if (t.isScalar() && esiVersion() >= 2412 && std::abs(t.scalarValue - std::round(t.scalarValue)) <= 1e-4) {
+        v = static_cast<std::int64_t>(std::round(t.scalarValue));
+        return;
+    }
     ts.error("expected an integer, found '" + t.toString() + "'");
 }
 
@@ -174,6 +180,8 @@ bool DimensionSet::dimensionless() const {
 }
 
 std::string DimensionSet::toString() const {
+    // OpenFOAM 13 writes a dimensionless set as "[]".
+    if (foundationDialect() && dimensionless()) return "[]";
     std::ostringstream os;
     os << '[';
     for (std::size_t i = 0; i < exponents.size(); ++i) {

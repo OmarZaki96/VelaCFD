@@ -3,16 +3,24 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 """Write the synthetic surfaceFeatureExtract cases of the utility gate.
 
-usage: make_feature_surfaces.py <root>
+usage: make_feature_surfaces.py <root> [--of13]
 
 Each case is <root>/<name> with system/controlDict,
 system/surfaceFeatureExtractDict and constant/triSurface/<surfaces>:
 regions (STL solids, OBJ groups), open and non-manifold edges, merged
 STL points, degenerate faces, plane and open-edge subsets, baffles,
-binary output, writeObj and trimFeatures on flat grids."""
+binary output, writeObj, trimFeatures on flat grids, insideBox/outsideBox
+subsets and geometricTestOnly.
+
+--of13 writes the same cases for OpenFOAM 13's surfaceFeatures instead
+(constant/geometry, system/surfaceFeaturesDict with one sub-dictionary per
+surface; entries whose options VelaCFD refuses there are left out) and a
+`folds` case of folded strips (the flat-edge tolerance)."""
 import math, os, random, struct, sys
 
 root = sys.argv[1]
+of13 = '--of13' in sys.argv[2:]
+UNSUPPORTED13 = ('baffles', 'plane', 'openEdges no', 'nonManifoldEdges no')
 
 
 def case(name, entries, fmt='ascii', prec=6):
@@ -24,6 +32,18 @@ def case(name, entries, fmt='ascii', prec=6):
                 'application none; startFrom startTime; startTime 0; stopAt endTime; endTime 1;\n'
                 'deltaT 1; writeControl timeStep; writeInterval 1; writeFormat %s;\n'
                 'writePrecision %d; writeCompression off; timeFormat general; timePrecision 6;\n' % (fmt, prec))
+    if of13:
+        os.rmdir(os.path.join(d, 'constant', 'triSurface'))
+        os.makedirs(os.path.join(d, 'constant', 'geometry'), exist_ok=True)
+        body = ''
+        for k, v in entries:
+            if any(u in x for x in v for u in UNSUPPORTED13):
+                continue
+            v = [x.replace('extractFromSurfaceCoeffs { ', '').replace('; }', ';') if 'Coeffs' in x else x for x in v]
+            body += '%s\n{\n    surfaces ("%s");\n%s}\n\n' % (k.replace('.', '_'), k, ''.join('    %s\n' % x for x in v))
+        with open(os.path.join(d, 'system', 'surfaceFeaturesDict'), 'w') as f:
+            f.write('FoamFile { version 2.0; format ascii; class dictionary; object surfaceFeaturesDict; }\n\n' + body)
+        return os.path.join(d, 'constant', 'geometry')
     body = ''.join('%s\n{\n    extractionMethod extractFromSurface;\n%s}\n\n' % (k, ''.join('    %s\n' % x for x in v))
                    for k, v in entries)
     with open(os.path.join(d, 'system', 'surfaceFeatureExtractDict'), 'w') as f:
@@ -177,6 +197,26 @@ write_obj(os.path.join(ts, 'openbox.obj'), p, [f for k, f in enumerate(t) if k n
 write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
           [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
 
+# --- insideBox/outsideBox subsets (the box also goes to subsetBox.obj /
+# deleteBox.obj in the working directory) and geometricTestOnly (region
+# changes alone are no features).
+if not of13:
+    ts = case('boxes', [
+        ('ball.obj', ['includedAngle 165;', 'subsetFeatures { insideBox (-0.6 -0.5 -2) (0.5 0.45 0.3); }',
+                      'writeObj no;']),
+        ('plate.stl', ['includedAngle 150;', 'subsetFeatures { outsideBox (0 0 -1) (0.5 1 1); }', 'writeObj no;']),
+    ])
+    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
+    ts = case('geometric', [
+        ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
+        ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
+    ])
+    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
+
 # --- binary output, binary STL.
 ts = case('binary', [
     ('box.stl', ['includedAngle 150;'] + on),
@@ -203,3 +243,66 @@ for k, (n, blocks, spec) in enumerate(trims):
     ts = case('trim%d' % k, [('g.obj', ['includedAngle 150;', 'trimFeatures { %s }' % spec, 'writeObj no;'])])
     p, t, g = grid(n, blocks)
     write_obj(os.path.join(ts, 'g.obj'), p, t, g)
+
+
+# --- OpenFOAM 13 only: strips folded at angles around the flat-edge
+# tolerance (cos(0.1), 0.1 in radians) and the feature angle; one region
+# per panel (all region edges) and one region (geometric features at an
+# included angle of 178 degrees).
+def fold(angles, regions):
+    a, x, z = 0.0, 0.0, 0.0
+    dirs = [0.0]
+    for i, t in enumerate(angles):
+        a += t if i % 2 == 0 else -t
+        dirs.append(a)
+    pts2 = [(0.0, 0.0)]
+    for d in dirs:
+        x += math.cos(math.radians(d))
+        z += math.sin(math.radians(d))
+        pts2.append((x, z))
+    pts = []
+    for (x, z) in pts2:
+        pts += [(x, 0.0, z), (x, 1.0, z)]
+    tris, groups = [], []
+    for i in range(len(pts2) - 1):
+        b = 2 * i
+        tris += [(b, b + 2, b + 3), (b, b + 3, b + 1)]
+        groups += ['p%d' % i if regions else 'p'] * 2
+    return pts, tris, groups
+
+
+if not of13:
+    # Geometric features flatter than the flat tolerance (0.1 degrees in
+    # v1912) are classified flat.
+    ts = case('nearflat', [('fold.obj', ['includedAngle 179.95;', 'writeObj no;'])], prec=17)
+    p, t, g = fold([0.07, 0.2, 0.08], False)
+    write_obj(os.path.join(ts, 'fold.obj'), p, t, g)
+
+if not of13:
+    # nonManifoldEdges no on edges of more than two faces: duplicated faces
+    # (one normal bin: dropped; flipped copies in the same region: dropped;
+    # copies in another region: kept), a fin across a plate (two bins at a
+    # feature angle: kept) and odd counts (kept).
+    nm = ['includedAngle 150;', 'subsetFeatures { nonManifoldEdges no; }'] + on
+    ts = case('nonmanifold', [(n, nm) for n in ('dupcube.obj', 'fin.obj', 'dupfold.obj', 'dupfold2.obj')],
+              prec=17)
+    p, t = cube()
+    write_obj(os.path.join(ts, 'dupcube.obj'), p, t + [(a, c, b) for (a, b, c) in t[2:4]] + [t[6]])
+    fp = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (1, 0, 0), (1, 2, 0), (1, 0, 1), (1, 2, 1), (1, 0, -1),
+          (1, 2, -1)]
+    ft = [(0, 4, 5), (0, 5, 3), (4, 1, 2), (4, 2, 5), (4, 5, 7), (4, 7, 6), (4, 9, 5), (4, 8, 9)]
+    write_obj(os.path.join(ts, 'fin.obj'), fp, ft, ['plate'] * 4 + ['fin'] * 4)
+    p, t, g = fold([10, 12], False)
+    write_obj(os.path.join(ts, 'dupfold.obj'), p, t + [(a, c, b) for (a, b, c) in t], g + g)
+    write_obj(os.path.join(ts, 'dupfold2.obj'), p, t + [(a, c, b) for (a, b, c) in t], g + ['q'] * len(t))
+
+if of13:
+    angles = [1, 3, 5, 5.7, 5.73, 10, 20, 25, 29, 31, 35, 45]
+    ts = case('folds', [
+        ('regions.obj', ['includedAngle 150;'] + on),
+        ('single.obj', ['includedAngle 178;', 'writeObj no;']),
+        ('trimmed.obj', ['includedAngle 150;', 'trimFeatures { minLen 1.5; }', 'writeObj no;']),
+    ], prec=17)
+    for nm, reg in (('regions', True), ('single', False), ('trimmed', True)):
+        p, t, g = fold(angles, reg)
+        write_obj(os.path.join(ts, nm + '.obj'), p, t, g)

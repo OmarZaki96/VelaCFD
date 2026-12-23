@@ -1,0 +1,1 @@
+- `vela createBaffles` with an OpenFOAM 13 dictionary: OpenFOAM 13's log, compact owner note and field forms (Function1 dictionaries such as a uniformTotalPressure table, fanPressureJump); TJunctionFan is identical to OpenFOAM 13.

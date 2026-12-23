@@ -1,0 +1,1 @@
+- `vela refineHexMesh` maps and rewrites the volume fields of the start time in v2412 cases (pipeLattice identical with v2412); `coded*` patch types are refused.

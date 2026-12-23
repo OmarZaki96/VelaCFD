@@ -29,6 +29,26 @@ supported, and processor patches in decomposed runs (below); cyclic and
 wedge area patches are refused, as are edges shared by more than two area
 faces.
 
+On a case whose controlDict banner says v2412, `vela makeFaMesh [-case
+<dir>] [-dict <file>] [-empty-patch <name>]` follows v2412: the definition
+is read from `system/finite-area/faMeshDefinition` (or
+`system/faMeshDefinition` when `system/faMesh/faMeshDefinition` exists, or
+`-dict`), `polyMeshPatches` may hold regular expressions, a boundary entry
+needs only `neighbourPolyPatch` (a boundary edge goes to the first entry
+whose owner and neighbour patches both match, else to the first whose
+neighbour matches), every entry is written even without edges, then the
+`emptyPatch` (or `-empty-patch`) placeholder, then `defaultPatch` for
+the edges no entry takes (it must be named; v2412 reports unnamed ones as
+non-manifold). The mesh goes to `constant/finite-area/faMesh` in the
+case's write format, with v2412's patch entries (`inGroups` of constraint
+types, `ngbPolyPatchIndex` before `edgeLabels`) and v2412's log (mesh
+information, used poly patches, face area and edge length ranges at the
+case's writePrecision). All 14 v2412 tutorials that run makeFaMesh give
+the same log and files (gate `makeFaMesh2412`, two synthetic cases in ASCII
+and binary, must-fail control with a moved vertex). Solvers and
+checkFaMesh read the area mesh from `constant/finite-area/faMesh` in such
+cases; area fields in `<time>/finite-area` are not read yet.
+
 `vela checkFaMesh [-case <dir>]` prints v1912's report (from `Time = ` on,
 the same lines and numbers).
 

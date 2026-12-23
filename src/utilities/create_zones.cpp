@@ -29,8 +29,11 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -324,6 +327,83 @@ ZoneSet unionGenerate(const io::Dictionary& d, Ctx& c, bool diff) {
     return r;
 }
 
+// intersection: the elements every sub-generator selects (a zone type is
+// produced when any sub-generator gives it, but only elements counted by all
+// of them survive); an oriented face takes the last oriented flip.
+ZoneSet intersectionGenerate(const io::Dictionary& d, Ctx& c) {
+    const ZT zt = zoneTypeOf(d, true);
+    const PolyMesh& m = *c.mesh;
+    std::vector<label> np, nc, nf;
+    std::vector<char> flip;
+    const std::vector<Sub> subs = subGenerators(d);
+    for (const Sub& s : subs) {
+        const ZoneSet zs = runSub(s, c);
+        if (zt == ZT::point || (zt == ZT::all && zs.points)) {
+            np.resize(static_cast<std::size_t>(m.nPoints()), 0);
+            if (zs.points)
+                for (label x : *zs.points) ++np[static_cast<std::size_t>(x)];
+        }
+        if (zt == ZT::cell || (zt == ZT::all && zs.cells)) {
+            nc.resize(static_cast<std::size_t>(m.nCells), 0);
+            if (zs.cells)
+                for (label x : *zs.cells) ++nc[static_cast<std::size_t>(x)];
+        }
+        if (zt == ZT::face || (zt == ZT::all && zs.faces)) {
+            nf.resize(static_cast<std::size_t>(m.nFaces()), 0);
+            if (zs.faces) {
+                if (zs.oriented) flip.resize(static_cast<std::size_t>(m.nFaces()), 0);
+                for (std::size_t k = 0; k < zs.faces->size(); ++k) {
+                    const auto f = static_cast<std::size_t>((*zs.faces)[k]);
+                    ++nf[f];
+                    if (zs.oriented) flip[f] = zs.flip[k];
+                }
+            }
+        }
+        if ((zt == ZT::point && !zs.points) || (zt == ZT::cell && !zs.cells) || (zt == ZT::face && !zs.faces))
+            io::refuse(kTool, d.path() + ": " + s.name +
+                                  " does not give the zone type selected (OpenFOAM 13 "
+                                  "dereferences a missing zone)");
+    }
+    const label n = static_cast<label>(subs.size());
+    auto all = [n](const std::vector<label>& cnt) {
+        std::vector<label> r;
+        for (std::size_t i = 0; i < cnt.size(); ++i)
+            if (cnt[i] == n) r.push_back(static_cast<label>(i));
+        return r;
+    };
+    ZoneSet r;
+    if (!np.empty()) r.points = all(np);
+    if (!nc.empty()) r.cells = all(nc);
+    if (!nf.empty()) {
+        r.faces = all(nf);
+        if (!flip.empty()) {
+            r.oriented = true;
+            for (label f : *r.faces) r.flip.push_back(flip[static_cast<std::size_t>(f)] != 0);
+        }
+    }
+    return r;
+}
+
+// remove: deletes the named zones (the others keep their order).
+ZoneSet removeGenerate(const io::Dictionary& d, Ctx& c) {
+    auto names = [&](const char* one, const char* many) {
+        std::vector<std::string> w;
+        if (d.found(one))
+            w.push_back(d.get<std::string>(one));
+        else if (d.found(many))
+            w = d.get<std::vector<std::string>>(many);
+        return w;
+    };
+    auto drop = [](std::vector<io::Zone>& zl, const std::vector<std::string>& w) {
+        for (const std::string& n : w)
+            zl.erase(std::remove_if(zl.begin(), zl.end(), [&](const io::Zone& z) { return z.name == n; }), zl.end());
+    };
+    drop(c.extras->pointZones, names("pointZone", "pointZones"));
+    drop(c.extras->cellZones, names("cellZone", "cellZones"));
+    drop(c.extras->faceZones, names("faceZone", "faceZones"));
+    return ZoneSet();
+}
+
 ZoneSet faceGenerate(const io::Dictionary& d, Ctx& c) {
     const PolyMesh& m = *c.mesh;
     const std::string mode = d.getOrDefault<std::string>("cellFaces", "all");
@@ -518,7 +598,128 @@ struct Surface {
     bool plate = false;
     Vec3 origin{}, span{};
     int normalDir = -1;
+    // searchableSurfaces::disk and ::cylinder (in double precision).
+    enum class Shape { none, disk, cylinder } shape = Shape::none;
+    std::array<double, 3> o{}, n{}, p1{}, p2{}, axis{};
+    double radius = 0, magDir = 0;
 };
+
+using D3a = std::array<double, 3>;
+D3a d3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+D3a sub3(const D3a& a, const D3a& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+D3a add3(const D3a& a, const D3a& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+D3a mul3(double s, const D3a& a) { return {s * a[0], s * a[1], s * a[2]}; }
+double dot3(const D3a& a, const D3a& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+D3a cross3(const D3a& a, const D3a& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+double mag3(const D3a& a) { return std::sqrt(dot3(a, a)); }
+D3a div3(const D3a& a, double s) { return {a[0] / s, a[1] / s, a[2] / s}; }
+Vec3 vec3(const D3a& a) {
+    return Vec3{static_cast<scalar>(a[0]), static_cast<scalar>(a[1]), static_cast<scalar>(a[2])};
+}
+constexpr double kVSmall = 1e-300, kRootVSmall = 1e-150, kVGreat = 1e300;
+
+// disk::findLine: a hit when start and end are on different sides (sign:
+// >= 0 positive) and the start's distance from the axis is within the
+// radius; the normal is the disk's.
+std::optional<Vec3> diskLine(const Surface& s, const D3a& a, const D3a& b) {
+    const double parallel = dot3(sub3(a, s.o), s.n);
+    const double pe = dot3(sub3(b, s.o), s.n);
+    if ((parallel >= 0) == (pe >= 0)) return std::nullopt;
+    D3a v = sub3(sub3(a, s.o), mul3(parallel, s.n));
+    const double magV = mag3(v);
+    if (magV <= s.radius) return vec3(s.n);
+    return std::nullopt;
+}
+
+// cylinder::findLine (findLineAll's near hit, else its far one) and
+// getNormal at the hit.
+std::optional<Vec3> cylinderLine(const Surface& s, const D3a& start, const D3a& end) {
+    const D3a& u = s.axis;
+    auto radius2 = [&](const D3a& pt) {
+        const D3a x = cross3(sub3(pt, s.p1), u);
+        return dot3(x, x);
+    };
+    const D3a point1Start = sub3(start, s.p1), point2Start = sub3(start, s.p2), point1End = sub3(end, s.p1);
+    const double s1 = dot3(point1Start, u), s2 = dot3(point1End, u);
+    if ((s1 < 0 && s2 < 0) || (s1 > s.magDir && s2 > s.magDir)) return std::nullopt;
+    D3a V = sub3(end, start);
+    const double magV = mag3(V);
+    if (magV < kRootVSmall) return std::nullopt;
+    V = div3(V, magV);
+    double tPoint1, tPoint2, tNear = kVGreat, tFar = kVGreat;
+    const double sq = s.radius * s.radius;
+    {
+        const double sv = dot3(V, u);
+        if (std::abs(sv) > kVSmall) {
+            tPoint1 = -s1 / sv;
+            tPoint2 = -dot3(point2Start, u) / sv;
+            if (tPoint2 < tPoint1) std::swap(tPoint1, tPoint2);
+            if (tPoint1 > magV || tPoint2 < 0) return std::nullopt;
+            if (tPoint1 >= 0 && tPoint1 <= magV && radius2(add3(start, mul3(tPoint1, V))) <= sq) tNear = tPoint1;
+            if (tPoint2 >= 0 && tPoint2 <= magV && radius2(add3(start, mul3(tPoint2, V))) <= sq) {
+                if (tNear <= 1)
+                    tFar = tPoint2;
+                else
+                    tNear = tPoint2;
+            }
+        } else {
+            tPoint1 = -kVGreat;
+            tPoint2 = kVGreat;
+        }
+    }
+    const D3a x = cross3(point1Start, u), y = cross3(V, u);
+    const double qa = dot3(y, y), qb = 2 * dot3(x, y), qc = dot3(x, x) - sq;
+    const double disc = qb * qb - 4 * qa * qc;
+    auto insert = [&](double t) {
+        if (t < tNear) {
+            tFar = tNear;
+            tNear = t;
+        } else if (t < tFar) {
+            tFar = t;
+        }
+    };
+    if (disc < 0) return std::nullopt;
+    if (disc < kRootVSmall) {
+        if (std::abs(qa) > kRootVSmall) {
+            const double t1 = -qb / (2 * qa);
+            if (t1 >= 0 && t1 <= magV && t1 >= tPoint1 && t1 <= tPoint2)
+                insert(t1);
+            else
+                return std::nullopt;
+        } else if (qc > 0) {
+            return std::nullopt;
+        }
+    } else {
+        if (std::abs(qa) > kRootVSmall) {
+            const double sqrtDisc = std::sqrt(disc);
+            double t1 = (-qb - sqrtDisc) / (2 * qa), t2 = (-qb + sqrtDisc) / (2 * qa);
+            if (t2 < t1) std::swap(t1, t2);
+            if (t1 >= 0 && t1 <= magV && t1 >= tPoint1 && t1 <= tPoint2) insert(t1);
+            if (t2 >= 0 && t2 <= magV && t2 >= tPoint1 && t2 <= tPoint2) insert(t2);
+        } else if (qc > 0) {
+            return std::nullopt;
+        }
+    }
+    double t;
+    if (tNear >= 0 && tNear <= magV)
+        t = tNear;
+    else if (tFar >= 0 && tFar <= magV)
+        t = tFar;
+    else
+        return std::nullopt;
+    const D3a hit = add3(start, mul3(t, V));
+    D3a v = sub3(hit, s.p1);
+    const double parallel = dot3(v, u);
+    v = sub3(v, mul3(parallel, u));
+    const double mv = mag3(v);
+    const double r = s.radius;
+    if (parallel <= 0) return (mv - r) < std::abs(parallel) ? vec3(mul3(-1, u)) : vec3(div3(v, mv));
+    if (parallel <= 0.5 * s.magDir) return (mv >= r || (r - mv) < parallel) ? vec3(div3(v, mv)) : vec3(mul3(-1, u));
+    if (parallel <= s.magDir) return (mv >= r || (r - mv) < (s.magDir - parallel)) ? vec3(div3(v, mv)) : vec3(u);
+    return (mv - r) < (parallel - s.magDir) ? vec3(u) : vec3(div3(v, mv));
+}
 
 Surface readSurface(const io::Dictionary& d, const Ctx& c) {
     Surface s;
@@ -537,8 +738,25 @@ Surface readSurface(const io::Dictionary& d, const Ctx& c) {
         if (nz != 1) throw std::runtime_error(d.path() + ": plate span must have exactly one zero component");
         return s;
     }
+    if (type == "disk" || type == "searchableDisk") {
+        s.shape = Surface::Shape::disk;
+        s.o = d3(vec(d, "origin"));
+        const D3a nn = d3(vec(d, "normal"));
+        s.n = div3(nn, mag3(nn));
+        s.radius = d.get<double>("radius");
+        return s;
+    }
+    if (type == "cylinder" || type == "searchableCylinder") {
+        s.shape = Surface::Shape::cylinder;
+        s.p1 = d3(vec(d, "point1"));
+        s.p2 = d3(vec(d, "point2"));
+        s.magDir = mag3(sub3(s.p2, s.p1));
+        s.axis = div3(sub3(s.p2, s.p1), s.magDir);
+        s.radius = d.get<double>("radius");
+        return s;
+    }
     if (type != "triSurface" && type != "triSurfaceMesh")
-        io::refuse(kTool, d.path() + ": surface " + type + " (triSurface and plate are supported)");
+        io::refuse(kTool, d.path() + ": surface " + type + " (triSurface, plate, disk and cylinder are supported)");
     const std::string file = d.get<std::string>("file");
     fs::path path = fs::path(c.caseDir) / "constant" / "geometry" / file;
     if (!fs::exists(path)) path = fs::path(c.caseDir) / "constant" / "triSurface" / file;
@@ -567,6 +785,8 @@ Surface readSurface(const io::Dictionary& d, const Ctx& c) {
 // Nearest intersection of segment a-b with the surface: its normal, or
 // nothing.
 std::optional<Vec3> findLine(const Surface& s, const Vec3& a, const Vec3& b) {
+    if (s.shape == Surface::Shape::disk) return diskLine(s, d3(a), d3(b));
+    if (s.shape == Surface::Shape::cylinder) return cylinderLine(s, d3(a), d3(b));
     const Vec3 d = b - a;
     if (s.plate) {
         const int k = s.normalDir;
@@ -702,14 +922,69 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
         }
         return r;
     }
+    if (type == "patch") {
+        // polyBoundaryMesh::patchSet(dict): `patch` or `patches`, names,
+        // groups or quoted regular expressions; faces in face order.
+        const io::TokenList& ts = d.lookupStream(d.found("patch") ? "patch" : "patches");
+        std::vector<std::pair<bool, std::string>> names;  // (regex, text)
+        for (const io::Token& t : ts) {
+            if (t.type == io::Token::Type::String)
+                names.emplace_back(true, t.text);
+            else if (t.isWord())
+                names.emplace_back(false, t.text);
+        }
+        auto match = [&](const std::string& n) {
+            for (const auto& [re, text] : names)
+                if (re ? std::regex_match(n, std::regex(text)) : n == text) return true;
+            return false;
+        };
+        const PolyMesh& m = *c.mesh;
+        std::vector<char> sel(static_cast<std::size_t>(m.nFaces()), 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            bool hit = match(m.patches[p].name);
+            if (c.extras && p < c.extras->patches.size())
+                for (const std::string& g : c.extras->patches[p].groups) hit = hit || match(g);
+            if (!hit) continue;
+            for (label k = 0; k < m.patches[p].size; ++k) sel[static_cast<std::size_t>(m.patches[p].start + k)] = 1;
+        }
+        ZoneSet r;
+        r.faces = indices(sel);
+        r.flip.assign(r.faces->size(), false);
+        r.oriented = true;
+        return r;
+    }
+    if (type == "normal") {
+        // Faces of the sub-generator whose unit normal is within `tol` of
+        // `normal` (|1 - n.normal| < tol).
+        const std::vector<Sub> subs = subGenerators(d);
+        if (subs.empty()) throw std::runtime_error(d.path() + ": normal needs a zone generator");
+        const ZoneSet sub = runSub(subs.front(), c);
+        if (!sub.faces) throw std::runtime_error(d.path() + ": zone " + subs.front().name + " is not a face zone");
+        Vec3 n = vec(d, "normal");
+        n = n / mag(n);
+        const double tol = d.get<double>("tol");
+        ZoneSet r;
+        r.faces.emplace();
+        for (label f : *sub.faces) {
+            const Vec3& a = c.geo->faceAreas[static_cast<std::size_t>(f)];
+            const Vec3 fn = a / mag(a);
+            if (std::abs(1 - dot(fn, n)) < tol) r.faces->push_back(f);
+        }
+        r.flip.assign(r.faces->size(), false);
+        r.oriented = true;
+        return r;
+    }
     if (type == "face") return faceGenerate(d, c);
     if (type == "plane") return planeGenerate(d, c);
     if (type == "point") return pointGenerate(d, c, zoneName);
     if (type == "union") return unionGenerate(d, c, false);
+    if (type == "intersection") return intersectionGenerate(d, c);
+    if (type == "remove") return removeGenerate(d, c);
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
     io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, plane, point, union, "
+                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
+                          "point, union, intersection, remove, "
                           "difference and surface are supported)");
     return {};
 }
@@ -725,6 +1000,58 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 }
 
 }  // namespace
+
+bool writeOptionalEntries(const std::string& caseDir) {
+    const fs::path cd = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(cd)) return false;
+    const io::Dictionary d = io::readDictionary(cd.string());
+    const io::Dictionary* is = d.findDict("InfoSwitches");
+    return is && is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
+}
+
+GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const std::string& name,
+                           const io::Dictionary& dict, const std::string& caseDir, const char* defaultZoneType,
+                           const std::string& defaultsName) {
+    if (!defaultsName.empty()) {
+        // zoneGenerator's constructor: name, then moveUpdate.
+        if (!dict.found("name")) std::cout << "Default: name " << name << " in \"" << defaultsName << "\"\n";
+        if (!dict.found("moveUpdate")) std::cout << "Default: moveUpdate false in \"" << defaultsName << "\"\n";
+    }
+    const MeshGeometry geo = computeGeometry(mesh);
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &extras;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    io::Dictionary d(dict);
+    if (defaultZoneType) d.setText("zoneType", defaultZoneType);
+    GeneratedZone g;
+    g.type = d.found("type") ? d.get<std::string>("type") : "lookup";
+    const ZoneSet zs = generate(name, d, g.type, c);
+    if (zs.cells) {
+        g.hasCells = true;
+        g.cells = *zs.cells;
+    }
+    if (zs.faces) {
+        g.hasFaces = true;
+        g.faces = *zs.faces;
+    }
+    return g;
+}
+
+std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                                    const std::string& caseDir, std::string& type) {
+    GeneratedZone g = generateZone(mesh, extras, "zone", dict, caseDir, "face");
+    if (!g.hasFaces) throw std::runtime_error(dict.path() + ": the zone generator made no face zone");
+    type = g.type;
+    return g.faces;
+}
 
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                          const std::string& caseDir, const std::string& dictPath) {
@@ -764,7 +1091,7 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
 }
 
 int runCreateZones(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, region;
     bool clear = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -773,36 +1100,62 @@ int runCreateZones(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (s == "-clear") {
                 clear = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela createZones [-case <dir>] [-dict <file>] [-clear]\n"
+                std::cout << "Usage: vela createZones [-case <dir>] [-region <name>] [-dict <file>] [-clear]\n"
                              "Generate cell, face and point zones from system/createZonesDict, as OpenFOAM 13's\n"
                              "createZones does.\n";
                 return 0;
-            } else if (s == "-region" || s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator" || s == "-parallel") {
+            } else if (s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator" || s == "-parallel") {
                 io::refuse(kTool, s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela createZones -help)");
             }
         }
-        if (dictPath.empty())
-            dictPath = (fs::path(caseDir) / "system" / "createZonesDict").string();
-        else if (fs::path(dictPath).is_relative())
-            dictPath = (fs::path(caseDir) / dictPath).string();
+        // systemDict: -dict as given (a directory gets the name appended;
+        // a bare name is looked up in system/[<region>/]), else
+        // system/[<region>/]createZonesDict.
+        std::string shownDict = "createZonesDict";
+        if (!dictPath.empty()) {
+            fs::path dp(dictPath);
+            if (fs::is_directory(dp.is_absolute() ? dp : fs::path(caseDir) / dp)) dp /= "createZonesDict";
+            shownDict = dp.string();
+        }
+        {
+            const fs::path shown(shownDict);
+            if (!dictPath.empty() && shown.has_parent_path())
+                dictPath = (shown.is_absolute() ? shown : fs::path(caseDir) / shown).string();
+            else
+                dictPath = (fs::path(caseDir) / "system" / region / shown).string();
+        }
         // OpenFOAM 13 runs without a system/controlDict (tutorials that keep
         // a controlDict.orig): default write options then.
         std::string timeName = "constant";
         io::WriteOptions wo;
+        std::cout << "Create time\n\n";
+        if (fs::exists(fs::path(caseDir) / "system" / "controlDict")) printTimeDefaults(caseDir);
         if (fs::exists(fs::path(caseDir) / "system" / "controlDict")) {
             const io::ControlDict control = io::readControlDict(caseDir);
-            if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
+            if (!io::listTimes(caseDir).empty()) {
+                timeName = io::startTimeDir(caseDir, control).name;
+            } else {
+                // No time directory: the start time (constant/ counts as
+                // time 0 for firstTime and latestTime).
+                std::ostringstream o;
+                o << (control.startFrom == "startTime" ? control.startTime : 0.0);
+                timeName = o.str();
+            }
             wo = control.writeOptions();
         } else if (!io::listTimes(caseDir).empty()) {
             timeName = io::listTimes(caseDir).front().name;
         }
-        std::cout << "Create mesh for time = " << timeName << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir);
+        std::cout << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << timeName
+                  << "\n\n";
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
+        const std::string location = (fs::path("constant") / region / "polyMesh").string();
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         if (clear) {
@@ -810,19 +1163,19 @@ int runCreateZones(const std::vector<std::string>& argv) {
             extras.faceZones.clear();
             extras.pointZones.clear();
         }
-        std::cout << "Reading \"" << fs::path(dictPath).filename().string() << "\"\n\n";
+        std::cout << "Reading \"" << shownDict << "\"\n\n";
         applyZoneGenerators(mesh, extras, io::readDictionary(dictPath), caseDir, dictPath);
         const fs::path pm(pmDir);
         if (!extras.pointZones.empty())
             io::writeZones(extras.pointZones, (pm / "pointZones").string(), "pointZoneList", "pointLabels", wo,
-                           "constant/polyMesh", true);
+                           location, true);
         if (!extras.cellZones.empty())
-            io::writeZones(extras.cellZones, (pm / "cellZones").string(), "cellZoneList", "cellLabels", wo,
-                           "constant/polyMesh", true);
+            io::writeZones(extras.cellZones, (pm / "cellZones").string(), "cellZoneList", "cellLabels", wo, location,
+                           true);
         if (!extras.faceZones.empty())
-            io::writeZones(extras.faceZones, (pm / "faceZones").string(), "faceZoneList", "faceLabels", wo,
-                           "constant/polyMesh", true);
-        std::cout << "End\n";
+            io::writeZones(extras.faceZones, (pm / "faceZones").string(), "faceZoneList", "faceLabels", wo, location,
+                           true);
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createZones):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

@@ -1,0 +1,142 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "0";
+    object      p_rgh;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [1 -1 -2 0 0 0 0];
+
+internalField   nonuniform List<scalar> 
+62
+(
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1000
+0
+0
+0
+0
+0
+1000
+0
+0
+0
+0
+0
+1000
+0
+0
+0
+0
+0
+1000
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1000
+1000
+0
+0
+0
+1000
+1000
+0
+0
+0
+0
+0
+0
+0
+0
+)
+;
+
+boundaryField
+{
+    walls
+    {
+        type            fixedFluxPressure;
+        gradient        uniform 0;
+        value           nonuniform List<scalar> 
+22
+(
+2500
+2500
+2500
+0
+0
+0
+0
+2500
+2500
+2500
+2500
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+)
+;
+    }
+    top
+    {
+        type            totalPressure;
+        rho             rho;
+        psi             none;
+        gamma           1;
+        p0              uniform 0;
+        value           uniform 0;
+    }
+    amiA
+    {
+        type            cyclicAMI;
+        value           nonuniform List<scalar> 7(0 0 966.6971501 1000 1000 806.2078872 0);
+    }
+    amiB
+    {
+        type            cyclicAMI;
+        value           nonuniform List<scalar> 4(25.38038573 1000 1000 180.88333);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //

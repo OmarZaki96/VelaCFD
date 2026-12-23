@@ -1,0 +1,2 @@
+- `vela blockMesh` on OpenFOAM v2412 cases prints v2412's log (topology statistics, default-patch warnings, merge passes, block cell sizes, mesh summary) and writes cyclicAMI/cyclicACMI patches with v2412's AMI entries and mapped patches with `sampleWorld`/`sampleDatabase`; gate `blockMesh2412` now compares the log too.
+- Dictionaries of OpenFOAM v2412 cases accept a top-level `#message` directive (printed with its file and line, as v2412 does), and v2412 utilities print "profiling initialized" when the controlDict has a `profiling` dictionary.

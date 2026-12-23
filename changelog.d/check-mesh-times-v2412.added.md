@@ -1,0 +1,1 @@
+- `vela checkMesh` on OpenFOAM v2412 cases checks every selected time whose mesh changed (with v2412's "Number of patches has changed" warning) and writes `nonManifoldPoints` in v2412's order.

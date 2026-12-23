@@ -1,0 +1,1 @@
+- On OpenFOAM v2412 cases the hPolynomial enthalpy is now relative to `Href` (default 0) at `Tref` (default 298.15 K), as v2412 has it, so the absolute enthalpy leaves out `Hf`. Liquid evaporation with `enthalpyDifference` now cools droplets as v2412 does: the recycleParticles tutorial's droplets had cooled about 6x more slowly. Gate `hPolynomialV2412`.

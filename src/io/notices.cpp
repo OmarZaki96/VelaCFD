@@ -380,7 +380,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking) {
+                      bool interfaceTracking, bool meshToMesh) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -447,8 +447,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // (the mesh and the solution are the same).
         // A refiner kept with a motion (readDynamicMeshDict) is read by
         // solvers that both move and refine meshes.
+        // A solver that swaps meshes but does not refine them takes only the
+        // meshToMesh topology changer.
+        const Dictionary* topo = d.findDict("topoChanger");
+        const bool meshSwap = meshToMesh && topo && topo->getOrDefault<std::string>("type", "") == "meshToMesh";
         const bool movingRefiner =
-            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && refiningMesh;
+            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && (refiningMesh || meshSwap);
         const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
