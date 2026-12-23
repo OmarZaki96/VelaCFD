@@ -738,6 +738,13 @@ script = "tests/coded/v2412_code_field_grad_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412GradSchemes"
+title = "Gradient schemes of OpenFOAM v2412's skewnessCavity (iterativeGauss, faceLimited, faceMDLimited, Gauss pointLinear and the limiters over them) on vector and scalar fields, against stored OpenFOAM v2412 results"
+shard = "multiphase-b"
+script = "tests/fv/v2412_grad_schemes_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"

@@ -31,7 +31,20 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
 
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
-  `cellLimited leastSquares <k>`. `leastSquares` has OpenFOAM v1912's
+  `cellLimited leastSquares <k>`.
+  `iterativeGauss <interp> <n>` (OpenFOAM v2412) is Gauss linear (whatever
+  the named interpolation) followed by n passes that add, on internal faces,
+  the skew correction vector (Cf - C_P minus its part along d) dotted with
+  the linear face value of the last gradient. `faceLimited <grad> <k>` and
+  `faceMDLimited <grad> <k>` (v2412) bound each face by its two cell values
+  (and fixed-value boundary faces by the patch value), widened by
+  (1/k - 1)(max - min): faceLimited scales each cell gradient by the
+  smallest ratio over its faces (for vectors on gradf = (Cf - C).grad, with
+  OpenFOAM's owner-side-only widening), faceMDLimited moves it face by face
+  as cellMDLimited does. These three refuse meshes with cyclic or processor
+  patches. `Gauss pointLinear` places each face's fan point, as OpenFOAM
+  does, with the weight of the face numbered like the owner cell.
+  `leastSquares` has OpenFOAM v1912's
   weights: |Sf|/|d|^2 times 1 - w (owner) or w (neighbour) on internal
   faces, |Sf|/|d|^2 with the patch-normal delta n (n.(Cf - C)) on boundary
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
