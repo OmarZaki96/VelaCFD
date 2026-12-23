@@ -5,10 +5,11 @@ of them give the same `vela` as a build from source (see the
 [README](../README.md#building)).
 
 > **Tested so far (0.8.0):** the CPU `.deb` is installed and run on the
-> icoFoam cavity, and the Windows `vela.exe` runs that case under Wine,
-> byte-identical to Linux. The CUDA package and image have not yet been
-> run on a real GPU, the Windows build not on real Windows, and the images
-> only start `vela -help`. Please report problems on the
+> icoFoam cavity. The CUDA `.deb` is installed and run on that case on an
+> NVIDIA A100, and every output file is byte-identical to a source build.
+> The released Windows zip runs that case under Wine with the same fields
+> as Linux. The Windows build has not yet been run on real Windows, and the
+> images only start `vela -help`. Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
 ## Linux package (Ubuntu 24.04)
@@ -83,10 +84,6 @@ with OpenMP threads. Compared with the Linux build it leaves out:
 - the GPU backend (use the CUDA package or image under WSL 2 for an NVIDIA GPU),
 - MPI, so decomposed cases run with `vela -parallel` only under WSL 2,
 - `#codeStream` and `coded` entries, which compile a library at run time.
-
-The 0.8.0 zip is attached to its release a little after the other files.
-If a release doesn't list the zip yet, run the Linux package or image
-under WSL 2 meanwhile.
 
 Results are the same as the Linux build's: the binary is cross-compiled with
 MinGW-w64 and CI checks the icoFoam cavity against the Linux result.
