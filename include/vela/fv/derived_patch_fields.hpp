@@ -1602,10 +1602,19 @@ public:
     bool fluidOutput() const { return fluidOutput_; }
     bool userReference() const { return userRef_; }
     scalar Tref() const { return Tref_; }
+    // OpenFOAM 13's own coupling settings (the condition exchanges its
+    // values itself, before the energy equation): commsDir, file,
+    // initByExternal and log; commsDir() is empty without them.
+    const std::string& commsDir() const { return commsDir_; }
+    const std::string& file() const { return file_; }
+    bool initByExternal() const { return initByExternal_; }
+    bool logExchange() const { return logExchange_; }
 
 private:
     bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
     scalar Tref_ = 0;
+    std::string commsDir_, file_;
+    bool initByExternal_ = false, logExchange_ = false;
 };
 
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);

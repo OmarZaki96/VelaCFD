@@ -5076,6 +5076,12 @@ ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& 
     if (userRef_) Tref_ = static_cast<scalar>(d.get<double>("Tref"));
     for (const char* k : {"refValue", "refGradient", "valueFraction", "Tref"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+    if (io::foundationDialect() && d.found("commsDir")) {
+        commsDir_ = d.get<std::string>("commsDir");
+        file_ = d.get<std::string>("file");
+        initByExternal_ = d.get<bool>("initByExternal");
+        logExchange_ = d.getOrDefault<bool>("log", false);
+    }
 }
 
 std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {

@@ -18,6 +18,7 @@
 namespace vela::solvers {
 
 class BuoyantSolver;
+class ExternalCoupled;
 // OpenFOAM 13 externalTemperature walls of a single-region fluid case: the
 // mixed coefficients from the fluid's kappaEff, set before each energy
 // equation as in a region of foamMultiRun (cht_multi_region.cpp).
@@ -108,6 +109,16 @@ protected:
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
     std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
+    // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
+    // values themselves (one per commsDir and file), before the energy
+    // equation once per time step.
+    std::vector<std::unique_ptr<ExternalCoupled>> conditionCouplings_;
+    long long lastConditionCoupling_ = -1;
+    void setupConditionCouplings();
+
+public:
+    // The wall heat flux alphaEff snGrad(he) on patch patchi.
+    void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {

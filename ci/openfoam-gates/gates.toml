@@ -1243,10 +1243,10 @@ estimate = 2
 
 [[gate]]
 name = "foundationBuoyantFluid"
-title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon; externalTemperature and externalCoupledTemperature walls) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_buoyant_fluid_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "foundationBlockedChannel"

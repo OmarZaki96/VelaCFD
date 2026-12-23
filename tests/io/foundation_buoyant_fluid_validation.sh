@@ -21,6 +21,12 @@
 # (emissivity) to Ta; the coefficients come from the fluid's kappaEff
 # before each energy equation. Must-fail control: ceiling h 5 -> 5.5.
 #
+# Case "coupled": the ceiling is OpenFOAM 13's externalCoupledTemperature
+# with its own file exchange (commsDir, file data, initByExternal) with
+# tests/cht/external_slave.py, which answers "T+10 -50 0.5" per face from
+# comms/data.out before each energy equation. Must-fail control: the
+# external program's first values 300 -> 301.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]
@@ -35,6 +41,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationBuoyantFluid"
 FIELDS="$HERE/../solvers/compare_fields.py"
+SLAVE="$HERE/../cht/external_slave.py"
 TOL=${VELA_BUOYANT_FLUID_TOL:-1e-8}
 END=20
 NAMES="U p_rgh p T@300 phi k epsilon nut alphat"
@@ -68,7 +75,7 @@ heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
     printf ')\n'
 }
 
-setUp() {  # dir C1 [external ceiling h]
+setUp() {  # dir C1 [external ceiling h | coupled]
     local c=$1 hExt=${3:-}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -142,7 +149,11 @@ EOF2
     { header uniformDimensionedScalarField pRef; printf 'dimensions [1 -1 -2 0 0 0 0];\nvalue 1e5;\n'; } \
         > "$c/constant/pRef"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' 'type noSlip;' 'type noSlip;'
-    if [ -n "$hExt" ]; then
+    if [ "$hExt" = coupled ]; then
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            'type externalCoupledTemperature; commsDir "${FOAM_CASE}/comms"; file "data"; initByExternal yes; log true; value uniform 300;' \
+            'type zeroGradient;'
+    elif [ -n "$hExt" ]; then
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
             "type externalTemperature; Ta constant 280; h uniform $hExt; thicknessLayers (0.1); kappaLayers (0.5); relaxation 0.8; value uniform 300;" \
             'type externalTemperature; Ta constant 290; Q constant -500; emissivity 0.5; value uniform 300;'
@@ -173,6 +184,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refExt" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -20 "$WORK"/refExt/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refExt/$END/$f" > "$REF/external/$f.gz"; done
+    mkdir -p "$REF/coupled"
+    setUp "$WORK/refCpl" 1.44 coupled
+    (cd "$WORK/refCpl" && blockMesh > log.blockMesh 2>&1) || { tail -20 "$WORK"/refCpl/log.*; exit 1; }
+    python3 "$SLAVE" "$WORK/refCpl" data "" 100:externalCoupledTemperature 300 > "$WORK/refCpl/log.slave" 2>&1 &
+    spid=$!
+    (cd "$WORK/refCpl" && foamRun > log.foamRun 2>&1) || { tail -20 "$WORK"/refCpl/log.*; exit 1; }
+    kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refCpl/$END/$f" > "$REF/coupled/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
@@ -224,6 +243,32 @@ if python3 "$FIELDS" "$WORK/controlExt/$END" "$re" "$TOL" $NAMES > "$WORK/contro
     echo "must-fail control PASSED: the comparison cannot see the ceiling h"; fail=1
 else
     echo "PASS must-fail control (ceiling h 5 -> 5.5)"
+fi
+runCoupled() {  # dir first-value
+    python3 "$SLAVE" "$1" data "" 100:externalCoupledTemperature "$2" > "$1/log.slave" 2>&1 &
+    local spid=$!
+    runVela "$1"
+    kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+}
+rc="$WORK/referenceCpl/$END"
+rm -rf "$WORK/referenceCpl"; mkdir -p "$rc"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/coupled/$f.gz" > "$rc/$f"; done
+setUp "$WORK/coupled" 1.44 coupled
+runCoupled "$WORK/coupled" 300
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/coupled/$END" "$rc" "$TOL" $NAMES; then
+    echo "PASS coupled (externalCoupledTemperature exchanging its own files)"
+else
+    echo "FAIL coupled (externalCoupledTemperature exchanging its own files)"; fail=1
+fi
+setUp "$WORK/controlCpl" 1.44 coupled
+runCoupled "$WORK/controlCpl" 301
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlCpl/$END" "$rc" "$TOL" $NAMES > "$WORK/controlCpl/compare.log" 2>&1; then
+    cat "$WORK/controlCpl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the external values"; fail=1
+else
+    echo "PASS must-fail control (first external values 300 -> 301)"
 fi
 [ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
     { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }
