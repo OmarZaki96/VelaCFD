@@ -186,6 +186,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           s.movingMesh = movingMesh || engineMesh;
           s.overset = overset;
           s.engineMesh = engineMesh;
+          // OpenFOAM 13 non-conformal couples stitched again at every move
+          // (fluid).
+          s.stitchMovingCouples = movingMesh && !engineMesh && !buoyant && !overset;
           // reactingParcelFoam (pressureControl with pRefRequired false):
           // the transient p_rgh equation gets no reference cell.
           s.noPressureReference = buoyant && !rhoIO && !overset;
@@ -1567,7 +1570,9 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
-    const bool foundationCorrector = transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_;
+    // (On moving meshes too: OpenFOAM 13 has one corrector, with
+    // makeRelative and correctRhoUf.)
+    const bool foundationCorrector = transient_ && foundationPressureWork_ && !legacyPressure_;
     if (foundationCorrector) {
         rhoFromThermo();
         relaxRho();
@@ -2071,6 +2076,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             rhoFromThermo();
             relaxRho();
         }
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();

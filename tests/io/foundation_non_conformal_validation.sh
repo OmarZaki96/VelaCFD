@@ -55,6 +55,14 @@
 # moved points and reach the walls across the stitched faces. U, p, phi, k,
 # epsilon, nut, Uf and meshPhi. Must-fail control: velocity 0.25 -> 0.2525.
 #
+# Seventh case (fluid): the rotor case with the compressible fluid solver
+# (perfect gas at 1e5 Pa, a heated rotor wall): OpenFOAM 13's pressure
+# corrector on the moving mesh and rhoUf mapped across each new stitch.
+# U, p, T, rho, phi, rhoUf and meshPhi. (At 1e3 Pa a 5e-9 gap is left in
+# U and T at the rotor's couple cells after the second outer corrector,
+# unexplained; OpenFOAM 13 against itself with another p preconditioner
+# agrees to 2e-11.) Must-fail control: omega 1 -> 1.001.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
@@ -76,6 +84,7 @@ FANFIELDS="U p phi k epsilon nut"
 ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
+FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
 ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
@@ -488,6 +497,49 @@ EOF
     } > "$c/0/p"
 }
 
+# The rotor case with the compressible fluid solver.
+fluidCase() {  # dir omega
+    local c=$1
+    rotorCase "$c" "$2"
+    sed -i 's/^solver incompressibleFluid;/solver fluid;/' "$c/system/controlDict"
+    { header dictionary physicalProperties
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1005; Hf 0; }
+    transport { mu 0.01; Pr 0.7; }
+}
+EOF
+    } > "$c/constant/physicalProperties"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,K) Gauss linear;
+    div(phi,h) Gauss upwind;
+    div(phi,(p|rho)) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    sed -i 's/"(pcorr|p).\*" {/"(pcorr|p|rho).*" {/; s/"U.\*" {/"(U|h).*" {/; s/ pRefCell 0; pRefValue 0;//' "$c/system/fvSolution"
+    sed -i 's/dimensions \[0 2 -2 0 0 0 0\];/dimensions [1 -1 -2 0 0 0 0];/; s/internalField uniform 0;/internalField uniform 1e5;/' "$c/0/p"
+    sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
+}
+
 # The patches createNonConformalCouples adds (zero faces, at the end of the
 # boundary; the faces stay on the original patches).
 addCouplePatches() {  # dir
@@ -553,16 +605,17 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
     rotorCase "$WORK/refmeshphi" 1 meshphi
     slideCase "$WORK/refslide" 0.25
+    fluidCase "$WORK/reffluid" 1
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor refmeshphi refslide; do
+    for c in ref reffan refrotor refmeshphi refslide reffluid; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
@@ -572,6 +625,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -595,6 +649,9 @@ for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
 rl="$WORK/reference/slide/$FANEND"
 mkdir -p "$rl"
 for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
+rc="$WORK/reference/fluid/$ROTEND"
+mkdir -p "$rc"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -752,6 +809,25 @@ if python3 "$FIELDS" "$WORK/slidecontrol/$FANEND" "$rl" "$TOL" $SLIDEFIELDS > "$
     echo "must-fail control PASSED: the comparison cannot see the slide"; fail=1
 else
     echo "PASS must-fail control (slide velocity 0.25 -> 0.2525)"
+fi
+
+fluidCase "$WORK/fluid" 1
+runVela "$WORK/fluid"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluid/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS; then
+    echo "PASS compressible fluid on a rotating non-conformal couple"
+else
+    echo "FAIL compressible fluid on a rotating non-conformal couple"; fail=1
+fi
+
+fluidCase "$WORK/fluidcontrol" 1.001
+runVela "$WORK/fluidcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidcontrol/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS > "$WORK/fluidcontrol/compare.log" 2>&1; then
+    cat "$WORK/fluidcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the fluid case's rotation"; fail=1
+else
+    echo "PASS must-fail control (fluid omega 1 -> 1.001)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

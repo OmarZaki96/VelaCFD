@@ -827,10 +827,10 @@ std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorr
 // face velocity and the fluxes at every level.
 void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
                                                    const NonConformalStitchLayout& after, double deltaT) {
-    if (setup_.pressureName != "p" || compressible_ || !setup_.stitchMovingCouples)
+    if (setup_.pressureName != "p" || !setup_.stitchMovingCouples)
         io::refuse("nonConformalCyclic",
                    "OpenFOAM 13 non-conformal couples on moving meshes are supported in "
-                   "incompressibleFluid (pimpleFoam) only");
+                   "incompressibleFluid and fluid only");
     const label nf = ctx_->nFaces();
     if (meshPhiPrev_.size() == nf) remapNonConformalMeshFlux(&before, after, meshPhiPrev_);
     {
@@ -888,6 +888,10 @@ void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& 
     const label nif = ctx_->nInternalFaces();
     for (const auto& o : layout.origs) U.patchField(o.errorPatch).evaluate(U.internal().data(), U.boundary().data());
     if (ctx_->nGhosts() > 0) U.updateGhosts();
+    // OpenFOAM 13 re-interpolates a face velocity only where it finds the
+    // volume field of its name without the "f" (surfaceToVolVelocity):
+    // `fluid`'s rhoUf has no rhoU, so it keeps its mapped values.
+    if (compressible_) return;
     const auto Ui = fv::fvc::interpolate(U);
     const Vec3* ui = Ui.values().data();
     Vec3* uf = Uf_.data();
