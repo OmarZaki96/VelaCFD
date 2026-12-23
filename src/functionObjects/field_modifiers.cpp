@@ -22,6 +22,7 @@
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fa/kinematic_thin_film.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -498,6 +499,31 @@ SetTimeStep::SetTimeStep(Host& host, std::string name, const io::Dictionary& dic
     }
     std::shared_ptr<fv::Function1<scalar>> f = fv::Function1<scalar>::New("deltaT", dict);
     host.setDeltaTFunction([f](double t) { return static_cast<double>(f->value(t)); });
+}
+
+// setTimeStepFaRegionsFunctionObject::regionDeltaT: Co the largest film
+// Courant number at the current step; when above 0,
+// deltaT * min(min(f, 1 + 0.1 f), 1.2), f = regionFaMaxCo/(Co + SMALL).
+SetTimeStepFaRegion::SetTimeStepFaRegion(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!host.caseRef().control().adjustTimeStep)
+        throw std::runtime_error(dict.path() +
+                                 ": set adjustTimeStep true to allow time step control (setTimeStepFaRegion)");
+    const double maxCo = host.caseRef().control().dict.get<double>("regionFaMaxCo");
+    host.setDeltaTAdjuster([maxCo](double deltaT) {
+        bool adjust = false;
+        double co = 0;
+        for (const fa::KinematicThinFilm* f : fa::KinematicThinFilm::instances()) {
+            const double c = f->courantNumber(deltaT);
+            if (co < c) {
+                co = c;
+                adjust = true;
+            }
+        }
+        if (!adjust) return deltaT;
+        const double fact = maxCo / (co + 1e-15);
+        return std::min(std::min(fact, 1.0 + 0.1 * fact), 1.2) * deltaT;
+    });
 }
 
 }  // namespace vela::functionObjects

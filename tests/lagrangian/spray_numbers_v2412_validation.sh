@@ -6,14 +6,15 @@
 # tutorial's): ReynoldsNumber (ThermoReynoldsNumber), WeberNumber
 # (ReactingWeberNumber), NusseltNumber and HeatTransferCoeff, and v2412's
 # RosinRammler size distribution (`lambda`, truncated by its cumulative
-# values).
+# values), and particleDose (here with GName T: the dose D of a parcel adds
+# T[cell] deltaT each step, after the evolve).
 #
 # The aachenBomb tutorial (copied at run time) made the v2412 one: sizes
 # with `lambda`, the four cloud functions; coarsened to 11x11x25 cells,
 # chemistry off and combustionModel none, CHEMKIN files converted with
 # `vela chemkinToFoam`, every linear solver converged to 1e-14 (absolute),
 # relTol 0, run 5e-5 s (20 steps, ~300 parcels), written every 2.5e-5 s.
-# The parcels' Re, We, Nu, htc, d, T and U must match the stored v2412
+# The parcels' Re, We, Nu, htc, D, d, T and U must match the stored v2412
 # reference within 1e-9 (relative; absolute below 1e-14).
 #
 # v2412 facts: Re, Nu and htc use the parcel's surface values
@@ -98,7 +99,8 @@ s = open(case + '/' + p).read()
 s = re.sub(r'(RosinRammlerDistribution\s*\{[^}]*?)\n(\s*)d(\s+[^;]+;)', r'\1\n\2lambda\3', s)
 s = re.sub(r'\ncloudFunctions\s*\{(\}|.*?\n\})', '\ncloudFunctions\n{\n    WeberNumber1 { type WeberNumber; }\n'
            '    ReynoldsNumber1 { type ReynoldsNumber; }\n    NusseltNumber1 { type NusseltNumber; }\n'
-           '    HeatTransferCoeff1 { type HeatTransferCoeff; }\n}', s, flags=re.S)
+           '    HeatTransferCoeff1 { type HeatTransferCoeff; }\n'
+           '    particleDose1 { type particleDose; GName T; }\n}', s, flags=re.S)
 if T0 != '320':
     s = re.sub(r'(\n\s*T0\s+)320;', r'\g<1>' + T0 + ';', s)
 open(case + '/' + p, 'w').write(s)
@@ -116,7 +118,7 @@ extract() {  # case out
     rm -rf "${o:?}"
     mkdir -p "$o"
     for t in 2.5e-05 5e-05; do
-        for f in Re We Nu htc d T U; do cp "$c/$t/lagrangian/sprayCloud/$f" "$o/${f}_$t"; done
+        for f in Re We Nu htc D d T U; do cp "$c/$t/lagrangian/sprayCloud/$f" "$o/${f}_$t"; done
     done
 }
 

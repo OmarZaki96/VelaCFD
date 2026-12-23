@@ -1544,6 +1544,15 @@ public:
     void execute() override {}
 };
 
+// setTimeStepFaRegion (v2412): shortens the step so that the finite-area
+// films' Courant number stays below regionFaMaxCo (controlDict).
+class SetTimeStepFaRegion : public FunctionObject {
+public:
+    SetTimeStepFaRegion(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setTimeStepFaRegion"; }
+    void execute() override {}
+};
+
 // fieldCoordinateSystemTransform: vector fields in the axes of
 // `coordinateSystem` (scalars copied), as <field>:Transformed.
 class FieldCoordinateSystemTransform : public FunctionObject {

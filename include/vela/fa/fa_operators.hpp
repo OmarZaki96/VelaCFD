@@ -361,7 +361,8 @@ FaMatrix<T> famDiv(const EdgeField<double>& phi, AreaField<T>& psi, const std::v
         }
     }
     // fam += edgeIntegrate(flux - phi*euclidianInterpolate): zero for
-    // scalars, the frame rotation's correction for vectors.
+    // scalars, the frame rotation's correction for vectors; for vectors
+    // also fam::div's removal of the explicit divergence's normal part.
     addConvectionCorrection(a, phi, psi, w);
     return a;
 }

@@ -2577,9 +2577,16 @@ void KinematicCloud::readProperties() {
             if (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo)
                 refuse("surfaceFilmModel", rel + ": " + fm + " needs a reacting cloud");
             film_.of13 = of13Film;
+            film_.model = fm;
             const io::Dictionary& fc = sm.subDict(fm + "Coeffs");
             const std::string it = fc.get<std::string>("interactionType");
             film_.ejectedParcelType = fc.getOrDefault<label>("ejectedParcelType", -1);
+            // v2412 (ThermoSurfaceFilm on a KinematicSurfaceFilm): read for
+            // finite-area films (velocityFilmShell walls, see useAreaFilm).
+            if (fc.found("injectionOffset")) film_.injectionOffset = fc.get<double>("injectionOffset");
+            if (fc.found("minDiameter")) film_.minDiameter = fc.get<double>("minDiameter");
+            if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
+                refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm parcelTypes is not supported yet");
             if (reacting_.spray)
                 refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
             if (it == "absorb")
@@ -2597,6 +2604,9 @@ void KinematicCloud::readProperties() {
                 film_.deltaWet = fc.get<double>("deltaWet");
                 film_.splashParcelType = fc.getOrDefault<label>("splashParcelType", -1);
                 film_.parcelsPerSplash = fc.getOrDefault<int>("parcelsPerSplash", 2);
+                // v2412 only (finite-area films): fixed splash diameter bounds.
+                film_.dMinSplash = fc.getOrDefault<double>("dMinSplash", -1.0);
+                film_.dMaxSplash = fc.getOrDefault<double>("dMaxSplash", -1.0);
                 film_.Adry = fc.get<double>("Adry");
                 film_.Awet = fc.get<double>("Awet");
                 film_.Cf = fc.get<double>("Cf");
@@ -2606,9 +2616,31 @@ void KinematicCloud::readProperties() {
                     throw std::runtime_error(rel +
                                              ": splashBai needs the carrier's liquids (thermophysicalProperties)");
             }
+        } else if (fm == "kinematicSurfaceFilm") {
+            // v2412 KinematicSurfaceFilm on the finite-area film of a
+            // velocityFilmShell wall (the solver attaches it).
+            const io::Dictionary& fc = sm.subDict("kinematicSurfaceFilmCoeffs");
+            const std::string it = fc.get<std::string>("interactionType");
+            film_.areaFilm = true;
+            film_.model = fm;
+            film_.ejectedParcelType = fc.getOrDefault<label>("ejectedParcelType", -1);
+            film_.injectionOffset = fc.getOrDefault<double>("injectionOffset", 1.1);
+            film_.minDiameter = fc.getOrDefault<double>("minDiameter", -1.0);
+            if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
+                refuse("surfaceFilmModel", rel + ": kinematicSurfaceFilm parcelTypes is not supported yet");
+            if (it == "absorb")
+                film_.interaction = 0;
+            else if (it == "bounce")
+                film_.interaction = 1;
+            else if (it == "splashBai")
+                refuse("surfaceFilmModel",
+                       rel + ": kinematicSurfaceFilm splashBai is not supported yet (absorb, bounce)");
+            else
+                throw std::runtime_error(rel + ": kinematicSurfaceFilm: unknown interactionType " + it +
+                                         " (absorb, bounce, splashBai)");
         } else if (fm != "none") {
             refuse("surfaceFilmModel", rel + ": surfaceFilmModel " + fm + " is not supported yet (none, " +
-                                           (foundation_ ? "cloudFilmTransfer)" : "thermoSurfaceFilm)"));
+                                           (foundation_ ? "cloudFilmTransfer)" : "thermoSurfaceFilm, kinematicSurfaceFilm)"));
         }
     }
     noneModel("stochasticCollisionModel");
@@ -2833,6 +2865,13 @@ void KinematicCloud::readProperties() {
                 f.np.resize(f.patches.size());
                 f.cumulative.assign(f.patches.size(), std::vector<double>(static_cast<std::size_t>(f.nBins), 0.0));
                 histFns_.push_back(std::move(f));
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (type == "particleDose") {
+                // v2412 ParticleDose: D += G[cell] deltaT per parcel, by list
+                // position (the "D" list is shared by every particleDose).
+                doseG_.push_back(fd->getOrDefault<std::string>("GName", "G"));
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
@@ -3067,7 +3106,9 @@ bool KinematicCloud::sequentialMove(bool correct) const {
     if (correct) return false;
     const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
     const bool kids = thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6);
-    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids ||
+    // splashBai draws random numbers too (ThermoSurfaceFilm on a film).
+    const bool splash = film_.interaction == 2 && film_.patch >= 0;
+    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids || splash ||
            (coupled_ && !transient_) || exactSources();
 }
 
@@ -3436,6 +3477,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const Vec3* fNf = filmK ? filmNf_.data() : nullptr;
     const Vec3* fCf = filmK ? filmCf_.data() : nullptr;
     const double fDeltaWet = film_.deltaWet, fAdry = film_.Adry, fAwet = film_.Awet, fCfc = film_.Cf;
+    // v2412 KinematicSurfaceFilm::splashInteraction (finite-area films):
+    // optional dMinSplash/dMaxSplash, and coeff1 sums from the second parcel.
+    const bool fV2412 = film_.areaFilm;
+    const double fDMinS = fV2412 ? film_.dMinSplash : -1.0, fDMaxS = fV2412 ? film_.dMaxSplash : -1.0;
     const int fPps = film_.parcelsPerSplash;
     const bool fOf13 = filmK && film_.of13;
     // OpenFOAM 13 MomentumParcel::move limits the fraction as
@@ -4173,8 +4218,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const double mSplash = mTot * mRatio;
                                         const double Ns = 5.0 * (We / Wec - 1.0);
                                         const double dBar = 1 / std::cbrt(6.0) * std::cbrt(mRatio / Ns) * d + 1e-150;
-                                        const double dMax = 0.9 * std::cbrt(mRatio) * d;
-                                        const double dMin = 0.1 * dMax;
+                                        const double dMax = fDMaxS > 0 ? fDMaxS : 0.9 * std::cbrt(mRatio) * d;
+                                        const double dMin = fDMinS > 0 ? fDMinS : 0.1 * dMax;
                                         const double K = std::exp(-dMin / dBar) - std::exp(-dMax / dBar);
                                         double ESigmaSec = 0;
                                         double dNew[kMaxSplash], npNew[kMaxSplash];
@@ -4200,7 +4245,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             const double logD = std::log(double(d));
                                             const double coeff2 = std::log(dNew[0]) - logD + 1e-150;
                                             double coeff1 = 0;
-                                            for (int q = 0; q < fPps; ++q) {
+                                            for (int q = fV2412 ? 1 : 0; q < fPps; ++q) {
                                                 const double l1 = std::log(dNew[q]) - logD;
                                                 coeff1 += l1 * l1;
                                             }
@@ -4637,6 +4682,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             if (ff[k] < 0) continue;
             filmHits_.push_back(FilmHit{ff[k], double(fm[k]), double(fp[k]), double(fe[k]), fu[k]});
             ++filmTransferred_;
+            filmMassTransferred_ += double(fm[k]);
         }
         if (filmSplash) filmSplashed_ += childCount_.toHost()[0];
     }
@@ -5209,6 +5255,8 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
 
 }  // namespace
 
+void KinematicCloud::useAreaFilm() { film_.areaFilm = true; }
+
 void KinematicCloud::attachFilm(const std::vector<std::string>& patchNames) {
     // The film's primary patches: their faces numbered on in the order
     // given (k), with their unit face normals and face centres.
@@ -5471,6 +5519,7 @@ void KinematicCloud::readConeV1912(Injector& in, const std::string& rel, const i
     for (std::size_t i = 0; i < ps.size(); ++i) {
         if (in.coneCells[i] == -2) throw std::runtime_error(where + ": cannot find the parcel injection cell");
         in.conePos[i] = D3v{double(ps[i].x), double(ps[i].y), double(ps[i].z)};
+        in.coneOrder.push_back(static_cast<label>(i));
     }
 }
 
@@ -6652,13 +6701,14 @@ void KinematicCloud::injectFromFilm() {
         const Vec3 Cf = mesh_.geometry().faceCentres[gf];
         const double magSf = std::sqrt(double(dotOF(Sf, Sf)));
         const double offset = std::max(e.d, double(dFilm[j]));
-        const double o = 1.1 * offset;
+        const double o = (film_.areaFilm ? film_.injectionOffset : 1.1) * offset;
         const Vec3 p{static_cast<scalar>(double(Cf.x) - o * double(Sf.x) / magSf),
                      static_cast<scalar>(double(Cf.y) - o * double(Sf.y) / magSf),
                      static_cast<scalar>(double(Cf.z) - o * double(Sf.z) / magSf)};
         const label oid = (*origCounter_)++;
         const double vol = pi / 6.0 * (e.d * e.d * e.d);
-        const double np = e.mass / e.rho / vol;
+        double np = e.mass / e.rho / vol;
+        if (film_.areaFilm && film_.minDiameter != -1 && e.d < film_.minDiameter) np = 0;
         if (!(np > 0.001)) continue;
         TrackState st;
         st.cell = cell;
@@ -6671,9 +6721,11 @@ void KinematicCloud::injectFromFilm() {
         pushNewParcel(hn, st, e.U, static_cast<scalar>(e.d), static_cast<scalar>(e.rho), static_cast<scalar>(np), oid,
                       tid);
         const std::size_t k = hn.size() - 1;
-        setParcelThermo(hn, k);  // T0, Cp0, Y0; mass0 = mass (film d and rho)
-        hn.T[k] = static_cast<scalar>(e.T);
-        hn.Cp[k] = static_cast<scalar>(e.Cp);
+        if (reacting_.kind != CloudKind::kinematic) {
+            setParcelThermo(hn, k);  // T0, Cp0, Y0; mass0 = mass (film d and rho)
+            hn.T[k] = static_cast<scalar>(e.T);
+            hn.Cp[k] = static_cast<scalar>(e.Cp);
+        }
         pos.push_back(p);
         ++filmInjected_;
     }
@@ -7001,7 +7053,17 @@ void KinematicCloud::inject(double time, double deltaT) {
                                                  ": cannot find parcel injection cell for (" + std::to_string(p.x) +
                                                  " " + std::to_string(p.y) + " " + std::to_string(p.z) + ")");
                 } else if (in.type == 7) {
-                    const std::size_t i = static_cast<std::size_t>(k) % in.conePos.size();
+                    if (v2412Injection_ || io::v2412Dialect()) {
+                        // v2412: rnd.shuffle(injectorOrder_) (Fisher-Yates
+                        // from the end, Random::position<label>(0, i)).
+                        for (label q = static_cast<label>(in.coneOrder.size()) - 1; q > 0; --q) {
+                            const label j = std::min(static_cast<label>(rnd_.sample01() * double(q + 1)), q);
+                            std::swap(in.coneOrder[static_cast<std::size_t>(j)],
+                                      in.coneOrder[static_cast<std::size_t>(q)]);
+                        }
+                    }
+                    const std::size_t i =
+                        static_cast<std::size_t>(in.coneOrder[static_cast<std::size_t>(k) % in.conePos.size()]);
                     p = Vec3{static_cast<scalar>(in.conePos[i].x), static_cast<scalar>(in.conePos[i].y),
                              static_cast<scalar>(in.conePos[i].z)};
                     cell = in.coneCells[i];
@@ -7125,7 +7187,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 } else if (in.type == 7) {
                     // ConeInjection::setProperties (v1912): the cone angle,
                     // the azimuth, the velocity, then the size.
-                    const std::size_t i = static_cast<std::size_t>(k) % in.conePos.size();
+                    const std::size_t i =
+                        static_cast<std::size_t>(in.coneOrder[static_cast<std::size_t>(k) % in.conePos.size()]);
                     const double t = timeInj - in.SOI;
                     const double ti = in.thetaInner.value(t), to = in.thetaOuter.value(t);
                     const double coneAngle = (ti + rnd_.sample01() * (to - ti)) * pi / 180.0;
@@ -7795,6 +7858,19 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     info();
     if (voidFraction_) finishTheta();
     if (numbersOn() && writeTime) dimensionlessNumbers();
+    if (!doseG_.empty()) {
+        // ParticleDose::postEvolve: the list keeps its values by position
+        // (resized to the parcel count, new entries 0).
+        if (doseFields_.size() != doseG_.size())
+            throw std::logic_error("cloud " + name_ + ": particleDose: the carrier fields were not set");
+        const label n = parcels_.size();
+        dose_.resize(static_cast<std::size_t>(n), 0.0);
+        const auto st = parcels_.state.toHost();
+        for (const std::vector<double>& G : doseFields_)
+            for (label i = 0; i < n; ++i)
+                dose_[static_cast<std::size_t>(i)] +=
+                    G[static_cast<std::size_t>(st[static_cast<std::size_t>(i)].cell)] * deltaT;
+    }
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
 }
@@ -8448,7 +8524,12 @@ void KinematicCloud::info() const {
         log_ << "    Injector :\n"
              << "      - parcels added               = 0\n"
              << "      - mass introduced             = 0\n";
-    if (film_.interaction >= 0)
+    if (film_.interaction >= 0 && film_.areaFilm)
+        log_ << "    Surface film:\n      - parcels absorbed            = " << filmTransferred0_ + filmTransferred_
+             << "\n      - mass absorbed               = " << num(filmMassTransferred0_ + filmMassTransferred_)
+             << "\n      - parcels ejected             = " << filmInjected0_ + filmInjected_
+             << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
+    else if (film_.interaction >= 0)
         log_ << "    Surface film:\n      - parcels absorbed            = " << filmTransferred0_ + filmTransferred_
              << "\n      - parcels ejected             = " << filmInjected0_ + filmInjected_
              << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
@@ -10134,6 +10215,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
     const std::string out = dir + "/lagrangian/" + name_;
     std::filesystem::create_directories(out);
+    if (!doseG_.empty() && !dose_.empty() && dose_.size() == static_cast<std::size_t>(parcels_.size()))
+        writeList(out + "/D", "scalarField", loc, "D", dose_, [prec](double x) { return fmt(x, prec); });
     // writeFormat binary: the parcel files are written as text with every
     // digit, then rewritten in binary (below).
     const bool binary = case_.control().writeFormat == "binary";
@@ -10491,7 +10574,13 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 }
                 os << "}\n\n";
             }
-            if (film_.interaction >= 0)
+            if (film_.interaction >= 0 && film_.areaFilm)
+                os << "surfaceFilmModel\n{\n    " << film_.model << "\n    {\n        nParcelsTransferred "
+                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
+                   << filmInjected0_ + filmInjected_ << ";\n        massTransferred "
+                   << fmt(filmMassTransferred0_ + filmMassTransferred_, prec) << ";\n        nParcelsSplashed "
+                   << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
+            else if (film_.interaction >= 0)
                 os << "surfaceFilmModel\n{\n    " << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
                    << "\n    {\n        nParcelsTransferred "
                    << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
@@ -10589,6 +10678,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         for (auto& m : escapeMass_) m.fold();
         for (auto& m : stickMass_) m.fold();
         filmTransferred0_ += filmTransferred_;
+        filmMassTransferred0_ += filmMassTransferred_;
+        filmMassTransferred_ = 0;
         filmSplashed0_ += filmSplashed_;
         filmInjected0_ += filmInjected_;
         filmTransferred_ = 0;
@@ -10919,7 +11010,8 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                     in.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
                 }
         if (const io::Dictionary* sf = op.findDict("surfaceFilmModel"))
-            if (const io::Dictionary* t = sf->findDict(film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")) {
+            if (const io::Dictionary* t = sf->findDict(film_.model)) {
+                filmMassTransferred0_ = t->getOrDefault<double>("massTransferred", 0.0);
                 filmTransferred0_ = static_cast<label>(t->getOrDefault<double>("nParcelsTransferred", 0.0));
                 filmInjected0_ = static_cast<label>(t->getOrDefault<double>("nParcelsInjected", 0.0));
                 filmSplashed0_ = static_cast<label>(t->getOrDefault<double>("nParcelsSplashed", 0.0));

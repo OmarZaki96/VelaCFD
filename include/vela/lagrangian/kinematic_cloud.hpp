@@ -355,6 +355,19 @@ public:
     // (mass, tangential momentum, impingement pressure, energy, per patch
     // face, in OpenFOAM's order) are taken after the evolve.
     bool surfaceFilmModel() const { return film_.interaction >= 0; }
+    // kinematicSurfaceFilm: the film is a finite-area film (velocityFilmShell).
+    bool areaSurfaceFilm() const { return film_.interaction >= 0 && film_.areaFilm; }
+    // thermoSurfaceFilm on a finite-area film (v2412 velocityFilmShell
+    // wall, no film region): the solver found the film.
+    void useAreaFilm();
+    // v2412 injection forms (coneInjection's injector shuffle): set by
+    // solvers that only exist in v2412, or for v2412-only boundary
+    // conditions (velocityFilmShell films).
+    void setV2412Injection() { v2412Injection_ = true; }
+    // particleDose: the carrier fields it reads (GName), one per function;
+    // the solver gives their cell values before each evolve.
+    const std::vector<std::string>& doseFieldNames() const { return doseG_; }
+    void setDoseFields(std::vector<std::vector<double>> G) { doseFields_ = std::move(G); }
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
@@ -433,6 +446,7 @@ public:
     void setV2412BasicCloud() {
         colliding_ = false;
         writeUCorrect_ = true;
+        v2412Injection_ = true;
     }
     // KinematicCloud::evolve for the time step ending at `time`: the cloud
     // evolves when it is active and (cloudSolution::solveThisStep) at a
@@ -624,6 +638,7 @@ private:
     scalar alphaMax_ = 1;
     bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
     bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
+    bool v2412Injection_ = false;  // v2412 injection forms (coneInjection's injector shuffle)
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;
     std::unique_ptr<PairCollision> collision_;
@@ -722,6 +737,9 @@ private:
         // cell; Umag a function of the time since SOI. Parcel i of a step
         // leaves injector i % n.
         std::vector<D3v> conePos, coneAxis, coneTan1, coneTan2;
+        // v2412 ConeInjection: injectorOrder_ (identity at construction),
+        // shuffled (Random::shuffle) before each parcel's position.
+        std::vector<label> coneOrder;
         std::vector<label> coneCells;
         TimeFunction coneUmag;
         double mScale13 = 1;
@@ -1041,9 +1059,19 @@ private:
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
         bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
+        double dMinSplash = -1, dMaxSplash = -1;
+        // v2412 KinematicSurfaceFilm on a finite-area film (velocityFilmShell):
+        // ejected parcels at injectionOffset max(d, h), none below
+        // minDiameter (-1: no limit); the absorbed mass is counted.
+        bool areaFilm = false;
+        double injectionOffset = 1.1, minDiameter = -1;
+        std::string model = "thermoSurfaceFilm";
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;
+    std::vector<std::string> doseG_;
+    std::vector<std::vector<double>> doseFields_;
+    std::vector<double> dose_;
     Array<Vec3> filmUw_, filmNf_, filmCf_;
     std::vector<label> filmFaces_;  // the film patches' faces (FvMesh numbering), in film face order
     Array<label> filmKOfB_;         // per boundary face: its film face index, -1 off the film
@@ -1057,6 +1085,7 @@ private:
     // and the totals at the last write or restart).
     mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
+    mutable double filmMassTransferred_ = 0, filmMassTransferred0_ = 0;
     static constexpr int kMaxSplash = 8;
 };
 
