@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -259,8 +260,23 @@ public:
     void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
         hFaceAreas_ = std::move(weights);
         hFaceMagSf_ = std::move(magSf);
+        faceAreaSource_ = nullptr;
+    }
+    // The same, copied from the device only when a GAMG agglomeration asks
+    // for them (a moving mesh sets them at every move).
+    void setFaceAreas(std::shared_ptr<const Array<scalar>> weights, std::shared_ptr<const Array<scalar>> magSf) {
+        hFaceAreas_.clear();
+        hFaceMagSf_.clear();
+        faceAreaSource_ = [weights, magSf](std::vector<scalar>& w, std::vector<scalar>& m) {
+            w = weights->toHost();
+            if (magSf) m = magSf->toHost();
+        };
     }
     const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        if (faceAreaSource_) {
+            faceAreaSource_(hFaceAreas_, hFaceMagSf_);
+            faceAreaSource_ = nullptr;
+        }
         return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
     }
 
@@ -275,8 +291,9 @@ private:
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_, hRowDiagShares_;
-    std::vector<scalar> hFaceAreas_;
-    std::vector<scalar> hFaceMagSf_;
+    mutable std::vector<scalar> hFaceAreas_;
+    mutable std::vector<scalar> hFaceMagSf_;
+    mutable std::function<void(std::vector<scalar>&, std::vector<scalar>&)> faceAreaSource_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;

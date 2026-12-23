@@ -130,9 +130,10 @@ void FvContext::buildAddressing() {
         // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
         // before; fewer V-cycles on some meshes, e.g. pitzDaily.) Computed
         // on the device, where a moving mesh's geometry is.
-        Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
-        if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
-        ldu_->setFaceAreas(a.toHost(), am.toHost());
+        auto a = std::make_shared<Array<scalar>>(v.nInternalFaces);
+        auto am = std::make_shared<Array<scalar>>(v.nInternalFaces);
+        if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a->data(), am->data());
+        ldu_->setFaceAreas(std::shared_ptr<const Array<scalar>>(a), std::shared_ptr<const Array<scalar>>(am));
     }
 }
 

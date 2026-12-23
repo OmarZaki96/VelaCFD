@@ -582,16 +582,18 @@ void Forces::distribute() {
         force_[k] = zero;
         moment_[k] = zero;
     }
-    const auto& geo = host_.context().mesh().hostGeometry();
+    // The host geometry only where it is read (a moving mesh copies it
+    // back from the device after every move).
     if (writeFields_) {
-        fieldForceCells_.assign(geo.cellCentres.size(), Vec3{});
-        fieldMomentCells_.assign(geo.cellCentres.size(), Vec3{});
+        fieldForceCells_.assign(static_cast<std::size_t>(host_.context().mesh().nCells()), Vec3{});
+        fieldMomentCells_.assign(static_cast<std::size_t>(host_.context().mesh().nCells()), Vec3{});
         fieldForceFaces_.assign(static_cast<std::size_t>(host_.context().nBoundaryFaces()), Vec3{});
         fieldMomentFaces_ = fieldForceFaces_;
     }
     if (porosity_ && !binsReady_) {
         // The bin extents include the porous cells (v1912 initialiseBins).
         std::vector<Vec3> centres;
+        const auto& geo = host_.context().mesh().hostGeometry();
         for (const fv::FvOption* m : host_.porosityModels()) {
             std::vector<label> cells;
             if (!m->porosityZoneCells(cells)) continue;
@@ -608,6 +610,7 @@ void Forces::distribute() {
         moment_[1][0] = momentV_;
         return;
     }
+    const auto& geo = host_.context().mesh().hostGeometry();
     const std::size_t n = static_cast<std::size_t>(faces_.size());
     std::vector<scalar> w = n ? work_.toHost() : std::vector<scalar>{};
     const std::vector<label> faces = n ? faces_.toHost() : std::vector<label>{};
