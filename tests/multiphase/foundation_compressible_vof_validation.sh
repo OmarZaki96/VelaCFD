@@ -41,7 +41,13 @@
 #                 13's compressible::VoFTurbulenceDamping (delta 1e-3):
 #                 epsilon gains interfaceFraction C2 (alpha1 rho1 nu1^2 +
 #                 alpha2 rho2 nu2^2) k/delta^4, 5 steps (k, epsilon too)
-# Must-fail controls: the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
+#   porosity      perfectFluid with a porosityForce fvModel (DarcyForchheimer,
+#                 rotated anisotropic d and f) on the upper half of the
+#                 column: the resistance takes the mixture rho and rho nu =
+#                 alpha1 mu1 + alpha2 mu2 (OpenFOAM 13 DarcyForchheimer in
+#                 force units) and the temperature equation its work
+#                 U & (source & U), 5 steps
+# Must-fail controls: the porosity d 1e5 -> 1.01e5, the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
 # time, the liquid with a constant sigma 0.07 against the liquid reference
 # and the moving tank rocking 1% further against the moving reference must
 # FAIL.
@@ -376,6 +382,33 @@ EOF
     sed -i 's/walls { type noSlip; }/walls { type movingWallVelocity; value uniform (0 0 0); }/' "$1/0/U"
 }
 
+addPorosity() {  # dir [d]: a porosityForce fvModel on the upper half (cellZone porous)
+    { header dictionary createZonesDict
+      echo "porous { type box; zoneType cell; box (-1 0.5 -1) (1 1 1); }"
+    } > "$1/system/createZonesDict"
+    { header dictionary fvModels
+      cat <<EOF2
+porosity
+{
+    type porosityForce;
+    porosityForceCoeffs
+    {
+        cellZone porous;
+        type DarcyForchheimer;
+        d (${2:-1e5} 2e5 0);
+        f (3e1 1e1 0);
+        coordinateSystem
+        {
+            type cartesian;
+            origin (0 0 0);
+            coordinateRotation { type axesRotation; e1 (0.8 0.6 0); e2 (0 0 1); }
+        }
+    }
+}
+EOF2
+    } > "$1/constant/fvModels"
+}
+
 addDamping() {  # dir: kEpsilon with interface turbulence damping
     { header dictionary momentumTransport
       echo "simulationType RAS; RAS { model kEpsilon; turbulence on; }"
@@ -413,6 +446,7 @@ CASES=(
     "adaptive liquid 40 80 0.002 0.001 yes"
     "moving perfectFluid 20 40 0.0002 2 no motion"
     "damping perfectFluid 20 40 0.0005 5 no damping"
+    "porosity perfectFluid 20 40 0.0005 5 no porosity"
 )
 # VoFCavitation cases: name model endTime
 CAV_CASES=(
@@ -422,7 +456,7 @@ CAV_CASES=(
 )
 endTimeOf() {
     case $1 in
-        perfectFluid) echo 0.001 ;; bound | damping) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
+        perfectFluid) echo 0.001 ;; bound | damping | porosity) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
         cavSchnerrSauer) echo 1e-07 ;; cav*) echo 5e-08 ;;
     esac
 }
@@ -442,6 +476,7 @@ setUp() {  # name -> $WORK/<name>
         [ "$b" = bound ] && addBound "$WORK/$name"
         [ "$b" = motion ] && addMotion "$WORK/$name"
         [ "$b" = damping ] && addDamping "$WORK/$name"
+        [ "$b" = porosity ] && addPorosity "$WORK/$name"
         return 0
     done
     local model
@@ -462,10 +497,11 @@ deltaTs() {  # log -> the deltaT values, one per line
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     if [ -z "${REF_CASES:-}" ]; then rm -rf "${REF:?}"; fi
     mkdir -p "$REF"
-    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving damping}; do
+    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving damping porosity}; do
         setUp "$name"
         c=$WORK/$name
-        (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/setFieldsDict ] || setFields > log.setFields 2>&1; } &&
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
+            { [ ! -f system/setFieldsDict ] || setFields > log.setFields 2>&1; } &&
             foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $name"; exit 1; }
         et=$(endTimeOf "$name")
@@ -484,6 +520,7 @@ fi
 runVela() {  # name
     local c=$WORK/$1
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/createZonesDict ] || "$BUILD/vela" createZones > log.createZones 2>&1; } &&
         { [ ! -f system/setFieldsDict ] || "$BUILD/vela" setFields > log.setFields 2>&1; } &&
         "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$c/log.vela"; exit 1; }
 }
@@ -504,7 +541,7 @@ compare() {  # label vela-time-dir ref-name [tol]
     fi
 }
 
-for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving damping; do
+for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving damping porosity; do
     setUp "$name"
     runVela "$name"
     tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL; [ "$name" = moving ] && tol=$MOVING_TOL
@@ -563,6 +600,21 @@ if compare "control (Cv 1.01)" "$WORK/cavControl/1e-07" cavSchnerrSauer > "$WORK
     echo "must-fail control PASSED: the comparison cannot see the cavitation rate"; fail=1
 else
     echo "PASS must-fail control (cavitation Cv)"
+fi
+
+# Must-fail control: the porosity d 1e5 -> 1.01e5 must not match.
+setUp porosity
+rm -rf "$WORK/porosityControl"; mv "$WORK/porosity" "$WORK/porosityControl"
+addPorosity "$WORK/porosityControl" 1.01e5
+grep -q "d (1.01e5" "$WORK/porosityControl/constant/fvModels"
+(cd "$WORK/porosityControl" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" createZones > log.createZones 2>&1 &&
+    { [ ! -f system/setFieldsDict ] || "$BUILD/vela" setFields > log.setFields 2>&1; } &&
+    "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for porosityControl"; exit 1; }
+if compare "control (d 1.01e5)" "$WORK/porosityControl/0.0005" porosity > "$WORK/porosityControl/compare.log" 2>&1; then
+    cat "$WORK/porosityControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the porosity"; fail=1
+else
+    echo "PASS must-fail control (porosity d 1.01e5)"
 fi
 
 # Must-fail control: the damping thickness delta 1e-3 -> 1.1e-3 must not

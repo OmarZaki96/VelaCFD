@@ -11,6 +11,7 @@
 // hau, the enthalpy ha (one multivariate convection scheme
 // div(phi,ft_b_ha_hau)) and reactingFoam's pressure corrector.
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -74,10 +75,23 @@ public:
         std::string corr;
         std::vector<label> corrCells;
         scalar thickness = 0, fraction = 1, bMin = scalar(0.001);
+        // multiCycleConstantbXiIgnition: ignites every period (from start)
+        // and resets the solver (burnt gas to egr, b and Xi to 1) once each
+        // cycle's combustion has lasted combustionDuration.
+        bool multiCycle = false;
+        double period = 0, combustionDuration = 0;
+        mutable bool reset = true;
+        double relTime(double t) const { return std::fmod(t - double(start), period); }
     };
     void readFoundation13();
     bool igniting13() const;
+    bool igniting13(const Ignition13& g) const;
     bool ignited13() const;
+    // multiCycleConstantbXiIgnition's reset (OpenFOAM 13 XiFluid::reset):
+    // true if a cycle's combustion ends at this time.
+    bool cycleEnds13() const;
+    void resetMixture13();
+    void solveEgr13(bool finalIter, const fv::volScalarField& Db);
     void step13();
     void thermophysicalPredictor13(bool finalIter);
     void solveFt13(bool finalIter, const fv::volScalarField& Db);
@@ -109,7 +123,7 @@ protected:
 
     int nGeometricD() const;
 
-    label bIndex_ = 0, ftIndex_ = -1, fuIndex_ = -1;
+    label bIndex_ = 0, ftIndex_ = -1, fuIndex_ = -1, egrIndex_ = -1;
     // combustionProperties.
     std::string SuModel_, XiModel_, flameSpeedModel_;
     scalar sigmaExt_ = 0, XiCoef_ = 0, XiShapeCoef_ = 0, uPrimeCoef_ = 1;

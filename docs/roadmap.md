@@ -220,9 +220,13 @@ scratch:
    prism layers are next.
 3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
    our own code or a permissively licensed library, never a GPL or AGPL one,
-   so the dual licence is kept.
+   so the dual licence is kept. First version, tetrahedra only:
+   `vela delaunayMesh` ([delaunay-mesh.md](delaunay-mesh.md)); prism
+   inflation and graded sizes to follow.
 4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
-   surface first.
+   surface first. First version: `vela surfaceWrap`
+   ([surface-wrapping.md](surface-wrapping.md)); local wrap sizes and
+   kept baffles to follow.
 
 Parts of these suit the GPU and will run there: octree refinement and
 point-in-surface tests, projection to the surface, quality checks, and
@@ -238,6 +242,7 @@ the detailed entries come from the `changelog.d/` fragments (see
 
 ## Later
 
-- Prebuilt Linux and Windows binaries and a container image.
+- A GPU (CUDA) build and MPI for Windows; the Windows zip from 0.8.0 is
+  CPU-only (see [install.md](install.md)).
 - Benchmarks against OpenFOAM on all cores of a CPU node, with median
   step times over a fixed window.

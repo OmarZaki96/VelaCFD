@@ -346,6 +346,27 @@ script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "cfMeshTools"
+title = "cfMesh-compatible tools: surfaceToFMS/FMSToSurface vs v2412, cartesian2DMesh mesh checks"
+shard = "utilities"
+script = "tests/meshing/cfmesh_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "surfaceWrap"
+title = "surfaceWrap: closed, manifold wrap of a messy surface; leak and refusal controls"
+shard = "utilities"
+script = "tests/meshing/surface_wrap_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "delaunayMesh"
+title = "delaunayMesh: tetrahedra between a box and a sphere pass checkMesh with the exact volume; refusal controls"
+shard = "utilities"
+script = "tests/meshing/delaunay_mesh_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -549,6 +570,13 @@ script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RoomThickCeiling"
+title = "OpenFOAM v2412 roomWithThickCeiling (one-sided thermal baffle, expression Function1, v2412 wall distance) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -682,6 +710,13 @@ script = "tests/io/foundation_motion_solver_list_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationMovingMesh"
+title = "OpenFOAM 13 movingMesh module (inverseDistance diffusivity, cellMotion face average) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/solvers/foundation_moving_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFluidRAS"
 title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST) in a compressible fluid case against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -718,7 +753,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationXiFluid"
-title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels incl. multi-cycle with EGR reset, transported fu and egr, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_xifluid_validation.sh"
 estimate = 1
@@ -885,6 +920,13 @@ script = "tests/lagrangian/engine_validation.sh"
 estimate = 80
 
 [[gate]]
+name = "cloudFunctionsV2412"
+title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "filter"
 title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
 shard = "multiphase-a"
@@ -988,6 +1030,13 @@ title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilte
 shard = "solvers-2"
 script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 44
+
+[[gate]]
+name = "advectiveOutlet"
+title = "advective U outlet in pisoFoam (laminar and LES): the explicit stress gradient's boundary snGrad, against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/advective_outlet_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "mappedInlet"

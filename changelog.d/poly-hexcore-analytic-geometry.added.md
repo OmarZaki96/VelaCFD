@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: sphere, box and cylinder geometry (and their searchable* names) and searchableSurfaceCollection mesh as walls when listed under refinement surfaces; refinement surface and region keys may be regular expressions; `domain { patches { zMin { name ground; type wall; } } }` names and types the sides of the box. Both iglooWithFridges tutorials mesh.

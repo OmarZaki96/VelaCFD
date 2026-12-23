@@ -52,14 +52,22 @@ fixes and the GPU paths are still to come. What is implemented:
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
 
-The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
-`searchableBox`), `domain { min max cellSize }` (cellSize h, or (hx hy hz)
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
+`box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
+`searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
+and placed by `transform { origin e1 e3 }`, one region per instance: walls,
+triangulated to a third of the finest cube, when listed under refinement
+surfaces; a box otherwise is a refinement region), `domain { min max cellSize patches { zMin { name ground; type wall; } } }` (cellSize h, or (hx hy hz)
 for box-shaped cells: meshed as cubes in coordinates stretched per axis and
 stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
 file <name>; regions { <region> { name <patch>; } } }` as in
 snappyHexMesh,
-`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
+`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`
+(a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
+cubes of level min up to max are split until a gap between facing walls
+holds n cubes, measured from the surface across to the facing one as
+snappyHexMesh's small-gap refinement; a max above 12 means 12),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -67,7 +75,8 @@ and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
 mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
-maxSlope 0.25; }` (featureAngle to maxSlope: the offset surface). The
+maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
@@ -111,18 +120,32 @@ surface crosses seeds the mesh from the nearest uncut cube that a straight
 segment reaches without crossing a surface.
 
 Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
-automatically: geometry, surface and box levels, locationInMesh, layers;
-features, zones and other geometry types left out): of 40 cases (the two
-foamyHexMesh ones need no snappy), 35 mesh and none has an inverted face
-pyramid; 16 pass every checkMesh test and the other 19 fail only on
-skewness (small cut faces; maximum 4-53, highest on the motorBike
-variants).
-Not meshed: annularCombustorTurbine and the iglooWithFridges pair (cylinder
-background, searchable collections), gap_detection (gap refinement),
-addLayersToFaceZone (castellatedMesh false). Layers do not grow on surfaces
-that end on the domain box (the 2-D aeroFoil and wingMotion wings).
+automatically: geometry, surface, box and gap levels, locationInMesh,
+layers with the largest count everywhere; features, zones and other
+geometry types left out): of 40 cases (the two foamyHexMesh ones need no
+snappy), 38 mesh and none has an inverted face pyramid; 31 pass every
+checkMesh test and the other 7 fail only on skewness (the motorBike
+variants and one igloo case; 1-13 faces, maximum 4.2-16). A highly skewed wall face (above 4) is joined to an adjacent
+wall face of its cell within 45 degrees when that lowers its skewness and
+keeps the cell valid; if it stays skewed, its cell merges with the
+neighbour that moves the centre over it, when every face of the merged
+cell keeps a pyramid of at least a tenth of the cell size (so moving the
+wall points for layers cannot invert it). Once the mesh is finished
+(after layers, whose point moves skew more wall faces, and in the real
+coordinates of box cells) the same two steps run again, measured exactly
+as checkMesh does, with joins up to 70 degrees and no margin, and where no
+single neighbour gives a valid cell (the merged cell would be concave), with
+two neighbours at once. motorBike: 249 skewed faces to 2. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+lattice. Layers grow on surfaces that run through the domain's sides (2-D
+aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
+annularCombustorTurbine (its cylindrical background would need over 1e9
+cubes, refused) and addLayersToFaceZone (castellatedMesh false).
 
-Known limits: skewed wall faces where a cut leaves a small face; `cutCells
+Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 206 s with 5.5 GB peak memory;
+snappyHexMesh 3.24M cells in 1372 s with 4.6 GB. `VELA_PHC_TIMING=1` prints the time of
+each cut-cell stage.
+
+Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell; `cutCells
 false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
@@ -306,3 +329,34 @@ There is no OpenFOAM result to match, so each stage is tested on:
 
 Determinism: the same input gives the same mesh, on CPU and GPU, so the
 mesher can run in the validation gates.
+
+## cfMesh-compatible tools
+
+OpenFOAM v2412 ships cfMesh, and its tutorials (the adjoint topology
+optimisation cases) call `surfaceToFMS`, `FMSToSurface` and
+`cartesian2DMesh`. Vela runs them in place of cfMesh.
+
+- **`vela surfaceToFMS <surface.stl>`** writes `<surface>.fms`, and
+  **`vela FMSToSurface <in.fms> <out.stl|obj|vtk>`** writes a surface from
+  an FMS file. Both give the same files as v2412 byte for byte (apart from
+  the date line of OBJ and VTK files). Reading surfaces other than STL, and
+  the `-exportSubsets` and `-exportFeatureEdges` options, are refused.
+- **`vela cartesian2DMesh`** reads cfMesh's `system/meshDict`
+  (`surfaceFile`, `maxCellSize`, `boundaryCellSize`,
+  `boundaryCellSizeRefinementThickness`, and `boundaryLayers` with
+  `patchBoundaryLayers` `nLayers` and `thicknessRatio`; other entries are
+  refused) and meshes the region inside a surface extruded in z. The mesh
+  is not cfMesh's: cfMesh's algorithm is its own (and GPL), so Vela builds
+  an equivalent mesh with the poly-hexcore mesher. The outline of the
+  surface is meshed in a slab one `maxCellSize` thick, refined to
+  `boundaryCellSize` within `boundaryCellSizeRefinementThickness` of the
+  walls, with layers grown along the slab's front and back
+  (`layerControls slidePatches`); the slab's bottom faces are the 2-D cells,
+  extruded to the surface's full height. Patches are the FMS patches (types
+  from the file) plus `bottomEmptyFaces` and `topEmptyFaces` (type empty),
+  as cfMesh names them. On the final surface of the adjoint
+  `R_05x_NB_01x` case it makes 33,719 cells in 1.8 s (cfMesh: 33,902 cells
+  in 2.4 s), layers on 99% of the wall, `Mesh OK.`
+
+The gate `tests/meshing/cfmesh_validation.sh` checks the FMS tools against
+files written by v2412 and the 2-D meshes with checkMesh.

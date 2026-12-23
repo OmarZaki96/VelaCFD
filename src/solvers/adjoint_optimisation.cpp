@@ -1369,6 +1369,10 @@ void AdjointOptimisationSolver::readVolBSplines() {
         }
         // The control points as placed (constant/controlPoints) and as CSV.
         log_ << "Writing control point positions to file\n";
+        // Every processor has read constant/controlPoints (controlPointsDefinition
+        // fromFile, a continued run) before the master rewrites it: a slower
+        // processor could otherwise read a half-written file.
+        parallel::barrier();
         writeControlPoints(box, startTimeName_, true);
         // Parametric coordinates, read back when a previous run wrote them.
         const std::string stored = case_.dataDir() + "/" + startTimeName_ + "/parametricCoordinates" + k;
