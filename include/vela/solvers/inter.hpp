@@ -370,6 +370,8 @@ protected:
     // OpenFOAM 13 phase-fraction sources (waveForcing): correct() at the
     // start of each PIMPLE iteration.
     void correctVoFSources();
+    // The momentum transport's copy of the mixture viscosity, refreshed.
+    void refreshLaminarNu();
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

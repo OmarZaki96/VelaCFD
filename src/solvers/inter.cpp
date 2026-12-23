@@ -709,7 +709,15 @@ void InterSolver::updateRho() {
 void InterSolver::correctMixture() {
     mixtureNu(ctx_->nCells(), alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_, nu_->internal().data());
     mixtureNu(ctx_->nBoundaryFaces(), alpha1_->boundary().data(), rho1_, rho2_, nu1_, nu2_, nu_->boundary().data());
+    refreshLaminarNu();
     correctInterface();
+}
+
+void InterSolver::refreshLaminarNu() {
+    // OpenFOAM's momentum transport reads the mixture's nu live; the
+    // transport model's copy (its nuEff, read by the patch forces of a
+    // moving body between outer correctors) follows every mixture update.
+    if (turbulence_) turbulence_->correctViscosity();
 }
 
 void InterSolver::correctInterface() {
@@ -1951,6 +1959,7 @@ void InterSolver::step() {
             mixtureNu(ctx_->nCells(), alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_, nu_->internal().data());
             mixtureNu(ctx_->nBoundaryFaces(), alpha1_->boundary().data(), rho1_, rho2_, nu1_, nu2_,
                       nu_->boundary().data());
+            refreshLaminarNu();
             updateRho();
             // OpenFOAM 13 never asks for rho's old time before the first
             // fvm::ddt(rho, U) of a run, so that first old time is a copy of
