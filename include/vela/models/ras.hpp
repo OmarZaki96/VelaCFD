@@ -907,6 +907,9 @@ public:
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
     void correctNutLS();
+    // OpenFOAM 13's LaunderSharmaKE::boundEpsilon: epsilon >=
+    // Cmu k^2/(nutMaxCoeff nu) on cells and boundary faces.
+    void boundEpsilonLS();
 };
 
 // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
