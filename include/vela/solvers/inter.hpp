@@ -199,6 +199,9 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // A region of a multi-region case (its files under the region's
+        // directories; the multi-region solver drives the time loop).
+        std::string region = {};
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
