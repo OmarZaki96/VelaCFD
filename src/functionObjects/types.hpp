@@ -978,6 +978,28 @@ private:
     std::vector<Set> sets_;
 };
 
+// streamlines in OpenFOAM 13's form: particles seeded on a set are tracked
+// forward and/or backward through the tetrahedral decomposition along the
+// cellPoint-interpolated velocity, sampling the fields at every step, and
+// the tracks are written as VTK polylines (postProcessing/<name>/<time>/
+// tracks.vtk). Serial, lineUniform seeds, vtk ascii.
+class StreamlinesOF13 : public FunctionObject {
+public:
+    StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamlines"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, interp_;
+    bool writeAge_ = true, forward_ = true, both_ = false;
+    label lifeTime_ = 0, nSubCycle_ = 1;
+    double trackLength_ = 0;
+    Vec3 start_{}, end_{};
+    label nPoints_ = 0;
+};
+
 // surfaces: patch values of fields on `type patch` surfaces, written in
 // OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
 // One surface's collated EnSight series (v1912 ensightSurfaceWriter): the

@@ -708,8 +708,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             const std::string type = fd.get<std::string>("type");
             if (type == "ddt" || type == "ddt2")
                 io::refuse(kTool, "function object " + type + " (OpenFOAM's postProcess does not support it)");
-            if (std::find(known.begin(), known.end(), type) == known.end())
+            // (OpenFOAM 13-only types are listed with a " (OpenFOAM 13)" note.)
+            if (std::find(known.begin(), known.end(), type) == known.end() &&
+                !(foundation && std::find(known.begin(), known.end(), type + " (OpenFOAM 13)") != known.end()))
                 io::refuse(kTool, "function object type " + type + " (" + call.spec + ") is not implemented");
+            // OpenFOAM 13's streamlines reads its velocity field too.
+            if (foundation && type == "streamlines")
+                required.push_back(makeFilter(fd.getOrDefault<std::string>("U", "U")));
             singleType = type;
             singleName = foundation ? foundationEntryName(call) : call.spec;
             functions.set(singleName, std::move(fd), io::Dictionary::MergeMode::Merge);

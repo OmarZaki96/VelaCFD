@@ -769,6 +769,7 @@ std::vector<std::string> availableTypes() {
                                   "specieFlux (OpenFOAM 13)",
                                   "stabilityBlendingFactor",
                                   "streamLine",
+                                  "streamlines (OpenFOAM 13)",
                                   "streamFunction",
                                   "subtract",
                                   "surfaceDistance",
@@ -907,6 +908,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "streamlines" && io::foundationDialect()) return std::make_unique<StreamlinesOF13>(host, name, dict);
     if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
     if (type == "sets") {
         if (io::foundationDialect()) return std::make_unique<SetsOF13>(host, name, dict);

@@ -395,6 +395,13 @@ script = "tests/utilities/foam_post_process_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "streamlinesOF13"
+title = "streamlines (OpenFOAM 13) tracks against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/streamlines_of13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "setWaves"
 title = "setWaves (OpenFOAM 13) wave fields against stored OpenFOAM 13 output"
 shard = "utilities"

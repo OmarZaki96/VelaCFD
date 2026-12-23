@@ -576,6 +576,39 @@ order its particles stopped. This is the order OpenFOAM v1912 writes them
 in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
 of a serial run.
 
+## streamlines (OpenFOAM 13)
+
+In OpenFOAM 13 cases (`#includeFunc streamlinesLine(...)` or `type
+streamlines`): `fields`, `U` (default `U`), `writeAge` (default yes),
+`direction` (`forward`, `backward` or `both`), `lifeTime`, either
+`nSubCycle` or `trackLength`, `interpolationScheme` (`cellPoint`, the
+default, or `cell`), a `seedSampleSet` of type `lineUniform`, and
+`setFormat vtk`, written to `postProcessing/<name>/<time>/tracks.vtk`
+(legacy ASCII POLYDATA: the points as floats, single-point tracks as
+VERTICES, the others as LINES, then the age and the scalar fields, then the
+vector fields). It follows OpenFOAM 13's streamlinesParticle (matched to
+the byte against OpenFOAM 13's tracks):
+
+- particles start at the seeds and are tracked through the tetrahedral
+  decomposition of the cells along the unit vector of the interpolated
+  velocity, sampled at the start of every step and once more where they
+  stop on a wall, symmetry, wedge or open patch; a stagnant particle
+  (|U| below machine epsilon) or one that runs out of `lifeTime` keeps its
+  samples so far;
+- in each cell, the first step is 1/nSubCycle of the distance to the cell
+  face along the line, the next ones keep that length, and the last goes
+  on to the face; with `trackLength`, every step has that length and is
+  cut at cell faces;
+- `both` tracks backward first, then forward, and joins each track's two
+  parts at the seed; the tracks are written in seed order;
+- a track stuck behind its step (OpenFOAM's 48-track limit) gets OpenFOAM's
+  "Track got stuck" warning and the step is taken as done, as OpenFOAM
+  does.
+
+Refused: decomposed runs, tracks crossing cyclic, processor or
+non-conformal patches, `outside yes`, other seed set types and formats,
+binary vtk, tensor fields.
+
 ## wallBoundedStreamLine
 
 `U` (default `U`, usually a near-wall field made by `nearWallFields`),
