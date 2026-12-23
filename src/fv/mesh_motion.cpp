@@ -618,7 +618,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
-        solver == "displacementLayeredMotion" || solver == "displacementPointSmoothing") {
+        solver == "displacementLayeredMotion" || solver == "displacementPointSmoothing" || solver == "coded") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -689,7 +689,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                        " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
                        "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
                        "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
-                       "displacementLayeredMotion, displacementPointSmoothing, "
+                       "displacementLayeredMotion, displacementPointSmoothing, coded, "
                        "sixDoFRigidBodyMotion and "
                        "rigidBodyMotion are)");
     }

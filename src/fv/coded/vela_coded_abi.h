@@ -23,7 +23,8 @@ enum VelaCodedKind {
     VELA_CODED_FO_WRITE = 7,
     VELA_CODED_FO_END = 8,
     VELA_CODED_FO_DESTROY = 9,
-    VELA_CODED_STREAM = 10  // #codeStream in a dictionary
+    VELA_CODED_STREAM = 10,  // #codeStream in a dictionary
+    VELA_CODED_MOTION = 11   // coded motion solver: curPoints()
 };
 
 struct VelaCodedContext {
@@ -121,6 +122,12 @@ struct VelaCodedContext {
     // field of that name exists or the type is not supported.
     int (*registerField)(void* host, const char* name, int nComponents, const double* cells, const double* dims,
                          const char* patchType);
+    // Coded motion solver: the initial points (3 per point) and the
+    // current ones; curPoints() writes the new points.
+    long nPoints;
+    const double* points0;
+    const double* points;
+    double* newPoints;
 };
 }
-#define VELA_CODED_ABI 5
+#define VELA_CODED_ABI 6

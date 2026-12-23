@@ -1144,6 +1144,13 @@ script = "tests/solvers/v2412_point_smoothing_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "v2412CodedMotion"
+title = "OpenFOAM v2412 coded motion solver (twistingColumn, no time directory) against stored v2412 points"
+shard = "solvers-2"
+script = "tests/solvers/v2412_coded_motion_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "pointMotionBC"
 title = "Mesh-motion point conditions against OpenFOAM"
 shard = "solvers-2"

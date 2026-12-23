@@ -18,6 +18,7 @@
 #include "../fv/coded/coded_library.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
+#include "coded_motion.hpp"
 #include "point_smoothing_motion.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
@@ -2763,7 +2764,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
-    if (s != "engine") {
+    if (s != "engine" && s != "coded") {
         const bool velocity = s == "velocityLaplacian" || s == "velocityComponentLaplacian";
         const bool component = s == "displacementComponentLaplacian" || s == "velocityComponentLaplacian";
         std::string pointName = velocity ? "pointMotionU" : "pointDisplacement";
@@ -2795,6 +2796,7 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
     if (s == "displacementPointSmoothing") return newPointSmoothingMotion(mesh, points0, c, startTime, motion);
+    if (s == "coded") return newCodedMotion(mesh, points0, c, motion);
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";
