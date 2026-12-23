@@ -866,7 +866,6 @@ protected:
     // interPhaseChangeDyMFoam: the divergence of the step-start absolute
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
-    std::vector<scalar> meshPhiHost_;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
