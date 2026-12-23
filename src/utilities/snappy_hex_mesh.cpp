@@ -73,6 +73,7 @@
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/linalg/solver.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/hex_refinement.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 #include "vela/utilities/foam_hash.hpp"
@@ -2102,6 +2103,96 @@ Vec3 slipProject(const Vec3& v, const Vec3& n) {
     const double zx = -(2.0 * (n.z * n.x)), zy = -(2.0 * (n.z * n.y)), zz = 1 - 2.0 * (n.z * n.z);
     const Vec3 t{xx * v.x + xy * v.y + xz * v.z, yx * v.x + yy * v.y + yz * v.z, zx * v.x + zy * v.y + zz * v.z};
     return Vec3{(v.x + t.x) / 2.0, (v.y + t.y) / 2.0, (v.z + t.z) / 2.0};
+}
+
+// displacementPointSmoothingMotionSolver::solve with the laplacian
+// pointSmoother and every face moved: per iteration the geometry at
+// p0 + disp (polyMeshGeometry), every boundary point to the average of its
+// boundary face centres, every other point to the average of its cell
+// centres, then the displacement conditions (bc); then relax (no factors)
+// and the conditions again.
+void laplacianPointSmoothing(const PolyMesh& mesh, const std::vector<Vec3>& p0, std::vector<Vec3>& disp, label nIter,
+                             const std::function<void(std::vector<Vec3>&)>& bc) {
+    const label nPt = mesh.nPoints(), nFc = mesh.nFaces(), nIFc = mesh.nInternalFaces();
+    const auto cellsF = quality::cellFaces(mesh);
+    std::vector<std::vector<label> > pointCells(static_cast<std::size_t>(nPt));
+    for (label c = 0; c < mesh.nCells; ++c) {
+        std::set<label> pts;
+        for (label f : cellsF[static_cast<std::size_t>(c)])
+            for (label k = 0; k < mesh.faceSize(f); ++k) pts.insert(mesh.face(f)[k]);
+        for (label q : pts) pointCells[static_cast<std::size_t>(q)].push_back(c);
+    }
+    std::vector<Vec3> pts(static_cast<std::size_t>(nPt));
+    std::vector<Vec3> fc(static_cast<std::size_t>(nFc)), fa(static_cast<std::size_t>(nFc));
+    std::vector<Vec3> cc(static_cast<std::size_t>(mesh.nCells));
+    std::vector<label> counts(static_cast<std::size_t>(nPt));
+    for (label it = 0; it < nIter; ++it) {
+        for (label q = 0; q < nPt; ++q)
+            pts[static_cast<std::size_t>(q)] = p0[static_cast<std::size_t>(q)] + disp[static_cast<std::size_t>(q)];
+        // polyMeshGeometry::correct
+        for (label f = 0; f < nFc; ++f)
+            geom::faceCentreAndArea(mesh.face(f), mesh.faceSize(f), pts.data(), false, fc[static_cast<std::size_t>(f)],
+                                    fa[static_cast<std::size_t>(f)]);
+        for (label c = 0; c < mesh.nCells; ++c) {
+            const auto& cf = cellsF[static_cast<std::size_t>(c)];
+            Vec3 cEst{0, 0, 0};
+            Vec3 bbMin{1e300, 1e300, 1e300}, bbMax{-1e300, -1e300, -1e300};
+            for (label f : cf) {
+                const Vec3& x = fc[static_cast<std::size_t>(f)];
+                cEst += x;
+                bbMin = Vec3{std::min(bbMin.x, x.x), std::min(bbMin.y, x.y), std::min(bbMin.z, x.z)};
+                bbMax = Vec3{std::max(bbMax.x, x.x), std::max(bbMax.y, x.y), std::max(bbMax.z, x.z)};
+            }
+            cEst /= double(cf.size());
+            double vol = 0;
+            Vec3 sumC{0, 0, 0};
+            for (label f : cf) {
+                const Vec3& x = fc[static_cast<std::size_t>(f)];
+                double pyr3Vol = dotV(fa[static_cast<std::size_t>(f)], x - cEst);
+                if (mesh.owner[static_cast<std::size_t>(f)] != c) pyr3Vol = -pyr3Vol;
+                vol += pyr3Vol;
+                const Vec3 pCtr = (3.0 / 4.0) * x + (1.0 / 4.0) * cEst;
+                sumC += pyr3Vol * pCtr;
+            }
+            Vec3 res = cEst;
+            if (std::abs(vol) > fk::vSmall()) {
+                const Vec3 x = sumC / vol;
+                if (x.x >= bbMin.x && x.y >= bbMin.y && x.z >= bbMin.z && x.x <= bbMax.x && x.y <= bbMax.y &&
+                    x.z <= bbMax.z)
+                    res = x;
+            }
+            cc[static_cast<std::size_t>(c)] = res;
+        }
+        // laplacianPointSmoother::calculate
+        std::fill(disp.begin(), disp.end(), Vec3{0, 0, 0});
+        std::fill(counts.begin(), counts.end(), 0);
+        for (label f = nIFc; f < nFc; ++f)
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const std::size_t q = static_cast<std::size_t>(mesh.face(f)[k]);
+                disp[q] += fc[static_cast<std::size_t>(f)] - p0[q];
+                ++counts[q];
+            }
+        for (label f = 0; f < nIFc; ++f)
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const std::size_t q = static_cast<std::size_t>(mesh.face(f)[k]);
+                if (counts[q] != 0) continue;
+                for (label c : pointCells[q]) {
+                    disp[q] += cc[static_cast<std::size_t>(c)] - p0[q];
+                    ++counts[q];
+                }
+            }
+        for (label q = 0; q < nPt; ++q)
+            if (counts[static_cast<std::size_t>(q)] != 0)
+                disp[static_cast<std::size_t>(q)] /= double(counts[static_cast<std::size_t>(q)]);
+        bc(disp);
+    }
+    // relax (no factors), constrain.
+    std::vector<Vec3> relaxed(static_cast<std::size_t>(nPt));
+    for (label q = 0; q < nPt; ++q)
+        relaxed[static_cast<std::size_t>(q)] = p0[static_cast<std::size_t>(q)] + disp[static_cast<std::size_t>(q)];
+    for (label q = 0; q < nPt; ++q)
+        disp[static_cast<std::size_t>(q)] = relaxed[static_cast<std::size_t>(q)] - p0[static_cast<std::size_t>(q)];
+    bc(disp);
 }
 
 // Edge, face and point addressing of a triangulated surface for the side
@@ -5566,10 +5657,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // v2412 meshRefinement::MeshType: castellatedBufferLayer(2) adds a
         // buffer layer on the faceZone (and addBufferLayers) patches before
         // snapping.
-        bool bufferMesh = false;
+        bool bufferMesh = false, bufferMesh2 = false;
         if (!of13 && io::esiVersion() >= 2412 && dict.found("type")) {
             const std::string meshType = dict.get<std::string>("type");
             bufferMesh = meshType == "castellatedBufferLayer" || meshType == "castellatedBufferLayer2";
+            bufferMesh2 = meshType == "castellatedBufferLayer2";
             if (!bufferMesh && meshType != "castellated") fatal("Unknown meshType " + meshType);
         }
         const bool wantRefine = dict.get<bool>("castellatedMesh");
@@ -9019,6 +9111,240 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const label nInt = mesh.nInternalFaces();
             std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
             label nRefine = 0;
+            if (io::v2412Dialect()) {
+                // v2412 meshRefinement::markFakeGapRefinement: candidate
+                // faces grown by a wallPoints wave (markProximityCandidateFaces),
+                // then a pair of opposite rays from every candidate cell
+                // near a blocked surface (gap level (100 blockLevel 100),
+                // mixed); cells whose rays hit close parallel surfaces.
+                if (blockedSurfaces.size() != surfaces.size())
+                    io::refuse(kTool, "blockLevel on only some refinementSurfaces (v2412)");
+                std::vector<double> blockSize(static_cast<std::size_t>(nGlobalRegions), -1.0);
+                double maxBlockSize = -1;
+                for (label si : blockedSurfaces) {
+                    const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                    for (std::size_t r = 0; r < rs.regions.size(); ++r) {
+                        double& b = blockSize[static_cast<std::size_t>(rs.firstRegion) + r];
+                        if (rs.regions[r].blockLevel != labelMaxV)
+                            b = hex.level0Edge() / std::pow(2.0, double(rs.regions[r].blockLevel));
+                        maxBlockSize = std::max(maxBlockSize, b);
+                    }
+                }
+                std::vector<label> testFaces;
+                for (label f = 0; f < mesh.nFaces(); ++f)
+                    if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
+                std::vector<label> neiLevel, minLevel;
+                std::vector<Vec3> neiCc;
+                calcNeighbourData(g, neiLevel, neiCc);
+                // markProximityCandidateFaces
+                {
+                    std::vector<std::vector<label> > faceZones(surfaces.size());
+                    for (label si : blockedSurfaces) {
+                        Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                        if (sh.type != "triSurface") continue;
+                        buildSideAddressing(sh);
+                        std::vector<label> zone(sh.tf.size(), -1);
+                        label nZones = 0;
+                        for (std::size_t f0 = 0; f0 < sh.tf.size(); ++f0) {
+                            if (zone[f0] != -1) continue;
+                            std::vector<label> front{static_cast<label>(f0)};
+                            zone[f0] = nZones;
+                            while (!front.empty()) {
+                                std::vector<label> next;
+                                for (label f : front)
+                                    for (label e : sh.faceEdges[static_cast<std::size_t>(f)]) {
+                                        const auto& ef = sh.edgeFaces[static_cast<std::size_t>(e)];
+                                        if (ef.size() == 1) continue;
+                                        for (label nf : ef)
+                                            if (zone[static_cast<std::size_t>(nf)] == -1) {
+                                                zone[static_cast<std::size_t>(nf)] = nZones;
+                                                next.push_back(nf);
+                                            }
+                                    }
+                                front = std::move(next);
+                            }
+                            ++nZones;
+                        }
+                        if (nZones > 1) faceZones[static_cast<std::size_t>(si)] = std::move(zone);
+                    }
+                    std::vector<Vec3> start, end;
+                    cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
+                    struct WP {
+                        std::vector<Vec3> origin;
+                        std::vector<double> distSqr;
+                        std::vector<std::array<label, 3> > surface;
+                    };
+                    std::vector<label> seeds;
+                    std::vector<WP> seedInfo;
+                    for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                        label s1 = -1, s2 = -1;
+                        LineHit h1, h2;
+                        Vec3 nearest = end[i];
+                        for (label si : blockedSurfaces) {
+                            const LineHit h =
+                                lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)],
+                                        start[i], nearest);
+                            if (h.hit) {
+                                s1 = si;
+                                h1 = h;
+                                nearest = h.p;
+                            }
+                        }
+                        if (s1 == -1) continue;
+                        s2 = s1;
+                        h2 = h1;
+                        nearest = h1.p;
+                        for (label si : blockedSurfaces) {
+                            const LineHit h =
+                                lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)],
+                                        end[i], nearest);
+                            if (h.hit) {
+                                s2 = si;
+                                h2 = h;
+                                nearest = h.p;
+                            }
+                        }
+                        const label f = testFaces[i];
+                        const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
+                        WP w;
+                        auto add = [&](label si, const LineHit& h) {
+                            const Shape& sh =
+                                shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                            const label reg = hitRegion(sh, h);
+                            const auto& fz = faceZones[static_cast<std::size_t>(si)];
+                            w.origin.push_back(h.p);
+                            const Vec3 d = h.p - fc;
+                            w.distSqr.push_back(dotV(d, d));
+                            w.surface.push_back({si, reg, fz.empty() ? reg : fz[static_cast<std::size_t>(h.index)]});
+                        };
+                        add(s1, h1);
+                        const bool same =
+                            h1.index == h2.index && h1.p.x == h2.p.x && h1.p.y == h2.p.y && h1.p.z == h2.p.z;
+                        if (h2.hit && !same) add(s2, h2);
+                        seeds.push_back(f);
+                        seedInfo.push_back(std::move(w));
+                    }
+                    // wallPoints::updateCell/updateFace with blocked
+                    // (intersected) faces: an origin travels within three
+                    // block sizes of itself.
+                    auto upd = [&](const Vec3& pt, WP& info, const WP& nb) {
+                        bool changed = false;
+                        for (std::size_t i = 0; i < nb.surface.size(); ++i) {
+                            const Vec3 d = pt - nb.origin[i];
+                            const double dist2 = dotV(d, d);
+                            const auto& ns = nb.surface[i];
+                            const double bs = blockSize[static_cast<std::size_t>(
+                                surfaces[static_cast<std::size_t>(ns[0])].firstRegion + ns[1])];
+                            if (!(dist2 < (3 * bs) * (3 * bs))) continue;
+                            const auto it = std::find(info.surface.begin(), info.surface.end(), ns);
+                            if (it == info.surface.end()) {
+                                info.origin.push_back(nb.origin[i]);
+                                info.distSqr.push_back(dist2);
+                                info.surface.push_back(ns);
+                                changed = true;
+                                continue;
+                            }
+                            const std::size_t idx = static_cast<std::size_t>(it - info.surface.begin());
+                            const double diff = info.distSqr[idx] - dist2;
+                            if (diff < 0) continue;
+                            if (diff < fk::small() ||
+                                (info.distSqr[idx] > fk::small() && diff / info.distSqr[idx] < 0.01))
+                                continue;
+                            info.distSqr[idx] = dist2;
+                            info.origin[idx] = nb.origin[i];
+                            info.surface[idx] = ns;
+                            changed = true;
+                        }
+                        return changed;
+                    };
+                    std::vector<WP> faceInfo(static_cast<std::size_t>(mesh.nFaces())),
+                        cellInfo(static_cast<std::size_t>(mesh.nCells));
+                    faceCellWave(
+                        mesh, cellsF, seeds, seedInfo, faceInfo, cellInfo, mesh.nCells,
+                        [&](label c, label, const WP& nb, WP& info) {
+                            return upd(g.cellCentres[static_cast<std::size_t>(c)], info, nb);
+                        },
+                        [&](label f, label, const WP& nb, WP& info) {
+                            if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
+                            return upd(g.faceCentres[static_cast<std::size_t>(f)], info, nb);
+                        },
+                        [](const WP& a, const WP& b) {
+                            if (a.surface != b.surface || a.distSqr != b.distSqr || a.origin.size() != b.origin.size())
+                                return false;
+                            for (std::size_t i = 0; i < a.origin.size(); ++i)
+                                if (!(a.origin[i].x == b.origin[i].x && a.origin[i].y == b.origin[i].y &&
+                                      a.origin[i].z == b.origin[i].z))
+                                    return false;
+                            return true;
+                        });
+                    std::vector<char> isProx(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f : testFaces) isProx[static_cast<std::size_t>(f)] = 1;
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (!cellInfo[static_cast<std::size_t>(c)].origin.empty())
+                            for (label f : cellsF[static_cast<std::size_t>(c)]) isProx[static_cast<std::size_t>(f)] = 1;
+                    testFaces.clear();
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (isProx[static_cast<std::size_t>(f)]) testFaces.push_back(f);
+                }
+                std::vector<char> isTestCell(static_cast<std::size_t>(mesh.nCells), 0);
+                for (label f : testFaces) {
+                    const label own = mesh.owner[static_cast<std::size_t>(f)];
+                    if (!refine[static_cast<std::size_t>(own)]) isTestCell[static_cast<std::size_t>(own)] = 1;
+                    if (f < nInt) {
+                        const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                        if (!refine[static_cast<std::size_t>(nei)]) isTestCell[static_cast<std::size_t>(nei)] = 1;
+                    }
+                }
+                const auto& cl = curCellLevel();
+                Rays r;
+                std::vector<label> rayCell;
+                label nTestCells = 0;
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    if (!isTestCell[static_cast<std::size_t>(c)]) continue;
+                    const Vec3& cc = g.cellCentres[static_cast<std::size_t>(c)];
+                    // findNearestRegion over the blocked surfaces; the
+                    // search's squared distance is the largest block size.
+                    double minDistSqr = maxBlockSize;
+                    label nearSurf = -1;
+                    LineHit nearHit;
+                    for (label si : blockedSurfaces) {
+                        const LineHit h = nearestOnShape(
+                            shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], cc,
+                            minDistSqr);
+                        if (!h.hit) continue;
+                        nearSurf = si;
+                        nearHit = h;
+                        const Vec3 d = h.p - cc;
+                        minDistSqr = dotV(d, d);
+                    }
+                    if (nearSurf == -1) continue;
+                    const Shape& sh =
+                        shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(nearSurf)].geom)];
+                    const GapInfo gi{100, regionAt(globalRegionOf(nearSurf, nearHit)).blockLevel, 100};
+                    const label nRays = generateRays2(false, nearHit.p, hitNormal(sh, nearHit), gi, GAP_MIXED, cc,
+                                                      cl[static_cast<std::size_t>(c)], r);
+                    if (nRays > 0) {
+                        ++nTestCells;
+                        for (label j = 0; j < nRays; ++j) rayCell.push_back(c);
+                    }
+                }
+                std::cout << "Selected " << nTestCells << " cells for testing out of " << mesh.nCells << "\n";
+                for (std::size_t i = 0; i < r.start.size(); ++i) {
+                    const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
+                    const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
+                    if (a.surf == -1 || b.surf == -1) continue;
+                    const label c = rayCell[i];
+                    if (refine[static_cast<std::size_t>(c)]) continue;
+                    const Vec3 d = a.hit.p - b.hit.p;
+                    const double d2 = dotV(d, d);
+                    const double maxGap = std::max(blockSize[static_cast<std::size_t>(globalRegionOf(a.surf, a.hit))],
+                                                   blockSize[static_cast<std::size_t>(globalRegionOf(b.surf, b.hit))]);
+                    if (std::abs(dotV(a.normal, b.normal)) > gapPlanarCos && d2 < maxGap * maxGap) {
+                        refine[static_cast<std::size_t>(c)] = 1;
+                        ++nRefine;
+                    }
+                }
+            } else
             // markProximityRefinementWave
             {
                 // Zones of open triSurfaces split by their open edges.
@@ -11656,7 +11982,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
             }
         };
-        auto doSnap = [&]() {
+        // resume: the second pass after the buffer layer (castellatedBufferLayer)
+        // was added, the snapping itself; true when the pass stopped there.
+        label bufferInitErrors = 0;
+        auto doSnap = [&](bool resume) -> bool {
             const io::Dictionary& snapDict = sub(dict, "snapControls");
             const label nSmoothPatch = snapDict.get<label>("nSmoothPatch");
             const double snapTol = snapDict.get<double>("tolerance");
@@ -11743,11 +12072,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 engineOn = false;
             }
 
-            std::cout << "\nMorphing phase\n--------------\n\n";
-            // meshRefinement::createZoneBaffles: every faceZone face becomes
-            // a baffle pair (master patch on the side the zone points away
-            // from).
-            createAllZoneBaffles();
+            if (!resume) {
+                std::cout << "\nMorphing phase\n--------------\n\n";
+                // meshRefinement::createZoneBaffles: every faceZone face becomes
+                // a baffle pair (master patch on the side the zone points away
+                // from).
+                createAllZoneBaffles();
+            }
             // The baffle pairs of the faceZones of type internal, checked
             // across (meshRefinement::subsetBaffles).
             auto zoneBaffles = [&]() {
@@ -11770,7 +12101,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // meshRefinement::dupNonManifoldBoundaryPoints: points only on
             // faceZones of type boundary get duplicated per side.
-            {
+            if (!resume) {
                 std::vector<unsigned char> status(static_cast<std::size_t>(mesh.nPoints()), 0);
                 for (label f = 0; f < mesh.nFaces(); ++f) {
                     const label z = st.faceZone[static_cast<std::size_t>(f)];
@@ -11817,7 +12148,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (of13) std::cout << "\n";  // after the duplication's log
             }
             const std::vector<std::pair<label, label> > internalBaffles = zoneBaffles();
-            if (doFeatures) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
+            if (doFeatures && !resume) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
 
             // Coupled (cyclic) points: globalMeshData's transforms are those
             // of the mesh as it is now (fixed until the next topology
@@ -12256,26 +12587,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> allFaces(static_cast<std::size_t>(mesh.nFaces()));
             std::iota(allFaces.begin(), allFaces.end(), 0);
 
-            std::cout << "Constructing mesh displacer ...\n";
-            std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
-            std::cout << "Checking initial mesh ...\n";
-            label nInitErrors = 0;
-            {
-                const MeshGeometry g = computeGeometry(mesh);
-                std::vector<char> wrong;
-                std::string log;
-                const quality::CoupledFaces cf = coupledFaces(g);
-                nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong, log,
-                                                 nullptr, true, &cf);
-                std::cout << log;
-            }
-            std::cout << "Detected " << nInitErrors
-                      << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
-            std::cout << "Checked initial mesh in = " << timer.increment() << " s\n\n\n";
+            label nInitErrors = bufferInitErrors;
+            if (!resume) {
+                std::cout << "Constructing mesh displacer ...\n";
+                std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
+                std::cout << "Checking initial mesh ...\n";
+                {
+                    const MeshGeometry g = computeGeometry(mesh);
+                    std::vector<char> wrong;
+                    std::string log;
+                    const quality::CoupledFaces cf = coupledFaces(g);
+                    nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong, log,
+                                                     nullptr, true, &cf);
+                    std::cout << log;
+                }
+                std::cout << "Detected " << nInitErrors
+                          << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
+                std::cout << "Checked initial mesh in = " << timer.increment() << " s\n\n\n";
 
-            // preSmoothPatch.
-            std::cout << "Smoothing patch points ...\n";
-            for (label smoothIter = 0; smoothIter < nSmoothPatch; ++smoothIter) {
+                // preSmoothPatch.
+                std::cout << "Smoothing patch points ...\n";
+            }  // !resume
+            for (label smoothIter = 0; smoothIter < (resume ? 0 : nSmoothPatch); ++smoothIter) {
                 std::cout << "Smoothing iteration " << smoothIter << "\n";
                 // smoothPatchDisplacement.
                 const std::vector<Vec3> lp = localPoints();
@@ -12375,8 +12708,623 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "\n";
             }
             correct();
-            std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
-            if (bufferMesh) io::refuse(kTool, "type castellatedBufferLayer (v2412 snapping with buffer layers)");
+            if (!resume) std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
+            if (bufferMesh && !resume) {
+                // v2412 snappySnapDriver::doSnap, castellatedBufferLayer: one
+                // layer of cells added inside the mesh on the buffer patches
+                // (addPatchCellLayer without extrusion), the points duplicated
+                // for the faceZones merged back, then the layer inflated by
+                // laplacian point smoothing (displacementPointSmoothing), all
+                // before the snapping iterations.
+                if (bufferMesh2) io::refuse(kTool, "type castellatedBufferLayer2");
+                std::cout << "Adding buffer layers ...\n";
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && pt.type != "wall" && pt.type != "patch")
+                        io::refuse(kTool, "buffer layers on meshes with " + pt.type + " patches");
+                if (!st.faceZoneExtra.empty()) io::refuse(kTool, "buffer layers with faces in several faceZones");
+                std::vector<label> bufPatchIDs;
+                for (const RefSurface& rs : surfaces)
+                    for (const RefRegion& rr : rs.regions)
+                        if (rr.addBufferLayers) {
+                            bufPatchIDs.push_back(rr.patch);
+                            if (rr.slavePatch >= 0 && rr.slavePatch != rr.patch) bufPatchIDs.push_back(rr.slavePatch);
+                        }
+                auto appendUniq = [&](label p) {
+                    if (p >= 0 && std::find(bufPatchIDs.begin(), bufPatchIDs.end(), p) == bufPatchIDs.end())
+                        bufPatchIDs.push_back(p);
+                };
+                for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
+                    if (zoneMasterPatch[z] != -1) {
+                        appendUniq(zoneMasterPatch[z]);
+                        appendUniq(zoneSlavePatch[z]);
+                    }
+                std::vector<char> isBufPatch(mesh.patches.size(), 0);
+                for (label p : bufPatchIDs) isBufPatch[static_cast<std::size_t>(p)] = 1;
+                auto bufPatchFaces = [&]() {
+                    std::vector<label> fs;
+                    for (label p : bufPatchIDs) {
+                        const Patch& pt = mesh.patches[static_cast<std::size_t>(p)];
+                        for (label i = 0; i < pt.size; ++i) fs.push_back(pt.start + i);
+                    }
+                    return fs;
+                };
+                // Patch evaluation of a point displacement (point patch fields
+                // in patch order): fixedValue patches set their values (from
+                // `fixed`, or zero), the others (slip) project out the
+                // normal component; no corner constraints (no constraint
+                // patches).
+                auto evalPatches = [&](std::vector<Vec3>& fld, const std::vector<char>& isFixed,
+                                       const std::vector<Vec3>* fixed) {
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const Patch& pt = mesh.patches[pi];
+                        if (pt.size == 0) continue;
+                        std::vector<label> fs;
+                        for (label i = 0; i < pt.size; ++i) fs.push_back(pt.start + i);
+                        const SnapPatch wp = makeSnapPatch(mesh, fs);
+                        if (isFixed[pi]) {
+                            for (label q : wp.meshPoints)
+                                fld[static_cast<std::size_t>(q)] =
+                                    fixed ? (*fixed)[static_cast<std::size_t>(q)] : Vec3{0, 0, 0};
+                            continue;
+                        }
+                        const std::vector<Vec3> nrm = patchPointNormals(mesh, wp);
+                        for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
+                            Vec3& v = fld[static_cast<std::size_t>(wp.meshPoints[i])];
+                            v = slipProject(v, nrm[i]);
+                        }
+                    }
+                };
+                std::vector<std::pair<label, label> > bufBaffles = internalBaffles;
+
+                // snappyLayerDriver::dupFaceZonePoints
+                std::vector<label> pointToMaster;
+                {
+                    std::vector<label> numLayersB(mesh.patches.size(), 0);
+                    for (label p : bufPatchIDs) numLayersB[static_cast<std::size_t>(p)] = 1;
+                    const MeshEdges me0 = meshEdgesOf(mesh);
+                    const LayerPatch pp0 = makeLayerPatch(mesh, bufPatchFaces(), me0);
+                    std::vector<label> nl(pp0.nPoints(), 0);
+                    setNumLayers(mesh, numLayersB, bufPatchIDs, pp0, nl);
+                    std::vector<char> cand(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    for (label q : pp0.meshPoints) cand[static_cast<std::size_t>(q)] = 1;
+                    std::vector<char> nonDupZone(st.extras.faceZones.size(), 0);
+                    for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
+                        if (zoneMasterPatch[z] != -1)
+                            nonDupZone[z] = !isBufPatch[static_cast<std::size_t>(zoneMasterPatch[z])] &&
+                                            !isBufPatch[static_cast<std::size_t>(zoneSlavePatch[z])];
+                    std::vector<std::pair<label, label> > nonDup;
+                    for (const auto& pr : duplicateFaces(mesh)) {
+                        const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                        if (z0 != -1 && nonDupZone[static_cast<std::size_t>(z0)] &&
+                            z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
+                            nonDup.push_back(pr);
+                    }
+                    std::vector<label> rfm;
+                    dupNonManifoldPoints(&cand, &pointToMaster, &rfm, &nonDup);
+                    if (!rfm.empty())
+                        for (auto& [a, b] : bufBaffles) {
+                            a = rfm[static_cast<std::size_t>(a)];
+                            b = rfm[static_cast<std::size_t>(b)];
+                        }
+                }
+
+                // The layer: patch, thickness (wantedThickness 0.1 of the
+                // cell size times the point normals, constrained by the snap
+                // displacement conditions) and its table.
+                const MeshEdges bme = meshEdgesOf(mesh);
+                LayerPatch bp = makeLayerPatch(mesh, bufPatchFaces(), bme);
+                bp.movePoints(mesh);
+                const std::size_t nB = bp.nPoints();
+                std::vector<Vec3> thickness(nB, Vec3{0, 0, 0});
+                {
+                    const auto& cl = curCellLevel();
+                    std::vector<label> maxPointLevel(nB, std::numeric_limits<int32_t>::min());
+                    for (std::size_t f = 0; f < bp.size(); ++f) {
+                        const label ownLevel =
+                            cl[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(bp.faces[f])])];
+                        for (label v : bp.localFaces[f])
+                            maxPointLevel[static_cast<std::size_t>(v)] =
+                                std::max(maxPointLevel[static_cast<std::size_t>(v)], ownLevel);
+                    }
+                    // PatchTools::pointNormals
+                    std::vector<Vec3> nrm(nB, Vec3{0, 0, 0});
+                    for (std::size_t f = 0; f < bp.size(); ++f)
+                        for (label v : bp.localFaces[f]) nrm[static_cast<std::size_t>(v)] += bp.faceNormals[f];
+                    const double edge0Len = double(hexPtr->level0Edge());
+                    for (std::size_t i = 0; i < nB; ++i) {
+                        const double m = magV(nrm[i]) + 1e-300;
+                        const Vec3 n{nrm[i].x / m, nrm[i].y / m, nrm[i].z / m};
+                        const double t = 0.1 * (edge0Len / double(1 << maxPointLevel[i]));
+                        thickness[i] = Vec3{t * n.x, t * n.y, t * n.z};
+                    }
+                    std::vector<Vec3> fld(static_cast<std::size_t>(mesh.nPoints()), Vec3{0, 0, 0});
+                    for (std::size_t i = 0; i < nB; ++i) fld[static_cast<std::size_t>(bp.meshPoints[i])] = thickness[i];
+                    const std::vector<Vec3> fixedV = fld;
+                    evalPatches(fld, isAdapt, &fixedV);
+                    for (std::size_t i = 0; i < nB; ++i) thickness[i] = fld[static_cast<std::size_t>(bp.meshPoints[i])];
+                    std::size_t maxLen = 0;
+                    for (label p : bufPatchIDs)
+                        maxLen = std::max(maxLen, mesh.patches[static_cast<std::size_t>(p)].name.size());
+                    auto padL = [](const std::string& s, std::size_t w) {
+                        return s.size() >= w ? s : s + std::string(w - s.size(), ' ');
+                    };
+                    double sumMag = 0;
+                    for (std::size_t i = 0; i < nB; ++i) sumMag += magV(thickness[i]);
+                    std::ostringstream avg;
+                    avg.precision(3);
+                    avg << (nB > 0 ? sumMag / double(nB) : 0.0);
+                    std::cout << "\n"
+                              << padL("patch", maxLen) << " faces    layers thickness[m]\n"
+                              << padL("-----", maxLen) << " -----    ------ ------------\n";
+                    for (label p : bufPatchIDs) {
+                        const Patch& pt = mesh.patches[static_cast<std::size_t>(p)];
+                        std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " "
+                                  << padL("1", 6) << " " << padL(avg.str(), 8) << "\n";
+                    }
+                    std::cout << "\n";
+                }
+
+                // snappySnapDriver::addBufferLayers
+                std::vector<label> nPointLayers(nB, 1), nFaceLayers(bp.size(), 1);
+                for (std::size_t e = 0; e < bp.edges.size(); ++e) {
+                    if (bp.edgeFaces[e].size() > 2) {
+                        nPointLayers[static_cast<std::size_t>(bp.edges[e][0])] = 0;
+                        nPointLayers[static_cast<std::size_t>(bp.edges[e][1])] = 0;
+                    } else if (bp.edgeFaces[e].empty()) {
+                        fatal("addBufferLayers: a patch edge without faces");
+                    }
+                }
+                for (std::size_t f = 0; f < bp.size(); ++f) {
+                    bool any = false;
+                    for (label v : bp.localFaces[f]) any = any || nPointLayers[static_cast<std::size_t>(v)] == 1;
+                    if (!any) nFaceLayers[f] = 0;
+                }
+                // determineSidePatches (addPatchCellLayer::calcExtrudeInfo).
+                std::vector<label> edgePatchID(bp.edges.size(), -1), inflateFaceID(bp.edges.size(), -1);
+                std::vector<label> edgeZoneID(bp.edges.size(), -1);
+                std::vector<char> edgeFlip(bp.edges.size(), 0);
+                {
+                    std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                        for (label i = 0; i < mesh.patches[pi].size; ++i)
+                            facePatch[static_cast<std::size_t>(mesh.patches[pi].start + i)] = static_cast<label>(pi);
+                    std::vector<std::vector<label> > pointFacesM(static_cast<std::size_t>(mesh.nPoints()));
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k)
+                            pointFacesM[static_cast<std::size_t>(mesh.face(f)[k])].push_back(f);
+                    for (std::size_t e = 0; e < bp.edges.size(); ++e) {
+                        const label a = bp.meshPoints[static_cast<std::size_t>(bp.edges[e][0])];
+                        const label b = bp.meshPoints[static_cast<std::size_t>(bp.edges[e][1])];
+                        std::vector<label> meshFaces;
+                        for (label f : pointFacesM[static_cast<std::size_t>(a)]) {
+                            const label n = mesh.faceSize(f);
+                            for (label k = 0; k < n; ++k) {
+                                const label p = mesh.face(f)[k], q = mesh.face(f)[(k + 1) % n];
+                                if ((p == a && q == b) || (p == b && q == a)) {
+                                    meshFaces.push_back(f);
+                                    break;
+                                }
+                            }
+                        }
+                        std::set<label> ppFaces;
+                        for (label f : bp.edgeFaces[e]) ppFaces.insert(bp.faces[static_cast<std::size_t>(f)]);
+                        const bool twoFaces = bp.edgeFaces[e].size() == 2;
+                        for (label f : meshFaces) {
+                            if (ppFaces.count(f)) continue;
+                            const bool internal = f < mesh.nInternalFaces();
+                            if (internal && !twoFaces) continue;
+                            const label patchI = facePatch[static_cast<std::size_t>(f)];
+                            const label zoneI = st.faceZone[static_cast<std::size_t>(f)];
+                            if (patchI != -1 || zoneI != -1) {
+                                inflateFaceID[e] = f;
+                                if (!twoFaces) edgePatchID[e] = patchI;
+                                edgeZoneID[e] = zoneI;
+                                if (zoneI != -1) {
+                                    bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
+                                    const label n = mesh.faceSize(f);
+                                    const label* v = mesh.face(f);
+                                    for (label k = 0; k < n; ++k) {
+                                        const label pv = v[k], qv = v[(k + 1) % n];
+                                        if (pv == a && qv == b) break;
+                                        if (pv == b && qv == a) {
+                                            flip = !flip;
+                                            break;
+                                        }
+                                    }
+                                    edgeFlip[e] = flip;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    for (std::size_t e = 0; e < bp.edges.size(); ++e)
+                        if (bp.edgeFaces[e].size() == 1 && edgePatchID[e] == -1)
+                            io::refuse(kTool, "a buffer layer patch edge without a side patch");
+                }
+                std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold "
+                             "processor boundaries.\n";
+                // addPatchCellLayer::setRefinement (addToMesh, no extrusion):
+                // the new points inside the mesh, the added cell between the
+                // patch face (kept, now owned by the added cell) and the
+                // layer face on the new points (owned by the old cell).
+                {
+                    PolyMesh ext = mesh;
+                    std::vector<TopoFace> faces = topoFaces(mesh);
+                    std::vector<label> tZone = st.faceZone;
+                    std::vector<char> tFlip = st.faceFlip;
+                    std::vector<label> pointMaster(static_cast<std::size_t>(mesh.nPoints()));
+                    std::iota(pointMaster.begin(), pointMaster.end(), 0);
+                    std::vector<label> cellMaster(static_cast<std::size_t>(mesh.nCells));
+                    std::iota(cellMaster.begin(), cellMaster.end(), 0);
+                    std::vector<label> addedPt(nB, -1);
+                    for (std::size_t i = 0; i < nB; ++i) {
+                        if (nPointLayers[i] <= 0) continue;
+                        const label mp = bp.meshPoints[i];
+                        const Vec3 d{-thickness[i].x, -thickness[i].y, -thickness[i].z};
+                        addedPt[i] = static_cast<label>(ext.points.size());
+                        ext.points.push_back(mesh.points[static_cast<std::size_t>(mp)] + d);
+                        pointMaster.push_back(mp);
+                    }
+                    std::vector<label> addedCell(bp.size(), -1);
+                    for (std::size_t f = 0; f < bp.size(); ++f) {
+                        if (nFaceLayers[f] <= 0) continue;
+                        addedCell[f] = ext.nCells++;
+                        cellMaster.push_back(mesh.owner[static_cast<std::size_t>(bp.faces[f])]);
+                    }
+                    std::vector<label> layerFaceT(bp.size(), -1);
+                    for (std::size_t f = 0; f < bp.size(); ++f) {
+                        if (addedCell[f] < 0) continue;
+                        const label mf = bp.faces[f];
+                        layerFaceT[f] = static_cast<label>(faces.size());
+                        TopoFace t;
+                        for (label v : bp.localFaces[f]) {
+                            const label a = addedPt[static_cast<std::size_t>(v)];
+                            t.v.push_back(a >= 0 ? a : bp.meshPoints[static_cast<std::size_t>(v)]);
+                        }
+                        t.own = mesh.owner[static_cast<std::size_t>(mf)];
+                        t.nei = addedCell[f];
+                        t.patch = -1;
+                        t.master = mf;
+                        faces.push_back(std::move(t));
+                        tZone.push_back(-1);
+                        tFlip.push_back(0);
+                    }
+                    for (std::size_t f = 0; f < bp.size(); ++f)
+                        if (addedCell[f] >= 0) faces[static_cast<std::size_t>(bp.faces[f])].own = addedCell[f];
+                    // Side faces (one layer): per string of patch edges with
+                    // the same neighbour face, the original points forward
+                    // and the added ones back, reversed (no extrusion).
+                    auto extruded = [&](std::size_t e) {
+                        return addedPt[static_cast<std::size_t>(bp.edges[e][0])] >= 0 ||
+                               addedPt[static_cast<std::size_t>(bp.edges[e][1])] >= 0;
+                    };
+                    auto globalNbr = [&](std::size_t e, label gf) -> label {
+                        const auto& ef = bp.edgeFaces[e];
+                        if (ef.size() != 2) return -1;
+                        const label g0 = bp.faces[static_cast<std::size_t>(ef[0])],
+                                    g1 = bp.faces[static_cast<std::size_t>(ef[1])];
+                        return g0 != gf ? g0 : g1;
+                    };
+                    auto nbrFaceOf = [&](std::size_t e, label f) -> label {
+                        const auto& ef = bp.edgeFaces[e];
+                        if (ef.size() == 2) return ef[0] != f ? ef[0] : ef[1];
+                        return -1;
+                    };
+                    std::vector<char> doneEdge(bp.edges.size(), 0);
+                    for (std::size_t pf = 0; pf < bp.size(); ++pf) {
+                        const auto& fEdges = bp.faceEdges[pf];
+                        const label nfe = static_cast<label>(fEdges.size());
+                        const label gFace = bp.faces[pf];
+                        for (label fpi = 0; fpi < nfe; ++fpi) {
+                            label startFp = -1;
+                            for (label k = 0; k < nfe; ++k) {
+                                const std::size_t e = static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)]);
+                                if (!doneEdge[e] && extruded(e)) {
+                                    startFp = k;
+                                    break;
+                                }
+                            }
+                            if (startFp == -1) continue;
+                            const label nbrG =
+                                globalNbr(static_cast<std::size_t>(fEdges[static_cast<std::size_t>(startFp)]), gFace);
+                            auto sameNbr = [&](label k) {
+                                const std::size_t e = static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)]);
+                                return !doneEdge[e] && extruded(e) && globalNbr(e, gFace) == nbrG;
+                            };
+                            label endFp;
+                            if (nbrG == -1) {
+                                endFp = startFp;
+                            } else {
+                                const label initFp = startFp;
+                                while (true) {
+                                    const label prevFp = (startFp - 1 + nfe) % nfe;
+                                    if (prevFp == initFp) fatal("addPatchCellLayer: problem walking the edge string");
+                                    if (!sameNbr(prevFp)) break;
+                                    startFp = prevFp;
+                                }
+                                endFp = startFp;
+                                while (true) {
+                                    const label nextFp = (endFp + 1) % nfe;
+                                    if (!sameNbr(nextFp)) break;
+                                    endFp = nextFp;
+                                }
+                            }
+                            const auto& f = bp.localFaces[pf];
+                            const label fs = static_cast<label>(f.size());
+                            const label nStr = endFp >= startFp ? endFp - startFp + 2 : endFp + fs - startFp + 2;
+                            std::vector<label> sv(static_cast<std::size_t>(nStr));
+                            label k = startFp;
+                            for (label i = 0; i < nStr - 1; ++i) {
+                                sv[static_cast<std::size_t>(i)] = f[static_cast<std::size_t>(k)];
+                                doneEdge[static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)])] = 1;
+                                k = (k + 1) % fs;
+                            }
+                            sv.back() = f[static_cast<std::size_t>(k)];
+                            const label startEdge = fEdges[static_cast<std::size_t>(startFp)];
+                            std::vector<label> nf;
+                            auto addVertex = [&](label p) {
+                                if (nf.empty() || (nf.back() != p && nf.front() != p)) nf.push_back(p);
+                            };
+                            for (label v : sv) addVertex(bp.meshPoints[static_cast<std::size_t>(v)]);
+                            for (auto it = sv.rbegin(); it != sv.rend(); ++it) {
+                                const label a = addedPt[static_cast<std::size_t>(*it)];
+                                addVertex(a >= 0 ? a : bp.meshPoints[static_cast<std::size_t>(*it)]);
+                            }
+                            if (nf.size() < 3) continue;
+                            {
+                                std::set<label> u(nf.begin(), nf.end());
+                                if (u.size() != nf.size())
+                                    fatal("addPatchCellLayer: side face with duplicate vertices");
+                            }
+                            TopoFace t;
+                            t.v = reverseFace(nf);
+                            const label nbrF = nbrFaceOf(static_cast<std::size_t>(startEdge), static_cast<label>(pf));
+                            t.own = addedCell[pf];
+                            if (nbrF == -1) {
+                                t.nei = -1;
+                                t.patch = edgePatchID[static_cast<std::size_t>(startEdge)];
+                                t.master = inflateFaceID[static_cast<std::size_t>(startEdge)];
+                            } else {
+                                t.nei = addedCell[static_cast<std::size_t>(nbrF)];
+                                t.patch = -1;
+                                t.master = -1;
+                                if (t.own > t.nei) fatal("addPatchCellLayer: side face owner above neighbour");
+                            }
+                            faces.push_back(std::move(t));
+                            const label ez = edgeZoneID[static_cast<std::size_t>(startEdge)];
+                            tZone.push_back(ez);
+                            tFlip.push_back(ez != -1 && !edgeFlip[static_cast<std::size_t>(startEdge)] ? 1 : 0);
+                        }
+                    }
+                    // findDuplicatedPoints: from the cells owning the patch
+                    // faces, through the faces (not the patch faces) using an
+                    // extruded point, every face using it moves to the new
+                    // point.
+                    {
+                        const label nF0 = mesh.nFaces(), nIF0 = mesh.nInternalFaces();
+                        std::vector<char> isDup(nB, 0);
+                        for (std::size_t i = 0; i < nB; ++i) isDup[i] = nPointLayers[i] > 0;
+                        for (std::size_t f = 0; f < bp.size(); ++f)
+                            if (nFaceLayers[f] == 0)
+                                for (label v : bp.localFaces[f]) isDup[static_cast<std::size_t>(v)] = 0;
+                        std::vector<char> blocked(static_cast<std::size_t>(nF0), 0);
+                        for (label f : bp.faces) blocked[static_cast<std::size_t>(f)] = 1;
+                        std::vector<std::vector<char> > mark(static_cast<std::size_t>(nF0));
+                        std::vector<char> affected(static_cast<std::size_t>(mesh.nCells), 0);
+                        for (std::size_t f = 0; f < bp.size(); ++f) {
+                            const auto& lf = bp.localFaces[f];
+                            const label mf = bp.faces[f];
+                            for (std::size_t k = 0; k < lf.size(); ++k) {
+                                if (!isDup[static_cast<std::size_t>(lf[k])]) continue;
+                                auto& m = mark[static_cast<std::size_t>(mf)];
+                                m.resize(lf.size(), 0);
+                                m[k] = 1;
+                                affected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mf)])] = 1;
+                            }
+                        }
+                        auto skipPoint = [&](label p) {
+                            const label l = bp.pointMap[static_cast<std::size_t>(p)];
+                            return l >= 0 && !isDup[static_cast<std::size_t>(l)];
+                        };
+                        const auto cellsF = quality::cellFaces(mesh);
+                        while (true) {
+                            std::vector<char> newAffected(static_cast<std::size_t>(mesh.nCells), 0);
+                            label nChanged = 0;
+                            for (label c = 0; c < mesh.nCells; ++c) {
+                                if (!affected[static_cast<std::size_t>(c)]) continue;
+                                std::set<label> minPV;
+                                for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                                    const auto& m = mark[static_cast<std::size_t>(f)];
+                                    for (std::size_t k = 0; k < m.size(); ++k)
+                                        if (m[k] && !skipPoint(mesh.face(f)[k])) minPV.insert(mesh.face(f)[k]);
+                                }
+                                for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                                    const label oldN = nChanged;
+                                    const label n = mesh.faceSize(f);
+                                    for (label k = 0; k < n; ++k) {
+                                        const label p = mesh.face(f)[k];
+                                        if (!minPV.count(p) || skipPoint(p)) continue;
+                                        auto& m = mark[static_cast<std::size_t>(f)];
+                                        m.resize(static_cast<std::size_t>(n), 0);
+                                        if (!m[static_cast<std::size_t>(k)]) {
+                                            m[static_cast<std::size_t>(k)] = 1;
+                                            ++nChanged;
+                                        }
+                                    }
+                                    if (!blocked[static_cast<std::size_t>(f)] && nChanged > oldN) {
+                                        newAffected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] =
+                                            1;
+                                        if (f < nIF0)
+                                            newAffected[static_cast<std::size_t>(
+                                                mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
+                                    }
+                                }
+                            }
+                            if (nChanged == 0) break;
+                            affected = std::move(newAffected);
+                        }
+                        for (label f = 0; f < nF0; ++f) {
+                            const auto& m = mark[static_cast<std::size_t>(f)];
+                            if (blocked[static_cast<std::size_t>(f)] || m.empty()) continue;
+                            for (std::size_t k = 0; k < m.size(); ++k) {
+                                if (!m[k]) continue;
+                                const label l = bp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
+                                if (l >= 0)
+                                    faces[static_cast<std::size_t>(f)].v[k] = addedPt[static_cast<std::size_t>(l)];
+                            }
+                        }
+                    }
+                    std::vector<char> cellRemoved(static_cast<std::size_t>(ext.nCells), 0);
+                    std::vector<char> pointRemoved(ext.points.size(), 0);
+                    TopoResult r = changeMesh(ext, faces, cellRemoved, pointRemoved);
+                    for (label& c : r.cellMap) c = cellMaster[static_cast<std::size_t>(c)];
+                    for (label& p : r.pointMap) p = pointMaster[static_cast<std::size_t>(p)];
+                    // meshRefinement::updateMesh: levels, zones and
+                    // intersections follow; the faces of the added cells are
+                    // tested again.
+                    std::vector<label> cl, pl, cz, pz, fz(r.faceMap.size(), -1), si;
+                    std::vector<char> ff(r.faceMap.size(), 0);
+                    for (label c : r.cellMap) {
+                        cl.push_back(fixedCellLevel[static_cast<std::size_t>(c)]);
+                        cz.push_back(st.cellZone[static_cast<std::size_t>(c)]);
+                    }
+                    for (label p : r.pointMap) {
+                        pl.push_back(fixedPointLevel[static_cast<std::size_t>(p)]);
+                        pz.push_back(st.pointZone[static_cast<std::size_t>(p)]);
+                    }
+                    for (std::size_t i = 0; i < faces.size(); ++i) {
+                        const label nf = r.reverseFaceMap[i];
+                        if (nf < 0) continue;
+                        fz[static_cast<std::size_t>(nf)] = tZone[i];
+                        ff[static_cast<std::size_t>(nf)] = tFlip[i];
+                    }
+                    for (label f : r.faceMap) si.push_back(f >= 0 ? surfaceIndex[static_cast<std::size_t>(f)] : -1);
+                    fixedCellLevel = std::move(cl);
+                    fixedPointLevel = std::move(pl);
+                    st.cellZone = std::move(cz);
+                    st.pointZone = std::move(pz);
+                    st.faceZone = std::move(fz);
+                    st.faceFlip = std::move(ff);
+                    surfaceIndex = std::move(si);
+                    mesh = r.mesh;
+                    // (addPatchCellLayer::addedCells: the owners of the layer
+                    // faces, which without extrusion are the old cells.)
+                    std::vector<char> changedF(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    {
+                        const auto cellsN = quality::cellFaces(mesh);
+                        for (label lf : layerFaceT) {
+                            if (lf < 0) continue;
+                            const label nf = r.reverseFaceMap[static_cast<std::size_t>(lf)];
+                            const label c = mesh.owner[static_cast<std::size_t>(nf)];
+                            for (label f : cellsN[static_cast<std::size_t>(c)])
+                                changedF[static_cast<std::size_t>(f)] = 1;
+                        }
+                    }
+                    std::vector<label> changed;
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (changedF[static_cast<std::size_t>(f)]) changed.push_back(f);
+                    updateIntersections(changed);
+
+                    // snappyLayerDriver::mapFaceZonePoints, then
+                    // meshRefinement::mergePoints: the points of the baffle
+                    // faces that were duplicated, grouped geometrically
+                    // (mergeDistance; master the lowest point), merged.
+                    if (!pointToMaster.empty()) {
+                        std::vector<char> oldBaffleFace(faces.size(), 0);
+                        for (const auto& [b0, b1] : bufBaffles) {
+                            oldBaffleFace[static_cast<std::size_t>(b0)] = 1;
+                            oldBaffleFace[static_cast<std::size_t>(b1)] = 1;
+                        }
+                        std::vector<label> cand;
+                        for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+                            const label o = r.faceMap[static_cast<std::size_t>(f)];
+                            if (o == -1 || !oldBaffleFace[static_cast<std::size_t>(o)]) continue;
+                            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                const label q = mesh.face(f)[k];
+                                if (pointToMaster[static_cast<std::size_t>(r.pointMap[static_cast<std::size_t>(q)])] !=
+                                    -1)
+                                    cand.push_back(q);
+                            }
+                        }
+                        std::vector<std::size_t> order(cand.size());
+                        std::iota(order.begin(), order.end(), 0);
+                        auto px = [&](std::size_t i) { return mesh.points[static_cast<std::size_t>(cand[i])]; };
+                        std::stable_sort(order.begin(), order.end(),
+                                         [&](std::size_t x, std::size_t y) { return px(x).x < px(y).x; });
+                        std::vector<label> group(cand.size(), -1);
+                        std::vector<std::vector<std::size_t> > groups;
+                        const double tol2 = mergeDist * mergeDist;
+                        for (std::size_t oi = 0; oi < order.size(); ++oi) {
+                            const std::size_t i = order[oi];
+                            for (std::size_t oj = oi; oj-- > 0;) {
+                                const std::size_t j = order[oj];
+                                if (px(i).x - px(j).x > mergeDist) break;
+                                const Vec3 d = px(i) - px(j);
+                                if (dotV(d, d) <= tol2) {
+                                    group[i] = group[j];
+                                    break;
+                                }
+                            }
+                            if (group[i] == -1) {
+                                group[i] = static_cast<label>(groups.size());
+                                groups.emplace_back();
+                            }
+                            groups[static_cast<std::size_t>(group[i])].push_back(i);
+                        }
+                        std::vector<label> p2m(static_cast<std::size_t>(mesh.nPoints()), -1);
+                        for (const auto& g : groups) {
+                            if (g.size() < 2) continue;
+                            label m = cand[g[0]];
+                            for (std::size_t i : g) m = std::min(m, cand[i]);
+                            for (std::size_t i : g) p2m[static_cast<std::size_t>(cand[i])] = m;
+                        }
+                        bool any = false;
+                        for (label m : p2m) any = any || m != -1;
+                        if (any) {
+                            std::vector<TopoFace> mf = topoFaces(mesh);
+                            std::vector<char> removedP(static_cast<std::size_t>(mesh.nPoints()), 0);
+                            for (std::size_t q = 0; q < p2m.size(); ++q)
+                                if (p2m[q] != -1 && p2m[q] != static_cast<label>(q)) removedP[q] = 1;
+                            for (TopoFace& t : mf)
+                                for (label& v : t.v)
+                                    if (p2m[static_cast<std::size_t>(v)] != -1) v = p2m[static_cast<std::size_t>(v)];
+                            const TopoResult mr = changeMesh(
+                                mesh, mf, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), removedP);
+                            applyChange(mr, {}, false);
+                        }
+                    }
+                }
+
+                // displacementPointSmoothing (laplacian pointSmoother): the
+                // displacement from points0, fixed on the buffer patches,
+                // slip elsewhere; per iteration every boundary point goes to
+                // the average of its boundary face centres, every other point
+                // to the average of its cell centres (polyMeshGeometry).
+                std::cout << "Inflating buffer layers ...\n";
+                {
+                    const std::string solverName = snapDict.get<std::string>("solver");
+                    std::cout << "Selecting motion solver: " << solverName << "\n";
+                    if (solverName != "displacementPointSmoothing")
+                        io::refuse(kTool, "buffer layer motion solver " + solverName);
+                    const io::Dictionary& coeffs = sub(snapDict, (solverName + "Coeffs").c_str());
+                    std::cout << "Applying motion to entire mesh\n";
+                    const std::string smoother = coeffs.get<std::string>("pointSmoother");
+                    std::cout << "Selecting pointSmoother type " << smoother << "\n";
+                    if (smoother != "laplacian") io::refuse(kTool, "pointSmoother " + smoother);
+                    const label nIter = coeffs.get<label>("nPointSmootherIter");
+                    if (coeffs.found("relaxationFactors"))
+                        io::refuse(kTool, "displacementPointSmoothing relaxationFactors");
+                    if (!coeffs.getOrDefault<bool>("moveInternalFaces", true))
+                        io::refuse(kTool, "displacementPointSmoothing moveInternalFaces false");
+                    const std::vector<Vec3> p0 = mesh.points;
+                    std::vector<Vec3> disp(static_cast<std::size_t>(mesh.nPoints()), Vec3{0, 0, 0});
+                    laplacianPointSmoothing(mesh, p0, disp, nIter,
+                                            [&](std::vector<Vec3>& d) { evalPatches(d, isBufPatch, nullptr); });
+                    for (std::size_t q = 0; q < p0.size(); ++q) mesh.points[q] = p0[q] + disp[q];
+                }
+                bufferInitErrors = nInitErrors;
+                return true;
+            }
 
             label nWarnFaceCentre = 0;  // static warning counters of calcNearestFace
             label nWarnFaceCentreZone = 0;
@@ -12452,6 +13400,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t i = 0; i < nPP; ++i)
                         if (snapSurf[i] == -1 && nWarn < 100) {
                             std::cerr << "--> FOAM Warning : \n";
+                            if (io::v2412Dialect())
+                                std::cout << "    From static Foam::vectorField "
+                                             "Foam::snappySnapDriver::calcNearestSurface(bool, const "
+                                             "Foam::meshRefinement&, const Foam::labelList&, const Foam::labelList&, "
+                                             "const Foam::indirectPrimitivePatch&, const Foam::pointField&, const "
+                                             "Foam::scalarField&, Foam::pointField&, Foam::vectorField&)\n    in file "
+                                             "snappyHexMeshDriver/snappySnapDriver.C at line 2062\n";
                             std::cout << "    For point:" << i << " coordinate:" << out.vec(lp[i])
                                       << " did not find any surface within:" << out.num(snapDist[i]) << " metre.\n";
                             if (++nWarn == 100) {
@@ -13831,6 +14786,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                      "const Foam::dictionary&, Foam::scalar, Foam::scalar, const "
                                      "Foam::snapParameters&)\n    in file snappyHexMeshDriver/snappySnapDriver.C at "
                                      "line 2729\n";
+                    else if (io::v2412Dialect())
+                        std::cout << "    From void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, const "
+                                     "Foam::dictionary&, Foam::meshRefinement::FaceMergeType, Foam::scalar, "
+                                     "Foam::scalar, const Foam::snapParameters&)\n    in file "
+                                     "snappyHexMeshDriver/snappySnapDriver.C at line 3446\n";
                     std::cout << "    Did not successfully snap mesh. Continuing to snap to resolve easy\n"
                                  "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
                 }
@@ -13900,6 +14860,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 if (mergePatchFacesOn) mergeFacesAndEdges(featureCos, false, &preserve);
             }
+            return false;
         };
         // ---- Layer addition (snappyLayerDriver::doLayers).
         auto doLayers = [&]() {
@@ -13970,16 +14931,33 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // (uniform, inverseDistance, optionally quadratic).
             std::vector<std::string> diffusionTypes;
             const io::Dictionary* shrinkCoeffs = nullptr;
+            bool shrinkSmoothing = false;
             if (motionShrinker) {
                 const std::string solver = layerDict.get<std::string>("solver");
-                if (solver != "displacementLaplacian")
+                if (solver != "displacementLaplacian" && solver != "displacementPointSmoothing")
                     io::refuse(kTool, "meshShrinker displacementMotionSolver with solver " + solver +
-                                          " (displacementLaplacian is supported)");
-                shrinkCoeffs = &layerDict.subDict("displacementLaplacianCoeffs");
+                                          " (displacementLaplacian and displacementPointSmoothing are supported)");
+                shrinkSmoothing = solver == "displacementPointSmoothing";
+                shrinkCoeffs = &layerDict.subDict(solver + "Coeffs");
+                if (shrinkSmoothing) {
+                    if (shrinkCoeffs->get<std::string>("pointSmoother") != "laplacian")
+                        io::refuse(kTool, "displacementPointSmoothing pointSmoother " +
+                                              shrinkCoeffs->get<std::string>("pointSmoother") +
+                                              " (laplacian is supported)");
+                    if (shrinkCoeffs->found("relaxationFactors"))
+                        io::refuse(kTool, "displacementPointSmoothing relaxationFactors");
+                    if (!shrinkCoeffs->getOrDefault<bool>("moveInternalFaces", true))
+                        io::refuse(kTool, "displacementPointSmoothing moveInternalFaces false");
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const std::string& t = mesh.patches[pi].type;
+                        if (mesh.patches[pi].size > 0 && t != "wall" && t != "patch")
+                            io::refuse(kTool, "displacementPointSmoothing layer shrinker with a " + t + " patch");
+                    }
+                }
                 for (const char* k : {"fvOptions", "frozenPointsZone", "cellZone", "cellSet"})
                     if (shrinkCoeffs->found(k) || layerDict.found(k))
                         io::refuse(kTool, std::string("displacementMotionSolver with ") + k);
-                const io::TokenList& t = shrinkCoeffs->lookupStream("diffusivity");
+                const io::TokenList& t = shrinkSmoothing ? io::TokenList{} : shrinkCoeffs->lookupStream("diffusivity");
                 for (const io::Token& tok : t) {
                     if (tok.isPunct('(')) break;
                     if (!tok.isWord()) io::refuse(kTool, "displacementLaplacian diffusivity " + io::toString(t));
@@ -14363,29 +15341,37 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     patchKinds[pi] = 0;
             MedialAxis ma;
             std::unique_ptr<solvers::LaplacianMotion> shrinker;
+            std::vector<Vec3> shrinkPoints0;
             std::unique_ptr<io::Case> shrinkCase;
             std::map<std::string, std::unique_ptr<linalg::LinearSolver> > shrinkSolvers;
             if (motionShrinker) {
                 // displacementMotionSolverMeshMover: the solver on the mesh
                 // as it is now (points0), pointDisplacement fixedValue on the
                 // layer patches, slip elsewhere (constraint types kept).
-                std::cout << "Selecting motion solver: displacementLaplacian\n";
-                std::cout << "Applying solid body motion to entire mesh\n";
-                for (const std::string& w : diffusionTypes) {
-                    std::cout << "Selecting motion diffusion: " << w << "\n";
-                    if (w == "inverseDistance") std::cout << "Selecting patchDistMethod meshWave\n";
+                if (shrinkSmoothing) {
+                    std::cout << "Selecting motion solver: displacementPointSmoothing\n";
+                    std::cout << "Applying motion to entire mesh\n";
+                    std::cout << "Selecting pointSmoother type laplacian\n";
+                    shrinkPoints0 = mesh.points;
+                } else {
+                    std::cout << "Selecting motion solver: displacementLaplacian\n";
+                    std::cout << "Applying solid body motion to entire mesh\n";
+                    for (const std::string& w : diffusionTypes) {
+                        std::cout << "Selecting motion diffusion: " << w << "\n";
+                        if (w == "inverseDistance") std::cout << "Selecting patchDistMethod meshWave\n";
+                    }
+                    shrinkCase = std::make_unique<io::Case>(caseDir);
+                    std::vector<std::string> types(mesh.patches.size(), "slip");
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const std::string& t = mesh.patches[pi].type;
+                        if (isAdapt[pi])
+                            types[pi] = "fixedValue";
+                        else if (t == "empty" || t == "symmetry" || t == "symmetryPlane" || t == "wedge")
+                            types[pi] = t;
+                    }
+                    shrinker = solvers::LaplacianMotion::NewOwnMesh(
+                        mesh, *shrinkCase, io::timeName(control.startTime, control), *shrinkCoeffs, types);
                 }
-                shrinkCase = std::make_unique<io::Case>(caseDir);
-                std::vector<std::string> types(mesh.patches.size(), "slip");
-                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
-                    const std::string& t = mesh.patches[pi].type;
-                    if (isAdapt[pi])
-                        types[pi] = "fixedValue";
-                    else if (t == "empty" || t == "symmetry" || t == "symmetryPlane" || t == "wedge")
-                        types[pi] = t;
-                }
-                shrinker = solvers::LaplacianMotion::NewOwnMesh(
-                    mesh, *shrinkCase, io::timeName(control.startTime, control), *shrinkCoeffs, types);
             } else {
                 ma = medialAxisUpdate(mesh, me, pp, layerDict, patchKinds, out);
             }
@@ -14715,39 +15701,66 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t i = 0; i < nPP; ++i)
                             disp[static_cast<std::size_t>(pp.meshPoints[i])] = mDisp[i];
                         slipOthers(disp);
-                        for (label pi : patchIDs) {
-                            const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
-                            std::vector<label> pts;
-                            std::set<label> seen;
-                            for (label f = pt.start; f < pt.start + pt.size; ++f)
-                                for (label k = 0; k < mesh.faceSize(f); ++k)
-                                    if (seen.insert(mesh.face(f)[k]).second) pts.push_back(mesh.face(f)[k]);
-                            std::vector<Vec3> vals;
-                            for (label q : pts) vals.push_back(disp[static_cast<std::size_t>(q)]);
-                            shrinker->setFixedPointValues(pi, pts, vals);
-                        }
-                        solvers::MotionSolveServices services;
-                        services.solver = [&](const std::string& name) -> linalg::LinearSolver& {
-                            auto& sp = shrinkSolvers[name];
-                            if (!sp) {
-                                // OpenFOAM's own iterates: the solve meets its
-                                // tolerance against a normalisation factor that
-                                // inverseDistance makes huge.
-                                const linalg::SolverControls sc =
-                                    fv::solverControls(io::solverDict(shrinkCase->fvSolution(), name));
-                                if (sc.solver != "PCG")
-                                    io::refuse(kTool, "displacementMotionSolver: " + name + " solver " + sc.solver +
-                                                          " (PCG is supported)");
-                                sp = linalg::makeSequentialSolver(sc);
+                        if (shrinkSmoothing) {
+                            // The solver starts from the mover's displacement;
+                            // its conditions: the layer patches fixed at their
+                            // values now, slip on the others (patch order),
+                            // then the point constraints.
+                            const std::vector<Vec3> fixedDisp = disp;
+                            laplacianPointSmoothing(
+                                mesh, shrinkPoints0, disp, shrinkCoeffs->get<label>("nPointSmootherIter"),
+                                [&](std::vector<Vec3>& d) {
+                                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                        const SnapPatch& wp = wallPatches[pi];
+                                        if (wp.faces.empty()) continue;
+                                        if (isAdapt[pi]) {
+                                            for (label q : wp.meshPoints)
+                                                d[static_cast<std::size_t>(q)] = fixedDisp[static_cast<std::size_t>(q)];
+                                            continue;
+                                        }
+                                        const std::vector<Vec3> nrm = patchPointNormals(mesh, wp);
+                                        for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
+                                            Vec3& v = d[static_cast<std::size_t>(wp.meshPoints[i])];
+                                            v = slipProject(v, nrm[i]);
+                                        }
+                                    }
+                                    constrainCorners(d);
+                                });
+                        } else {
+                            for (label pi : patchIDs) {
+                                const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
+                                std::vector<label> pts;
+                                std::set<label> seen;
+                                for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                    for (label k = 0; k < mesh.faceSize(f); ++k)
+                                        if (seen.insert(mesh.face(f)[k]).second) pts.push_back(mesh.face(f)[k]);
+                                std::vector<Vec3> vals;
+                                for (label q : pts) vals.push_back(disp[static_cast<std::size_t>(q)]);
+                                shrinker->setFixedPointValues(pi, pts, vals);
                             }
-                            return *sp;
-                        };
-                        services.log = [&](const std::vector<linalg::SolverPerformance>& perf) {
-                            for (const auto& p : perf) std::cout << p.str(6) << "\n";
-                        };
-                        const fv::FvSchemes schemes(shrinkCase->fvSchemes());
-                        (void)shrinker->newPoints(mesh, control.startTime, 1.0, schemes, false, services);
-                        disp = *shrinker->pointDisplacement();
+                            solvers::MotionSolveServices services;
+                            services.solver = [&](const std::string& name) -> linalg::LinearSolver& {
+                                auto& sp = shrinkSolvers[name];
+                                if (!sp) {
+                                    // OpenFOAM's own iterates: the solve meets its
+                                    // tolerance against a normalisation factor that
+                                    // inverseDistance makes huge.
+                                    const linalg::SolverControls sc =
+                                        fv::solverControls(io::solverDict(shrinkCase->fvSolution(), name));
+                                    if (sc.solver != "PCG")
+                                        io::refuse(kTool, "displacementMotionSolver: " + name + " solver " + sc.solver +
+                                                              " (PCG is supported)");
+                                    sp = linalg::makeSequentialSolver(sc);
+                                }
+                                return *sp;
+                            };
+                            services.log = [&](const std::vector<linalg::SolverPerformance>& perf) {
+                                for (const auto& p : perf) std::cout << p.str(6) << "\n";
+                            };
+                            const fv::FvSchemes schemes(shrinkCase->fvSchemes());
+                            (void)shrinker->newPoints(mesh, control.startTime, 1.0, schemes, false, services);
+                            disp = *shrinker->pointDisplacement();
+                        }
                     } else {
                         medialAxisDisplacement(mesh, me, pp, ma, layerDict, minThickness, mStatus, mDisp, disp, out);
                     }
@@ -15469,7 +16482,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         };
         if (wantSnap) {
             if (!overwrite) timeValue += control.deltaT;
-            doSnap();
+            if (doSnap(false)) doSnap(true);
             if (!keepPatches && !wantLayers) removeEmptyPatches();
             writeMesh("Snapped mesh");
             std::cout << "Mesh snapped in = " << timer.increment() << " s.\n";

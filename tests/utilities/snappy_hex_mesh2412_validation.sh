@@ -13,7 +13,13 @@
 # single-pass removal with boundary buffer cells and the nearest-patch walk
 # warning, the interface refinement test, the layer log (layer
 # specification, outer iteration, mesh sizes and target layers) and the
-# level fields' headers.
+# level fields' headers. Further cases: "zone" (growCellZone), "feat" and
+# "foil" (feature-snap and layer round-off) and "buf" (mesh type
+# castellatedBufferLayer: the buffer layer on a faceZone and a wall patch,
+# inflated by laplacian point smoothing, before one snap iteration) and
+# "shrink" (the layer shrinker displacementMotionSolver with
+# displacementPointSmoothing) and "gap" (blockLevel between close
+# opposite surfaces).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
@@ -54,9 +60,26 @@ make_case() {  # dir, ball radius [zone]
 snap true;
 addLayers true;' grow='' free=true plate=''
     local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
-    local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
-    expansionRatio 1.2; finalLayerThickness 0.4;'
-    if [ "$zone" = feat ]; then
+    local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
+    expansionRatio 1.2; finalLayerThickness 0.4;' shrink=''
+    if [ "$zone" = gap ]; then
+        # "gap": castellation only; two boxes (the "ball" and the "plate")
+        # 0.03 apart with blockLevel 2: v2412 blocks the cells between
+        # close opposite surfaces (markFakeGapRefinement).
+        ball="ball { type searchableBox; min (-0.3 -0.3 -0.25); max (0.3 0.3 -0.015); }"
+        plate='plate { type searchableBox; min (-0.3 -0.3 0.015); max (0.3 0.3 0.25); }'
+        surf='ball { level (2 2); blockLevel 2; } plate { level (2 2); blockLevel 2; }'
+        steps='castellatedMesh true;
+snap false;
+addLayers false;'
+        free=false
+    elif [ "$zone" = shrink ]; then
+        # "shrink": the main case with the layer shrinker
+        # displacementMotionSolver moving the mesh by laplacian point
+        # smoothing (displacementPointSmoothing).
+        shrink='meshShrinker displacementMotionSolver; solver displacementPointSmoothing;
+    displacementPointSmoothingCoeffs { pointSmoother laplacian; nPointSmootherIter 20; }'
+    elif [ "$zone" = feat ]; then
         # "feat": a box (the "ball" surface) whose edges and corners the
         # implicit feature snap finds, then three layers (v2412 face-centre
         # offsets and layer slice thickness change the last bits, so the
@@ -75,6 +98,26 @@ addLayers true;' grow='' free=true plate=''
         snapFeat='implicitFeatureSnap true;' fmt=binary
         layers='nSurfaceLayers 3; } }
     expansionRatio 1.3; finalLayerThickness 0.7;'
+    elif [ "$zone" = buf ]; then
+        # "buf": mesh type castellatedBufferLayer; the ball is an internal
+        # faceZone (baffled for the snap, its points duplicated per side)
+        # next to an unzoned box; before snapping both get one layer of
+        # cells inside the mesh, the faceZone points are merged back and
+        # the layer inflated by laplacian point smoothing.
+        surf='ball { level (2 2); faceZone ballFaces; faceType internal; }
+              plate { level (1 1); }'
+        steps='type castellatedBufferLayer;
+castellatedMesh true;
+snap true;
+addLayers false;'
+        plate='plate { type searchableBox; min (0.47 -0.31 -0.29); max (0.93 0.33 0.27); }'
+        snapFeat='implicitFeatureSnap false;
+    solver displacementPointSmoothing;
+    displacementPointSmoothingCoeffs { pointSmoother laplacian; nPointSmootherIter 10; }'
+        # (One feature-snap iteration: later ones smooth the displacement
+        # with the point normals of the baffle points, the round-off sum of
+        # opposite face normals, where v2412 and Vela part.)
+        nfs=1 free=false
     elif [ -n "$zone" ]; then
         # "zone": castellation only; the ball is a faceZone with an inside
         # cellZone that v2412 grows by one layer (nCellZoneErodeIter -1),
@@ -116,13 +159,14 @@ addLayers false;'
           "    refinementSurfaces { $surf }" \
           "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 $loc); $grow" \
           "    allowFreeStandingZoneFaces $free; }" \
-          'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; nFeatureSnapIter 10;' \
+          'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
+          "    nFeatureSnapIter $nfs;" \
           "    $snapFeat explicitFeatureSnap false; multiRegionFeatureSnap false; }" \
           "addLayersControls { relativeSizes true; layers { ball { $layers" \
           '    minThickness 0.1; nGrow 0; featureAngle 60;' \
           '    slipFeatureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3;' \
           '    nSmoothThickness 10; maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3;' \
-          '    minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; }' \
+          "    minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; $shrink }" \
           'meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;' \
           '    minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001;' \
           '    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }' \
@@ -143,20 +187,23 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
 make_case "$WORK/feat" 0.42 feat
 make_case "$WORK/foil" 0.42 foil
+make_case "$WORK/buf" 0.42 buf
+make_case "$WORK/shrink" 0.42 shrink
+make_case "$WORK/gap" 0.42 gap
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil; do
+    for c in case zone feat foil buf shrink gap; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -186,7 +233,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil; do
+for c in case zone feat foil buf shrink gap; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else
