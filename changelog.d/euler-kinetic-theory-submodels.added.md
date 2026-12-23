@@ -1,1 +1,0 @@
-- twoPhaseEulerFoam and reactingTwoPhaseEulerFoam kineticTheory: the remaining v1912 submodels (HrenyaSinclair viscosity and conductivity, `none` viscosity, LunSavage radial distribution, JohnsonJacksonSchaeffer friction) and `equilibrium on`, validated against OpenFOAM v1912.

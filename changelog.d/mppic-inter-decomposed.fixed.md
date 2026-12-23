@@ -1,1 +1,0 @@
-- Decomposed MPPIC runs with the stochastic isotropy model no longer abort when a processor has no parcels.

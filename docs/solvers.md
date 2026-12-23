@@ -1581,10 +1581,25 @@ The objective files gain a row per cycle; the corrections go to
 `optimisation/correction/` and `<time>/uniform/updateMethodDict`. After a
 move the `advectionDiffusion` wall distance iterates on from the previous
 distance, as v1912's (its meshWave predictor runs only once). As in
-v1912 the `controlDict` function objects are not executed. Refused: the
+v1912 the `controlDict` function objects are not executed.
+
+Continuation (the `BFGS-continuation` tutorial): a run started from a time
+with a `uniform/updateMethodDict` reads the mesh points of that time, the
+`parametricCoordinates<box>` field (`controlPointsDefinition fromFile` for
+the control points) and the update method's state (`eta`; `BFGS` and
+`SR1` `HessianInvOld`, `DBFGS` `HessianOld`, with `derivativesOld`,
+`correctionOld` and `counter`; `conjugateGradient` `dxOld`, `sOld` and
+`counter`), which every cycle writes in v1912's layout. The first cycle
+takes the objective and sensitivities of the fields read (no adjoint
+solve; the derivative files are named after that cycle) and updates the
+design. Decomposed runs (`-parallel`) are supported, with v1912's
+processor-boundary behaviour of the `advectionDiffusion` wall distance
+(the meshWave distances seen across processor faces until the first
+solve) and of adjoint Spalart-Allmaras (`r` and its derivatives zero on
+processor patches); the point fields go to every processor. Refused: the
 constrained update methods (`SQP` and
-`constraintProjection` need constraint adjoint solvers), other mesh movements, `writeMeshQualityMetrics`, and restarting from a
-time that has an `updateMethodDict`.
+`constraintProjection` need constraint adjoint solvers), other mesh movements, `writeMeshQualityMetrics`, and
+continuing `LBFGS`, `SQP`, `constraintProjection` or a line search.
 
 Validation: the laminar sbend tutorial with tight linear solvers, 40 primal
 and 40 adjoint iterations, matches v1912 to 3e-10 in `U`, `p`, `Ua`, `pa`,
@@ -2075,6 +2090,9 @@ To see where the time goes, set `VELA_PROFILE`:
 `vela` runs `application solidDisplacementFoam;` cases as OpenFOAM v1912
 (`src/solvers/solid_displacement.cpp`): the small-strain displacement `D`
 of a linear-elastic solid.
+OpenFOAM 13 cases (`solver solidDisplacement;`) run it with that
+release's inputs and step; see
+[openfoam-versions.md](openfoam-versions.md#soliddisplacement-openfoam-13).
 
 - **Properties**: `constant/mechanicalProperties` with `rho`, `E` and `nu`
   as `{ type uniform; value ...; }` and `planeStress yes/no`;

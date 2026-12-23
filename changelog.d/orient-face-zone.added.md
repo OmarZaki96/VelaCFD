@@ -1,1 +1,0 @@
-- `vela orientFaceZone <zone> '(x y z)'` orients a faceZone's flipMap so that the point lies outside it, matching OpenFOAM v1912's orientFaceZone log and faceZones file.

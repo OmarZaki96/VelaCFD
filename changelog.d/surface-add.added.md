@@ -1,1 +1,0 @@
-- `vela surfaceAdd`: add two surfaces with point merging and triangle clean-up (`-mergeRegions`, `-points`, `-scale`), matching OpenFOAM v1912 including its messages.
