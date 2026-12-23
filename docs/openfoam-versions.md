@@ -37,7 +37,21 @@ there).
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
 | `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
+| `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
+| `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
+
+### Which rules apply
+
+Most case files read the same in v1912 and v2412 but some quantities are
+computed differently. VelaCFD follows v2412 where the case says it was
+written for it: a `system/controlDict` banner naming v2306 or later
+(`Version:  v2412`), or a keyword only v2412 has (interIsoFoam's
+`reconstructionScheme`, ...). Then wall-function wall distances treat all
+wall patches as one (v2412's `useCombinedWallPatch`): a corner cell's
+distance to a wall face is measured to the nearest face of either wall,
+which changes epsilon and omega in corner cells (v2412 hotRadiationRoom and
+circuitBoardCooling match v2412 to about 1e-8 with it, 1e-1 without).
 
 ## OpenFOAM Foundation (v11+) cases
 
@@ -114,6 +128,35 @@ thermo's stored kappa and Cp (set when the thermo was last corrected). The
 energy equation updates the coupled wall temperatures before the
 `radiation` fvModel solves G (gate foundationReverseBurner: a coarse
 multiRegion/CHT/reverseBurner, 1e-8).
+
+Steady cases (`steadyState` ddt) run OpenFOAM 13's PIMPLE loop in SIMPLE
+mode, in `foamMultiRun` and in single-region `fluid` cases with gravity:
+one outer iteration of the same stages, `nCorrectors` pressure correctors
+(default 1), alphat predicted from the previous nut, rho = thermo rho
+relaxed (field `rho`) before the corrector, the closed-volume mass
+correction from the thermo's stored density, the pressure reference only
+for an incompressible gas, and K and the pressure work as in transient
+runs. Enthalpy and internal energy include OpenFOAM 13's equation-of-state departures
+(`rhoConst`, `Boussinesq`, `incompressiblePerfectGas`, `perfectFluid`,
+...), `compressible::alphatJayatillekeWallFunction` uses OpenFOAM 13's
+form, and `compressible::thermalBaffle1D<eConstSolidThermoPhysics>` (and
+`ePowerSolidThermoPhysics`) baffles take the solid's kappa only, finding
+the other side from the patch mapping when `samplePatch` is not given
+(`baffleActivated false` is refused). For a compressible gas in a closed
+room, OpenFOAM 13 sets no pressure reference, so its pressure level is
+arbitrary and only the flow can be compared (buoyantCavity,
+hotRadiationRoom). Regions that overlap in space (multiRegion/CHT/
+heatExchanger) couple through OpenFOAM 13's `interRegionHeatTransfer`
+(`interpolationMethod intersection`, `heatTransferCoefficientModel
+constant` with a uniform `htc` or constant/htc, `Av`/`AoV` uniform or a
+constant/ field; the weights are the overlap over each cell's volume, not
+normalised, and the master's htc*Av is scaled by its cell's overlapped
+fraction) and `interRegionPorosityForce` (DarcyForchheimer over the
+overlapped cells, scaled by the overlapped fraction). Other heat transfer
+coefficient models and interpolation methods are refused. Gate
+foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
+circuitBoardCooling and heatExchanger, 1e-8.
+
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -332,6 +375,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equation gains the interface fraction times `C2` (`beta/betaStar^2`)
   `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
   phase's thermo. Per-phase turbulence (`phase`) is refused.
+- fvModels `porosityForce` (`DarcyForchheimer` and the other porosity
+  models): in the momentum equation the resistance takes the mixture
+  density and dynamic viscosity `alpha1 mu1 + alpha2 mu2`, and the
+  temperature equation takes the work of the force, `-U & (source & U)`,
+  as OpenFOAM 13 does with `totalInternalEnergy`.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
@@ -1027,6 +1075,25 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   cases on a coarser mesh agree with v2412 to round-off over three
   cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
   designs, turbulent porosity, and restarts of a topology run.
+
+- **vibrationShell** (an acousticFoam pressure patch carrying a v2412
+  `KirchhoffShell` plate on its finite-area mesh, as the obliqueAirJet main
+  tutorial): every coefficient update evolves the plate (once per pressure
+  matrix, as v2412) and sets the gradient `rho*a` with `valueFraction` 0.
+  The plate solves `d2dt2(w) + D/(rho h) laplacian(laplacian(w))` with the
+  `f0`, `f1`, `f2` damping terms, `nSubCycles` sub-steps and
+  `nNonOrthCorr + 1` solves (diagonal solver), following v2412's old-time
+  bookkeeping (sub-cycles have their own time indices; the model saves and
+  restores the old levels), with `clampedPlate` edges that also zero the
+  faces beside them. The `externalFileSource` finite-area option
+  (`constant/` or `system/faOptions`) adds a sampled pressure: an ensight
+  surface series (ascii or C binary, one part, tria3/quad4/nsided, values
+  read as floats), smoothed by `filterRadius`/`filterSweeps` (v2412's
+  FilterField, area weights as v2412 indexes them), mapped by planar
+  interpolation and interpolated in time, once per time index. Writes
+  `ws_`, `as_` and `h_<region>` under `<time>/finite-area/`. Refused:
+  boundaryData samples, `setAverage`, `offset`, other finite-area options,
+  restarts from `ws_<region>_0`, decomposed runs.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

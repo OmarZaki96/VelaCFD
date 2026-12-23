@@ -27,6 +27,12 @@ namespace {
 const char* const kType = "compressible::thermalBaffle1D<hConstSolidThermoPhysics>";
 // exponentialSolidTransport: kappa = kappa0 (T/Tref)^n0.
 const char* const kTypePower = "compressible::thermalBaffle1D<hPowerSolidThermoPhysics>";
+// OpenFOAM 13's names of the same two solids (internal energy based; the
+// baffle uses only the solid's kappa).
+const char* const kTypeE = "compressible::thermalBaffle1D<eConstSolidThermoPhysics>";
+const char* const kTypePowerE = "compressible::thermalBaffle1D<ePowerSolidThermoPhysics>";
+
+bool isPowerType(const std::string& t) { return t == kTypePower || t == kTypePowerE; }
 
 // Marks every entry of a dictionary (and its sub-dictionaries) as read.
 void markAllUsed(const io::Dictionary& d) {
@@ -40,20 +46,28 @@ void markAllUsed(const io::Dictionary& d) {
 // refValue = Tw(other side) + qs/(2 KDs), refGrad = 0,
 // valueFraction = KDs/(KDs + kappaEff deltaCoeffs),
 // Tw = vf refValue + (1 - vf) Tc.
+// kappaEff is kappa(p, Tw) + Cp(p, Tw) alphat, or, with the thermo's stored
+// fields (OpenFOAM 13: alphaB = kappa/Cp and CpB of the last thermo
+// correct), CpB (alphaB + alphat).
 // Constant solid kappa: KDs and halfQs = qs/(2 KDs) as given. Exponential
 // (power) solid: KDs holds kappa0/thickness and halfQs qs/2; the solid's
 // kappa is taken at the mean of the two face temperatures,
 // KDs (Tmean/Tref)^n0.
 void baffleSideKernel(label n, label start, const FvMeshView m, thermo::ThermoProperties tp, const scalar* pB,
-                      const scalar* alphatB, const scalar* TC, scalar* TB, const label* nbrFace, const scalar* KDs,
-                      const scalar* halfQs, bool power, scalar n0, scalar Tref, scalar* refValue, scalar* refGrad,
-                      scalar* valueFraction) {
+                      const scalar* alphatB, const scalar* alphaB, const scalar* CpB, const scalar* TC, scalar* TB,
+                      const label* nbrFace, const scalar* KDs, const scalar* halfQs, bool power, scalar n0, scalar Tref,
+                      scalar* refValue, scalar* refGrad, scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - m.nInternalFaces;
-            scalar kappa = tp.kappa(pB[b], TB[b]);
-            if (alphatB) kappa += tp.Cp(pB[b], TB[b]) * alphatB[b];
+            scalar kappa;
+            if (CpB) {
+                kappa = CpB[b] * alphaB[b] + (alphatB ? CpB[b] * alphatB[b] : scalar(0));
+            } else {
+                kappa = tp.kappa(pB[b], TB[b]);
+                if (alphatB) kappa += tp.Cp(pB[b], TB[b]) * alphatB[b];
+            }
             const scalar KDelta = kappa * m.deltaCoeffs[f];
             const scalar Tnbr = TB[nbrFace[k] - m.nInternalFaces];
             scalar KD = KDs[k];
@@ -105,10 +119,11 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
         if (!isBaffleType(t)) continue;
         const std::string& pname = patches[static_cast<std::size_t>(i)].name;
         const std::string where = "T, patch " + pname + ": ";
-        if (t != kType && t != kTypePower)
+        if (t != kType && t != kTypePower && t != kTypeE && t != kTypePowerE)
             io::refuse("thermalBaffle1D", where + t +
-                                              " (thermalBaffle1D<hConstSolidThermoPhysics> and "
-                                              "<hPowerSolidThermoPhysics> are supported)");
+                                              " (thermalBaffle1D<hConstSolidThermoPhysics>, "
+                                              "<hPowerSolidThermoPhysics> and OpenFOAM 13's eConst/ePower forms "
+                                              "are supported)");
         const io::Dictionary& d = Td.patches[static_cast<std::size_t>(i)].dict;
         for (const char* k : {"refValue", "refGradient", "valueFraction", "sampleMode", "sampleRegion", "samplePatch",
                               "coupleGroup", "qrPrevious", "qrRelaxation"})
@@ -120,6 +135,8 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
             d.get<std::string>("sampleRegion") != c.region())
             io::refuse("thermalBaffle1D", where + "a baffle between regions (sampleRegion " +
                                               d.get<std::string>("sampleRegion") + ") is not supported");
+        if (!d.getOrDefault<bool>("baffleActivated", true))
+            io::refuse("thermalBaffle1D", where + "baffleActivated false is not supported");
         const std::string qr = d.getOrDefault<std::string>("qr", "none");
         if (qr != "none")
             io::refuse("thermalBaffle1D", where + "qr " + qr + ": radiative flux on 1D baffles is not supported yet");
@@ -128,8 +145,9 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
 
         Side s;
         s.patch = i;
-        s.power = t == kTypePower;
-        // The other side: samplePatch, or the other patch of coupleGroup.
+        s.power = isPowerType(t);
+        // The other side: samplePatch, or the other patch of coupleGroup,
+        // or (OpenFOAM 13) the mapped patch's own neighbourPatch.
         std::string other;
         if (d.found("samplePatch")) {
             other = d.get<std::string>("samplePatch");
@@ -140,6 +158,13 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
                 for (const std::string& gg : extras[k].groups)
                     if (gg == g) other = extras[k].name;
             }
+        } else {
+            const io::Dictionary& pd = extras[static_cast<std::size_t>(i)].dict;
+            const std::string region = pd.getOrDefault<std::string>(
+                "neighbourRegion", pd.getOrDefault<std::string>("sampleRegion", c.region()));
+            if (region != c.region() && region != "region0")
+                io::refuse("thermalBaffle1D", where + "a baffle between regions (" + region + ") is not supported");
+            other = pd.getOrDefault<std::string>("neighbourPatch", pd.getOrDefault<std::string>("samplePatch", ""));
         }
         if (other.empty())
             throw std::runtime_error(where + "thermalBaffle1D needs samplePatch or coupleGroup to find the other side");
@@ -182,7 +207,7 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
                     if (e->isDict()) markAllUsed(e->dict());
                 }
             const io::Dictionary& tr = d.subDict("transport");
-            if (t == kTypePower) {
+            if (isPowerType(t)) {
                 r.kappa = static_cast<scalar>(tr.get<double>("kappa0"));
                 r.n0 = static_cast<scalar>(tr.get<double>("n0"));
                 r.Tref = static_cast<scalar>(tr.get<double>("Tref"));
@@ -224,14 +249,16 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
     kappaB_.resize(ctx.nBoundaryFaces());
 }
 
-void ThermalBaffles1D::update(const fv::volScalarField* alphat) {
+void ThermalBaffles1D::update(const fv::volScalarField* alphat, const Array<scalar>* storedCpB) {
     fv::volScalarField& T = thermo_.T();
     const FvMeshView m = ctx_.mesh().view();
     for (Side& s : sides_) {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(s.patch));
         if (mp.size() == 0) continue;
         baffleSideKernel(mp.size(), mp.start(), m, thermo_.properties(), thermo_.p().boundary().data(),
-                         alphat ? alphat->boundary().data() : nullptr, T.internal().data(), T.boundary().data(),
+                         alphat ? alphat->boundary().data() : nullptr,
+                         storedCpB ? thermo_.alpha().boundary().data() : nullptr,
+                         storedCpB ? storedCpB->data() : nullptr, T.internal().data(), T.boundary().data(),
                          s.nbrFace.data(), s.KDs.data(), s.halfQs.data(), s.power, s.n0, s.Tref, mp.refValue().data(),
                          mp.refGrad().data(), mp.valueFraction().data());
     }
@@ -290,7 +317,7 @@ void baffleSourceKernel(const FvMeshView m, const scalar* Q, scalar* src) {
 // internal faces in upper-triangular order; patches bottom (the patch
 // faces reversed), top (the last layer) and side (the patch's boundary
 // edges, each through all layers).
-PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayers, scalar thickness) {
+PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayers, scalar thickness, bool internal) {
     std::map<label, label> local;
     std::vector<label> meshPoint;
     std::vector<std::vector<label>> base(static_cast<std::size_t>(master.size));
@@ -396,7 +423,7 @@ PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayer
         for (label p : base[static_cast<std::size_t>(i)]) v.push_back(P(p, nLayers));
         addFace(v, i * nLayers + nLayers - 1, -1);
     }
-    addPatch("top", "mappedWall", start);
+    addPatch("top", internal ? "mappedWall" : "patch", start);
     start = m.nFaces();
     for (label i = 0; i < master.size; ++i) {
         const auto& f = base[static_cast<std::size_t>(i)];
@@ -449,6 +476,7 @@ struct ThermalBaffleRegion::Impl {
     std::unique_ptr<fv::FvSchemes> schemes;
     std::unique_ptr<linalg::LinearSolver> solver;
     label nNonOrthCorr = 0;
+    bool internal = true;  // v2412: false = one-sided, top is an ordinary patch
     label master = -1, slave = -1, bottom = -1, top = -1;
     Array<label> bottomNbr, topNbr, masterNbr, slaveNbr;  // global faces of the other mesh
     Array<scalar> h0;
@@ -500,13 +528,17 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
         throw std::runtime_error(
             "T: compressible::thermalBaffle patches but none gives the region (region, "
             "extrudeModel and the solid on the master side)");
-    if (baffles.size() != 2)
-        io::refuse("thermalBaffle", "T: " + std::to_string(baffles.size()) +
-                                        " compressible::thermalBaffle patches (one master/slave pair is supported)");
-    im.slave = baffles[0] == im.master ? baffles[1] : baffles[0];
-    const Patch& mp = patches[static_cast<std::size_t>(im.master)];
-    const Patch& sp = patches[static_cast<std::size_t>(im.slave)];
     const io::Dictionary& md = Td.patches[static_cast<std::size_t>(im.master)].dict;
+    // OpenFOAM v2412 `internal false`: a one-sided baffle extruded from an
+    // outside wall; the region's top is an ordinary patch.
+    im.internal = md.getOrDefault<bool>("internal", true);
+    if (baffles.size() != (im.internal ? 2u : 1u))
+        io::refuse("thermalBaffle", "T: " + std::to_string(baffles.size()) + " compressible::thermalBaffle patches (" +
+                                        (im.internal ? "one master/slave pair" : "one master with internal false") +
+                                        " is supported)");
+    if (im.internal) im.slave = baffles[0] == im.master ? baffles[1] : baffles[0];
+    const Patch& mp = patches[static_cast<std::size_t>(im.master)];
+    const Patch& sp = patches[static_cast<std::size_t>(im.internal ? im.slave : im.master)];
     const std::string where = "T, patch " + mp.name + ": ";
     im.region = md.get<std::string>("region");
     if (!md.getOrDefault<bool>("active", true))
@@ -550,7 +582,7 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
         if (nLayers < 1 || !(thickness > 0)) throw std::runtime_error(where + "nLayers and thickness must be positive");
         log << "Creating the mesh of region " << im.region << " (" << nLayers << " layers, thickness " << thickness
             << ")\n";
-        PolyMesh rm = extrudeBaffleMesh(fm, mp, nLayers, thickness);
+        PolyMesh rm = extrudeBaffleMesh(fm, mp, nLayers, thickness, im.internal);
         io::MeshExtras ex;
         const auto group = [&](label patch) {
             const io::Dictionary& d = extras[static_cast<std::size_t>(patch)].dict;
@@ -598,10 +630,11 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
     fv::volScalarField& rT = im.rth->T();
     for (label i = 0; i < rT.nPatches(); ++i) {
         const std::string t = rT.patchField(i).type();
-        if ((i == im.bottom || i == im.top) != isBaffleType(t))
+        if ((i == im.bottom || (im.internal && i == im.top)) != isBaffleType(t))
             throw std::runtime_error("region " + im.region + ", T, patch " +
                                      rpm.patches[static_cast<std::size_t>(i)].name + ": " + t +
-                                     " (bottom and top must be compressible::thermalBaffle)");
+                                     (im.internal ? " (bottom and top must be compressible::thermalBaffle)"
+                                                  : " (bottom, and only bottom, must be compressible::thermalBaffle)"));
         if (isBaffleType(t)) {
             const io::Dictionary& d = im.rth->Tdata().patches[static_cast<std::size_t>(i)].dict;
             const std::string km = d.getOrDefault<std::string>("kappaMethod", "solidThermo");
@@ -628,9 +661,11 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
     const Patch& rb = rpm.patches[static_cast<std::size_t>(im.bottom)];
     const Patch& rt = rpm.patches[static_cast<std::size_t>(im.top)];
     im.bottomNbr.assign(nearestFaces(Cr, rb, Cf, mp));
-    im.topNbr.assign(nearestFaces(Cr, rt, Cf, sp));
     im.masterNbr.assign(nearestFaces(Cf, mp, Cr, rb));
-    im.slaveNbr.assign(nearestFaces(Cf, sp, Cr, rt));
+    if (im.internal) {
+        im.topNbr.assign(nearestFaces(Cr, rt, Cf, sp));
+        im.slaveNbr.assign(nearestFaces(Cf, sp, Cr, rt));
+    }
     im.h0.resize(im.rctx->nCells());
 }
 
@@ -659,7 +694,7 @@ void ThermalBaffleRegion::evolve(const fv::volScalarField* alphat, double deltaT
         }
         for (label nonOrth = 0; nonOrth <= im.nNonOrthCorr; ++nonOrth) {
             coupleRegion(im.bottom, im.bottomNbr);
-            coupleRegion(im.top, im.topNbr);
+            if (im.internal) coupleRegion(im.top, im.topNbr);
             rth.updateEnergyBoundaries();
             fv::fvScalarMatrix E = fv::fvm::laplacian(rth.alpha(), h, im.schemes->laplacian("laplacian(alpha,h)"),
                                                       im.schemes->grad("grad(h)"));
@@ -686,7 +721,7 @@ void ThermalBaffleRegion::evolve(const fv::volScalarField* alphat, double deltaT
                                    mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
     };
     coupleFluid(im.master, im.masterNbr);
-    coupleFluid(im.slave, im.slaveNbr);
+    if (im.internal) coupleFluid(im.slave, im.slaveNbr);
 }
 
 void ThermalBaffleRegion::write(double time, long long timeIndex, double deltaT) {

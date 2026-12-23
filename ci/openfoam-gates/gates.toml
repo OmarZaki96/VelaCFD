@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "movingInjectorV2412"
+title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/moving_injector_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "particleDragV2412"
 title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
 shard = "compressible-2"
@@ -570,6 +577,13 @@ script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RoomThickCeiling"
+title = "OpenFOAM v2412 roomWithThickCeiling (one-sided thermal baffle, expression Function1, v2412 wall distance) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -700,6 +714,13 @@ name = "foundationEngineRegions"
 title = "OpenFOAM 13 engine foamMultiRun regions (engine user time, sliding solid with a crankConnectingRodMotion scale Function1 from another file, intersection mapped walls, non-buoyant fluid with a csv table inlet) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_engine_regions_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationSteadyHeatTransfer"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -946,6 +967,13 @@ title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) valid
 shard = "multiphase-a"
 script = "tests/lagrangian/engine_validation.sh"
 estimate = 80
+
+[[gate]]
+name = "cloudFunctionsV2412"
+title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
+estimate = 3
 
 [[gate]]
 name = "filter"
@@ -1282,6 +1310,13 @@ title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nul
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "v2412VibrationShell"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/vibration_shell_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "filmShell"

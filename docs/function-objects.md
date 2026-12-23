@@ -292,7 +292,9 @@ approximated). `patchProbes` keep their start faces on a moving mesh
 registers: `rhoPhi` of the VOF solvers) or `regionType faceZone` (the
 fluxes only, as in OpenFOAM v1912, which stops on volume fields there),
 with `name`, `operation`, `fields`, `weightField` for the weighted
-operations, and `scaleFactor`. faceZone values follow the zone's flipMap
+operations, and `scaleFactor`. OpenFOAM v2412's `names` (words or quoted
+regular expressions) select every matching patch, in patch order, under the
+region name `name` or else the first plain word of `names`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
 faces on processor boundaries count once, as in OpenFOAM's decomposed run;
 zone faces on cyclic patches are left out with an approximated notice.

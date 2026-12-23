@@ -13,7 +13,7 @@
 // Supported types: constant, uniform, zero, one, table, csvFile, tableFile (linear or step
 // interpolation; outOfBounds clamp, error, warn, repeat), polynomial,
 // sine, square, linearRamp, quadraticRamp, halfCosineRamp, quarterSineRamp,
-// quarterCosineRamp, squarePulse. Evaluated on the host (a boundary condition calls it
+// quarterCosineRamp, squarePulse, step, expression (v2412). Evaluated on the host (a boundary condition calls it
 // once per update and fills its device arrays with the result).
 
 #include <memory>

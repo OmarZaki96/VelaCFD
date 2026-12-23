@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: about half the memory on large meshes (LES motorBike, 3.6M cells: 11.2 GB to 5.3 GB peak, 343 s to 298 s): uncut cubes keep no face polygons while the cut cells are built, and agglomeration works in place on the faces of cut cells only. snappyHexMesh (serial) takes 1372 s and 4.6 GB for 3.2M cells on the same case.

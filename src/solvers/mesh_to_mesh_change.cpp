@@ -340,7 +340,7 @@ void IncompressibleSolver::createMeshToMesh() {
     if (!setup_.meshToMesh)
         io::refuse("dynamicMesh",
                    "a mover with the meshToMesh topology changer works in incompressibleFluid "
-                   "(pimpleFoam), fluid, XiFluid and shockFluid only so far");
+                   "(pimpleFoam), fluid, XiFluid and shockFluid (rhoCentralDyMFoam) only so far");
     if (parallel::active())
         io::refuse("dynamicMesh", "the meshToMesh topology changer in a decomposed run is not supported yet");
     // multiValveEngine: OpenFOAM 13's mapMesh resets every object's scale

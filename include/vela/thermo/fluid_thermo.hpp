@@ -97,6 +97,11 @@ struct ThermoProperties {
     scalar p0 = 0, gammaEos = 1, Beos = 0;
     // PengRobinsonGas: critical temperature and pressure, acentric factor.
     scalar Tc = 0, Pc = 0, omega = 0;
+    // OpenFOAM 13's equations of state add their enthalpy departure to H
+    // (rhoConst, icoPolynomial, Boussinesq: p/rho; incompressiblePerfectGas:
+    // (p - pRef)/rho; perfectFluid: p/rho(p, T) - Pstd/rho(Pstd, T)); v1912's
+    // add none.
+    bool foundationEosH = false;
     scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
     // rPolynomial coefficients C0..C4.
@@ -221,6 +226,11 @@ struct ThermoProperties {
     }
     // Departure of H [J/kg] (0 for the other equations of state).
     VELA_HD scalar eosH(scalar p, scalar T) const {
+        if (foundationEosH) {
+            if (eos == rhoConst || eos == icoPolynomial || eos == Boussinesq) return p / rho(p, T);
+            if (eos == incompressiblePerfectGas) return (p - pRef) / rho(p, T);
+            if (eos == perfectFluid) return p / rho(p, T) - scalar(1e5) / rho(scalar(1e5), T);
+        }
         if (eos != PengRobinsonGas) return scalar(0);
         const scalar Pr_ = p / Pc;
         const scalar Tr_ = T / Tc;

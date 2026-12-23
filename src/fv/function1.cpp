@@ -11,10 +11,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/expression.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -321,6 +323,43 @@ public:
     std::string type() const override { return "squarePulse"; }
     T value(double t) const override {
         return FieldTraits<T>::uniform(start_ < t && t < start_ + duration_ ? scalar(1) : scalar(0));
+    }
+
+private:
+    double start_, duration_;
+};
+
+// OpenFOAM v2412 expression: a field expression of arg() and time() (both
+// the argument).
+template <class T>
+class ExpressionF : public Function1<T> {
+public:
+    ExpressionF(std::string text, std::string where) : text_(std::move(text)), where_(std::move(where)) {}
+    std::string type() const override { return "expression"; }
+    T value(double t) const override {
+        const std::vector<double> v = io::evaluateExpressionValue(text_, t);
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (v.size() != 3) throw std::runtime_error(where_ + ": the expression is not a vector");
+            return Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+        } else {
+            if (v.size() != 1) throw std::runtime_error(where_ + ": the expression is not a scalar");
+            return static_cast<scalar>(v[0]);
+        }
+    }
+
+private:
+    std::string text_, where_;
+};
+
+// OpenFOAM v2412 step: 1 on the closed interval [start, start + duration],
+// else 0.
+template <class T>
+class StepF : public Function1<T> {
+public:
+    StepF(double start, double duration) : start_(start), duration_(duration) {}
+    std::string type() const override { return "step"; }
+    T value(double t) const override {
+        return FieldTraits<T>::uniform(t < start_ || t > start_ + duration_ ? scalar(0) : scalar(1));
     }
 
 private:
@@ -875,6 +914,29 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         return std::make_unique<SquarePulseF<T>>(coeffs.getOrDefault<double>("start", 0.0) * argumentUnit(),
                                                  coeffs.get<double>("duration") * argumentUnit());
     }
+    if (type == "expression") {
+        if (!coeffs.found("expression")) fail(owner, key, "expression needs 'expression'");
+        for (const char* k : {"variables", "functions", "functions<scalar>", "functions<vector>"})
+            if (coeffs.found(k)) io::refuse("Function1", key + ": expression with " + k + " is not supported");
+        if (const io::Entry* e = coeffs.findEntry("debug")) e->markUsed();
+        // A quoted string or #{ ... #} (OpenFOAM's expressions::exprString).
+        std::string text;
+        {
+            const io::Entry* e = coeffs.findEntry("expression");
+            io::TokenStream ts(e->stream(), coeffs.path() + "/expression");
+            const io::Token t = ts.next();
+            if (!(t.isString() || t.isWord() || t.type == io::Token::Type::Verbatim) || !ts.eof())
+                fail(owner, key, "expression must be a string or #{ ... #}");
+            text = t.text;
+            e->markUsed();
+        }
+        (void)io::evaluateExpressionValue(text, 0.0);  // syntax check
+        return std::make_unique<ExpressionF<T>>(std::move(text), key);
+    }
+    if (type == "step") {
+        if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
+        return std::make_unique<StepF<T>>(coeffs.getOrDefault<double>("start", 0.0), coeffs.get<double>("duration"));
+    }
     std::string list;
     for (const auto& s : supportedFunction1Types()) list += (list.empty() ? "" : ", ") + s;
     fail(owner, key, "Function1 type '" + type + "' is not supported (supported: " + list + ")");
@@ -904,6 +966,8 @@ std::vector<std::string> supportedFunction1Types() {
             "squarePulse",
             "repeat",
             "crankConnectingRodMotion",
+            "step",
+            "expression",
             "quadraticRamp",
             "halfCosineRamp",
             "quarterSineRamp",
