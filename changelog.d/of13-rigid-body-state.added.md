@@ -1,0 +1,1 @@
+- OpenFOAM 13's `rigidBodyState` function object for `rigidBodyMotion` meshes: one table per moving body with the body origin, orientation (XYZ Euler angles), velocity and angular velocity, in `angleUnits` / `angularVelocityUnits` (`[rad]`/`[deg]`, `[rad/s]`/`[deg/s]`). Matches OpenFOAM 13 to 1e-10 in the `foundationRigidBodyVoF` gate.

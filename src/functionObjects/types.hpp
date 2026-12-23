@@ -1304,6 +1304,20 @@ private:
     DatFile* file_ = nullptr;
 };
 
+// OpenFOAM 13's rigidBodyState (rigidBodyMotion bodies): see forces.cpp.
+class RigidBodyState : public FunctionObject {
+public:
+    RigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "rigidBodyState"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    double angleFactor_ = 1, omegaFactor_ = 1;
+    std::string angleName_, omegaName_;
+    std::set<std::string> headerDone_;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),

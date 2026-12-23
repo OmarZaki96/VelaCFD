@@ -4,6 +4,7 @@
 // forces and forceCoeffs: pressure and viscous forces and moments on a set
 // of patches, integrated on the device in one reduction.
 #include <algorithm>
+#include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -982,32 +983,10 @@ void Forces::write() {
 }
 
 // ------------------------------------------------------ sixDoFRigidBodyState
-SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
-    const std::string f = dict.getOrDefault<std::string>("angleFormat", "radians");
-    if (f != "radians" && f != "degrees") {
-        throw std::runtime_error(dict.path() + "/angleFormat: " + f + " (radians or degrees)");
-    }
-    degrees_ = f == "degrees";
-    file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
-    header();
-}
-
-void SixDoFRigidBodyState::header() {
-    file_->header("Motion State");
-    file_->headerValue("Angle Units", degrees_ ? "degrees" : "radians");
-    file_->columnsUnpadded({"centreOfRotation", "centreOfMass", "rotation", "velocity", "omega"});
-}
-
-void SixDoFRigidBodyState::write() {
-    const solvers::BodyMotion* b = host_.bodyMotion();
-    solvers::BodyMotion::SixDoFState st;
-    if (!b || !b->sixDoFState(st)) {
-        throw std::runtime_error("function object " + name_ +
-                                 " (sixDoFRigidBodyState): the mesh motion is not sixDoFRigidBodyMotion");
-    }
-    // quaternion(Q) then eulerAngles(XYZ), as OpenFOAM's quaternion class.
-    const auto& R = st.orientation;  // row-major: R[3*i + j]
+namespace {
+// quaternion(R) then eulerAngles(XYZ), as OpenFOAM's quaternion class
+// (R row-major: R[3*i + j]).
+std::array<double, 3> eulerAnglesXYZ(const std::array<double, 9>& R) {
     const double xx = R[0], xy = R[1], xz = R[2], yx = R[3], yy = R[4], yz = R[5], zx = R[6], zy = R[7], zz = R[8];
     double w, x, y, z;
     const double trace = xx + yy + zz;
@@ -1037,8 +1016,37 @@ void SixDoFRigidBodyState::write() {
         z = 0.25 * s;
     }
     const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
-    double ang[3] = {std::atan2(2 * (w * x - y * z), w2 - x2 - y2 + z2), std::asin(2 * (x * z + w * y)),
+    return {std::atan2(2 * (w * x - y * z), w2 - x2 - y2 + z2), std::asin(2 * (x * z + w * y)),
                      std::atan2(2 * (w * z - x * y), w2 + x2 - y2 - z2)};
+}
+}  // namespace
+
+SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string f = dict.getOrDefault<std::string>("angleFormat", "radians");
+    if (f != "radians" && f != "degrees") {
+        throw std::runtime_error(dict.path() + "/angleFormat: " + f + " (radians or degrees)");
+    }
+    degrees_ = f == "degrees";
+    file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
+    header();
+}
+
+void SixDoFRigidBodyState::header() {
+    file_->header("Motion State");
+    file_->headerValue("Angle Units", degrees_ ? "degrees" : "radians");
+    file_->columnsUnpadded({"centreOfRotation", "centreOfMass", "rotation", "velocity", "omega"});
+}
+
+void SixDoFRigidBodyState::write() {
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    solvers::BodyMotion::SixDoFState st;
+    if (!b || !b->sixDoFState(st)) {
+        throw std::runtime_error("function object " + name_ +
+                                 " (sixDoFRigidBodyState): the mesh motion is not sixDoFRigidBodyMotion");
+    }
+    const std::array<double, 3> e = eulerAnglesXYZ(st.orientation);
+    double ang[3] = {e[0], e[1], e[2]};
     double om[3] = {st.omega[0], st.omega[1], st.omega[2]};
     if (degrees_) {
         const double pi = 3.14159265358979323846;
@@ -1053,6 +1061,75 @@ void SixDoFRigidBodyState::write() {
     f << v3(st.centreOfRotation) << v3(st.centreOfMass) << Vec3{scalar(ang[0]), scalar(ang[1]), scalar(ang[2])}
       << v3(st.velocity) << Vec3{scalar(om[0]), scalar(om[1]), scalar(om[2])};
     f.endRow();
+}
+
+// ----------------------------------------------------------- rigidBodyState
+// OpenFOAM 13's rigidBodyState: one file per moving body of the
+// rigidBodyMotion mover, postProcessing/<name>/<startTime>/<body>.dat, with
+// the body frame's origin, its orientation as XYZ Euler angles of
+// X0(body).E(), and the velocity and angular velocity of the origin, the
+// angles and angular velocity in angleUnits / angularVelocityUnits
+// ([rad] and [rad/s] by default; [deg] and [deg/s] too).
+namespace {
+// unitConversion of the dictionary entry: the factor from radians and the
+// form OpenFOAM writes it in.
+std::pair<double, std::string> angleUnits(const io::Dictionary& dict, const std::string& key, bool perSecond) {
+    std::string u = perSecond ? "rad/s" : "rad";
+    const io::Entry* e = dict.findEntry(key);
+    if (e) {
+        u.clear();
+        for (const auto& t : e->stream()) {
+            const std::string w = t.toString();
+            if (w != "[" && w != "]") u += w;
+        }
+        u.erase(std::remove(u.begin(), u.end(), ' '), u.end());
+        if (!u.empty() && u.front() == '[') u.erase(0, 1);
+        if (!u.empty() && u.back() == ']') u.pop_back();
+    }
+    const double pi = 3.14159265358979323846;
+    const std::string base = perSecond ? (u.size() > 2 && u.compare(u.size() - 2, 2, "/s") == 0 ? u.substr(0, u.size() - 2) : "")
+                                       : u;
+    if ((perSecond && base.empty()) || (base != "rad" && base != "deg")) {
+        throw std::runtime_error(dict.path() + "/" + key + ": [" + u + "] (" +
+                                 (perSecond ? "[rad/s] or [deg/s]" : "[rad] or [deg]") + " supported)");
+    }
+    // OpenFOAM writes a unit read from the dictionary token by token
+    // ("[deg / s]") and its default as constructed ("[rad/s]").
+    return {base == "deg" ? 180.0 / pi : 1.0, "[" + base + (perSecond ? (e ? " / s" : "/s") : "") + "]"};
+}
+}  // namespace
+
+RigidBodyState::RigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!io::foundationDialect()) {
+        io::refuse("functionObjects", "functions/" + name_ + ": rigidBodyState outside OpenFOAM Foundation cases");
+    }
+    std::tie(angleFactor_, angleName_) = angleUnits(dict, "angleUnits", false);
+    std::tie(omegaFactor_, omegaName_) = angleUnits(dict, "angularVelocityUnits", true);
+}
+
+void RigidBodyState::write() {
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    std::vector<solvers::BodyMotion::BodyState> bodies;
+    if (!b || !b->bodyStates(bodies)) {
+        throw std::runtime_error("function object " + name_ + " (rigidBodyState): the mesh motion is not rigidBodyMotion");
+    }
+    const auto v3 = [](const std::array<double, 3>& a, double s) {
+        return Vec3{scalar(a[0] * s), scalar(a[1] * s), scalar(a[2] * s)};
+    };
+    for (const auto& st : bodies) {
+        DatFile& f = file(st.name);
+        if (headerDone_.insert(st.name).second) {
+            f.header("Motion State");
+            f.headerValue("Angle Units", angleName_);
+            f.headerValue("Angular Velocity Units", omegaName_);
+            f.columnsUnpadded({"Centre of rotation", "Orientation", "Linear velocity", "Angular velocity"});
+        }
+        f.time(host_.timeName());
+        f << v3(st.origin, 1) << v3(eulerAnglesXYZ(st.E), angleFactor_) << v3(st.velocity, 1)
+          << v3(st.omega, omegaFactor_);
+        f.endRow();
+    }
 }
 
 }  // namespace vela::functionObjects

@@ -17,8 +17,9 @@
 # the water it displaces and with its centre of mass off centre, so it rises
 # and pitches. 10 time steps of 1 ms.
 # Compared: U, p_rgh, alpha.water and the point displacement at the end,
-# and the rigidBodyForces file (CofR = the body origin, and the pressure and
-# viscous forces and moments) of every step.
+# the rigidBodyForces file (CofR = the body origin, and the pressure and
+# viscous forces and moments) and the rigidBodyState file (origin,
+# orientation, velocity and angular velocity, in degrees) of every step.
 # Must-fail control: the body 1% heavier against the reference must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
@@ -40,6 +41,7 @@ TOL=${VELA_RBVOF_TOL:-1e-9}
 END=0.01
 COMPARED="U p_rgh alpha.water pointDisplacement"
 FORCES=postProcessing/rigidBodyForces/0/rigidBodyForces.dat
+STATE=postProcessing/rigidBodyState/0/hull.dat
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -104,6 +106,11 @@ functions
     {
         type rigidBodyForces; libs ("librigidBodyForces.so");
         body hull; patches (hull); log on; writeControl timeStep; writeInterval 1;
+    }
+    rigidBodyState
+    {
+        type rigidBodyState; libs ("librigidBodyState.so");
+        angleUnits [deg]; angularVelocityUnits [deg/s];
     }
 }
 EOF
@@ -266,6 +273,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { echo "OpenFOAM failed"; exit 1; }
     for f in $COMPARED; do gzip -9 -c "$c/$END/$f" > "$REF/$f.gz"; done
     cp "$c/$FORCES" "$REF/rigidBodyForces.dat"
+    cp "$c/$STATE" "$REF/rigidBodyState.dat"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -277,11 +285,13 @@ refDir() {  # an unpacked copy of the reference
     echo "$d"
 }
 
-# The rigidBodyForces rows (numbers only), relative to the largest
-# magnitude of each column group.
-forcesCompare() {  # vela-file ref-file
-    python3 - "$1" "$2" "$TOL" <<'PY'
+# The rows of a function object table (numbers only), relative to the
+# largest magnitude of each group of three columns after the time; with
+# headers, the comment lines must be identical too.
+tableCompare() {  # label vela-file ref-file [headers]
+    python3 - "$1" "$2" "$3" "$TOL" "${4:-}" <<'PY'
 import re, sys
+label, va, vb, tol, headers = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
 def rows(p):
     out = []
     for line in open(p):
@@ -289,21 +299,28 @@ def rows(p):
             continue
         out.append([float(x) for x in re.findall(r"[-+0-9.eE]+", line.replace("(", " ").replace(")", " "))])
     return out
-a, b, tol = rows(sys.argv[1]), rows(sys.argv[2]), float(sys.argv[3])
+a, b = rows(va), rows(vb)
 # Vela has no row at the start time yet; compare the rows of equal times.
 bt = {r[0]: r for r in b}
 ok = len(a) > 0
+if headers:
+    ha = [l for l in open(va) if l.startswith("#")]
+    hb = [l for l in open(vb) if l.startswith("#")]
+    if ha != hb:
+        print(f"  {label}: header differs:\n" + "".join(ha) + "  reference:\n" + "".join(hb)); ok = False
 worst = 0.0
 for r in a:
     s = bt.get(r[0])
     if s is None or len(s) != len(r):
-        print(f"  rigidBodyForces: no reference row for time {r[0]}"); ok = False; continue
-    # columns: time, CofR(3), force p(3), force v(3), moment p(3), moment v(3)
-    for lo, hi in ((1, 4), (4, 7), (7, 10), (10, 13), (13, 16)):
+        print(f"  {label}: no reference row for time {r[0]}"); ok = False; continue
+    # rigidBodyForces: time, CofR, force p, force v, moment p, moment v;
+    # rigidBodyState: time, origin, orientation, velocity, angular velocity.
+    for lo in range(1, len(r), 3):
+        hi = lo + 3
         ref = max(max(abs(x) for x in q[lo:hi]) for q in b)
         d = max(abs(x - y) for x, y in zip(r[lo:hi], s[lo:hi]))
         worst = max(worst, d / ref if ref else d)
-print(f"  rigidBodyForces: {len(a)} rows, max relative difference {worst:.2e}" + ("" if ok and worst <= tol else "  FAILED"))
+print(f"  {label}: {len(a)} rows, max relative difference {worst:.2e}" + ("" if ok and worst <= tol else "  FAILED"))
 sys.exit(0 if ok and worst <= tol else 1)
 PY
 }
@@ -315,7 +332,9 @@ run() {  # dir mass label
         "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $3"; tail -20 "$1/log.vela"; exit 1; }
 }
 compare() {  # dir label
-    if python3 "$FIELDS" "$1/$END" "$(refDir)" "$TOL" $COMPARED && forcesCompare "$1/$FORCES" "$REF/rigidBodyForces.dat"; then
+    if python3 "$FIELDS" "$1/$END" "$(refDir)" "$TOL" $COMPARED &&
+        tableCompare rigidBodyForces "$1/$FORCES" "$REF/rigidBodyForces.dat" &&
+        tableCompare rigidBodyState "$1/$STATE" "$REF/rigidBodyState.dat" headers; then
         echo "PASS $2"
     else
         echo "FAIL $2"; return 1
