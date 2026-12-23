@@ -381,10 +381,16 @@ public:
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     // First coupled (internal) face of the patch.
     label coupledStart() const { return cstart_; }
+    // OpenFOAM v2412 `useImplicit true` on a cyclicAMI patch: the scalar
+    // matrices of the field couple the two sides as assembled matrix faces
+    // (FvMatrix, FvContext::implicitAmi).
+    bool useImplicit() const { return useImplicit_; }
+    void setUseImplicit(bool on) { useImplicit_ = on; }
 
 private:
     std::string typeName_;
     label cstart_ = 0;
+    bool useImplicit_ = false;
 };
 
 // Creates the condition named by spec.type (OpenFOAM type names).

@@ -796,7 +796,45 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         }
         A_.setNormShift(shift.size() ? shift.data() : nullptr);
         storeInitialResidual(solver, x, b);
-        linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
+        linalg::SolverPerformance perf;
+        if (const FvContext::ImplicitAmi* ia = implicitAmi()) {
+            // OpenFOAM v2412 fvScalarMatrix::solveSegregated with
+            // useImplicit: the overlaps of the cyclicAMI faces are matrix
+            // faces with the owner side's coefficients in both rows
+            // (cyclicAMIFvPatchField::manipulateMatrix); the neighbour
+            // cells' diagonals take those instead of their own faces'.
+            if (A_.asymmetric())
+                io::refuse("cyclicAMI", "useImplicit for the asymmetric matrix of " + psi_->name() +
+                                            " (OpenFOAM v2412 uses it for symmetric pressure equations here)");
+            if (shift.size()) io::refuse("cyclicAMI", "useImplicit together with jump cyclics (" + psi_->name() + ")");
+            linalg::LduMatrix B(*ia->ldu, linalg::LduMatrix::Unset{});
+            const linalg::LduMatrix& Ac = A_;
+            std::vector<scalar> d(static_cast<std::size_t>(Ac.diag().size()));
+            std::vector<scalar> up(static_cast<std::size_t>(Ac.upper().size()));
+            mem::copyBackendToHost(d.data(), Ac.diag().data(), sizeof(scalar) * d.size());
+            mem::copyBackendToHost(up.data(), Ac.upper().data(), sizeof(scalar) * up.size());
+            const std::vector<label> fc = ia->face.toHost(), off = ia->offsets.toHost(), of = ia->ownerFace.toHost();
+            const std::vector<scalar> w = ia->weight.toHost();
+            const FvMeshView mv = ctx.mesh().view();
+            std::vector<label> own(static_cast<std::size_t>(ia->nFaces));
+            for (label i = 0; i < ia->nFaces; ++i) {
+                label o = 0;
+                mem::copyBackendToHost(&o, mv.owner + fc[static_cast<std::size_t>(i)], sizeof(label));
+                own[static_cast<std::size_t>(i)] = o;
+            }
+            for (label i = 0; i < ia->nFaces; ++i) {
+                scalar s = up[static_cast<std::size_t>(fc[static_cast<std::size_t>(i)])];
+                for (label k = off[static_cast<std::size_t>(i)]; k < off[static_cast<std::size_t>(i + 1)]; ++k)
+                    s -= w[static_cast<std::size_t>(k)] * up[static_cast<std::size_t>(of[static_cast<std::size_t>(k)])];
+                d[static_cast<std::size_t>(own[static_cast<std::size_t>(i)])] += s;
+            }
+            mem::copyHostToBackend(B.diag().data(), d.data(), sizeof(scalar) * d.size());
+            mem::copyHostToBackend(B.upper().data(), up.data(), sizeof(scalar) * up.size());
+            perf = solver.solve(B, x.span(), b.cspan());
+            implicitSolved_ = ia;
+        } else {
+            perf = solver.solve(A_, x.span(), b.cspan());
+        }
         A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
@@ -1092,7 +1130,62 @@ SurfaceField<T> FvMatrix<T>::flux() const {
     SurfaceField<T> out(context(), "flux(" + psi_->name() + ")");
     fluxKernel(context().view(), A_.view(), psi_->internal().data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                faceFluxCorrection_ ? faceFluxCorrection_->data() : nullptr, out.values().data());
+    if constexpr (std::is_same_v<T, scalar>) {
+        if (const FvContext::ImplicitAmi* ia = implicitSolved_) {
+            // The neighbour-side faces: sum over their overlaps of
+            // w a_f (psi of the owner-side cell - psi of this cell),
+            // OpenFOAM's mapContributions of the owner side's coefficients.
+            const linalg::LduMatrixView A = A_.view();
+            const FvMeshView mv = context().mesh().view();
+            const label* fc = ia->face.data();
+            const label* off = ia->offsets.data();
+            const label* of = ia->ownerFace.data();
+            const label* oc = ia->ownerCell.data();
+            const scalar* w = ia->weight.data();
+            const scalar* x = psi_->internal().data();
+            const scalar* corr = faceFluxCorrection_ ? faceFluxCorrection_->data() : nullptr;
+            scalar* o = out.values().data();
+            parallel_for(
+                ia->nFaces, VELA_LAMBDA(label i) {
+                    const label f = fc[i];
+                    const scalar xn = x[mv.owner[f]];
+                    scalar r = 0;
+                    for (label k = off[i]; k < off[i + 1]; ++k) r += w[k] * A.upper[of[k]] * (x[oc[k]] - xn);
+                    if (corr) r += corr[f];
+                    o[f] = r;
+                });
+        }
+    }
     return out;
+}
+
+template <class T>
+const FvContext::ImplicitAmi* FvMatrix<T>::implicitAmi() const {
+    if constexpr (!std::is_same_v<T, scalar>) {
+        return nullptr;
+    } else {
+        std::vector<label> owners;
+        const auto& patches = context().patches();
+        std::vector<char> implicit(patches.size(), 0);
+        bool any = false;
+        for (label i = 0; i < psi_->nPatches(); ++i) {
+            const auto* c = dynamic_cast<const CoupledPatchField<T>*>(&psi_->patchField(i));
+            if (c && c->useImplicit()) implicit[static_cast<std::size_t>(i)] = 1, any = true;
+        }
+        if (!any) return nullptr;
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            if (!implicit[i]) continue;
+            label nb = -1;
+            for (std::size_t j = 0; j < patches.size(); ++j)
+                if (patches[j].name == patches[i].coupling.neighbourPatch) nb = static_cast<label>(j);
+            if (nb < 0 || !implicit[static_cast<std::size_t>(nb)])
+                io::refuse("cyclicAMI", "patch " + patches[i].name + ": useImplicit on one side of the pair only (" +
+                                            psi_->name() + ")");
+            // OpenFOAM's owner (masterImplicit): the lower patch index.
+            if (static_cast<label>(i) < nb) owners.push_back(static_cast<label>(i));
+        }
+        return &context().implicitAmi(owners);
+    }
 }
 
 template class FvMatrix<scalar>;

@@ -883,7 +883,26 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
-        return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        auto cpf = std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        if (spec.dict && spec.dict->template getOrDefault<bool>("useImplicit", false)) {
+            // OpenFOAM v2412 (lduPrimitiveMeshAssembly); v1912 has no such
+            // keyword.
+            if (!io::v2412Dialect() || io::foundationDialect())
+                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit outside OpenFOAM v2412 cases");
+            if (p.type != "cyclicAMI")
+                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit on a " + p.type + " patch");
+            if (FieldTraits<T>::nComponents != 1)
+                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit on a " +
+                                            rankName(FieldTraits<T>::nComponents) +
+                                            " field (OpenFOAM v2412 assembles scalar matrices only)");
+            if (p.coupling.lowWeightCorrection > 0)
+                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit with lowWeightCorrection");
+            if (!ctx.mesh().couplings().patchNeighbProc.empty())
+                for (int np : ctx.mesh().couplings().patchNeighbProc)
+                    if (np >= 0) io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit in a decomposed run");
+            cpf->setUseImplicit(true);
+        }
+        return cpf;
     }
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +

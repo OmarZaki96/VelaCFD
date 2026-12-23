@@ -864,6 +864,13 @@ script = "tests/solvers/des_blending_factor_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "implicitAmi2412"
+title = "OpenFOAM v2412 implicit cyclicAMI coupling (useImplicit: overlap faces with the owner side's coefficients, neighbour-side flux) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/implicit_ami2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fieldAverage2412"
 title = "OpenFOAM v2412 windowed fieldAverage (exact and approximate windows, windowName, useNamePrefix) against stored v2412 results"
 shard = "heat-a"

@@ -440,7 +440,29 @@ public:
     void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
     const Overset* overset() const { return overset_.get(); }
 
+    // OpenFOAM v2412 implicit cyclicAMI coupling (`useImplicit true`,
+    // lduPrimitiveMeshAssembly): each overlap of an owner-side face f with a
+    // neighbour-side face g becomes one matrix face between their cells
+    // with the coefficient w(f, g) a_f (w the owner side's AMI weight, a_f
+    // the owner face's coefficient), in both rows. The addressing whose
+    // neighbour-side interface entries are the owner-side entries
+    // transposed, and per neighbour-side coupled face its overlaps.
+    struct ImplicitAmi {
+        std::unique_ptr<linalg::LduAddressing> ldu;
+        label nFaces = 0;              // neighbour-side coupled faces
+        Array<label> face;             // [nFaces] coupled (ldu) face index
+        Array<label> offsets;          // [nFaces + 1] CSR into the overlaps
+        Array<label> ownerFace;        // per overlap: owner-side coupled face
+        Array<label> ownerCell;        // per overlap: its cell
+        Array<scalar> weight;          // per overlap: w(f, g)
+    };
+    // For the owner-side cyclicAMI patches listed (their neighbour patches
+    // are the neighbour sides). Cached until the addressing changes.
+    const ImplicitAmi& implicitAmi(const std::vector<label>& ownerPatches) const;
+
 private:
+    mutable std::map<std::vector<label>, std::pair<long, std::unique_ptr<ImplicitAmi>>> implicitAmi_;
+    long addressingBuilds_ = 0;
     const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     bool backwardMoving_ = false;

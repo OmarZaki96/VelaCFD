@@ -70,6 +70,17 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
   the rotatingFanInRoom tutorial are identical to v2412's.
+- **Implicit cyclicAMI** (`useImplicit true` on a scalar field's cyclicAMI
+  pair): the field's matrices couple the two sides as v2412's assembled
+  matrix does. Each overlap of an owner-side face (the patch with the
+  lower index) with a neighbour-side face is a matrix face with the owner
+  side's coefficient times its AMI weight in both rows, the neighbour
+  cells' diagonals take those instead of their own faces' coefficients,
+  and the flux through the neighbour-side faces comes from the same
+  overlap coefficients. Symmetric matrices only (the pressure equations);
+  refused with lowWeightCorrection, on one side only, in decomposed runs,
+  on vector fields and outside v2412 cases. The simpleFoam implicitAMI
+  tutorial matches v2412 to 3e-11.
 - **Near-wall distance** (wall functions, `wallDist` corrections): all wall
   patches are taken as one patch, so a cell in a corner between two wall
   patches measures to the nearest face of either (v2412
