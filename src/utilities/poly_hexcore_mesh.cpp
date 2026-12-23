@@ -3971,6 +3971,40 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     triOf.push_back(t);
                 }
                 const auto nA = static_cast<long long>(triOf.size());
+                // A point inside another closed part is inside its bounding
+                // box: per part, the closed parts whose boxes meet its box
+                // (the ray test runs only for points in one of them).
+                std::vector<D3> pLo(static_cast<std::size_t>(nParts), D3{1e300, 1e300, 1e300}),
+                    pHi(static_cast<std::size_t>(nParts), D3{-1e300, -1e300, -1e300});
+                for (std::size_t t = 0; t < tris.size(); ++t)
+                    if (part[t] >= 0)
+                        for (int k = 0; k < 3; ++k) {
+                            auto& l = pLo[static_cast<std::size_t>(part[t])];
+                            auto& h = pHi[static_cast<std::size_t>(part[t])];
+                            l[k] = std::min(l[k], tris[t].lo[k]);
+                            h[k] = std::max(h[k], tris[t].hi[k]);
+                        }
+                std::vector<std::vector<int>> boxNear(static_cast<std::size_t>(nParts));
+                {
+                    std::vector<int> order;
+                    for (int q = 0; q < nParts; ++q)
+                        if (closed[static_cast<std::size_t>(q)]) order.push_back(q);
+                    std::sort(order.begin(), order.end(), [&](int a, int b) {
+                        return pLo[static_cast<std::size_t>(a)][0] < pLo[static_cast<std::size_t>(b)][0];
+                    });
+                    for (int p = 0; p < nParts; ++p) {
+                        const auto ip = static_cast<std::size_t>(p);
+                        for (int q : order) {
+                            const auto iq = static_cast<std::size_t>(q);
+                            if (pLo[iq][0] > pHi[ip][0]) break;
+                            if (q == p) continue;
+                            bool meet = true;
+                            for (int k = 0; k < 3; ++k)
+                                meet = meet && pLo[iq][k] <= pHi[ip][k] && pHi[iq][k] >= pLo[ip][k];
+                            if (meet) boxNear[ip].push_back(q);
+                        }
+                    }
+                }
 #pragma omp parallel
                 {
                     std::vector<int> hits;
@@ -3979,6 +4013,20 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     for (long long ii = 0; ii < nA; ++ii) {
                         const std::size_t t = triOf[static_cast<std::size_t>(ii)];
                         const D3& a = surfaceArea0[static_cast<std::size_t>(ii)].first;
+                        if (part[t] >= 0) {
+                            bool inBox = false;
+                            for (int q : boxNear[static_cast<std::size_t>(part[t])]) {
+                                bool in = true;
+                                for (int k = 0; k < 3; ++k)
+                                    in = in && a[k] >= pLo[static_cast<std::size_t>(q)][k] &&
+                                         a[k] <= pHi[static_cast<std::size_t>(q)][k];
+                                if (in) {
+                                    inBox = true;
+                                    break;
+                                }
+                            }
+                            if (!inBox) continue;
+                        }
                         crossings(a, hits, count, part[t]);
                         for (int c : count)
                             if (c % 2) {
@@ -4203,9 +4251,34 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 dlo[k] = bgLo[k] - 0.6 * hMin;
                 dhi[k] = bgHi[k] + 0.6 * hMin;
             }
-        } else {
+        } else if (dom.found("min") && dom.found("max")) {
             dlo = getPoint(dom, "min");
             dhi = getPoint(dom, "max");
+        } else {
+            // No box given: the surfaces' bounding box grown by a cell and a
+            // half (for a mesh inside the surfaces, as foamyHexMesh makes).
+            if (tris.empty())
+                throw std::runtime_error("polyHexcoreMesh: domain has no min/max and there are no surfaces");
+            double hMax = 0;
+            try {
+                hMax = dom.get<double>("cellSize");
+            } catch (const std::exception&) {
+                const std::vector<double> v = dom.get<std::vector<double>>("cellSize");
+                hMax = *std::max_element(v.begin(), v.end());
+            }
+            dlo = {1e300, 1e300, 1e300};
+            dhi = {-1e300, -1e300, -1e300};
+            for (const Triangle& t : tris)
+                for (int k = 0; k < 3; ++k) {
+                    dlo[k] = std::min(dlo[k], t.lo[k]);
+                    dhi[k] = std::max(dhi[k], t.hi[k]);
+                }
+            for (int k = 0; k < 3; ++k) {
+                dlo[k] -= 1.5 * hMax;
+                dhi[k] += 1.5 * hMax;
+            }
+            std::cout << "Domain: the surfaces' bounding box grown by 1.5 cells, (" << dlo[0] << " " << dlo[1] << " "
+                      << dlo[2] << ") (" << dhi[0] << " " << dhi[1] << " " << dhi[2] << ")\n";
         }
         // An open surface (not a zone, not already a sheet) whose free edges
         // reach into the domain cannot divide it: fluid lies on both of its
@@ -5047,10 +5120,34 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                                     break;
                                 }
                             }
-                            if (!covered) {
-                                lostAreaHere[pt] += wSample;
-                                lostHere.emplace_back(tr.patch, q);
+                            if (covered) continue;
+                            // Thin only if another part of the surface faces
+                            // it across, within a cube: a plate thinner than
+                            // the cubes. A wall lost for another reason (a
+                            // body filled with fluid through a leak) is not
+                            // made finer.
+                            const double h2 = 2 * r;
+                            const D3 tlo2{q[0] - h2, q[1] - h2, q[2] - h2}, thi2{q[0] + h2, q[1] + h2, q[2] + h2};
+                            gridPtr->query(tlo2, thi2, near);
+                            const double mn = std::sqrt(dot(nrm, nrm));
+                            bool thin = false;
+                            for (int w : near) {
+                                if (w == static_cast<int>(ti)) continue;
+                                const Triangle& ot = tris[static_cast<std::size_t>(w)];
+                                const D3 on = cross(sub(ot.p[1], ot.p[0]), sub(ot.p[2], ot.p[0]));
+                                const double mo = std::sqrt(dot(on, on));
+                                if (mo <= 0 || std::abs(dot(on, nrm)) < 0.5 * mo * mn) continue;
+                                const D3 c = closestOnTriangle(q, ot.p[0], ot.p[1], ot.p[2]);
+                                const D3 d = sub(c, q);
+                                const double dd = dot(d, d);
+                                if (dd > h2 * h2 || dd <= 0) continue;
+                                if (std::abs(dot(d, nrm)) < 0.7 * std::sqrt(dd) * mn) continue;  // across it
+                                thin = true;
+                                break;
                             }
+                            if (!thin) continue;
+                            lostAreaHere[pt] += wSample;
+                            lostHere.emplace_back(tr.patch, q);
                         }
                 }
 #pragma omp critical

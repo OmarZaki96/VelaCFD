@@ -92,6 +92,11 @@ check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
 make_case "$WORK/box3" 3 3 true "(-1.9 -1.9 -1.9)"
 sed -i 's/cellSize 0.5;/cellSize (0.5 0.4 0.5);/' "$WORK/box3/system/polyHexcoreMeshDict"
 check cutCells_boxCells "$WORK/box3" 1e-3 pass 0
+# No domain box (a mesh inside the surface, as for foamyHexMesh's cases):
+# the surface's bounding box grown by 1.5 cells.
+make_case "$WORK/inside3" 3 3 true "(0.01 0.02 0.03)"
+sed -i 's/domain { min (-2 -2 -2); max (6 2 2); cellSize 0.5; }/domain { cellSize 0.5; }/' "$WORK/inside3/system/polyHexcoreMeshDict"
+check cutCells_noDomainBox "$WORK/inside3" 1e-2 pass 1  # 0.9% off at r/h 8 (absolute error as level3 above)
 # Prism layers: checkMesh and volume as above, and most of the wall covered.
 add_layers() {  # dir [extra layerControls]
     printf '%s\n' 'addLayers true;' 'layers { sphere { nSurfaceLayers 3; } }' \

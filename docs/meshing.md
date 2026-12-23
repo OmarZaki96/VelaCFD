@@ -80,6 +80,18 @@ nSmoothNormals 3; maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: 
 slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
+No domain box: `domain { cellSize h; }` without `min`/`max` takes the
+surfaces' bounding box grown by 1.5 cells, for a mesh inside the surfaces
+(foamyHexMesh's blob and flange: Mesh OK, volume within 0.15% and 0.04%
+of the STL's at levels (2 3) and (1 2)).
+
+Tutorials poly-hexcore does not mesh: annularCombustorTurbine's sector
+sides are a rotational cyclic pair (createPatch runs before
+snappyHexMesh), and the cut cannot keep two rotated sides' faces matched
+on a cube lattice; addLayersToFaceZone only adds layers to an existing
+blockMesh mesh (castellatedMesh false), which is snappyHexMesh's job, not
+a mesher's.
+
 Background meshes of any shape: `domain { background true; cellSize h;
 level (a b); }` meshes inside the mesh already in `constant/polyMesh` (as
 blockMesh makes it for snappyHexMesh) instead of a box: its boundary faces
@@ -205,21 +217,24 @@ plates in 25 mm cubes), or a slot narrower than them, can lose a whole
 side in the cut: no lattice point falls inside it, so nothing marks it as
 solid or fluid. After the cut, the surface is sampled about half a cube
 apart; a sample next to the fluid (an uncut kept cube beside its cube)
-with no wall within half a cube counts as lost. A patch that lost more
-than `minLostFraction` (0.1) of its area this way gets a warning, and
-with `refinement { thinRefinement { levels 2; } }` the cubes of its lost
-samples are split that many times (only the 2:1 balance around them, not
-nCellsBetweenLevels) and the cut is redone once. Zero-thickness sheets are
-left out (their free edges are extended instead). It is off by default:
-on, it meshes gap_detection's plates (6.7k cells with 32% of the surface
-lost and a third of the solid counted as fluid; 15.9k cells with the
-volume right to 0.04%). Turned on for every lost cube (minLostFraction
-0) across the tutorial survey, it made meshing 2-3 times slower and, on
-motorBike-type surfaces, raised the skewed faces (motorBike 2 to 16, at a
-drag Cd of 0.415 against 0.426 and snappyHexMesh's 0.414); with the 10%
-threshold motorBike is left alone, but leakDetection's bike with holes
-still went from 2 skewed faces to about 400. The check alone
-costs little (LES motorBike, 3.6M cells: 242 s against 249 s).
+with no wall within half a cube counts as lost if another part of the
+surface faces it across within a cube (a plate or slot thinner than the
+cubes). Walls lost for other reasons are left alone: leakDetection's bike
+has a hole, so its rider, seats and tank fill with fluid and lose 72-92%
+of their walls, and refining those bodies (as the first version did) took
+the mesh from 477k to 1.07M cells with 612 skewed faces. A patch that lost
+more than `minLostFraction` (0.1) of its area this way gets a warning,
+and with `refinement { thinRefinement { levels 2; } }` the cubes of its
+lost samples are split that many times (only the 2:1 balance around them,
+not nCellsBetweenLevels) and the cut is redone once. Zero-thickness
+sheets are left out (their free edges are extended instead). It meshes
+gap_detection's plates (6.7k cells with 32% of the surface lost and a
+third of the solid counted as fluid; 15.5k cells, Mesh OK). It is off by
+default: on across the tutorial survey it changes three cases, gap_detection
+(fixed), leakDetection (2 to 20 skewed faces) and interFoam's motorBike
+(Mesh OK to 3 skewed faces); simpleFoam's motorBike loses almost no wall
+area (its thin parts are double-sided sheets), so it is unchanged. The
+check alone costs little.
 
 Open surfaces: a connected part of a surface with free edges (edges of one
 triangle) that lie inside the domain and on no other surface, and whose
@@ -264,7 +279,8 @@ more pressure drag than on snappyHexMesh's mesh at both levels, with or
 without the extension; that difference is not explained yet. In practice,
 give poly-hexcore one surface level more than a snappyHexMesh mesh of the
 same body to reach the same accuracy (it meshes much faster: 140 s
-against 19 min at level (6 7) on motorBike). A copy that is not exactly coincident
+against 19 min at level (6 7) on motorBike); see "Matching
+snappyHexMesh's accuracy" below for the cheapest setting. A copy that is not exactly coincident
 (even 1e-4 apart) is not a sheet and still vanishes.
 
 Cells that still have an inverted face pyramid after the wall faces are
@@ -336,6 +352,57 @@ the volume, polyhedra only where the geometry needs them, every face shared
 by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
+
+### Matching snappyHexMesh's accuracy
+
+motorBike (simpleFoam tutorial, velaSimple 300 iterations on 4 CPU
+threads, Cd over the last 50; converged Cd about 0.413, from
+snappyHexMesh at the tutorial's levels and one level finer):
+
+| Mesh | Cells | Meshing | Solve | Cd | vs 0.413 |
+|---|---|---|---|---|---|
+| snappyHexMesh, tutorial: surface (5 6), feature edges 6 | 354k | 208 s | 236 s | 0.4135 | +0.1% |
+| snappyHexMesh, surface (6 7) | 999k | 19 min | 17 min | 0.4130 | 0.0% |
+| poly-hexcore, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
+| poly-hexcore, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
+| poly-hexcore, surface (6 7) | 1.27M | 76 s | 978 s | 0.4103 | -0.7% |
+| poly-hexcore, (6 6), nCellsBetweenLevels 1 | 301k | 31 s | 222 s | 0.4301 | +4.1% |
+| poly-hexcore, (6 7), nCellsBetweenLevels 1 | 508k | 84 s | 460 s | 0.4233 | +2.5% |
+
+(snappyHexMesh times are Vela's port; layers: 3 on both meshers.)
+
+Advice: give poly-hexcore the body's finest level everywhere on its
+surface, (b b) where snappyHexMesh has (a b), since snappyHexMesh's
+feature-edge refinement and snapping put that resolution on the body
+where poly-hexcore's cut cells do not. Keep nCellsBetweenLevels at 3: a
+thinner refined band (1) saves cells but loses the accuracy (the wake
+just off the body needs the fine cells too). At (6 6) poly-hexcore has
+1.5 times snappyHexMesh's cells and takes 1.55 times as long to solve, but
+meshes 7 times faster; the total time to a drag within about 1% is about
+the same (6.6 min against 7.4 min). Per cell the solver costs the same on
+both meshes: the pressure GAMG needs as many iterations (plain GAMG 4.35
+against 4.08 per step, OpenFOAM's GAMG 4.1 against 4.15), and a step
+takes 1.83 against 1.74 ms per thousand cells.
+
+On CPU builds `solverSelection auto` (the default) is slower here than
+plain GAMG: its GAMG-preconditioned CG, chosen for GPUs, took 0.87 s a
+step on the snappyHexMesh mesh against 0.62 s with `solverSelection
+exact`, and 1.00 s against 0.95 s on poly-hexcore (6 6). The times in
+the table use the default.
+
+windAroundBuildings (simpleFoam tutorial, 400 iterations, building drag
+Fx mean over the last 100):
+
+| Mesh | Cells | Meshing | Solve | Fx (N) |
+|---|---|---|---|---|
+| snappyHexMesh, tutorial: surface (3 3), feature edges 1 | 185k | 60 s | 125 s | 893k |
+| snappyHexMesh, surface (4 4), feature edges 2 | 522k | 239 s | 433 s | 905k |
+| poly-hexcore, surface (3 3) | 259k | 14 s | 142 s | 852k |
+| poly-hexcore, surface (4 4) | 750k | 25 s | 528 s | 888k |
+
+The same rule holds: snappyHexMesh moves 1.3% with one more level,
+poly-hexcore 4.2%, and needs the finer level to come within 2% of
+snappyHexMesh's finer value (here from below; on motorBike from above).
 
 ### Why cut cells rather than a tetrahedral gap
 
