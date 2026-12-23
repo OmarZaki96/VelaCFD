@@ -9,12 +9,18 @@
 #   - kEpsilon and no thermophysicalTransport file (OpenFOAM 13's default
 #     unityLewisEddyDiffusivity, Prt 1), and
 #   - kOmegaSST with eddyDiffusivity Prt 0.85,
-# both with wall functions (nutk, kqR, epsilon/omega, alphat), and
 #   - LaunderSharmaKE (low-Re walls, k = epsilon = 1e-10) started from an
 #     epsilon below OpenFOAM 13's bound Cmu k^2/(nutMaxCoeff nu), which it
 #     applies at construction and after each epsilon solve. Its cavity
 #     flow turns violent (k grows from 3 to 4e3 between steps 1 and 3,
-#     which amplifies round-off to 1e-6), so it is compared after step 1. This checks
+#     which amplifies round-off to 1e-6), so it is compared after step 1, and
+#   - kEpsilon run steady ("steady": steadyState ddt, relaxed fields and
+#     equations, 5 iterations), which OpenFOAM 13 runs through its PIMPLE
+#     loop: the corrector starts from the relaxed thermodynamic density,
+#     the energy equation reads the stored K (set after the momentum
+#     predictor and the corrector) and a compressible thermo sets no
+#     pressure reference (the lid holds the level here),
+# all with wall functions (nutk, kqR, epsilon/omega, alphat). This checks
 # OpenFOAM 13's compressible RAS forms, its alphat (set from nut at the
 # start of each PIMPLE iteration) and the stress and pressure forms of the
 # foundationBlockedChannel gate with turbulence. The mesh points are
@@ -23,7 +29,7 @@
 # about 1e-9 of the flow only, and a limited scheme turns that into 1e-6
 # within 3 steps (limiter switches): the gate uses linear schemes and a
 # 1e-7 tolerance.
-# Must-fail control: kEpsilon C1 1.44 -> 1.45.
+# Must-fail controls: kEpsilon C1 1.44 -> 1.45; steady rho factor 0.9 -> 0.91.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -41,12 +47,13 @@ REF="$HERE/data/foundationFluidRAS"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FLUID_RAS_TOL:-1e-7}
 END=0.03
-MODELS="kEpsilon kOmegaSST LaunderSharmaKE"
+MODELS="kEpsilon kOmegaSST LaunderSharmaKE steady"
+SEND=5
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
 endOf() {  # model: the time compared
-    if [ "$1" = LaunderSharmaKE ]; then echo 0.01; else echo $END; fi
+    if [ "$1" = LaunderSharmaKE ]; then echo 0.01; elif [ "$1" = steady ]; then echo "$SEND"; else echo $END; fi
 }
 
 names() {  # model
@@ -64,8 +71,12 @@ field() {  # file class dims internal lid walls
     } > "$1"
 }
 
-setUp() {  # dir model C1
-    local c=$1
+setUp() {  # dir model|steady C1 [rho factor]
+    local c=$1 steady=0 rf=${4:-0.9} end=$END ddt=Euler dt=0.01 wi=1
+    if [ "$2" = steady ]; then
+        steady=1; end=$SEND; ddt=steadyState; dt=1; wi=$SEND
+        set -- "$1" kEpsilon "$3"
+    fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF2'
@@ -83,15 +94,15 @@ EOF2
     { header dictionary controlDict
       cat <<EOF2
 solver fluid;
-startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.01;
-writeControl timeStep; writeInterval 1; purgeWrite 0;
+startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT $dt;
+writeControl timeStep; writeInterval $wi; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF2
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
+      echo "ddtSchemes { default $ddt; }"
       cat <<'EOF2'
-ddtSchemes { default Euler; }
 gradSchemes { default Gauss linear; }
 divSchemes
 {
@@ -110,6 +121,9 @@ snGradSchemes { default orthogonal; }
 wallDist { method meshWave; }
 EOF2
     } > "$c/system/fvSchemes"
+    # (steady: bounded upwind convection; linear convection makes the steady
+    # iterates oscillate and amplify round-off)
+    [ "$steady" = 1 ] && sed -i 's/^\(    div(phi,[A-Za-z]*)\) Gauss linear;/\1 bounded Gauss upwind;/' "$c/system/fvSchemes"
     { header dictionary fvSolution
       cat <<'EOF2'
 solvers
@@ -118,8 +132,13 @@ solvers
     "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
     "(U|h|k|epsilon|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF2
+      if [ "$steady" = 1 ]; then
+          echo 'PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 1; nNonOrthogonalCorrectors 0; }'
+          echo "relaxationFactors { fields { p 0.3; rho $rf; } equations { U 0.7; h 0.7; k 0.7; epsilon 0.7; } }"
+      else
+          echo 'PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }'
+      fi
     } > "$c/system/fvSolution"
     { header dictionary physicalProperties
       cat <<'EOF2'
@@ -147,7 +166,12 @@ EOF2
         'type noSlip;'
     field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' 'type fixedValue; value uniform 310;' \
         'type zeroGradient;'
-    field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' 'type zeroGradient;' 'type zeroGradient;'
+    # (steady: the lid holds the pressure level; a closed steady cavity
+    # leaves OpenFOAM 13's pressure equation singular, its level drifting
+    # with the linear solver)
+    local pLid='type zeroGradient;'
+    [ "$steady" = 1 ] && pLid='type fixedValue; value uniform 1e5;'
+    field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' "$pLid" 'type zeroGradient;'
     field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.00325' 'type kqRWallFunction; value uniform 0.00325;' \
         'type kqRWallFunction; value uniform 0.00325;'
     field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 0.000765' \
@@ -214,6 +238,17 @@ if python3 "$FIELDS" "$WORK/control/$END" "$WORK/reference-$m/$END" "$TOL" $(nam
     echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
 else
     echo "PASS must-fail control (kEpsilon C1 1.44 -> 1.45)"
+fi
+
+setUp "$WORK/control-steady" steady 1.44 0.91
+runVela "$WORK/control-steady"
+# shellcheck disable=SC2046
+if python3 "$FIELDS" "$WORK/control-steady/$SEND" "$WORK/reference-steady/$SEND" "$TOL" $(names steady) \
+    > "$WORK/control-steady/compare.log" 2>&1; then
+    cat "$WORK/control-steady/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the steady rho factor"; fail=1
+else
+    echo "PASS must-fail control (steady rho factor 0.9 -> 0.91)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation fluid RAS validation: PASS" ||

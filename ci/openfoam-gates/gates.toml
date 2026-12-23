@@ -1446,7 +1446,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationFluidRAS"
-title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST, LaunderSharmaKE) in a compressible fluid case against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST, LaunderSharmaKE) in a compressible fluid case, transient and steady, against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_fluid_ras_validation.sh"
 estimate = 1

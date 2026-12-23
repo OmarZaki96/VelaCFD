@@ -1712,10 +1712,11 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // (On moving meshes too: OpenFOAM 13 has one corrector, with
     // makeRelative and correctRhoUf.)
     const bool foundationCorrector = transient_ && foundationPressureWork_ && !legacyPressure_;
-    // (Steady too: OpenFOAM 13 runs it through the same PIMPLE corrector.)
+    // OpenFOAM 13 runs a steady case through the same corrector, so it
+    // starts from the relaxed thermodynamic density there too.
     const bool foundationSteady = (!transient_ && o.foundationSteady) ||
-                                  (!transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_ &&
-                                   !o.simpleParcel && !o.sprayP);
+                                  (!transient_ && foundationPressureWork_ && !legacyPressure_ && !o.simpleParcel &&
+                                   !o.sprayP);
     if (foundationCorrector || foundationSteady) {
         rhoFromThermo();
         relaxRho();
@@ -2061,7 +2062,9 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
             if (a > 0) pEqn->relax(static_cast<scalar>(a));
         }
-        if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0)
+        // OpenFOAM 13 sets the level only for an incompressible thermo.
+        const bool foundationNoRef = foundationPressureWork_ && domainIntegrate(ctx, psi.internal().data()) > kSmall;
+        if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0 && !foundationNoRef)
             pEqn->setReference(pRefCell_, pRefValue_);
         if (pConstrained) fvOptions_->constrainPressure(*pEqn);  // == fvConstraints().constrain(pEqn)
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
@@ -2167,11 +2170,19 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         continuityErrors(false);
         relaxP();
         correctVelocity();
+        if (foundationPressureWork_) updateK();
         const bool pLimited = limitPressure();
+        // OpenFOAM 13 corrects only a compressible thermo's level.
+        if (closedVolume && foundationPressureWork_ && !(domainIntegrate(ctx, psi.internal().data()) > kSmall))
+            closedVolume = false;
         if (closedVolume) {
             // p += (initialMass - domainIntegrate(psi*p))/domainIntegrate(psi)
+            // (OpenFOAM 13: the thermo's density, set at its last correct).
             fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
-            product(psiP, psi, p);
+            if (foundationPressureWork_)
+                thermo_->rho(psiP);
+            else
+                product(psiP, psi, p);
             const scalar num1 = domainIntegrate(ctx, psiP.internal().data());
             const scalar den = domainIntegrate(ctx, psi.internal().data());
             const scalar shift = (initialMass_ - num1) / den;
@@ -3480,6 +3491,9 @@ void RhoSimpleSolver::iterate() {
     auto UEqn = assembleMomentumRho(false);
     // rhoSimpleFoam always solves the momentum predictor.
     solveMomentum(*UEqn, false);
+    // OpenFOAM 13 fluid: K = 0.5|U|^2 after the predictor (its energy
+    // equation reads the stored K).
+    if (foundationPressureWork_) updateK();
     solveEnergy(false);
     PressureCorrectorOptions o;
     o.consistent = d.getOrDefault<bool>("consistent", false);

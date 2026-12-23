@@ -633,8 +633,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         // OpenFOAM Foundation's pressureReference asks for a level only
         // when the fluid is incompressible: a transient compressible closed
-        // domain runs without one.
-        const bool foundationNoRef = io::foundationDialect() && compressible_ && algorithm_ != "SIMPLE" &&
+        // domain runs without one (OpenFOAM 13: a steady one too, its level
+        // set by the initial mass; an incompressible thermo without pRefCell
+        // fails in OpenFOAM 13 itself).
+        const bool foundationNoRef = io::foundationDialect() && compressible_ &&
+                                     (algorithm_ != "SIMPLE" || io::foundationCompressibleForms()) &&
                                      !ad->found("pRefCell") && !ad->found("pRefPoint");
         if (foundationNoRef) {
         } else if (ad->found("pRefCell")) {
