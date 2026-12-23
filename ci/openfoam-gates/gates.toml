@@ -272,6 +272,13 @@ script = "tests/solvers/v2412_adiabatic_ddes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "stabilityBlendingUnused"
+title = "localBlended with a stabilityBlendingFactor dropped for a missing quality field (zero blending field kept) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/stability_blending_unused_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412WallDistPatchValues"
 title = "kOmegaSST wall distance on inlet and outlet patches: v2412 cell values against stored v2412 output, v1912 wave face distances against v1912"
 shard = "solvers-2"

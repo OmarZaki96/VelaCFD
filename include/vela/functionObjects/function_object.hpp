@@ -55,6 +55,18 @@ class BodyMotion;
 
 namespace vela::functionObjects {
 
+// Thrown by a function object's constructor where OpenFOAM's constructor
+// raises a FatalError: OpenFOAM's functionObjectList catches it, prints a
+// warning and runs the case without that object, and so does VelaCFD.
+// Objects the constructor stored in the registry before it failed stay there
+// (OpenFOAM's regIOobject::store): `keep` holds them for the run.
+class NotUsed : public std::runtime_error {
+public:
+    explicit NotUsed(const std::string& what, std::shared_ptr<void> keep = nullptr)
+        : std::runtime_error(what), keep(std::move(keep)) {}
+    std::shared_ptr<void> keep;
+};
+
 // Everything a function object reads from the solver that runs it.
 class FunctionObject;
 
@@ -511,6 +523,8 @@ private:
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;
+    // Registry objects left by function objects that were not used.
+    std::vector<std::shared_ptr<void>> leftovers_;
 };
 
 // The fluid force and moment on a set of patches, integrated as the forces

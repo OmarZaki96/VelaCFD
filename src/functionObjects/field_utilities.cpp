@@ -1180,15 +1180,26 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     if (faceWeight)
         log << "    Including faceWeight between: " << g(minFaceWeight) << " and " << g(maxFaceWeight) << "\n";
     if (skewness) log << "    Including skewness between: " << g(minSkewness) << " and " << g(maxSkewness) << "\n";
-    // Quality fields not loaded (readFields) are read from constant/, as
-    // v1912 (checkMesh -writeFields -constant); missing ones are an error.
+    // The result face field (zero) is stored before the quality fields are
+    // looked up, as in OpenFOAM. Quality fields not loaded (readFields) are
+    // read from constant/, as v1912 (checkMesh -writeFields -constant). A
+    // missing one drops the function object with a warning, as in OpenFOAM
+    // (v1912 and v2412), and the zero result field stays registered: a
+    // localBlended scheme then takes its second scheme everywhere.
     const io::Case& cs = host.caseRef();
     fv::FieldRegistry& reg = host.context().registry();
+    // `registered` is cleared once the object's own result field takes over.
+    auto registered = std::make_shared<bool>(true);
+    std::shared_ptr<fv::SurfaceField<scalar>> stored(new fv::SurfaceField<scalar>(host.context(), result, scalar(0)),
+                                                     [&reg, registered](fv::SurfaceField<scalar>* f) {
+                                                         if (*registered) reg.remove(f->name());
+                                                         delete f;
+                                                     });
+    reg.add(*stored);
     for (const Criterion& c : criteria_) {
         if (c.field.empty() || scalarField(c.field)) continue;
         if (!cs.hasField(c.field, "constant"))
-            throw std::runtime_error(dict.path() + ": field " + c.field +
-                                     " not found (in the registry or constant/); the function object cannot be used");
+            throw NotUsed("field " + c.field + " not found (in the registry or constant/)", stored);
         io::FieldData data = cs.readField(c.field, "constant");
         data.name = c.field;
         quality_.push_back(std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
@@ -1217,6 +1228,8 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     indicator_.assign(n, scalar(0));
     error_.assign(n, 0.0);
     errorIntegral_.assign(n, 0.0);
+    reg.remove(stored->name());
+    *registered = false;
     result_ = std::make_unique<fv::SurfaceField<scalar>>(host.context(), result, scalar(0));
     reg.add(*result_);
     if (writeToFile_) {

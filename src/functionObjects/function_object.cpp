@@ -532,7 +532,16 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                                "parProfiling (communication timing) is not reported", false});
             continue;
         }
-        auto fo = create(type, *foHost, name, d);
+        std::unique_ptr<FunctionObject> fo;
+        try {
+            fo = create(type, *foHost, name, d);
+        } catch (const NotUsed& e) {
+            if (e.keep) leftovers_.push_back(e.keep);
+            markAllUsed(d);
+            io::notices().ignored(file, "functions/" + name,
+                                  std::string(e.what()) + "; the function object is not used");
+            continue;
+        }
         if (!fo) {
             markAllUsed(d);
             std::string avail;
