@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 """Write a synthetic ASCII STL for the snappyHexMesh2412 gate: the surface of
 the cube [-0.4, 0.4]^3 with a square hole (side 0.1) in the middle of its
-+x face, outward normals. Usage: make_snappy2412_leakbox.py <file.stl>"""
++x face, outward normals. Usage: make_snappy2412_leakbox.py <file.stl> [hole side]"""
 import sys
 
 a = 0.4
-g = [-a, -0.05, 0.05, a]
+h = float(sys.argv[2]) / 2 if len(sys.argv) > 2 else 0.05
+g = [-a, -h, h, a]
 out = ["solid leakbox"]
 
 

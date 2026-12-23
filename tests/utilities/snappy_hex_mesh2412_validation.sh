@@ -25,7 +25,9 @@
 # "leak" (a box surface with a hole between locationInMesh and
 # locationsOutsideMesh, closed by useLeakClosure: the closure faces, the
 # frozen points the snap keeps, the leak path in v2412's ensight layout and
-# the closure-face .vtp; case paths in the log masked).
+# the closure-face .vtp; case paths in the log masked) and "hole" (the same
+# with a wider hole: closure faces with inner frozen points that the buffer
+# layers skip, so an exposed face takes the nearest patch).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
@@ -69,13 +71,19 @@ addLayers true;' grow='' free=true plate=''
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra=''
-    if [ "$zone" = leak ]; then
+    local leaky=false
+    if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
         # mesh is kept inside it, so the outside point leaks in through the
         # hole and v2412 closes the leak (holeToFace) before snapping.
         ball='ball { type triSurfaceMesh; file "leakbox.stl"; }'
         mkdir -p "$d/constant/triSurface"
-        python3 "$HERE/make_snappy2412_leakbox.py" "$d/constant/triSurface/leakbox.stl"
+        # "hole": a wider hole (side 0.2): the hole closure has inner
+        # points (pointZone frozenPoints), which the buffer layers skip, so
+        # an exposed face gets the nearest patch (v2412 splitMesh warning).
+        python3 "$HERE/make_snappy2412_leakbox.py" "$d/constant/triSurface/leakbox.stl" \
+            "$( [ "$zone" = hole ] && echo 0.2 || echo 0.1)"
+        leaky=true
         surf='ball { level (2 2); patchInfo { type wall; } }'
         steps='castellatedMesh true;
 snap true;
@@ -201,7 +209,7 @@ addLayers false;'
           'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
           '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
           "    refinementSurfaces { $surf }" \
-          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh ($( [ "$zone" = leak ] && echo '0.03 0.02' || echo '0.61 0.63') $loc); $grow $extra" \
+          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh ($( [ $leaky = true ] && echo '0.03 0.02' || echo '0.61 0.63') $loc); $grow $extra" \
           "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
           "    nFeatureSnapIter $nfs;" \
@@ -214,7 +222,7 @@ addLayers false;'
           'meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;' \
           '    minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001;' \
           "    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; $relaxed }" \
-          'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;' "$( [ "$zone" = leak ] && echo 'setFormat ensight;')"
+          'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;' "$( [ $leaky = true ] && echo 'setFormat ensight;')"
     } > "$d/system/snappyHexMeshDict"
     (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
 }
@@ -236,7 +244,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -248,14 +256,15 @@ make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
+make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | gap | inpts | leak) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | gap | inpts | leak | hole) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink gap inpts leak; do
+    for c in case zone feat foil strict buf shrink gap inpts leak hole; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -285,7 +294,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink gap inpts leak; do
+for c in case zone feat foil strict buf shrink gap inpts leak hole; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else
