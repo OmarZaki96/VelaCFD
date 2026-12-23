@@ -18,8 +18,8 @@
 # castellatedBufferLayer: the buffer layer on a faceZone and a wall patch,
 # inflated by laplacian point smoothing, before one snap iteration) and
 # "shrink" (the layer shrinker displacementMotionSolver with
-# displacementPointSmoothing) and "gap" (blockLevel between close
-# opposite surfaces).
+# displacementPointSmoothing), "gap" (blockLevel between close
+# opposite surfaces) and "inpts" (a cellZone from a list of insidePoints).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
@@ -62,7 +62,16 @@ addLayers true;' grow='' free=true plate=''
     local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink=''
-    if [ "$zone" = gap ]; then
+    if [ "$zone" = inpts ]; then
+        # "inpts": castellation only; the ball's cellZone found from a list
+        # of insidePoints (one outside the ball, one inside: both regions).
+        surf='ball { level (2 2); faceZone ballFaces; cellZone ballCells; cellZoneInside insidePoint;
+              insidePoints ((0.61 0.63 0.57) (0.03 0.02 0.01)); }'
+        steps='castellatedMesh true;
+snap false;
+addLayers false;'
+        free=false
+    elif [ "$zone" = gap ]; then
         # "gap": castellation only; two boxes (the "ball" and the "plate")
         # 0.03 apart with blockLevel 2: v2412 blocks the cells between
         # close opposite surfaces (markFakeGapRefinement).
@@ -187,7 +196,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -196,14 +205,15 @@ make_case "$WORK/foil" 0.42 foil
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/gap" 0.42 gap
+make_case "$WORK/inpts" 0.42 inpts
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap | inpts) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil buf shrink gap; do
+    for c in case zone feat foil buf shrink gap inpts; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -233,7 +243,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil buf shrink gap; do
+for c in case zone feat foil buf shrink gap inpts; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

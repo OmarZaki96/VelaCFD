@@ -1015,6 +1015,7 @@ struct RefSurface {
     std::string faceZone, cellZone;  // faceZone empty: unnamed surface
     ZoneInside zoneInside = ZoneInside::None;
     Vec3 insidePoint{};
+    std::vector<Vec3> insidePoints;  // v2412 insidePoints (else insidePoint alone)
     std::string faceType = "internal";
     bool closed = true;                      // OpenFOAM 13: inside/outside on an open surface is ignored
     label cellZoneID = -1, faceZoneID = -1;  // in st.extras
@@ -4711,7 +4712,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const bool esiBuffer = !of13 && io::esiVersion() >= 2412;
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
-                        !(esiBuffer && k->keyword() == "addBufferLayers"))
+                        !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints")))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -4768,7 +4769,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             rs.zoneInside = ZoneInside::None;
                         else
                             fatal(m + " is not in enumeration: 4 ( inside outside insidePoint none )");
-                        if (rs.zoneInside == ZoneInside::InsidePoint) rs.insidePoint = readVec(d, "insidePoint");
+                        if (rs.zoneInside == ZoneInside::InsidePoint) {
+                            if (esiBuffer && d.found("insidePoints")) {
+                                // v2412 surfaceZonesInfo: a list of inside points.
+                                if (d.found("insidePoint"))
+                                    fatal("Cannot supply both 'insidePoint' and 'insidePoints' in " + d.path());
+                                std::vector<double> nums;
+                                const io::TokenList& t = d.lookupStream("insidePoints");
+                                for (const auto& tk : t)
+                                    if (tk.isNumber()) nums.push_back(tk.number());
+                                const std::size_t skip = !t.empty() && t[0].isLabel() ? 1 : 0;
+                                if (nums.size() < skip || (nums.size() - skip) % 3 != 0)
+                                    fatal("Cannot read insidePoints in " + d.path());
+                                for (std::size_t k = skip; k + 2 < nums.size(); k += 3)
+                                    rs.insidePoints.push_back(Vec3{nums[k], nums[k + 1], nums[k + 2]});
+                                if (rs.insidePoints.empty()) io::refuse(kTool, "an empty insidePoints list");
+                                rs.insidePoint = rs.insidePoints[0];
+                            } else {
+                                rs.insidePoint = readVec(d, "insidePoint");
+                                rs.insidePoints = {rs.insidePoint};
+                            }
+                        }
                     } else if (!of13 && d.found("zoneInside")) {
                         hasSide = true;
                         rs.zoneInside = d.get<bool>("zoneInside") ? ZoneInside::Inside : ZoneInside::Outside;
@@ -8210,7 +8231,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         blocked[f] = std::max(region1[f], namedSurfaceIndex[f]) != -1;
                     for (label si : loc) {
                         const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
-                        insideWalk(blocked, rs.insidePoint, rs.cellZoneID, rs.cellZone);
+                        for (const Vec3& pt : rs.insidePoints) insideWalk(blocked, pt, rs.cellZoneID, rs.cellZone);
                     }
                 }
             }
@@ -8747,6 +8768,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
                     for (label si : loc) {
                         const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                        if (rs.insidePoints.size() > 1) io::refuse(kTool, "insidePoints with more than one point");
                         std::cout << "For surface " << rs.name << " finding inside point " << out.vec(rs.insidePoint)
                                   << "\n";
                         const label keep = region[static_cast<std::size_t>(findCellAt(rs.insidePoint))];
