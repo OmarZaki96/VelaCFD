@@ -229,6 +229,29 @@ sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulencePro
 run "$C" overInterDyMFoam
 check "$C" 0.001 alpha.water U p_rgh p cellTypes
 
+# The same decomposed (2 processors, the cut through both rotors), against
+# the same v2412 results: VelaCFD's decomposed overset runs follow its
+# serial ones (start-up stencil, overset patches found by name, old-time
+# values interpolated at the acceptors). Skipped where mpirun is missing.
+if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    D="$WORK/twoRotorsInterParallel"
+    echo "== twoRotorsInterParallel"
+    rm -rf "$D"
+    cp -r "$WORK/rotorsBase" "$D"
+    tighten "$D" 0.0002 5
+    sed -i 's/^simulationType.*/simulationType laminar;/' "$D/constant/turbulenceProperties"
+    sed -i '/^DT\s/d' "$D/constant/transportProperties" 2> /dev/null || true
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method hierarchical;' 'coeffs { n (2 1 1); order xyz; }' > "$D/system/decomposeParDict"
+    (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
+    CHECK_NAME=twoRotorsInter check "$D" 0.001 alpha.water U p_rgh p cellTypes
+fi
+
 C="$WORK/twoRotorsCavit"
 echo "== twoRotorsCavit"
 rm -rf "$C"
