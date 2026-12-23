@@ -866,7 +866,6 @@ protected:
     // interPhaseChangeDyMFoam: the divergence of the step-start absolute
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
-    std::vector<scalar> meshPhiHost_;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
@@ -891,6 +890,10 @@ public:
 
 protected:
     bool functionsModule_ = false;
+    // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
+    // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
+    // values until U is next solved (shockFluid).
+    bool moveKeepsUBoundary_ = false;
 
     class SolverServices;
     class FunctionObjectHost;

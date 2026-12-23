@@ -138,6 +138,10 @@ std::vector<std::string> cloudListTokens(const std::string& path) {
 }
 
 double readOfScalar(const std::string& t) {
+    // An integer token is read as a label: "-0" is +0.
+    if (!t.empty() && t.find_first_not_of("0123456789", t[0] == '-' || t[0] == '+' ? 1 : 0) == std::string::npos &&
+        t.size() < 10)
+        return static_cast<double>(std::stoll(t));
     std::size_t used = 0;
     // OpenFOAM 13 reads with strtod (v1912: strtold, then rounded to
     // double, which can differ in the last bit).

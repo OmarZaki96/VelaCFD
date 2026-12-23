@@ -1479,7 +1479,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         }
     }
     restoreOldTimeLevels(st->oldTimeLevels);
-    if (st->meshToMesh) {
+    if (st->meshToMesh && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
         // (its mapped boundary values).
         const fv::FvView v = ctx_->view();

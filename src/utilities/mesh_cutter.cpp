@@ -120,6 +120,7 @@ struct Addressing {
         for (label f = 0; f < nF; ++f) {
             const label n = m.faceSize(f);
             const label* v = m.face(f);
+            faceEdges[static_cast<std::size_t>(f)].reserve(static_cast<std::size_t>(n));
             for (label i = 0; i < n; ++i) {
                 const label e = edgeIndex.at(edgeKey(v[i], v[(i + 1) % n]));
                 faceEdges[static_cast<std::size_t>(f)].push_back(e);
@@ -141,13 +142,14 @@ struct Addressing {
         cellPoints.resize(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c) {
             auto& ce = cellEdges[static_cast<std::size_t>(c)];
-            std::set<label> pts;
+            auto& pts = cellPoints[static_cast<std::size_t>(c)];
             for (label f : cells[static_cast<std::size_t>(c)]) {
                 for (label e : faceEdges[static_cast<std::size_t>(f)])
                     if (std::find(ce.begin(), ce.end(), e) == ce.end()) ce.push_back(e);
-                for (label i = 0; i < m.faceSize(f); ++i) pts.insert(m.face(f)[i]);
+                pts.insert(pts.end(), m.face(f), m.face(f) + m.faceSize(f));
             }
-            cellPoints[static_cast<std::size_t>(c)].assign(pts.begin(), pts.end());
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
         }
     }
 
@@ -1269,7 +1271,7 @@ std::uint64_t edgeKey(label a, label b) {
 std::unordered_map<std::uint64_t, label> foamEdgeNumbers(const PolyMesh& m) {
     const label nP = m.nPoints();
     std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
-    std::unordered_set<std::uint64_t> bEdges;
+    std::vector<std::uint64_t> bEdges;
     label nb = 0;
     for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
         const label n = m.faceSize(f);
@@ -1279,41 +1281,46 @@ std::unordered_map<std::uint64_t, label> foamEdgeNumbers(const PolyMesh& m) {
                 onBoundary[static_cast<std::size_t>(p)] = 1;
                 ++nb;
             }
-            bEdges.insert(edgeKey(p, m.face(f)[(i + 1) % n]));
+            bEdges.push_back(edgeKey(p, m.face(f)[(i + 1) % n]));
         }
     }
+    std::sort(bEdges.begin(), bEdges.end());
+    bEdges.erase(std::unique(bEdges.begin(), bEdges.end()), bEdges.end());
     const label nip = nP - nb;
     bool ordered = true;
     for (label p = 0; p < nP && ordered; ++p)
         if (!onBoundary[static_cast<std::size_t>(p)] && p >= nip) ordered = false;
-    std::vector<std::tuple<int, label, label>> all;
-    std::unordered_set<std::uint64_t> seen;
+    // Every edge once, keyed (lower << 32 | higher): sorted by category,
+    // then lower, then higher point.
+    std::vector<std::uint64_t> keys;
+    keys.reserve(m.faceVertices.size());
     for (label f = 0; f < m.nFaces(); ++f) {
         const label n = m.faceSize(f);
-        for (label i = 0; i < n; ++i) {
-            label a = m.face(f)[i], b = m.face(f)[(i + 1) % n];
-            const std::uint64_t k = edgeKey(a, b);
-            if (!seen.insert(k).second) continue;
-            if (a > b) std::swap(a, b);
-            int cat = 0;
-            if (ordered) {
-                if (bEdges.count(k))
-                    cat = 3;
-                else if (a < nip && b < nip)
-                    cat = 0;
-                else if (a < nip || b < nip)
-                    cat = 1;
-                else
-                    cat = 2;
-            }
-            all.emplace_back(cat, a, b);
-        }
+        for (label i = 0; i < n; ++i) keys.push_back(edgeKey(m.face(f)[i], m.face(f)[(i + 1) % n]));
     }
-    std::sort(all.begin(), all.end());
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    std::vector<std::pair<int, std::uint64_t>> all;
+    all.reserve(keys.size());
+    for (const std::uint64_t k : keys) {
+        const label a = static_cast<label>(k >> 32), b = static_cast<label>(k & 0xffffffffu);
+        int cat = 0;
+        if (ordered) {
+            if (std::binary_search(bEdges.begin(), bEdges.end(), k))
+                cat = 3;
+            else if (a < nip && b < nip)
+                cat = 0;
+            else if (a < nip || b < nip)
+                cat = 1;
+            else
+                cat = 2;
+        }
+        all.emplace_back(cat, k);
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
     std::unordered_map<std::uint64_t, label> idx;
     idx.reserve(all.size() * 2);
-    for (std::size_t e = 0; e < all.size(); ++e)
-        idx[edgeKey(std::get<1>(all[e]), std::get<2>(all[e]))] = static_cast<label>(e);
+    for (std::size_t e = 0; e < all.size(); ++e) idx[all[e].second] = static_cast<label>(e);
     return idx;
 }
 

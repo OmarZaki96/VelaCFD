@@ -1,0 +1,1 @@
+- `vela extrudeMesh` on OpenFOAM 13 cases: the `extrudeModel` sub-dictionary, OpenFOAM 13's wedge and `plane` models, the collapse of a wedge's edges on its axis, `-dict` names in `system/`, and OpenFOAM 13's log and `addedCells` set (gate `extrudeMesh13`).

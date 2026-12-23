@@ -71,7 +71,7 @@ prints the mapping:
 | `incompressibleDriftFlux` | `driftFluxFoam` |
 | `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam` |
 | `XiFluid` | `XiFoam` |
-| `shockFluid` | `rhoCentralFoam` |
+| `shockFluid` | `rhoCentralFoam` (`rhoCentralDyMFoam` with a dynamicMeshDict `mover`) |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 | `functions` (`subSolver incompressibleFluid`) | `pimpleFoam` running only the function objects (below) |
@@ -501,6 +501,13 @@ shockTube, forwardStep and LadenburgJet60psi tutorials):
   and totalPressure defaults); `transportCorrectionFinal` is read as
   v1912's `turbOnFinalIterOnly`; `Pr` under `sutherland` and `nut` in alphat
   wall functions are read and unused, as in OpenFOAM 13.
+- On a moving mesh (a `mover`, OpenFOAM 13's movingCone): the time step
+  comes from the fluxes of the previous step (built after its motion) and
+  is set before the mesh moves; the move evaluates no field, so a moving
+  wall keeps its values until U is next solved (v1912 corrects U on the
+  move); UEqn and EEqn are relaxed whenever a factor is given, also 1,
+  which still makes the matrix diagonally dominant (it matters on wedge
+  meshes). The meshToMesh topology changer swaps meshes as below.
 - With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
 
 ### solidDisplacement (OpenFOAM 13)
@@ -672,8 +679,8 @@ static tank with sub-cycled alpha and an MRF annulus):
 
 `topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
 `velocityLaplacian` or `velocityComponentLaplacian` mover runs in
-`incompressibleFluid` (serial, from time 0), as OpenFOAM 13's movingCone
-tutorial:
+`incompressibleFluid` and `shockFluid` (serial, from time 0), as OpenFOAM
+13's movingCone tutorials:
 
 - The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
   time (the run time, or with `repeat` / `cycle` the time folded back and
@@ -685,6 +692,10 @@ tutorial:
   Surface and point fields are not mapped: Uf is interpolated from the
   mapped U, the point velocity starts at zero and the old time levels are
   dropped. The first write after a swap writes the whole mesh.
+- `shockFluid` also maps the thermo's own fields (psi, mu, alpha, e) as
+  they are, not recomputed from the mapped temperature (the wave speeds of
+  the first step after the swap come from the mapped psi), and K, and
+  swaps before the step with the time step set from the old mesh's fluxes.
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 

@@ -3,6 +3,7 @@
 #include "vela/io/lexer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -52,6 +53,11 @@ bool parseLabel(std::string_view s, std::int64_t& out) {
 // (measured with OpenFOAM v1912 on random decimals). The same reading keeps
 // mesh points, and so the geometry, identical to OpenFOAM's to the last bit,
 // which decides the TVD limiters where a field is flat.
+std::atomic<bool>& strtodScalars() {
+    static std::atomic<bool> on{false};
+    return on;
+}
+
 bool parseScalar(std::string_view s, double& out) {
     if (s.empty()) return false;
     const char* b = s.data();
@@ -62,7 +68,17 @@ bool parseScalar(std::string_view s, double& out) {
     auto res = std::from_chars(b, e, d, std::chars_format::general);
     const bool range = res.ec == std::errc::result_out_of_range;
     if (!(res.ec == std::errc() || range) || res.ptr != e) return false;
-    if constexpr (sizeof(long double) > sizeof(double)) {
+    // OpenFOAM reads a number without '.', 'e' or 'E' as a label: "-0" is
+    // the label 0, so the scalar +0.
+    if (d == 0 && std::signbit(d) &&
+        std::all_of(b + (*b == '-' ? 1 : 0), e, [](char c) { return c >= '0' && c <= '9'; })) {
+        out = 0.0;
+        return true;
+    }
+    // OpenFOAM v1912 reads through strtold, rounded again to double (a
+    // last-bit difference now and then); OpenFOAM 13 through strtod, the
+    // correctly rounded value from_chars gives too.
+    if (sizeof(long double) > sizeof(double) && !strtodScalars().load(std::memory_order_relaxed)) {
         char tmp[128];
         const std::size_t n = static_cast<std::size_t>(e - b);
         if (n < sizeof(tmp)) {
@@ -88,6 +104,8 @@ bool parseScalar(std::string_view s, double& out) {
 }
 
 }  // namespace
+
+void setStrtodScalars(bool on) { strtodScalars() = on; }
 
 // ---------------------------------------------------------------------------
 // Token
@@ -295,6 +313,13 @@ std::string Lexer::readRestOfLine() {
     std::string s = buf_.substr(start, pos_ - start);
     if (pos_ < n && buf_[pos_] == ';') ++pos_;
     return s;
+}
+
+std::string Lexer::readLine() {
+    if (!pushback_.empty()) error("internal: raw read with pending tokens");
+    const std::size_t start = pos_;
+    while (pos_ < buf_.size() && buf_[pos_] != '\n') ++pos_;
+    return buf_.substr(start, pos_ - start);
 }
 
 bool Lexer::atEnd() {

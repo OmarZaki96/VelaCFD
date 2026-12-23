@@ -19,8 +19,8 @@ namespace vela::utilities {
 // hierarchical, manual). `log` receives the method line. `parallel`:
 // hierarchical splits as a parallel run makes them (redistributePar).
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const MeshGeometry& geo, int nProcs, std::string& methodName,
-                                  bool parallel = false);
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel = false,
+                                  const io::MeshExtras* extras = nullptr);
 
 // Where a face of a processor mesh comes from.
 struct ProcFace {
@@ -37,11 +37,21 @@ struct ProcMesh {
     std::vector<ProcFace> faces;    // processor face -> origin
     std::vector<label> patchAddr;   // processor patch -> original patch, -1 for processor patches
     std::vector<label> referPatch;  // processorCyclic: original cyclic patch, else -1
+    // OpenFOAM 13 non-conformal patches (per processor patch, empty for the
+    // others): the finite volume faces as faces of the complete mesh's
+    // non-conformal patch (index into its poly faces), their poly faces on
+    // this processor, and for nonConformalProcessorCyclic patches the cell
+    // (complete numbering) across.
+    std::vector<std::vector<label>> ncFaces, ncPolyFaces, ncAcross;
 };
 
 // Build the processor meshes. Cyclic patches split between processors
-// become processorCyclic patches, as in decomposePar.
+// become processorCyclic patches, as in decomposePar. `ncPolyFaces`: an
+// OpenFOAM 13 mesh with non-conformal couples (extras read as written):
+// the poly faces of every non-conformal patch (by patch index); every pair
+// of processors holding the two original patches of a couple gets a
+// nonConformalProcessorCyclic patch, in OpenFOAM 13's order.
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs);
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr);
 
 }  // namespace vela::utilities

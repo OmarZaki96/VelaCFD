@@ -514,6 +514,8 @@ Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& 
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
     : FunctionObject(host, std::move(name), dict), patch_(patch) {
+    if (patch && io::foundationDialect())
+        io::refuse("functionObjects", dict.path() + ": patchProbes in the OpenFOAM 13 form is not supported");
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -614,6 +616,16 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         return;
     }
     locate(false);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 prints no construction lines; a probe outside the mesh
+        // gets a warning there that Vela does not reproduce.
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (!found_[k])
+                io::refuse("functionObjects", dict.path() + ": probe " + std::to_string(k) +
+                                                  " is not inside the mesh (OpenFOAM 13 form not supported)");
+        }
+        return;
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -723,6 +735,29 @@ void Probes::write() {
         DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13: every column left-aligned to writePrecision + 7.
+            if (!headerWritten_[f]) {
+                for (std::size_t k = 0; k < n; ++k) {
+                    os << "# Probe " << k << " (" << fmtG(points_[k].x, P) << " " << fmtG(points_[k].y, P) << " "
+                       << fmtG(points_[k].z, P) << ")\n";
+                }
+                os << padRight("# Time", w);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                os << "\n";
+                headerWritten_[f] = true;
+            }
+            if (mode == 2) continue;
+            os << padRight(fmtG(host_.time(), P), w);
+            for (std::size_t k = 0; k < n; ++k) {
+                const std::string txt =
+                    s ? fmtG(vals[3 * k], P)
+                      : "(" + fmtG(vals[3 * k], P) + " " + fmtG(vals[3 * k + 1], P) + " " + fmtG(vals[3 * k + 2], P) + ")";
+                os << " " << padRight(txt, w);
+            }
+            os << std::endl;
+            continue;
+        }
         if (!headerWritten_[f]) {
             // Locations at writePrecision as OpenFOAM, but with no more digits
             // than single precision holds (0.52 would print as 0.51999998).
@@ -1130,6 +1165,17 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         patch_ = sel.front();
         region_ = "patch " +
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
+        of13_ = !foundationRegion.empty();
+        if (of13_) {
+            static const std::vector<std::string> ops13 = {"sum",     "sumMag", "average", "areaAverage",
+                                                           "areaIntegrate", "min", "max"};
+            if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
+                io::refuse("surfaceFieldValue",
+                           "OpenFOAM 13 operation " + operation_ +
+                               " (sum, sumMag, average, areaAverage, areaIntegrate, min and max are supported)");
+            for (const char* k : {"weightField", "weightFields", "scaleFactor"})
+                if (dict.found(k)) io::refuse("surfaceFieldValue", std::string("OpenFOAM 13 ") + k);
+        }
     } else {
         region_ = regionType + " " + regionName;
     }
@@ -1277,6 +1323,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         return;
     }
     setPatchFaces();
+    if (of13_) {
+        // OpenFOAM 13 reports the selection when it reads the dictionary.
+        host.log() << "surfaceFieldValue " << name_ << " read:\n    number of faces = " << nFaces_ << "\n";
+        if (nFaces_) host.log() << "    area = " << host.num(area_) << "\n";
+        host.log() << "    operation = " << operation_ << "\n\n";
+        return;
+    }
     if (log_) {
         host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
         if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
@@ -1389,6 +1442,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
+    if (of13_ && nFaces_ == 0) return;  // (OpenFOAM 13 writes nothing then)
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -1519,6 +1573,15 @@ void SurfaceFieldValue::write() {
         for (double& v : o.v) v *= scaleFactor_;
         outs.push_back(o);
     }
+    if (!headerWritten_ && of13_) {
+        file.headerValue("Selection", "patch(" + region_.substr(region_.find(' ') + 1) + ")");
+        file.headerValue("Faces", std::to_string(nFaces_));
+        file.headerValue("Area", file.fmt(area_));
+        std::vector<std::string> cols;
+        for (const auto& o : outs) cols.push_back(o.column);
+        file.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
     if (!headerWritten_) {
         // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
         // default 12), whatever the region type.
@@ -1533,7 +1596,9 @@ void SurfaceFieldValue::write() {
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
-    if (log_) {
+    if (of13_) {
+        log << "surfaceFieldValue " << name_ << " write:\n";
+    } else if (log_) {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
