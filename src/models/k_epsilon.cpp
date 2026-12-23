@@ -1709,6 +1709,18 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
 
 void KEpsilon::validate() { correctNut(); }
 
+void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w) {
+    if (!f.takeFreshOldTime() || w.nWallCells == 0) return;
+    const label* cells = w.wallCells.data();
+    const scalar* fi = f.internal().data();
+    scalar* fo = f.oldTimeRef().data();
+    parallel_for(
+        w.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            fo[c] = fi[c];
+        });
+}
+
 void KEpsilon::storeOldTimes() {
     k_.storeOldTime();
     epsilon_.storeOldTime();
@@ -1880,6 +1892,7 @@ void KEpsilon::correct(bool finalIter) {
             if (b.size() > 0) eqn.addSuSp(b);
         }
         relax(eqn, finalIter);
+        freshOldTimeWallCells(epsilon_, wall_);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         if (foundation_)

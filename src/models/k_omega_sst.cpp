@@ -676,6 +676,7 @@ void KOmegaSST::correct(bool finalIter) {
             }
         }
         relax(eqn, finalIter);
+        freshOldTimeWallCells(omega_, wall_);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         if (foundation_)
@@ -810,6 +811,7 @@ void KOmega::correct(bool finalIter) {
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
+        freshOldTimeWallCells(omega_, wall_);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);

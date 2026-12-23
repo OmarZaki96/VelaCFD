@@ -22,6 +22,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vtp_surface.hpp"
 
 namespace vela::functionObjects {
 
@@ -441,8 +442,10 @@ namespace vela::functionObjects {
 
 AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (dict.getOrDefault<bool>("writeFields", false)) {
-        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (the weight-sum VTK files)");
+    writeFields_ = dict.getOrDefault<bool>("writeFields", false);
+    if (writeFields_ && parallel::nRanks() > 1) {
+        io::refuse("functionObjects",
+                   dict.path() + ": AMIWeights writeFields yes in a decomposed run (the weight-sum VTK files)");
     }
     const PolyMesh& m = host.polyMesh();
     for (std::size_t i = 0; i < m.patches.size(); ++i) {
@@ -518,6 +521,34 @@ void AMIWeights::write() {
         }
         const std::string& pa = m.patches[static_cast<std::size_t>(a)].name;
         const std::string& pb = m.patches[static_cast<std::size_t>(b)].name;
+        if (writeFields_) {
+            // The patch's own faces and points (points in the order the
+            // faces first use them), cell data weightsSum.
+            const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+            fs::create_directories(dir);
+            const int P = host_.caseRef().control().writePrecision;
+            for (int k = 0; k < 2; ++k) {
+                const Patch& p = m.patches[static_cast<std::size_t>(k == 0 ? a : b)];
+                std::vector<label> local(static_cast<std::size_t>(m.nPoints()), -1);
+                std::vector<Vec3> points;
+                std::vector<label> conn, offsets;
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const label* fv = m.face(f);
+                    for (label j = 0; j < m.faceSize(f); ++j) {
+                        label& l = local[static_cast<std::size_t>(fv[j])];
+                        if (l < 0) {
+                            l = static_cast<label>(points.size());
+                            points.push_back(m.points[static_cast<std::size_t>(fv[j])]);
+                        }
+                        conn.push_back(l);
+                    }
+                    offsets.push_back(static_cast<label>(conn.size()));
+                }
+                const std::vector<double> w(st[k].weightSum.begin(), st[k].weightSum.end());
+                writeVtp(dir / (p.name + (k == 0 ? "_src.vtp" : "_tgt.vtp")), host_.timeName(), host_.time(), P, false,
+                         points, conn, offsets, false, {VtpArray{"weightsSum", 1, w}});
+            }
+        }
         std::ostream& os = file_->os();
         os << host_.timeName() << "\t" << pa << "\t" << pb;
         if (parallel::nRanks() > 1) os << "\t" << (distributed ? "true" : "false");
