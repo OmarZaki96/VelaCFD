@@ -3221,9 +3221,10 @@ void CompressibleSolver::correctPhiAfterMotion() {
         }
     }
     // pcorr: zero, fixed where p fixes its value (calculated included),
-    // zero gradient elsewhere. p is the thermodynamic pressure (p_rgh
-    // solvers too).
-    const fv::volScalarField& pt = pt_ ? *pt_ : p;
+    // zero gradient elsewhere. v2412 (overBuoyantPimpleDyMFoam) takes the
+    // thermodynamic pressure for p_rgh solvers too; OpenFOAM 13
+    // (isothermalFluid's moveMesh) takes p_rgh when there is buoyancy.
+    const fv::volScalarField& pt = pt_ && io::v2412Dialect() ? *pt_ : p;
     std::vector<fv::PatchFieldSpec<scalar>> specs(static_cast<std::size_t>(p.nPatches()));
     for (label i = 0; i < p.nPatches(); ++i) {
         specs[i].fieldName = "pcorr";
