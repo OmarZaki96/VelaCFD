@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.7.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.8.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -134,6 +134,7 @@ set(VELA_CUDA_SOURCES
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
+  src/fv/vibration_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -365,6 +366,8 @@ set(VELA_CUDA_SOURCES
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
   src/fa/kinematic_thin_film.cpp
+  src/fa/external_file_source.cpp
+  src/fa/kirchhoff_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
@@ -398,6 +401,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/cfmesh_tools.cpp
+  src/utilities/surface_wrap.cpp
+  src/utilities/delaunay_mesh.cpp
+  src/utilities/fms_io.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

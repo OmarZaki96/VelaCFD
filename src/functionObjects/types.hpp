@@ -410,6 +410,7 @@ private:
 
     bool disabled_ = false;
     label patch_ = -1;              // -1: faceZone or sampledSurface
+    std::vector<label> patches_;    // v2412 `names`: every selected patch, patch_ the first
     bool sampled_ = false;          // sampledSurface (cuttingPlane)
     bool of13_ = false;             // OpenFOAM 13 form (`patch <name>`): its log and file header
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
