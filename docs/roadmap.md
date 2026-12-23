@@ -123,43 +123,31 @@ boundary conditions and setExprFields. The full list is in
 [CHANGELOG.md](../CHANGELOG.md#060---2026-12-14), and every supported
 application is listed in [features.md](features.md).
 
+## 0.7: nearly all of v1912, and newer OpenFOAM cases (released 2026-12-22)
+
+102 of v1912's 103 solver applications and 154 of its 158 utilities: the
+rest of the Lagrangian solvers (coal, engineFoam, the moving-mesh
+variants), chtMultiRegionTwoPhaseEulerFoam, compressibleInterFilmFoam,
+the finite-area solvers, the adjoint optimisation loop with multi-point
+runs, snappyHexMesh with layers and zones, and most remaining utilities.
+Decomposed runs now cover the multiphase, Lagrangian, film and
+finite-area families. Cases written for OpenFOAM v2412 and the
+Foundation's v11 to v13 (`foamRun`, `foamMultiRun`, fvModels) are read
+and run ([openfoam-versions.md](openfoam-versions.md)). The full list is
+in [CHANGELOG.md](../CHANGELOG.md#070---2026-12-22).
+
 ## Toward full OpenFOAM v1912 coverage
 
-The 78 v1912 applications that `vela` runs (as of 0.6.0): simpleFoam, pimpleFoam,
-pisoFoam, boundaryFoam, shallowWaterFoam, dnsFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
-SRFPimpleFoam, adjointShapeOptimizationFoam, adjointOptimisationFoam, overSimpleFoam,
-overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
-financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
-rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
-sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoam, buoyantPimpleFoam,
-overBuoyantPimpleDyMFoam, overInterDyMFoam,
-buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
-chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
-compressibleInterFoam, interPhaseChangeFoam,
-interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, driftFluxFoam,
-twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
-reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
-rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
-coldEngineFoam, XiEngineFoam, PDRFoam,
-icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
-sprayFoam, dsmcFoam, mdFoam,
-mdEquilibrationFoam, electrostaticFoam, mhdFoam, magneticFoam,
-compressibleInterDyMFoam, overRhoPimpleDyMFoam, overRhoSimpleFoam,
-rhoCentralDyMFoam and sonicDyMFoam.
+Every v1912 application `vela` runs, with its validation gate, is listed
+in [features.md](features.md) (generated from the code). As of 0.7.0 the
+one v1912 solver left is `cavitatingDyMFoam` (cavitatingFoam on a moving
+mesh), and the utilities left are `cumulativeDisplacement`,
+`foamToSurface`, `snappyRefineMesh` and `surfaceBooleanFeatures`.
 
-Still to do, roughly in the order they are planned:
-
-| Family | Remaining v1912 applications | Status |
-|---|---|---|
-| Lagrangian particles | All v1912 Lagrangian solvers ported (engineFoam, simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam, and the moving-mesh variants DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, icoUncoupledKinematicParcelDyMFoam, uncoupledKinematicParcelDyMFoam) | done |
-| Multiphase | MPPICInterFoam (cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, compressibleInterDyMFoam done) | in progress |
-| Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline and Bezier control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, averaged primal fields, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates, multi-point runs with operating-point weights; Bezier shape optimisation to come) | in progress |
-
-Beyond the solvers themselves, full coverage also means the remaining
-boundary conditions, function objects and fvOptions of each family, and the
-case-setup utilities that cases commonly call (`blockMesh`, `checkMesh`,
-`setFields`, `topoSet`, `decomposePar`, `reconstructPar`, `mapFields` and
-about a dozen more are done; `snappyHexMesh` is the largest one left).
+Beyond the applications themselves, full coverage also means the remaining
+boundary conditions, function objects and fvOptions of each family; the
+[tutorial coverage](features.md) and the refusals a case reports name what
+is left.
 
 - `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
   laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,
@@ -250,9 +238,7 @@ the detailed entries come from the `changelog.d/` fragments (see
 
 ## Later
 
-- The OpenFOAM Foundation case dialect (`foamRun -solver
-  incompressibleFluid`, `momentumTransport`, `physicalProperties`,
-  `fvConstraints`) beside the ESI one.
-- Prebuilt Linux and Windows binaries and a container image.
+- A GPU (CUDA) build and MPI for Windows; the Windows zip from 0.8.0 is
+  CPU-only (see [install.md](install.md)).
 - Benchmarks against OpenFOAM on all cores of a CPU node, with median
   step times over a fixed window.

@@ -1,1 +1,0 @@
-- `libs` entries naming OpenFOAM libraries whose models VelaCFD implements (`overset`, `sampling`, `forces`, `utilityFunctionObjects`, the rigid-body motion libraries, ...) no longer count as ignored settings, so the overset VOF tutorials run under `-strict`.

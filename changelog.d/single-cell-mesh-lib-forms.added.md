@@ -1,1 +1,0 @@
-- `vela singleCellMesh` now writes patch types from controlDict `libs` in their library form and evaluates `flowRateInletVelocity` without a value, as OpenFOAM does (10 more tutorials identical).

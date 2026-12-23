@@ -399,8 +399,8 @@ VELA_HD inline Vec3 gradColumn(const Tensor& g, int c) {
 
 // The correction of one face (overloads: CUDA device lambdas cannot use
 // if constexpr on their captures).
-VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf,
-                                scalar ms, scalar dc) {
+VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
+                                scalar dc) {
     return cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
 }
 VELA_HD inline Vec3 cubicFace(const Vec3* vi, const Tensor* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
@@ -445,14 +445,8 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
 
 // OpenFOAM's skew(t): (t - t^T)/2.
 VELA_HD inline Tensor skewOf(const Tensor& t) {
-    return Tensor{0,
-                  scalar(0.5) * (t.xy - t.yx),
-                  scalar(0.5) * (t.xz - t.zx),
-                  scalar(0.5) * (t.yx - t.xy),
-                  0,
-                  scalar(0.5) * (t.yz - t.zy),
-                  scalar(0.5) * (t.zx - t.xz),
-                  scalar(0.5) * (t.zy - t.yz),
+    return Tensor{0, scalar(0.5) * (t.xy - t.yx), scalar(0.5) * (t.xz - t.zx), scalar(0.5) * (t.yx - t.xy),
+                  0, scalar(0.5) * (t.yz - t.zy), scalar(0.5) * (t.zx - t.xz), scalar(0.5) * (t.zy - t.yz),
                   0};
 }
 
@@ -472,8 +466,9 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     // The momentum transport model's nuEff (models' kNuEffRegistryName).
     const VolField<scalar>* nuEff = reg.scalarField("turbulence:nuEff");
     if (!U || !nuEff)
-        throw std::runtime_error("DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
-                                 "available in this solver");
+        throw std::runtime_error(
+            "DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
+            "available in this solver");
     const Array<scalar>* delta = reg.lesDelta(d.deltaName);
     if (!delta)
         throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
@@ -531,8 +526,7 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
     const scalar* pb = bf.values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
     if (!c1 && !c2) return;
     corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* pc = corr->data();
@@ -573,8 +567,7 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
     const scalar* pb = bf->values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
     if (!c1 && !c2) return;
     corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* pc = corr->data();
@@ -1084,7 +1077,6 @@ surfaceScalarField flux(const volVectorField& U) {
     return phi;
 }
 
-
 // OpenFOAM v1912 pointLinear::correction on internal faces: the face is
 // fanned into triangles (the linear-interpolation point between the two
 // cell centres, and each edge); the face value is the area-weighted mean of
@@ -1201,7 +1193,8 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             const Array<T> corr = pointLinearCorrection(vf);
             gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
         } else {
-            io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
+            io::refuse("gradSchemes",
+                       "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
         }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
@@ -1312,8 +1305,8 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     using G = VolField<GradType<T>>;
     const int kind = static_cast<int>(s.kind);
     const auto it = cache.find(name);
-    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() &&
-        it->second.kind == kind && it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() && it->second.kind == kind &&
+        it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
         const G& c = *std::static_pointer_cast<const G>(it->second.grad);
         auto g = derivedField<GradType<T>>(ctx, c.name());
         g.internal() = c.internal().clone();
@@ -1331,6 +1324,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 template <class T>
 std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& s) {
     using G = VolField<GradType<T>>;
+    // A gradient an enclosing scope already holds (one given with add()).
+    for (GradReuse* r = GradReuse::innermost(); r; r = r->outer())
+        if (r->lists(&vf))
+            if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
     for (GradReuse* r = GradReuse::innermost(); r; r = r->outer()) {
         if (!r->lists(&vf)) continue;
         if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
@@ -2036,7 +2033,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
                                            const GradScheme&);                                                       \
     template FvMatrix<T> fvm::laplacian<T>(const volScalarField&, VolField<T>&, const LaplacianScheme&,              \
                                            const GradScheme&);                                                       \
-    template FvMatrix<T> fvm::laplacian<T>(const VolField<SymmTensor>&, VolField<T>&, const LaplacianScheme&,         \
+    template FvMatrix<T> fvm::laplacian<T>(const VolField<SymmTensor>&, VolField<T>&, const LaplacianScheme&,        \
                                            const GradScheme&);                                                       \
     template FvMatrix<T> fvm::div<T>(const surfaceScalarField&, VolField<T>&, const DivScheme&, const GradScheme&);  \
     template FvMatrix<T> fvm::Sp<T>(scalar, VolField<T>&);                                                           \

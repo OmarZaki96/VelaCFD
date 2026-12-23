@@ -26,11 +26,20 @@
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/overset.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
 
 namespace vela::fv {
+
+namespace {
+// The directory holding this rank's mesh and fields: <case>/processorN in
+// decomposed runs.
+std::string processorCaseDir(const std::string& caseDir) {
+    return parallel::active() ? caseDir + "/processor" + std::to_string(parallel::myRank()) : caseDir;
+}
+}  // namespace
 
 namespace {
 
@@ -157,7 +166,6 @@ thread_local std::vector<CellSelection*>* movingSelectionsSlot = nullptr;
 std::vector<CellSelection*>*& currentMovingSelections() { return movingSelectionsSlot; }
 }  // namespace
 
-
 void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     mode = dict.get<std::string>("selectionMode");
     const label nc = host.ctx.nCells();
@@ -177,7 +185,8 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::meshInstanceDir(host.caseDir, host.region, host.startTime)) / "sets" / sn;
+        const fs::path p =
+            fs::path(io::meshInstanceDir(processorCaseDir(host.caseDir), host.region, host.startTime)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -268,8 +277,10 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
     tc.mesh = &host.polyMesh;
     tc.extras = &host.extras;
     tc.geometry = &g.geometry;
-    tc.polyMeshDir = io::meshInstanceDir(host.caseDir, host.region, host.startTime);
-    tc.timeDir = host.dir(host.startTime);
+    // (decomposed runs: the processor's mesh and fields)
+    const std::string pdir = processorCaseDir(host.caseDir);
+    tc.polyMeshDir = io::meshInstanceDir(pdir, host.region, host.startTime);
+    tc.timeDir = host.region.empty() ? pdir + "/" + host.startTime : pdir + "/" + host.startTime + "/" + host.region;
     const double t = host.time ? host.time() : 0.0;
     std::vector<Vec3> moved;
     for (const Geometric::Step& st : g.steps) {
@@ -829,6 +840,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "meanVelocityForce",
             "patchMeanVelocityForce",
             "radiation",
+            "topOSource",
             "limitVelocity",
             "scalarPhaseLimitStabilization",
             "vectorPhaseLimitStabilization",
@@ -962,6 +974,8 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
         } else if (type == "radiation") {
             o = std::make_unique<RadiationOption>(n, type, d, host_);
+        } else if (type == "topOSource") {
+            o = makeTopOSourceOption(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {
@@ -1040,8 +1054,19 @@ bool FvOptions::addMassSource(scalar* S) {
 bool FvOptions::hasMassSources() const {
     for (const auto& o : options_)
         if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource" ||
-            o->type() == "foundationVolumeBlockage")
+            o->type() == "foundationVolumeBlockage" || o->type() == "foundationZeroDimensionalFixedPressure")
             return true;
+    return false;
+}
+bool FvOptions::constrainPressure(fvScalarMatrix& pEqn) {
+    bool any = false;
+    for (auto& o : options_)
+        if (o->isActive()) any = o->constrainPressure(pEqn) || any;
+    return any;
+}
+bool FvOptions::hasPressureConstraints() const {
+    for (const auto& o : options_)
+        if (o->type() == "foundationZeroDimensionalFixedPressure") return true;
     return false;
 }
 

@@ -18,6 +18,7 @@ SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log, const 
     : IncompressibleSolver(caseDir, log, "SIMPLE", setup) {}
 
 const io::Dictionary& SimpleSolver::dict() const {
+    if (solutionControls_) return *solutionControls_;
     static const io::Dictionary empty;
     const io::Dictionary* d = case_.fvSolution().findDict("SIMPLE");
     return d ? *d : empty;

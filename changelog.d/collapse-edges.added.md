@@ -1,1 +1,0 @@
-- `vela collapseEdges` collapses short and in-line edges (system/collapseDict, without face collapsing), matching OpenFOAM v1912's collapseEdges, including the biconic25-55Run35 tutorial.

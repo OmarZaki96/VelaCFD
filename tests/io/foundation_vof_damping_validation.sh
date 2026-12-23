@@ -7,8 +7,7 @@
 # interface damping source in the epsilon (kEpsilon) or omega (kOmegaSST)
 # equation, with OpenFOAM 13's interface fraction, and OpenFOAM 13's
 # wall-function distance (the nearest wall polygon of any wall patch, which
-# matters in the corner cells). VelaCFD's incompressibleVoF does not follow
-# OpenFOAM 13's interface compression, so the interface is held still: a
+# matters in the corner cells). The interface is held still: a
 # closed 2-D box, no gravity, no surface tension and no velocity, with an
 # L-shaped water region, 5 time steps of k and epsilon/omega decay,
 # diffusion and damping. The mesh points are OpenFOAM 13 blockMesh's

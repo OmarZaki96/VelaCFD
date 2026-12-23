@@ -1,1 +1,0 @@
-- `vela decomposePar` writes `sixDoFRigidBodyDisplacement` point patches (with `libs (sixDoFRigidBodyMotion)`) as v1912 does: motion state, body, restraints, constraints, solver, and `initialPoints`/`value` mapped per processor point.

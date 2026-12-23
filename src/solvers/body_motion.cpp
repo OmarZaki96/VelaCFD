@@ -9,6 +9,7 @@
 
 #include "body_motion_detail.hpp"
 #include "vela/core/tensor.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -40,6 +41,8 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     // Points: the motion scale from the distance to the body patches (a
     // point-edge wave in serial runs, the nearest patch point when decomposed).
     this->points0 = points0;
+    this->innerDistance = innerDistance;
+    this->outerDistance = outerDistance;
     for (const std::string& n : patches) {
         label id = -1;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i)
@@ -122,8 +125,10 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     const double pi = 3.14159265358979323846;
     // Serial runs: OpenFOAM's point-edge wave distance (not always the exact
     // nearest body point; up to ~1% of outerDistance apart on snapped meshes).
+    // OpenFOAM 13's pointDist stops the wave beyond outerDistance.
     std::vector<scalar> wave;
-    if (parallel::nRanks() == 1) wave = pointEdgeWaveDistance(mesh, patches, &points0);
+    if (parallel::nRanks() == 1)
+        wave = pointEdgeWaveDistance(mesh, patches, &points0, io::foundationDialect() ? outerDistance : 0.0);
     for (std::size_t i = 0; i < points0.size(); ++i) {
         if (!reached[i]) continue;
         if (!wave.empty()) {
@@ -189,7 +194,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             // plane does.
             symmetryPatches.push_back(static_cast<label>(i));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
-                   pd.type != "empty") {
+                   pd.type != "empty" && pd.type != "internal") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
                                           " yet (fixedValue, symmetryPlane, planar symmetry, "

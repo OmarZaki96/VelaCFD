@@ -118,7 +118,8 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
 void RunTime::adjustDeltaTForWrite() {
     const double wi = control_.writeInterval;
     if (wi <= 0) return;
-    const double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
         // OpenFOAM 13: allow up to 1% longer steps before splitting, and
@@ -436,10 +437,25 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
     polyMesh_ = &case_.readMesh();
+    // A static mesh whose start time holds its own points (written by a
+    // shape optimisation's cycles): OpenFOAM reads the points from their
+    // own instance, the start time.
+    if (!setup_.movingMesh) {
+        const std::string pf = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
+        if (io::fileExists(pf)) {
+            PolyMesh& pm = const_cast<PolyMesh&>(*polyMesh_);
+            std::vector<Vec3> pts = io::readPoints(pf);
+            if (pts.size() != pm.points.size())
+                throw std::runtime_error(pf + ": " + std::to_string(pts.size()) + " points, the mesh has " +
+                                         std::to_string(pm.points.size()));
+            pm.points = std::move(pts);
+        }
+    }
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
-    if (setup_.refiningMesh && !motion_) createRefinement();
+    if (setup_.refiningMesh && (!motion_ || motion_->refiner())) createRefinement();
+    if (motion_ && motion_->meshToMesh()) createMeshToMesh();
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
@@ -2043,6 +2059,7 @@ void IncompressibleSolver::writeFields() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    writeMeshToMeshMesh();
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {

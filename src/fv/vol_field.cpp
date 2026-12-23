@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
@@ -108,6 +109,23 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
     jumpOwners_ = jumpCyclicOwners(patches_, false);
 }
 
+namespace {
+// x[slots[k]] = v[k] (free functions: device lambdas cannot live in
+// private members).
+template <class T>
+void scatterSlots(T* x, const Array<label>& slots, const Array<T>& v) {
+    const label* sl = slots.data();
+    const T* vv = v.data();
+    parallel_for(slots.size(), VELA_LAMBDA(label k) { x[sl[k]] = vv[k]; });
+}
+template <class T>
+void gatherSlots(const T* x, const Array<label>& slots, Array<T>& v) {
+    const label* sl = slots.data();
+    T* vv = v.data();
+    parallel_for(slots.size(), VELA_LAMBDA(label k) { vv[k] = x[sl[k]]; });
+}
+}  // namespace
+
 template <class T>
 void VolField<T>::fillGhosts() const {
     T* x = const_cast<T*>(internal_.data());
@@ -117,6 +135,18 @@ void VolField<T>::fillGhosts() const {
     } else if constexpr (std::is_same_v<T, Vec3>) {
         for (label i : jumpOwners_) static_cast<const JumpCyclicVectorPatchField&>(*patches_[i]).applyToGhosts(x);
     }
+    if (frozenSlots_.size() > 0) scatterSlots(x, frozenSlots_, frozenValues_);
+}
+
+template <class T>
+void VolField<T>::freezeGhosts(const Array<label>& slots) {
+    thawGhosts();
+    fillGhosts();
+    if (slots.size() == 0) return;
+    Array<T> vals(slots.size());
+    gatherSlots(internal_.data(), slots, vals);
+    frozenSlots_ = slots.clone();
+    frozenValues_ = std::move(vals);
 }
 
 template <class T>

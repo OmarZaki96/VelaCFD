@@ -19,6 +19,7 @@
 // Everything that would change the result and is not implemented is refused
 // by name.
 
+#include <array>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -56,10 +57,19 @@ struct PatchRule {
 // write (or restart) plus the part accumulated since, folded at writes.
 struct WriteSum {
     double base = 0, cur = 0;
-    double total() const { return base + cur; }
+    // Decomposed runs: base + the sum of every processor's cur, set by
+    // reduce() (v1912 returnReduce(dMass_) in the sub-model's info).
+    double global = 0;
+    bool reduced = false;
+    double total() const { return reduced ? global : base + cur; }
+    void reduce(double curSum) {
+        global = base + curSum;
+        reduced = true;
+    }
     void fold() {
         base = total();
         cur = 0;
+        reduced = false;
     }
 };
 
@@ -335,6 +345,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -611,7 +622,10 @@ private:
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
     label parcelTypeId_ = -1;
     // forces
-    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
+                         // 5 TomiyamaDrag
+    scalar tomiyamaSigma_ = 0;
+    int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
     // InterfaceForce: C and the phase fraction alpha; the cell (and, for
     // cellPoint, point) values of grad(alpha (1 - alpha)).
@@ -883,6 +897,11 @@ private:
     SteadyFnState storeSteadyFns() const;
     void restoreSteadyFns(const SteadyFnState& c);
     void writeFnsAtWrite(double time);
+    // A cloud-function hit-slot overflow: thrown, or (deferOverflow_) noted
+    // in overflowNeed_ and true returned (the caller skips the records).
+    bool slotOverflow(const SlotOverflow& e);
+    bool deferOverflow_ = false;
+    std::array<long long, 4> overflowNeed_{};
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0, label origProc = 0) const;
@@ -905,6 +924,7 @@ private:
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
     bool voidFraction_ = false, thetaValid_ = false;
+    bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;
     Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
@@ -945,6 +965,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

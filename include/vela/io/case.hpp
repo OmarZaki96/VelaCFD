@@ -114,6 +114,9 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
+    // corrects the radiation model while it assembles the energy equation.
+    bool radiation = false;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -189,6 +192,9 @@ struct TurbulenceProperties {
     bool turbulence = true;
     bool printCoeffs = false;
     Dictionary coeffs;  // <model>Coeffs if present
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
+    // number (0: unity Lewis number).
+    double Sct = 0;
     std::string file;
     Dictionary dict;
 };
@@ -222,6 +228,9 @@ public:
     // OpenFOAM raises timePrecision at run time when a write-time name would
     // not tell neighbouring times apart (Time::operator++).
     void setTimePrecision(int p) { control_.timePrecision = p; }
+    // Time::readDict turns compression off for binary output (solvers; the
+    // utility gates expect compressed binary files).
+    void setWriteCompression(bool c) { control_.writeCompression = c; }
     // User time units per second (crank-angle engine time: 6 rpm): time
     // directory names, and the value and time steps of uniform/time, are in
     // user time; the times passed to writeTime are in seconds.
@@ -234,6 +243,8 @@ public:
 
     // Reads constant/polyMesh. Patch metadata is kept for field reading.
     const PolyMesh& readMesh(bool validate = true);
+    // The mesh readMesh read.
+    const PolyMesh& polyMesh() const { return mesh_; }
     // The polyMesh directory readMesh read (constant/polyMesh unless the
     // mesh is in a time directory, see io::meshInstanceDir).
     const std::string& meshDir() const { return meshDir_; }

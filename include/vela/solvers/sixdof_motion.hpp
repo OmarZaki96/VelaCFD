@@ -17,6 +17,7 @@
 // read from the start time when present (restarts).
 
 #include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -50,8 +51,24 @@ public:
     Vec3 velocity() const override;
     bool sixDoFState(SixDoFState& out) const override;
 
-private:
+    // The body alone, as OpenFOAM's sixDoFRigidBodyDisplacement point
+    // condition holds it (its dictionary: coefficients and state; no
+    // patches or distances; gravity only from its own g).
+    struct BodyOnly {};
+    // readG false: g is not read (uncoupledSixDoFRigidBodyDisplacement).
+    SixDoFMotion(const io::Dictionary& dict, BodyOnly, bool readG = true);
+    // One solve with the fluid force and moment (about the current centre
+    // of rotation); firstIter: the first of a time step.
+    void solveBody(double deltaT, const Vec3& fluidForce, const Vec3& fluidMoment, bool firstIter);
+    // The body transform of a point given at the initial placement.
+    Vec3 transformInitial(const Vec3& p) const;
+    // OpenFOAM's sixDoFRigidBodyMotion::write entries (state, initial
+    // placement, mass, inertia, relaxation) as keyword/value text.
+    std::vector<std::pair<std::string, std::string>> bodyEntries() const;
+
     struct Impl;
+
+private:
     std::unique_ptr<Impl> d_;
 };
 

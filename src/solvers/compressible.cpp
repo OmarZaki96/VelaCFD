@@ -507,6 +507,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         double prt = 1.0;
         turbulenceProps_->coeffs.readIfPresent("Prt", prt);
         Prt_ = static_cast<scalar>(prt);
+        Sct_ = static_cast<scalar>(turbulenceProps_->Sct);
+        // OpenFOAM 13 thermo Cp is a stored field, set by thermo.correct():
+        // nonUnityLewisEddyDiffusivity's kappaEff uses it with the mass fractions
+        // of the last correct, not those of the species solve before the energy.
+        if (Sct_ > 0) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
         std::vector<scalar> wallPrt(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
         for (label i = 0; i < alphat_->nPatches(); ++i) {
             const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
@@ -1197,11 +1202,19 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
-    // (Radiation corrected before the energy equation: the coupled wall
-    // conditions updated with the equation see its new qr.)
+    // (fireFoam, reactingFoam: radiation corrected before the energy
+    // equation; the coupled wall conditions updated with the equation see
+    // its new qr.)
     if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    // OpenFOAM 13 builds the energy equation's left side first: its
+    // fvm::ddt updates the energy conditions, which evaluate the (coupled)
+    // temperature conditions; the radiation fvModel's source, which solves G
+    // with those wall temperatures, comes after.
     if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
+    const bool nonUnityLewis = energyDiffusion_ && alphat_ && Sct_ > 0;
+    const Array<scalar> lapKappaEffT = nonUnityLewis ? nonUnityLewisLaplacianT() : Array<scalar>();
+    if (radiation_ && radiationInEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
     const bool isE = hn == "e";
@@ -1412,8 +1425,11 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         E.addSource(divf.internal(), -1);
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
-    // RAS thermo.alphaEff(alphat).
-    if (energyDiffusion_) {
+    // RAS thermo.alphaEff(alphat). OpenFOAM 13's nonUnityLewisEddyDiffusivity
+    // has its own heat flux.
+    if (nonUnityLewis) {
+        addNonUnityLewisHeatFlux(E, lapKappaEffT);
+    } else if (energyDiffusion_) {
         fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         // v2412 overset: alpha + alphat is a field result, interpolated at
         // the acceptors.
@@ -1431,7 +1447,9 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
-    if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (keepsThermoCp()) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
+    if (radiation_ && !radiationBeforeEnergy_ && !radiationInEnergy_)
+        radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
@@ -1877,8 +1895,12 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         pressureDdtTerms(ddtRho, corrDiag, corrSource);
     }
 
+    const bool pConstrained = fvOptions_->hasPressureConstraints();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        // OpenFOAM 13 zeroDimensionalFixedPressure: each pressure equation
+        // takes the source as the last one left it.
+        if (pConstrained && nonOrth > 0 && o.Smass == flowMass_.data()) o.Smass = flowMassSource();
         // OpenFOAM's order: [transient part] + fvc::div(phiHbyA)
         // [+ fvm::div(phid, p)] - fvm::laplacian(rho*rAU, p).
         std::unique_ptr<fv::fvScalarMatrix> pEqn;
@@ -1962,6 +1984,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0)
             pEqn->setReference(pRefCell_, pRefValue_);
+        if (pConstrained) fvOptions_->constrainPressure(*pEqn);  // == fvConstraints().constrain(pEqn)
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = transient_ && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
@@ -3072,6 +3095,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     case_.purgeOldTimes();
@@ -3398,6 +3422,21 @@ void RhoPimpleSolver::refuseTransonicMotion() const {
 
 void RhoPimpleSolver::setDeltaT(bool initial, scalar co) { adjustDeltaT(initial, co); }
 
+double CompressibleSolver::chemistryMaxDeltaT() const {
+    // OpenFOAM 13's adjustTimeStepToChemistry function object: the
+    // smallest deltaTChem of the cells.
+    if (!chemistry_ || !chemistry_->on()) return 1e300;
+    const io::Dictionary* f = case_.control().dict.findDict("functions");
+    if (!f) return 1e300;
+    bool listed = false;
+    for (const io::Entry* e : f->entries())
+        if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "adjustTimeStepToChemistry" &&
+            e->dict().getOrDefault<bool>("enabled", true))
+            listed = true;
+    if (!listed) return 1e300;
+    return parallel::min(static_cast<double>(chemistry_->minDeltaTChem()));
+}
+
 void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
@@ -3407,6 +3446,25 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     // readEngineTimeControls.H).
     const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (foamRun setDeltaT/adjustDeltaT, fluidSolver::maxDeltaT):
+        // min(maxDeltaT, maxCo/Co dt, the function objects' maxDeltaT), at
+        // most deltaTFactor (1.2) times the last step; before the first
+        // step only lowered.
+        double lim = maxDeltaT;
+        const double maxCo13 = c.dict.found("maxCo") ? maxCo : 1e300;  // OpenFOAM 13: no default
+        if (maxCo13 < 1e300 && co > io::openfoamSmall()) lim = std::min(lim, maxCo13 / co * dt);
+        lim = std::min(lim, chemistryMaxDeltaT());
+        if (initial) {
+            if (time_->timeIndex() == 0 && lim < 1e150) time_->setDeltaT(std::min(dt, lim));
+            return;
+        }
+        if (lim < 1e150) {
+            time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+            log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        }
+        return;
+    }
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;

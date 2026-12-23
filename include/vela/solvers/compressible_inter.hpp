@@ -196,6 +196,7 @@ protected:
     // current step (thermoSingleLayer::Srho and Sh, per cell).
     std::unique_ptr<SurfaceFilm> film_;
     bool vofMelting_ = false;  // a VoFSolidificationMeltingSource option
+    bool vofDamping_ = false;  // OpenFOAM 13 compressible::VoFTurbulenceDamping
     Array<scalar> filmSrho_, filmSh_;
     // compressibleInterDyMFoam: its formulation, and the divergences of
     // the start of the step.

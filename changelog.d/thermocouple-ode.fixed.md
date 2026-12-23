@@ -1,0 +1,1 @@
+- `thermoCoupleProbes` with the `RKCK45` or `rodas23` ODE solver now takes OpenFOAM's adaptive steps, so bead temperatures match OpenFOAM at the solver's own tolerance (the thermocoupleTestCase tutorial's rodas23 differed by up to 5e-5 before).
