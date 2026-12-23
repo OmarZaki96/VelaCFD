@@ -2728,19 +2728,29 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
     }
     if (haveFirst && haveTotal) {
         lp.spec = LayerSpec::firstAndTotal;
-        std::cout << "Layer thickness specified as first layer and overall thickness.\n";
+        std::cout << (io::v2412Dialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
+                                           "overall thickness ('thickness')\n"
+                                         : "Layer thickness specified as first layer and overall thickness.\n");
     } else if (haveFirst && haveExp) {
         lp.spec = LayerSpec::firstAndExpansion;
-        std::cout << "Layer thickness specified as first layer and expansion ratio.\n";
+        std::cout << (io::v2412Dialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
+                                           "expansion ratio ('expansionRatio')\n"
+                                         : "Layer thickness specified as first layer and expansion ratio.\n");
     } else if (haveFinal && haveTotal) {
         lp.spec = LayerSpec::finalAndTotal;
-        std::cout << "Layer thickness specified as final layer and overall thickness.\n";
+        std::cout << (io::v2412Dialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
+                                           "overall thickness ('thickness')\n"
+                                         : "Layer thickness specified as final layer and overall thickness.\n");
     } else if (haveFinal && haveExp) {
         lp.spec = LayerSpec::finalAndExpansion;
-        std::cout << "Layer thickness specified as final layer and expansion ratio.\n";
+        std::cout << (io::v2412Dialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
+                                           "expansion ratio ('expansionRatio')\n"
+                                         : "Layer thickness specified as final layer and expansion ratio.\n");
     } else if (haveTotal && haveExp) {
         lp.spec = LayerSpec::totalAndExpansion;
-        std::cout << "Layer thickness specified as overall thickness and expansion ratio.\n";
+        std::cout << (io::v2412Dialect() ? "Layer specification as\n- overall thickness ('thickness')\n- expansion "
+                                           "ratio ('expansionRatio')\n"
+                                         : "Layer thickness specified as overall thickness and expansion ratio.\n");
     }
     if (lp.spec == LayerSpec::illegal || nSpec != 2)
         throw std::runtime_error("addLayersControls: over- or underspecified layer thickness");
@@ -4336,7 +4346,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                   ") is finer than this.\nChange to binary writeFormat, or increase the writePrecision\n"
                   "or adjust the merge tolerance (mergeTol).");
         const bool keepPatches = dict.getOrDefault<bool>("keepPatches", false);
-        if (dict.getOrDefault<label>("debug", 0) != 0 || dict.found("debugFlags")) io::refuse(kTool, "debug flags");
+        // (An empty debugFlags list is no debug output.)
+        const bool debugFlags = dict.found("debugFlags") && !dict.get<std::vector<std::string> >("debugFlags").empty();
+        if (dict.getOrDefault<label>("debug", 0) != 0 || debugFlags) io::refuse(kTool, "debug flags");
         // writeFlags: noRefinement skips the refinement data (cellLevel,
         // pointLevel, level0Edge, surfaceIndex); layerSets keeps the sets
         // directory; scalarLevels writes the levels as fields.
@@ -6019,6 +6031,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         std::cout << "Calculated surface intersections in = " << timer.increment() << " s\n\n";
         printMeshInfo("Initial mesh");
+        // (v2412: curvature-based surface levels; no surface sets
+        // curvatureLevel, as other keys are refused.)
+        if (io::v2412Dialect())
+            std::cout << "Setting refinement level of surface to be consistent with curvature.\nChecked curvature "
+                         "refinement in = "
+                      << timer.increment() << " s\n\n";
 
         std::cout << "\nAdding patches for surface regions\n----------------------------------\n\n";
         std::cout << std::left << std::setw(6) << "Patch" << std::setw(20) << "Type" << std::setw(30) << "Region"
@@ -6193,7 +6211,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (label i = 0; i < pt.size; ++i) fs.push_back(pt.start + i);
                 updateIntersections(fs);
             }
-            std::cout << "Selecting decompositionMethod none [1]\n";
+            std::cout << (io::v2412Dialect() ? "Decomposition method none [1]\n"
+                                             : "Selecting decompositionMethod none [1]\n");
         }
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
@@ -8607,7 +8626,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // walking nBufferLayers back from them.
         // removeCells::getExposedFaces / setRefinement + doRemoveCells:
         // exposed faces go to facePatch (defaultPatch with a warning if -1).
-        auto removeCellsExposed = [&](const std::vector<char>& removed, const std::vector<label>& ownPatch) {
+        auto removeCellsExposed = [&](const std::vector<char>& removed, const std::vector<label>& ownPatch,
+                                      const std::vector<label>* nearestOwnPatch = nullptr) {
             const label nInt = mesh.nInternalFaces();
             std::vector<TopoFace> faces = topoFaces(mesh);
             std::vector<label> exposed;
@@ -8620,6 +8640,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 } else if (ro || rn) {
                     exposed.push_back(f);
                     label patch = ownPatch[static_cast<std::size_t>(f)];
+                    if (patch == -1 && io::v2412Dialect())
+                        io::refuse(kTool, "an exposed face with no patch (v2412's nearest-patch fallback)");
+                    (void)nearestOwnPatch;
                     if (patch == -1) {
                         std::cerr << "--> FOAM Warning : \n";
                         std::cout << "    For exposed face " << f
@@ -8659,6 +8682,57 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                              const std::vector<label>& neiPatch) {
             const label nInt = mesh.nInternalFaces();
             const auto cells = quality::cellFaces(mesh);
+            const bool esi24 = io::v2412Dialect();
+            // v2412: the nearest start face's patch as a fall-back for the
+            // exposed faces (meshRefinement::nearestFace: a topological
+            // FaceCellWave from the faces with a patch, nLayers + 4 sweeps).
+            std::vector<label> nearestOwnPatch;
+            if (esi24 && nLayers > 0) {
+                using TD = std::pair<label, label>;  // (distance, start face)
+                std::vector<label> starts;
+                std::vector<TD> startInfo;
+                for (label f = 0; f < mesh.nFaces(); ++f)
+                    if (ownPatch[static_cast<std::size_t>(f)] != -1) {
+                        startInfo.push_back({0, static_cast<label>(starts.size())});
+                        starts.push_back(f);
+                    }
+                std::vector<TD> faceInfo(static_cast<std::size_t>(mesh.nFaces()), TD{-1, -1}),
+                    cellInfo(static_cast<std::size_t>(mesh.nCells), TD{-1, -1});
+                faceCellWave(
+                    mesh, cells, starts, startInfo, faceInfo, cellInfo, nLayers + 4,
+                    [](label, label, const TD& nbr, TD& info) {
+                        if (info.first != -1) return false;
+                        info = nbr;
+                        return true;
+                    },
+                    [](label, label, const TD& nbr, TD& info) {
+                        if (info.first != -1) return false;
+                        info = {nbr.first + 1, nbr.second};
+                        return true;
+                    },
+                    [](const TD& a, const TD& b) { return a == b; });
+                nearestOwnPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+                bool warned = false;
+                for (label f = 0; f < mesh.nFaces(); ++f) {
+                    const TD& t = faceInfo[static_cast<std::size_t>(f)];
+                    if (t.first == -1) {
+                        if (!warned) {
+                            const MeshGeometry g = computeGeometry(mesh);
+                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "    From void Foam::meshRefinement::nearestFace(const Foam::labelUList&, "
+                                         "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
+                                         "Foam::labelList&, Foam::label) const\n    in file "
+                                         "meshRefinement/meshRefinement.C at line 527\n    Did not visit some "
+                                         "faces, e.g. face "
+                                      << f << " at " << out.vec(g.faceCentres[static_cast<std::size_t>(f)]) << "\n";
+                            warned = true;
+                        }
+                    } else {
+                        nearestOwnPatch[static_cast<std::size_t>(f)] =
+                            ownPatch[static_cast<std::size_t>(starts[static_cast<std::size_t>(t.second)])];
+                    }
+                }
+            }
             for (label layer = 0; layer < nLayers; ++layer) {
                 std::vector<label> pointBaffle(static_cast<std::size_t>(mesh.nPoints()), -1);
                 for (label f = 0; f < nInt; ++f) {
@@ -8676,11 +8750,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label k = 0; k < mesh.faceSize(f); ++k)
                             pointBaffle[static_cast<std::size_t>(mesh.face(f)[k])] = np;
                 }
-                for (label f = nInt; f < mesh.nFaces(); ++f)
-                    if (cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] == -1)
-                        for (label k = 0; k < mesh.faceSize(f); ++k)
-                            pointBaffle[static_cast<std::size_t>(mesh.face(f)[k])] =
-                                std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
+                if (esi24) {
+                    // v2412: a boundary face whose cell is KEPT marks its
+                    // points (coupled patches as internal faces; refused).
+                    for (const Patch& pp : mesh.patches)
+                        if (pp.size > 0 && (pp.type == "cyclic" || pp.type == "cyclicSlip" || pp.type == "cyclicAMI" ||
+                                            pp.type == "processor" || pp.type == "processorCyclic"))
+                            io::refuse(kTool, "buffer layers next to coupled patch " + pp.name + " (v2412)");
+                    for (label f = nInt; f < mesh.nFaces(); ++f)
+                        if (cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] != -1)
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                pointBaffle[static_cast<std::size_t>(mesh.face(f)[k])] =
+                                    std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
+                } else {
+                    for (label f = nInt; f < mesh.nFaces(); ++f)
+                        if (cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] == -1)
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                pointBaffle[static_cast<std::size_t>(mesh.face(f)[k])] =
+                                    std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
+                }
                 syncCoupledPointMax(mesh, pointBaffle);
                 // Points back to faces: the lowest point decides.
                 std::vector<std::vector<label> > pointFaces(static_cast<std::size_t>(mesh.nPoints()));
@@ -8729,7 +8817,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << nKeep
                           << " cells.\n";
             }
-            removeCellsExposed(removed, ownPatch);
+            removeCellsExposed(removed, ownPatch, esi24 && nLayers > 0 ? &nearestOwnPatch : nullptr);
         };
         // snappyRefineDriver::surfaceProximityBlock (one iteration) ->
         // meshRefinement::removeGapCells: cells between close opposite
@@ -9071,9 +9159,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (wantRefine) {
             // snappyRefineDriver::removeInsideCells.
             auto removeInsideCells = [&](label nBuffer) {
+                // (v2412: nothing without limit shells and buffer layers, and
+                // the limit-shell pass only with limit shells.)
+                const bool esi24 = io::v2412Dialect();
+                if (esi24 && limitShells.empty() && nBuffer == 0) return;
                 std::cout
                     << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
-                {
+                if (!esi24 || !limitShells.empty()) {
                     // removeLimitShells: the cells in limit shells of level -1 go
                     // (v1912 passes nErodeCellZones = 1 here) ...
                     std::vector<label> ownPatch, neiPatch;
@@ -9314,6 +9406,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // and another surface-hit face pointing the opposite way (outward
                 // normals more than 135 degrees apart).
                 const double oppositeCos = std::cos(135.0 * 3.14159265358979323846 / 180.0);
+                const bool esi24Interface = io::v2412Dialect();
                 for (label iter = 0; iter < 100; ++iter) {
                     std::cout << "\nRefinement transition refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
@@ -9361,6 +9454,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const Vec3 n = outward(c, f);
                             for (label f2 : cF) {
                                 if (f2 == f || surfaceIndex[static_cast<std::size_t>(f2)] == -1) continue;
+                                // (v2412: the opposite face finer too.)
+                                if (esi24Interface && faceLevel(f2) <= cLevel) continue;
                                 const Vec3 n2 = outward(c, f2);
                                 if (n.x * n2.x + n.y * n2.y + n.z * n2.z < oppositeCos) {
                                     found = true;
@@ -11131,7 +11226,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::WriteOptions fo = control.writeOptions();
             std::string t = io::fileHeader(cls, tdir, name, fo);
             // Field headers carry the arch line only in binary, after the class.
-            const std::size_t a = t.find("    arch ");
+            // (v2412: the arch line always, where fileHeader puts it.)
+            const std::size_t a = io::v2412Dialect() ? std::string::npos : t.find("    arch ");
             if (a != std::string::npos) {
                 const std::string archLine = t.substr(a, t.find('\n', a) + 1 - a);
                 t.erase(a, archLine.size());
@@ -11141,7 +11237,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
             }
             // OpenFOAM 13: dimensionless as "[]", one blank line.
-            t += of13 ? "dimensions      [];\n\n" : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
+            t += of13                 ? "dimensions      [];\n\n"
+                 : io::v2412Dialect() ? "dimensions      [0 0 0 0 0 0 0];\n\n"
+                                      : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
             auto valueText = [&](const std::vector<double>& vals) {
                 std::string r;
                 bool same = !vals.empty();
@@ -13871,8 +13969,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (pp.edgeFaces[e].size() == 1 && edgePatchID[e] == -1)
                         io::refuse(kTool, "a layer patch edge without a side patch");
             }
-            std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold processor "
-                         "boundaries.\n";
+            // (v2412: under the first outer iteration, after the layer
+            // thickness table.)
+            if (!io::v2412Dialect())
+                std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold "
+                             "processor boundaries.\n";
 
             // OpenFOAM 13 starts from vector::one (v1912: GREAT).
             std::vector<Vec3> patchDisp(nPP, of13 ? Vec3{1, 1, 1} : Vec3{1e15, 1e15, 1e15});
@@ -13979,6 +14080,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     faceWantedThickness[static_cast<std::size_t>(pp.faces[f])] = a[f];
             }
 
+            if (io::v2412Dialect())
+                std::cout << "\nOuter iteration : 0\n-------------------\n\nAdding in total 0 inter-processor "
+                             "patches to handle extrusion of non-manifold processor boundaries.\n";
             // ---- the medial-axis mesh mover (adapt patches = patchIDs).
             std::cout << "Selecting externalDisplacementMeshMover " << lp.meshShrinker << "\n";
             const std::string moverName = lp.meshShrinker;
@@ -14846,10 +14950,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         os << v;
                         return os.str();
                     };
-                    std::cout << "\n"
-                              << padL("patch", maxLen) << " faces    layers   overall thickness\n"
-                              << padL(" ", maxLen) << "                   [m]       [%]\n"
-                              << padL("-----", maxLen) << " -----    ------   ---       ---\n";
+                    if (io::v2412Dialect()) {
+                        // v2412: the mesh sizes, then the target layers too.
+                        std::cout << "Mesh with layers : cells:" << mesh.nCells << "  faces:" << mesh.nFaces()
+                                  << "  points:" << mesh.nPoints() << "\n\n"
+                                  << padL("patch", maxLen) << " faces        layers        overall thickness\n"
+                                  << padL(" ", maxLen) << "          target   mesh     [m]       [%]\n"
+                                  << padL("-----", maxLen) << " -----    -----    ----     ---       ---\n";
+                    } else {
+                        std::cout << "\n"
+                                  << padL("patch", maxLen) << " faces    layers   overall thickness\n"
+                                  << padL(" ", maxLen) << "                   [m]       [%]\n"
+                                  << padL("-----", maxLen) << " -----    ------   ---       ---\n";
+                    }
                     for (label pi : patchIDs) {
                         const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
                         label sumNLayers = 0;
@@ -14869,8 +14982,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             avgReal = sumReal / double(pt.size);
                             avgFraction = sumFraction / double(pt.size);
                         }
-                        std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " "
-                                  << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
+                        std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " ";
+                        if (io::v2412Dialect())
+                            std::cout << padL(std::to_string(numLayers[static_cast<std::size_t>(pi)]), 8) << " ";
+                        std::cout << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
                                   << padL(num3(100 * avgFraction), 8) << "\n";
                     }
                     std::cout << "\n";

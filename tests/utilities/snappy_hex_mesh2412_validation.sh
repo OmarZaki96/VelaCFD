@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela snappyHexMesh` on an OpenFOAM v2412 case against the log and files
+# v2412's snappyHexMesh wrote, stored gzipped in
+# tests/utilities/data/snappyHexMesh2412 (CI has no v2412). Synthetic case:
+# a 1.6 m box (blockMesh, 12 cells a side, meshed by `vela blockMesh`)
+# around a searchableSphere "ball" refined to level 2 and removed from the
+# mesh (locationInMesh outside it), two layers on the ball (final layer
+# thickness and expansion ratio), cell and point levels written. It covers
+# v2412's castellation log (curvature line, decomposition line), the
+# single-pass removal with boundary buffer cells and the nearest-patch walk
+# warning, the interface refinement test, the layer log (layer
+# specification, outer iteration, mesh sizes and target layers) and the
+# level fields' headers.
+#
+# The log from "Create time" on (timings masked, and smoother residuals
+# below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
+# and level field (from the FoamFile line) must be identical.
+# Must-fail control: the ball's radius 0.43 instead of 0.42 must FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/snappy_hex_mesh2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "snappy_hex_mesh2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: snappy_hex_mesh2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/snappyHexMesh2412"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+export VELA_SOLVER_SELECTION=exact
+
+BANNER='/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/'
+
+header() {  # object
+    printf '%s\nFoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object %s;\n}\n' \
+        "$BANNER" "$1"
+}
+
+make_case() {  # dir, ball radius
+    local d=$1
+    mkdir -p "$d/system" "$d/constant"
+    { header controlDict
+      printf '%s\n' 'application snappyHexMesh;' 'startFrom startTime;' 'startTime 0;' 'stopAt endTime;' \
+          'endTime 1;' 'deltaT 1;' 'writeControl timeStep;' 'writeInterval 1;' 'writeFormat ascii;' \
+          'writePrecision 8;' 'writeCompression off;' 'timeFormat general;' 'timePrecision 6;'
+    } > "$d/system/controlDict"
+    { header blockMeshDict
+      printf '%s\n' 'vertices ((-0.8 -0.8 -0.8) (0.8 -0.8 -0.8) (0.8 0.8 -0.8) (-0.8 0.8 -0.8)' \
+          '(-0.8 -0.8 0.8) (0.8 -0.8 0.8) (0.8 0.8 0.8) (-0.8 0.8 0.8));' \
+          'blocks (hex (0 1 2 3 4 5 6 7) (12 12 12) simpleGrading (1 1 1));' \
+          'boundary ( walls { type wall; faces ((0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); } );'
+    } > "$d/system/blockMeshDict"
+    { header fvSchemes
+      printf '%s\n' 'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
+          'divSchemes { default none; }' 'laplacianSchemes { default Gauss linear corrected; }' \
+          'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }'
+    } > "$d/system/fvSchemes"
+    { header fvSolution; echo '{}' | sed 's/.*//'; } > "$d/system/fvSolution"
+    { header snappyHexMeshDict
+      printf '%s\n' 'castellatedMesh true;' 'snap true;' 'addLayers true;' \
+          "geometry { ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; } }" \
+          'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
+          '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
+          '    refinementSurfaces { ball { level (2 2); patchInfo { type wall; } } }' \
+          '    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 0.57);' \
+          '    allowFreeStandingZoneFaces true; }' \
+          'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; nFeatureSnapIter 10;' \
+          '    implicitFeatureSnap false; explicitFeatureSnap false; multiRegionFeatureSnap false; }' \
+          'addLayersControls { relativeSizes true; layers { ball { nSurfaceLayers 2; } }' \
+          '    expansionRatio 1.2; finalLayerThickness 0.4; minThickness 0.1; nGrow 0; featureAngle 60;' \
+          '    slipFeatureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3;' \
+          '    nSmoothThickness 10; maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3;' \
+          '    minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50; }' \
+          'meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;' \
+          '    minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001;' \
+          '    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }' \
+          'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;'
+    } > "$d/system/snappyHexMeshDict"
+    (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
+}
+
+logpart() {  # log -> from "Create time", timings masked
+    sed -n '/^Create time/,$p' "$1" |
+        sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
+        sed -E 's/residual -?[0-9.]+e-(1[3-9]|[2-9][0-9])$/residual ~0/'
+}
+outputs() {  # case dir -> the files snappyHexMesh wrote (relative)
+    (cd "$1" && find constant/polyMesh 0 -type f ! -name blockMeshDict 2>/dev/null | sort)
+}
+run() {  # command, case dir
+    (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
+}
+
+rm -rf "$WORK/case" "$WORK/control"
+make_case "$WORK/case" 0.42
+make_case "$WORK/control" 0.43
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    run snappyHexMesh "$WORK/case" || { echo "OpenFOAM failed"; tail -5 "$WORK/case/log.snappyHexMesh"; exit 1; }
+    rm -rf "$REF" && mkdir -p "$REF"
+    logpart "$WORK/case/log.snappyHexMesh" | gzip -9n > "$REF/log.gz"
+    outputs "$WORK/case" > "$REF/files"
+    while read -r f; do
+        mkdir -p "$REF/$(dirname "$f")"
+        sed -n '/^FoamFile/,$p' "$WORK/case/$f" | gzip -9n > "$REF/$f.gz"
+    done < "$REF/files"
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # case dir
+    local r=0 f
+    cmp -s <(gunzip -c "$REF/log.gz") <(logpart "$1/log.snappyHexMesh") ||
+        { echo "  log differs:"; diff <(gunzip -c "$REF/log.gz") <(logpart "$1/log.snappyHexMesh") | head -6; r=1; }
+    cmp -s "$REF/files" <(outputs "$1") || { echo "  written files differ"; r=1; }
+    while read -r f; do
+        cmp -s <(gunzip -c "$REF/$f.gz") <(sed -n '/^FoamFile/,$p' "$1/$f" 2>/dev/null) ||
+            { echo "  $f differs"; r=1; }
+    done < "$REF/files"
+    return $r
+}
+
+fail=0
+if run "$BUILD/vela snappyHexMesh" "$WORK/case" && compare "$WORK/case"; then
+    echo "PASS case"
+else
+    echo "FAIL case"; tail -3 "$WORK/case/log.snappyHexMesh"; fail=1
+fi
+if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
+    echo "FAIL control (radius 0.43) matched"; fail=1
+else
+    echo "control (radius 0.43) FAILED as expected"
+fi
+[ $fail = 0 ] && echo "snappyHexMesh2412 validation PASSED" || { echo "snappyHexMesh2412 validation FAILED"; exit 1; }
