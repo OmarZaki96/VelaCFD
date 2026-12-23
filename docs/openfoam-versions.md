@@ -264,10 +264,13 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. `div(phi,alpha) Gauss interfaceCompression
-  <scheme> <c>` runs as v1912's `<scheme>` flux plus its compression flux
-  with `cAlpha <c>` (`div(phirb,alpha) Gauss linear`), reported as an
-  approximation; a plain scheme or `noInterfaceCompression` is `cAlpha 0`.
+  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`)
+  `div(phi,alpha) Gauss interfaceCompression <scheme> <c>` is OpenFOAM
+  13's own: the `<scheme>` face value plus c sign(phi) a(1-a) along the
+  interface normal, clipped to [0, 1]. In the other VoF modules it runs as
+  v1912's `<scheme>` flux plus its compression flux with `cAlpha <c>`
+  (`div(phirb,alpha) Gauss linear`), reported as an approximation; a
+  plain scheme or `noInterfaceCompression` is `cAlpha 0`.
   The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
   nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
@@ -437,7 +440,11 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  without a mover (dynamicRefineFvMesh). The Foundation solid-body
+  with OpenFOAM 13's rules (below), alone, with a `solidBody` mover that
+  moves the whole mesh (`cellZone all`; sloshingTank3D3DoF matches OpenFOAM
+  13 to 2e-10 over 10 steps of refinement and unrefinement) or with a
+  `rigidBodyMotion` mover of one moving body (floatingObject matches
+  OpenFOAM 13 to 2e-9 over 5 steps that all refine). The Foundation solid-body
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
@@ -448,10 +455,41 @@ static tank with sub-cycled alpha and an MRF annulus):
   zones share moves by both (gate foundationMotionSolverList, exact
   points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
   constraint patches (movingCone's mover alone matches OpenFOAM 13).
-  Rigid-body movers, a mover together with a topology changer (the
-  `refiner` of rotatingCube, sloshingTank3D3DoF and floatingObject, the
-  `meshToMesh` mesh sequence of movingCone) and other topology changers
-  are refused.
+  Other movers with the refiner (a `solidBody` zone, solver lists,
+  several moving bodies) and other topology changers are refused.
+- The `refiner` topology changer follows OpenFOAM 13, which differs from
+  v1912's dynamicRefineFvMesh: no refinement on the first step of a run,
+  then every `refineInterval` steps counted before the time step advances;
+  candidates are the cells whose own value lies between
+  `lowerRefineLevel` and `upperRefineLevel` (no averaging to points),
+  grown by `nBufferLayers` before refining; over `maxCells` whole levels
+  are dropped; a split point is unrefined only when none of its cells was
+  a candidate (no `unrefineLevel`). After a change the face velocity Uf
+  is re-interpolated from the mapped U on the faces the change touched
+  (new faces, split faces and the faces hexRef8 takes the new internal
+  faces from; on unrefinement the faces that used a removed point next to
+  a removed split point), then phi = Sf.Uf, correctPhi and the interface
+  correction. With a mover the mesh is refined at its moved points before
+  the motion of the step, a new point's initial position is the inverse
+  of the last motion's transformation of its position, and the pressure
+  keeps its reference level (OpenFOAM 13 does not set it again after a
+  change; the reference cell keeps its label). With a rigid body a new
+  point's initial position comes from the body's transformation scaled by
+  its weight (three passes of the point-edge distance over the new initial
+  points, the distance wave stopped beyond `outerDistance`), kept points
+  keep their weights, a point of weight zero (up to DBL_EPSILON) keeps the
+  displacement it took from its hexRef8 master point (an edge's lower
+  point, a face's first point, the first point of a cell's first face), and
+  the body continues from its state; new faces start at the point
+  OpenFOAM 13 starts them. OpenFOAM 13's quaternion slerp (through acos of
+  w), its swept-volume face centre (projected areas) and DBL_EPSILON
+  weight limits are followed: on small rotations they decide the round-off
+  of the mesh flux. A 3-D dam break with refinement and unrefinement
+  matches OpenFOAM 13 to 1e-11, also in a closed turning box, and a cube
+  floating in the dam break to 6e-9 (U in a few cells next to split
+  faces; the other fields 5e-11) after 40 steps and 25 mesh changes (gate
+  `foundationRefiner`). Restarts and decomposed
+  runs with a mover and the refiner, and other movers with it, are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -464,6 +502,33 @@ static tank with sub-cycled alpha and an MRF annulus):
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
+
+### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)
+
+`topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
+`velocityLaplacian` or `velocityComponentLaplacian` mover runs in
+`incompressibleFluid` (serial, from time 0), as OpenFOAM 13's movingCone
+tutorial:
+
+- The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
+  time (the run time, or with `repeat` / `cycle` the time folded back and
+  forth) rounds to a listed time; the time step lands on the next swap.
+- The volume fields are mapped by cell-volume intersection (the overlaps
+  OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
+  the nearest mapped one) and the patch fields by face-area intersection
+  (patches paired by name; constraint patches such as wedges re-evaluated).
+  Surface and point fields are not mapped: Uf is interpolated from the
+  mapped U, the point velocity starts at zero and the old time levels are
+  dropped. The first write after a swap writes the whole mesh.
+- The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
+  `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
+
+movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
+to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
+projects along point normals and so couples a little of the faces next to
+the cone's corners; VelaCFD leaves those slivers out, which changes the wall
+pressure there before the first corrector of the step after a swap. Gate
+`foundationMeshToMesh`.
 
 ### MRF and SRF tutorials (OpenFOAM 13)
 

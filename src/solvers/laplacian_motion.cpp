@@ -307,9 +307,11 @@ struct Diffusivity {
 // faces first use them), it alternates points -> edges (judged at the edge
 // centre) and edges -> points, an origin only taken over when it is more
 // than 1% nearer. Like OpenFOAM's, the result is not always the exact
-// nearest patch point.
+// nearest patch point. A positive maxDist stops the wave at points and
+// edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
-                                          const std::vector<Vec3>* points) {
+                                          const std::vector<Vec3>* points, double maxDist) {
+    const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -339,7 +341,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         Vec3 origin{0, 0, 0};
         scalar distSqr = -1;
         bool valid() const { return distSqr > -0.5; }
-        bool update(const Vec3& x, const Info& w) {
+        bool update(const Vec3& x, const Info& w, double maxD2) {
             const scalar d2 = magSqr(x - w.origin);
             if (valid()) {
                 const scalar diff = distSqr - d2;
@@ -347,7 +349,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             }
             distSqr = d2;
             origin = w.origin;
-            return true;
+            return double(distSqr) <= maxD2;
         }
         bool sameOrigin(const Info& o) const {
             return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
@@ -376,7 +378,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
                 const label e = pe[k];
                 if (eInfo[e].sameOrigin(pInfo[p])) continue;
                 const Vec3 mid = (X[edges[e].first] + X[edges[e].second]) * scalar(0.5);
-                if (eInfo[e].update(mid, pInfo[p]) && !eChanged[e]) {
+                if (eInfo[e].update(mid, pInfo[p], maxDistSqr) && !eChanged[e]) {
                     eChanged[e] = 1;
                     changedEdges.push_back(e);
                 }
@@ -387,7 +389,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         for (label e : changedEdges) {
             for (label p : {edges[e].first, edges[e].second}) {
                 if (pInfo[p].sameOrigin(eInfo[e])) continue;
-                if (pInfo[p].update(X[p], eInfo[e]) && !pChanged[p]) {
+                if (pInfo[p].update(X[p], eInfo[e], maxDistSqr) && !pChanged[p]) {
                     pChanged[p] = 1;
                     changedPoints.push_back(p);
                 }
