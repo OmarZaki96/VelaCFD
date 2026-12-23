@@ -1164,7 +1164,7 @@ public:
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
 
 private:
-    std::string phiName_;
+    std::string phiName_, rhoName_;
 };
 
 // freestreamVelocity: mixed condition blending continuously from fixed value

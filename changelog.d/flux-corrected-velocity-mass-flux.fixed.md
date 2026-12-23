@@ -1,0 +1,1 @@
+- `fluxCorrectedVelocity` in compressible solvers divides the mass flux by the patch density (`rho`), as OpenFOAM does; it used the mass flux as a volumetric flux, which put the outlet velocity off by the density (the angledDuct/angledDuctLTS tutorial outlets). The `rho` entry is accepted.
