@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "movingInjectorV2412"
+title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/moving_injector_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "particleDragV2412"
 title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
 shard = "compressible-2"
@@ -344,6 +351,27 @@ title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
 shard = "utilities"
 script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "cfMeshTools"
+title = "cfMesh-compatible tools: surfaceToFMS/FMSToSurface vs v2412, cartesian2DMesh mesh checks"
+shard = "utilities"
+script = "tests/meshing/cfmesh_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "surfaceWrap"
+title = "surfaceWrap: closed, manifold wrap of a messy surface; leak and refusal controls"
+shard = "utilities"
+script = "tests/meshing/surface_wrap_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "delaunayMesh"
+title = "delaunayMesh: tetrahedra between a box and a sphere pass checkMesh with the exact volume; refusal controls"
+shard = "utilities"
+script = "tests/meshing/delaunay_mesh_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "fvOptions"
@@ -549,6 +577,13 @@ script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RoomThickCeiling"
+title = "OpenFOAM v2412 roomWithThickCeiling (one-sided thermal baffle, expression Function1, v2412 wall distance) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -644,6 +679,13 @@ name = "foundationReverseBurner"
 title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_reverse_burner_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationSteadyHeatTransfer"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -890,6 +932,13 @@ title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) valid
 shard = "multiphase-a"
 script = "tests/lagrangian/engine_validation.sh"
 estimate = 80
+
+[[gate]]
+name = "cloudFunctionsV2412"
+title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
+estimate = 3
 
 [[gate]]
 name = "filter"
@@ -1233,6 +1282,13 @@ title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nul
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "v2412VibrationShell"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/vibration_shell_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "filmShell"

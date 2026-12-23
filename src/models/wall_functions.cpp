@@ -127,22 +127,22 @@ scalar WallFunctionCoeffs::yPlusLam() const {
 std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
-    // Wall face groups: one per wall patch (v1912), or all wall faces as one
-    // combined patch in patch order (v2412 cellDistFuncs::
-    // useCombinedWallPatch: a corner cell sees the faces of the other wall
-    // patches too).
+    // Wall face groups: each wall patch alone (v1912), or all wall faces as
+    // one patch (v2412 cellDistFuncs::useCombinedWallPatch: a wall face's
+    // neighbours include the faces of other wall patches touching it).
     std::vector<std::vector<label>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
         if (groups.empty() || !io::v2412Dialect()) groups.emplace_back();
         for (label f = patch.start; f < patch.start + patch.size; ++f) groups.back().push_back(f);
     }
+    std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
     for (const auto& faces : groups) {
-        // Faces of the group around each point (OpenFOAM
-        // cellDistFuncs::getPointNeighbours: the face and every group face
-        // sharing a point with it).
         const label n = static_cast<label>(faces.size());
-        std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
+        // Faces of the group around each point (OpenFOAM
+        // cellDistFuncs::getPointNeighbours: the face and every face of the
+        // group sharing a point with it).
+        for (auto& pf : pointFaces) pf.clear();
         std::vector<Vec3> ctr(static_cast<std::size_t>(n));
         for (label i = 0; i < n; ++i) {
             const label f = faces[i];

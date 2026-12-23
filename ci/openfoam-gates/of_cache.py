@@ -74,6 +74,14 @@ def install(shim_dir):
             os.remove(link)
         os.symlink(me, link)
     print(f"of_cache: {len(real)} OpenFOAM solvers shimmed in {shim_dir}")
+    # A restored cache carries the tally of the job that recorded it; start
+    # this job's tally afresh so `stats` reports this job alone.
+    cache = os.environ.get("VELA_OF_CACHE_DIR", "")
+    if cache:
+        try:
+            os.remove(os.path.join(cache, "stats.log"))
+        except OSError:
+            pass
 
 
 def case_dir(args):

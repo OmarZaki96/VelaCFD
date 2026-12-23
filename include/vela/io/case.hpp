@@ -74,6 +74,12 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// The steady OpenFOAM Foundation run maps to a solver that runs every
+// PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
+// SIMPLE mode does (buoyant fluids); otherwise one corrector is run, with
+// a notice.
+void setFoundationSteadyCorrectors(bool on);
+bool foundationSteadyCorrectors();
 // The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
 // reconstructionScheme, ...): where v2412 computes something differently
 // from v1912 and nothing else tells them apart (setFlow vortex2D's flux),

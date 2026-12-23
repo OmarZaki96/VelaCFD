@@ -1,1 +1,0 @@
-- `vela renumberMesh` negates oriented surface fields (OpenFOAM's `phi`) on faces it turns round, and `vela reconstructPar` negates surface values on faces whose processor addressing is negative (renumbered processor meshes), as v1912 does (renumberMesh kept the old sign; reconstructPar wrote such faces out of range).
