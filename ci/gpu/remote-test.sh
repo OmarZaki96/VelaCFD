@@ -22,6 +22,36 @@ if [ -n "$pkgs" ]; then
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
 fi
 
+echo "== Release check: velacfd 0.8.0 CUDA package vs this build (v0.8.0 source), icoFoam cavity"
+REL=https://github.com/OmarZaki96/VelaCFD/releases/download/v0.8.0
+cd /tmp && curl -fsSL -o rel.deb "$REL/velacfd-0.8.0-linux-x86_64-cuda.deb" && ls -l rel.deb
+$SUDO apt-get update -qq >/dev/null 2>&1
+if $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/rel.deb > /tmp/apt.log 2>&1; then
+  echo "deb installed: $(command -v vela)"; RELBIN=$(command -v vela)
+else
+  echo "deb install FAILED:"; tail -n 20 /tmp/apt.log
+  curl -fsSL -o rel.tgz "$REL/velacfd-0.8.0-linux-x86_64-cuda.tar.gz" && tar -xzf rel.tgz && RELBIN=/tmp/velacfd-0.8.0-linux-x86_64-cuda/bin/vela
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libopenmpi3t64 libscotch-7.0 zlib1g >/dev/null 2>&1 || true
+fi
+ldd "$RELBIN" | grep -i "not found" || echo "ldd: all libraries found"
+OWN=/opt/vela/build/vela
+for t in rel own; do
+  b=$RELBIN; [ $t = own ] && b=$OWN
+  rm -rf /tmp/cav_$t && cp -r /opt/vela/cases/relcavity /tmp/cav_$t && cd /tmp/cav_$t
+  s=$(date +%s.%N)
+  "$b" blockMesh -case . > log.blockMesh 2>&1; echo "$t blockMesh rc=$?"
+  "$b" -case . > log.run 2>&1; echo "$t icoFoam rc=$? wall $(echo "$(date +%s.%N) - $s" | bc 2>/dev/null || true) s"
+  grep -iE "backend|device|gpu|cuda" log.run | head -5
+  tail -n 4 log.run
+done
+cd /tmp/cav_rel; n=0; m=0
+for f in $(find . -type f ! -name 'log.*' | sort); do m=$((m+1)); cmp -s "$f" "/tmp/cav_own/$f" || { echo "DIFF $f"; n=$((n+1)); }; done
+echo "release vs own build: $n of $m files differ"
+diff <(grep -vE "^(Build|Exec|Date|Time  |Host|PID|Case|ExecutionTime|nProcs)" /tmp/cav_rel/log.run) <(grep -vE "^(Build|Exec|Date|Time  |Host|PID|Case|ExecutionTime|nProcs)" /tmp/cav_own/log.run) | head -20
+nvidia-smi --query-gpu=name,driver_version --format=csv
+echo "== release check done (throwaway branch: no tests, no timing cases)"
+exit 0
+
 echo "== Tests"
 cd /opt/vela/build
 ctest --output-on-failure --timeout "${TEST_TIMEOUT:-900}" ${CTEST_ARGS:-}
