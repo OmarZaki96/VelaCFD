@@ -762,7 +762,7 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         }
     }
     // v2412 cyclicAMIPolyPatch::write with split faces (createAMIFaces).
-    if (type == "cyclicAMI" && !p.coupling.amiPartner.empty()) {
+    if (type == "cyclicAMI" && (!p.coupling.amiPartner.empty() || p.coupling.amiPartnerGlobal)) {
         d.setText("createAMIFaces", "1");
         d.setText("srcSize", std::to_string(p.coupling.amiSrcSize));
         d.setText("tgtSize", std::to_string(p.coupling.amiTgtSize));

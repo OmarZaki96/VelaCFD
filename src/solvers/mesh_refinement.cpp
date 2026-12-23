@@ -53,6 +53,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/body_motion.hpp"
+#include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
@@ -1834,8 +1835,6 @@ void IncompressibleSolver::createAmiTopology() {
     if (!motion_->solidBody() || motion_->list() || motion_->multi() || motion_->bodyMotion())
         io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI with the " + motion_->solver() +
                                       " motion solver is not supported yet (solidBody is)");
-    if (parallel::active())
-        io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI in a decomposed run is not supported yet");
     for (const io::Zone& z : case_.meshExtras().faceZones)
         if (!z.labels.empty())
             io::refuse("dynamicMesh",
@@ -1891,74 +1890,180 @@ bool IncompressibleSolver::changeAmiTopology() {
     PolyMesh bNew = a.base;
     bNew.points = motion_->points(time_->value());
     const MeshGeometry gNew = computeGeometry(bNew);
-    const AmiAddressing sa = amiAddressing(bNew, gNew, a.src);
-    const AmiAddressing ta = amiAddressing(bNew, gNew, a.tgt);
-    // The new mesh at the current points: the original faces, then per
-    // source face a copy for each target face after its first (and the
-    // same on the target side), as polyTopoChange orders them.
-    PolyMesh bOld = a.base;
-    bOld.points = om.points;
-    const MeshGeometry gOld = computeGeometry(bOld);
+    const bool distributedAmi = parallel::active();
     const Patch& sp = a.base.patches[static_cast<std::size_t>(a.src)];
     const Patch& tp = a.base.patches[static_cast<std::size_t>(a.tgt)];
-    const label nS = sp.size, nT = tp.size;
-    std::vector<std::vector<label>> srcIds(static_cast<std::size_t>(nS)), tgtIds(static_cast<std::size_t>(nT));
+    label nS = 0, nT = 0;
     std::vector<label> srcMaster, tgtMaster;  // per added face, the original face
-    for (label s = 0; s < nS; ++s) {
-        const label n = sa.offsets[s + 1] - sa.offsets[s];
-        if (n == 0)
-            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(s) + " of " + sp.name +
-                                          " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
-        srcIds[static_cast<std::size_t>(s)].push_back(s);
-        for (label k = 1; k < n; ++k) {
-            srcIds[static_cast<std::size_t>(s)].push_back(nS + static_cast<label>(srcMaster.size()));
-            srcMaster.push_back(s);
+    std::vector<label> srcPartner, tgtPartner;
+    std::vector<Vec3> srcArea, tgtArea;
+    if (!distributedAmi) {
+        const AmiAddressing sa = amiAddressing(bNew, gNew, a.src);
+        const AmiAddressing ta = amiAddressing(bNew, gNew, a.tgt);
+        // The new mesh at the current points: the original faces, then per
+        // source face a copy for each target face after its first (and the
+        // same on the target side), as polyTopoChange orders them.
+        PolyMesh bOld = a.base;
+        bOld.points = om.points;
+        const MeshGeometry gOld = computeGeometry(bOld);
+        nS = sp.size;
+        nT = tp.size;
+        std::vector<std::vector<label>> srcIds(static_cast<std::size_t>(nS)), tgtIds(static_cast<std::size_t>(nT));
+        for (label s = 0; s < nS; ++s) {
+            const label n = sa.offsets[s + 1] - sa.offsets[s];
+            if (n == 0)
+                io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(s) + " of " + sp.name +
+                                              " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
+            srcIds[static_cast<std::size_t>(s)].push_back(s);
+            for (label k = 1; k < n; ++k) {
+                srcIds[static_cast<std::size_t>(s)].push_back(nS + static_cast<label>(srcMaster.size()));
+                srcMaster.push_back(s);
+            }
         }
-    }
-    for (label t = 0; t < nT; ++t) {
-        const label n = ta.offsets[t + 1] - ta.offsets[t];
-        if (n == 0)
-            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(t) + " of " + tp.name +
-                                          " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
-        tgtIds[static_cast<std::size_t>(t)].push_back(t);
-        for (label k = 1; k < n; ++k) {
-            tgtIds[static_cast<std::size_t>(t)].push_back(nT + static_cast<label>(tgtMaster.size()));
-            tgtMaster.push_back(t);
+        for (label t = 0; t < nT; ++t) {
+            const label n = ta.offsets[t + 1] - ta.offsets[t];
+            if (n == 0)
+                io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(t) + " of " + tp.name +
+                                              " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
+            tgtIds[static_cast<std::size_t>(t)].push_back(t);
+            for (label k = 1; k < n; ++k) {
+                tgtIds[static_cast<std::size_t>(t)].push_back(nT + static_cast<label>(tgtMaster.size()));
+                tgtMaster.push_back(t);
+            }
         }
-    }
-    const label nS1 = nS + static_cast<label>(srcMaster.size()), nT1 = nT + static_cast<label>(tgtMaster.size());
-    // cyclicAMIPolyPatch::setAMIFaces: each (source, target) overlap pairs
-    // a source face with a target face; the source face's area is its
-    // original's (at the current points) times the weight, the target's
-    // the opposite.
-    std::vector<label> srcPartner(static_cast<std::size_t>(nS1), -1), tgtPartner(static_cast<std::size_t>(nT1), -1);
-    std::vector<Vec3> srcArea(static_cast<std::size_t>(nS1)), tgtArea(static_cast<std::size_t>(nT1));
-    for (label s = 0; s < nS; ++s) {
-        const Vec3 A = gOld.faceAreas[sp.start + s];
-        for (label k = 0; k < sa.offsets[s + 1] - sa.offsets[s]; ++k) {
-            const label t = sa.faces[sa.offsets[s] + k];
-            label kt = -1;
-            for (label q = ta.offsets[t]; q < ta.offsets[t + 1]; ++q)
-                if (ta.faces[q] == s) {
-                    kt = q - ta.offsets[t];
-                    break;
-                }
-            if (kt < 0)
-                throw std::runtime_error("dynamicMotionSolverFvMeshAMI: unable to find source face " +
-                                         std::to_string(s) + " in the target addressing (OpenFOAM: the same)");
-            const label s1 = srcIds[static_cast<std::size_t>(s)][static_cast<std::size_t>(k)];
-            const label t1 = tgtIds[static_cast<std::size_t>(t)][static_cast<std::size_t>(kt)];
-            srcPartner[static_cast<std::size_t>(s1)] = t1;
-            tgtPartner[static_cast<std::size_t>(t1)] = s1;
-            srcArea[static_cast<std::size_t>(s1)] = A * sa.weights[sa.offsets[s] + k];
-            tgtArea[static_cast<std::size_t>(t1)] = -srcArea[static_cast<std::size_t>(s1)];
+        const label nS1 = nS + static_cast<label>(srcMaster.size()), nT1 = nT + static_cast<label>(tgtMaster.size());
+        // cyclicAMIPolyPatch::setAMIFaces: each (source, target) overlap pairs
+        // a source face with a target face; the source face's area is its
+        // original's (at the current points) times the weight, the target's
+        // the opposite.
+        srcPartner.assign(static_cast<std::size_t>(nS1), -1);
+        tgtPartner.assign(static_cast<std::size_t>(nT1), -1);
+        srcArea.assign(static_cast<std::size_t>(nS1), Vec3{});
+        tgtArea.assign(static_cast<std::size_t>(nT1), Vec3{});
+        for (label s = 0; s < nS; ++s) {
+            const Vec3 A = gOld.faceAreas[sp.start + s];
+            for (label k = 0; k < sa.offsets[s + 1] - sa.offsets[s]; ++k) {
+                const label t = sa.faces[sa.offsets[s] + k];
+                label kt = -1;
+                for (label q = ta.offsets[t]; q < ta.offsets[t + 1]; ++q)
+                    if (ta.faces[q] == s) {
+                        kt = q - ta.offsets[t];
+                        break;
+                    }
+                if (kt < 0)
+                    throw std::runtime_error("dynamicMotionSolverFvMeshAMI: unable to find source face " +
+                                             std::to_string(s) + " in the target addressing (OpenFOAM: the same)");
+                const label s1 = srcIds[static_cast<std::size_t>(s)][static_cast<std::size_t>(k)];
+                const label t1 = tgtIds[static_cast<std::size_t>(t)][static_cast<std::size_t>(kt)];
+                srcPartner[static_cast<std::size_t>(s1)] = t1;
+                tgtPartner[static_cast<std::size_t>(t1)] = s1;
+                srcArea[static_cast<std::size_t>(s1)] = A * sa.weights[sa.offsets[s] + k];
+                tgtArea[static_cast<std::size_t>(t1)] = -srcArea[static_cast<std::size_t>(s1)];
+            }
         }
-    }
-    for (label j = 0; j < nT1; ++j)
-        if (tgtPartner[static_cast<std::size_t>(j)] < 0)
-            io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(j) + " of " + tp.name +
-                                          " has no source face (v2412 shrinks it): not supported yet");
+        for (label j = 0; j < nT1; ++j)
+            if (tgtPartner[static_cast<std::size_t>(j)] < 0)
+                io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(j) + " of " + tp.name +
+                                              " has no source face (v2412 shrinks it): not supported yet");
 
+    } else {
+        // Decomposed (v2412 distributed AMI): the AMI of the gathered pair;
+        // each process splits its own faces (its originals, then a copy per
+        // extra overlap of each, in its face order), and a face's partner
+        // is numbered in the neighbour half gathered over the processes
+        // (process order), as the rebuilt mesh's couplings gather it.
+        const parallel::GatheredAmiPair gn = parallel::gatherAmiPair(bNew, gNew, a.src, a.tgt);
+        PolyMesh bOld = a.base;
+        bOld.points = om.points;
+        const MeshGeometry gOld = computeGeometry(bOld);
+        const parallel::GatheredAmiPair go = parallel::gatherAmiPair(bOld, gOld, a.src, a.tgt);
+        const AmiAddressing sa = amiAddressing(gn.mesh, gn.geometry, 0);
+        const AmiAddressing ta = amiAddressing(gn.mesh, gn.geometry, 1);
+        const int nr = parallel::nRanks(), me = parallel::myRank();
+        const label gS = gn.nA, gT = gn.mesh.nCells - gn.nA;
+        // Per gathered face its process and local index.
+        std::vector<int> rankS(static_cast<std::size_t>(gS)), rankT(static_cast<std::size_t>(gT));
+        std::vector<label> localS(static_cast<std::size_t>(gS)), localT(static_cast<std::size_t>(gT));
+        for (int r = 0; r < nr; ++r) {
+            for (label i = 0; i < gn.facesA[r]; ++i) {
+                rankS[static_cast<std::size_t>(gn.globalA[r] + i)] = r;
+                localS[static_cast<std::size_t>(gn.globalA[r] + i)] = i;
+            }
+            for (label i = 0; i < gn.facesB[r]; ++i) {
+                rankT[static_cast<std::size_t>(gn.globalB[r] - gS + i)] = r;
+                localT[static_cast<std::size_t>(gn.globalB[r] - gS + i)] = i;
+            }
+        }
+        // New (split) numbering: per process, its originals then its copies.
+        auto number = [&](label nG, const std::vector<label>& offsets, const std::vector<int>& rk,
+                          const std::vector<label>& loc, const std::vector<label>& perRank, const std::string& name,
+                          std::vector<std::vector<label>>& ids, std::vector<label>& masterMine) {
+            std::vector<label> nNew(perRank.begin(), perRank.end());
+            ids.assign(static_cast<std::size_t>(nG), {});
+            std::vector<std::vector<label>> extra(static_cast<std::size_t>(nr));
+            for (label f = 0; f < nG; ++f) {
+                const label n = offsets[f + 1] - offsets[f];
+                const int r = rk[static_cast<std::size_t>(f)];
+                if (n == 0)
+                    io::refuse("dynamicMesh",
+                               "dynamicMotionSolverFvMeshAMI: face " +
+                                   std::to_string(loc[static_cast<std::size_t>(f)]) + " of " + name + " on processor " +
+                                   std::to_string(r) +
+                                   " overlaps nothing (v2412 shrinks it to zero area): not supported yet");
+                ids[static_cast<std::size_t>(f)].push_back(loc[static_cast<std::size_t>(f)]);
+                for (label k = 1; k < n; ++k) {
+                    ids[static_cast<std::size_t>(f)].push_back(nNew[static_cast<std::size_t>(r)]++);
+                    extra[static_cast<std::size_t>(r)].push_back(loc[static_cast<std::size_t>(f)]);
+                }
+            }
+            std::vector<label> start(static_cast<std::size_t>(nr) + 1, 0);
+            for (int r = 0; r < nr; ++r) start[r + 1] = start[r] + nNew[static_cast<std::size_t>(r)];
+            for (label f = 0; f < nG; ++f)
+                for (label& id : ids[static_cast<std::size_t>(f)]) id += start[rk[static_cast<std::size_t>(f)]];
+            masterMine = extra[static_cast<std::size_t>(me)];
+            return start;
+        };
+        std::vector<std::vector<label>> srcIds, tgtIds;
+        const std::vector<label> startS = number(gS, sa.offsets, rankS, localS, gn.facesA, sp.name, srcIds, srcMaster);
+        const std::vector<label> startT = number(gT, ta.offsets, rankT, localT, gn.facesB, tp.name, tgtIds, tgtMaster);
+        nS = sp.size;
+        nT = tp.size;
+        const label nS1 = startS[me + 1] - startS[me], nT1 = startT[me + 1] - startT[me];
+        srcPartner.assign(static_cast<std::size_t>(nS1), -1);
+        tgtPartner.assign(static_cast<std::size_t>(nT1), -1);
+        srcArea.assign(static_cast<std::size_t>(nS1), Vec3{});
+        tgtArea.assign(static_cast<std::size_t>(nT1), Vec3{});
+        for (label s = 0; s < gS; ++s) {
+            const Vec3 A = go.geometry.faceAreas[s];
+            for (label k = 0; k < sa.offsets[s + 1] - sa.offsets[s]; ++k) {
+                const label t = sa.faces[sa.offsets[s] + k];
+                label kt = -1;
+                for (label q = ta.offsets[t]; q < ta.offsets[t + 1]; ++q)
+                    if (ta.faces[q] == s) {
+                        kt = q - ta.offsets[t];
+                        break;
+                    }
+                if (kt < 0)
+                    throw std::runtime_error("dynamicMotionSolverFvMeshAMI: unable to find source face " +
+                                             std::to_string(s) + " in the target addressing (OpenFOAM: the same)");
+                const label s1 = srcIds[static_cast<std::size_t>(s)][static_cast<std::size_t>(k)];
+                const label t1 = tgtIds[static_cast<std::size_t>(t)][static_cast<std::size_t>(kt)];
+                const Vec3 area = A * sa.weights[sa.offsets[s] + k];
+                if (rankS[static_cast<std::size_t>(s)] == me) {
+                    srcPartner[static_cast<std::size_t>(s1 - startS[me])] = t1;
+                    srcArea[static_cast<std::size_t>(s1 - startS[me])] = area;
+                }
+                if (rankT[static_cast<std::size_t>(t)] == me) {
+                    tgtPartner[static_cast<std::size_t>(t1 - startT[me])] = s1;
+                    tgtArea[static_cast<std::size_t>(t1 - startT[me])] = -area;
+                }
+            }
+        }
+        for (label j = 0; j < nT1; ++j)
+            if (tgtPartner[static_cast<std::size_t>(j)] < 0)
+                io::refuse("dynamicMesh", "dynamicMotionSolverFvMeshAMI: face " + std::to_string(j) + " of " + tp.name +
+                                              " has no source face (v2412 shrinks it): not supported yet");
+    }
     PolyMesh nm;
     nm.points = om.points;
     nm.nCells = a.base.nCells;
@@ -2001,6 +2106,7 @@ bool IncompressibleSolver::changeAmiTopology() {
             p.coupling.amiTgtSize = isSrc ? nT : 0;
             p.coupling.amiPartner = isSrc ? srcPartner : tgtPartner;
             p.coupling.amiFaceAreas = isSrc ? srcArea : tgtArea;
+            p.coupling.amiPartnerGlobal = distributedAmi;
         }
         p.start = start;
         p.size = nm.nFaces() - start;

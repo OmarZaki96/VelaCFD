@@ -1,0 +1,1 @@
+- Decomposed runs of OpenFOAM v2412's `dynamicMotionSolverFvMeshAMI` (split cyclicAMI faces with partners on other processors); gate `amiTopology2412` adds a 2-processor case.

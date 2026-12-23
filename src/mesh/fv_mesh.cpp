@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela {
 
@@ -302,7 +303,7 @@ Vec3 ofFaceAreaNormal(const PolyMesh& m, label f) {
 void scaleSplitAmiSweptVolumes(const PolyMesh& m, std::vector<scalar>& sv) {
     for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
         const Patch& p = m.patches[pi];
-        if (p.coupling.amiFaceAreas.empty()) continue;
+        if (p.coupling.amiFaceAreas.empty() && !p.coupling.amiPartnerGlobal) continue;
         label ni = -1;
         for (std::size_t q = 0; q < m.patches.size(); ++q)
             if (m.patches[q].name == p.coupling.neighbourPatch) ni = static_cast<label>(q);
@@ -311,6 +312,14 @@ void scaleSplitAmiSweptVolumes(const PolyMesh& m, std::vector<scalar>& sv) {
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i;
             sv[f] *= mag(p.coupling.amiFaceAreas[i]) / mag(ofFaceAreaNormal(m, f));
+        }
+        if (p.coupling.amiPartnerGlobal) {
+            // The partners may be on other processes (collective).
+            const std::vector<scalar> mine(sv.begin() + p.start, sv.begin() + p.start + p.size);
+            const std::vector<scalar> all = parallel::allGathervOf(mine);
+            for (label j = 0; j < nb.size; ++j)
+                sv[nb.start + j] = -all[static_cast<std::size_t>(nb.coupling.amiPartner[j])];
+            continue;
         }
         for (label j = 0; j < nb.size; ++j) {
             const label partner = nb.coupling.amiPartner[j];

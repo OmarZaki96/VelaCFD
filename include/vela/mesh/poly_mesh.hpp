@@ -56,6 +56,10 @@ struct PatchCoupling {
     // copies' raw geometry, as v2412's). Empty: not split.
     std::vector<label> amiPartner;
     std::vector<Vec3> amiFaceAreas;
+    // Decomposed runs: amiPartner indexes the neighbour patch gathered over
+    // all processes (process order, each process's faces in its order), and
+    // the patch is split on every process (also where it has no faces).
+    bool amiPartnerGlobal{false};
     // The number of original faces, and srcSize/tgtSize as v2412 writes
     // them (the owner side's source and target sizes, 0 on the neighbour).
     label amiOriginalSize{0};

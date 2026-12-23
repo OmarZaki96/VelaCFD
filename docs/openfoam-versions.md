@@ -143,7 +143,14 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   partner's; U is interpolated to Uf before CorrectPhi. The mesh is
   written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
   `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
-  A restart from such a mesh, decomposed runs, other motion solvers,
+  Decomposed runs follow v2412's distributed AMI: the AMI of the pair
+  gathered over the processors splits each processor's own faces (its
+  originals, then its copies), and a face's partner may sit on another
+  processor (one-donor halo; the target side's mesh fluxes come from the
+  gathered source side). The tutorial on 2 and 4 processors matches
+  v2412's decomposed runs to 2e-11 over 10 steps; reconstructPar does not
+  reassemble the split processor meshes yet.
+  A restart from such a mesh, other motion solvers,
   cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
   overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
   steps, 1e-13; the same case without the split fails it).
