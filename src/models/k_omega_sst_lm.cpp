@@ -162,6 +162,8 @@ void KOmegaSSTLM::correct(bool finalIter) {
     // omega; the new gammaIntEff then scales this iteration's k equation);
     // v1912 after the SST update.
     if (foundation_) {
+        correctReThetatGammaInt(finalIter);
+        KOmegaSST::correct(finalIter);
         return;
     }
     KOmegaSST::correct(finalIter);

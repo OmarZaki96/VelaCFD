@@ -16,8 +16,17 @@
 #                  one energy equation whose conductivity and non-orthogonal
 #                  correction come from the fields before the update (also
 #                  the momentum matrix and devTau's correction); vanAlbada
-#                  clips r at 0.
-# Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724.
+#                  clips r at 0;
+#   ductSecondaryFlow incompressibleFluid LRR in a periodic duct with
+#                  meanVelocityForce, 3 SIMPLE iterations: OpenFOAM 13's
+#                  meanVelocityForce shifts the cells without re-evaluating
+#                  U's boundary (the symmetryPlanes keep the values of the
+#                  solve, seen by grad(U) in the stress production), and its
+#                  adjustPhi counts cyclic fluxes (only processor patches
+#                  are left out), so the extrapolated wall flux of
+#                  fixedFluxExtrapolatedPressure is no fatal imbalance.
+# Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
+# ductSecondaryFlow nu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -32,7 +41,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -53,6 +62,7 @@ control() {  # case dir: the must-fail change
     case $1 in
         T3A) sed -i 's/^nu  *1\.5e-5;/nu 1.515e-5;/' "$2/constant/physicalProperties" ;;
         diffuserIntake) sed -i 's/Cv  *717;/Cv 724;/' "$2/constant/physicalProperties" ;;
+        ductSecondaryFlow) sed -i 's/^nu  *1e-6;/nu 1.01e-6;/' "$2/constant/physicalProperties" ;;
     esac
 }
 
