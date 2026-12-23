@@ -1,0 +1,1 @@
+- The exact geometric predicates of Vela's Delaunay triangulations (foamyHexMesh, foamyQuadMesh, delaunayMesh) keep short expansions off the heap and sum expansions in one pass: degenerate inputs (points on common spheres) are resolved several times faster, with the same results.
