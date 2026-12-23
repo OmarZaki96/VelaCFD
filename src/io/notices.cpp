@@ -94,7 +94,7 @@ std::string Notices::relative(const std::string& file) const {
     if (fs::path(file).is_relative() && file.rfind(caseDir_, 0) != 0) return file;
     std::error_code ec;
     const fs::path rel = fs::relative(fs::absolute(fs::path(file), ec), fs::absolute(fs::path(caseDir_), ec), ec);
-    if (ec || rel.empty() || rel.native().rfind("..", 0) == 0) return file;
+    if (ec || rel.empty() || rel.generic_string().rfind("..", 0) == 0) return file;
     return rel.generic_string();
 }
 
@@ -439,7 +439,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
         // distributor alone only rebalances a decomposed run's processors
         // (the mesh and the solution are the same).
-        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        // A refiner kept with a motion (readDynamicMeshDict) is read by
+        // solvers that both move and refine meshes.
+        const bool movingRefiner =
+            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && refiningMesh;
+        const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
             notices().ignored("constant/dynamicMeshDict", "distributor",
