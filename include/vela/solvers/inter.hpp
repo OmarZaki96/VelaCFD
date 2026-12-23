@@ -189,6 +189,8 @@ protected:
         MRFUse mrf = MRFUse::none;
         // dynamicOversetFvMesh (overCompressibleInterDyMFoam).
         bool overset = false;
+        // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
+        bool layerChanges = false;
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.

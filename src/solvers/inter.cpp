@@ -176,6 +176,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
                                s.pressureReference = d.pressureReference;
                                s.movingMesh = d.movingMesh || d.overset;
                                s.refiningMesh = d.refiningMesh && !d.overset;
+                               s.layerChanges = d.layerChanges;
                                s.overset = d.overset;
                                return s;
                            }()),
@@ -1824,6 +1825,7 @@ int InterSolver::run() {
             log_ << "PIMPLE: iteration 1\n";
             if (refineMesh()) return 0;  // rebuilt on the new mesh
         }
+        if (changeLayerTopology()) return 0;  // rebuilt on the new mesh
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();

@@ -108,6 +108,7 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                       d.overset = overset;
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
+                      d.layerChanges = movingMesh;
                       return d;
                   }()),
       dym_(movingMesh) {
