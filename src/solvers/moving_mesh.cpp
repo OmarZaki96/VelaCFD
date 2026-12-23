@@ -63,8 +63,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             return;
         }
     }
-    if (t0 != 0) {
-        // A restart: the points written at the start time (as OpenFOAM
+    if (t0 != 0 && !io::caseOverlay()) {
+        // A restart (not a solver rebuilt after a refinement, which starts
+        // from the current points): the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {
@@ -542,8 +543,14 @@ void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bod
 
 std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
     if (!bodyMotion_) {
-        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_,
-                                      case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        // Rebuilt after a refinement: the run's start time (pointDisplacement
+        // conditions), then the body's state as it was.
+        bodyMotion_ =
+            BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_, case_,
+                            bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_, gravityRead_ ? &g_ : nullptr);
+        if (!carriedBodyWeights_.empty()) bodyMotion_->setWeights(carriedBodyWeights_);
+        if (!carriedBodyDisplacement_.empty()) bodyMotion_->setHeldDisplacement(carriedBodyDisplacement_);
+        if (!carriedBodyState_.empty()) bodyMotion_->setState(carriedBodyState_);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +

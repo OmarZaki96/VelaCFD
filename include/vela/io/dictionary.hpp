@@ -228,6 +228,14 @@ private:
     std::vector<std::size_t> patternIdx_;
 };
 
+// Marks an entry and, for a sub-dictionary, everything in it as read (a
+// part of a dictionary that another reader handles).
+inline void markAllUsed(const Entry& e) {
+    e.markUsed();
+    if (e.isDict())
+        for (const Entry* c : e.dict().entries()) markAllUsed(*c);
+}
+
 // Whether a (quoted) keyword should be treated as a regular expression.
 bool looksLikePattern(std::string_view key);
 

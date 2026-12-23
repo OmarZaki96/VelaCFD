@@ -3113,9 +3113,7 @@ FluxCorrectedVelocityPatchField::FluxCorrectedVelocityPatchField(const FvContext
                                                                  const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::zeroGradient, spec, "fluxCorrectedVelocity") {
     phiName_ = spec.dict ? word(*spec.dict, "phi", "phi") : std::string("phi");
-    if (spec.dict && spec.dict->findEntry("rho"))
-        io::refuse("fluxCorrectedVelocity", "patch " + patchName(ctx, patchi) +
-                                                ": fluxCorrectedVelocity with a mass flux (rho) is not implemented");
+    rhoName_ = spec.dict ? word(*spec.dict, "rho", "rho") : std::string("rho");
 }
 
 void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* boundary) const {
@@ -3130,12 +3128,17 @@ void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* bound
         return;
     }
     const scalar* ph = phi->values().data();
+    // A mass flux (compressible solvers) is divided by the patch density,
+    // as OpenFOAM's: n phi/(rho |Sf|).
+    const scalar* rho = ctx_.registry().massFlux(phiName_) ? patchValues(rhoName_) : nullptr;
     parallel_for(
         size_, VELA_LAMBDA(label i) {
             const label f = start + i;
             const Vec3 n = m.Sf[f] / m.magSf[f];
             const Vec3 u = internal[m.owner[f]];
-            b[i] = u - n * dot(n, u) + n * ph[f] / m.magSf[f];
+            // (n phi)/(rho |Sf|) in OpenFOAM's order.
+            const scalar d = rho ? rho[i] * m.magSf[f] : m.magSf[f];
+            b[i] = u - n * dot(n, u) + n * ph[f] / d;
         });
 }
 

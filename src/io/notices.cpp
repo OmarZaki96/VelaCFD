@@ -439,7 +439,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // distributor alone only rebalances a decomposed run's processors
         // (the mesh and the solution are the same); a serial run has
         // nothing to balance.
-        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        // A refiner kept with a motion (readDynamicMeshDict) is read by
+        // solvers that both move and refine meshes.
+        const bool movingRefiner =
+            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && refiningMesh;
+        const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
             if (parallel::nRanks() > 1)

@@ -151,6 +151,7 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+    bool solvePrimary_ = true;  // PIMPLE solvePrimaryRegion (v2412)
 };
 
 }  // namespace vela::solvers
