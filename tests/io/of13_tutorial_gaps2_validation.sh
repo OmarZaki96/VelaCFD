@@ -35,8 +35,14 @@
 #                  the advective condition's backward form makes it for p
 #                  and U before their own ddt; LES kMin defaults to small
 #                  (DBL_EPSILON).
+#   lockExchange   multicomponentFluid, water and sludge (rhoConst,
+#                  multicomponentMixture) in a closed tank, 5 backward steps
+#                  (linear sludge convection: vanLeer ties on the sharp
+#                  start are round-off): OpenFOAM 13 mixes rhoConst densities
+#                  harmonically, rho = 1/sum(Y_i/rho_i) (v1912 by mass).
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
-# ductSecondaryFlow nu x1.01, pitzDaily mu x1.01.
+# ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
+# 1000 -> 1001.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -51,7 +57,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -74,6 +80,7 @@ control() {  # case dir: the must-fail change
         diffuserIntake) sed -i 's/Cv  *717;/Cv 724;/' "$2/constant/physicalProperties" ;;
         ductSecondaryFlow) sed -i 's/^nu  *1e-6;/nu 1.01e-6;/' "$2/constant/physicalProperties" ;;
         pitzDaily) sed -i 's/mu  *1\.8e-05;/mu 1.818e-05;/' "$2/constant/physicalProperties" ;;
+        lockExchange) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
     esac
 }
 
