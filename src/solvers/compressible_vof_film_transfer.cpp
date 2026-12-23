@@ -66,7 +66,10 @@ void CompressibleInterSolver::correctFilmTransfer(const std::vector<scalar>& fil
     const Patch& fp = ctx_->patches()[static_cast<std::size_t>(t.patch)];
     if (static_cast<label>(filmDelta.size()) != fp.size)
         throw std::logic_error("correctFilmTransfer: wrong film patch size");
+    // PolyMesh owner of FvMesh faces (decomposed runs put the coupled
+    // faces before the boundary in FvMesh numbering).
     const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<label>& pf = ctx_->mesh().polyFaces();
     const MeshGeometry& g = ctx_->mesh().hostGeometry();
     const label ni = ctx_->nInternalFaces();
     const fv::volScalarField& alpha = t.phase == 1 ? *alpha1_ : *alpha2_;
@@ -75,7 +78,7 @@ void CompressibleInterSolver::correctFilmTransfer(const std::vector<scalar>& fil
     std::vector<scalar> rate(static_cast<std::size_t>(ctx_->nCells()), scalar(0));
     for (label k = 0; k < fp.size; ++k) {
         const auto f = static_cast<std::size_t>(fp.start + k);
-        const auto c = static_cast<std::size_t>(owner[f]);
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(pf[f])]);
         const scalar a = ab[f - static_cast<std::size_t>(ni)];
         const scalar deltaCoeffs = scalar(1) / std::sqrt(magSqr(g.faceCentres[f] - g.cellCentres[c]));
         if (a > 0 && double(filmDelta[static_cast<std::size_t>(k)]) < 2 * t.deltaFactorToFilm / double(deltaCoeffs) &&
@@ -88,13 +91,16 @@ void CompressibleInterSolver::correctFilmTransfer(const std::vector<scalar>& fil
 std::vector<scalar> CompressibleInterSolver::filmTransferDeltaCoeffs() const {
     // fvPatch::deltaCoeffs of the film patch: 1/|Cf - C|.
     const Patch& fp = ctx_->patches()[static_cast<std::size_t>(filmTransfer_.patch)];
+    // PolyMesh owner of FvMesh faces (decomposed runs put the coupled
+    // faces before the boundary in FvMesh numbering).
     const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<label>& pf = ctx_->mesh().polyFaces();
     const MeshGeometry& g = ctx_->mesh().hostGeometry();
     std::vector<scalar> out(static_cast<std::size_t>(fp.size));
     for (label k = 0; k < fp.size; ++k) {
         const auto f = static_cast<std::size_t>(fp.start + k);
         out[static_cast<std::size_t>(k)] =
-            scalar(1) / std::sqrt(magSqr(g.faceCentres[f] - g.cellCentres[static_cast<std::size_t>(owner[f])]));
+            scalar(1) / std::sqrt(magSqr(g.faceCentres[f] - g.cellCentres[static_cast<std::size_t>(owner[static_cast<std::size_t>(pf[f])])]));
     }
     return out;
 }
@@ -116,13 +122,16 @@ void CompressibleInterSolver::setFilmTransferRates(const std::vector<scalar>& ma
     if (static_cast<label>(mass.size()) != fp.size || static_cast<label>(energy.size()) != fp.size ||
         static_cast<label>(momentum.size()) != fp.size)
         throw std::logic_error("setFilmTransferRates: wrong film patch size");
+    // PolyMesh owner of FvMesh faces (decomposed runs put the coupled
+    // faces before the boundary in FvMesh numbering).
     const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<label>& pf = ctx_->mesh().polyFaces();
     const MeshGeometry& g = ctx_->mesh().hostGeometry();
     const auto nc = static_cast<std::size_t>(ctx_->nCells());
     std::vector<scalar> E(nc, scalar(0)), Eh(nc, scalar(0));
     std::vector<Vec3> EU(nc, Vec3{});
     for (label k = 0; k < fp.size; ++k) {
-        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(fp.start + k)]);
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(pf[static_cast<std::size_t>(fp.start + k)])]);
         const auto j = static_cast<std::size_t>(k);
         const scalar V = g.cellVolumes[c];
         E[c] = mass[j] / V;
@@ -140,7 +149,10 @@ void CompressibleInterSolver::filmTransferRates(std::vector<scalar>& mass, std::
     // V f, f = rho, rho he of the phase and rho U.
     const FilmTransferVoF& t = filmTransfer_;
     const Patch& fp = ctx_->patches()[static_cast<std::size_t>(t.patch)];
+    // PolyMesh owner of FvMesh faces (decomposed runs put the coupled
+    // faces before the boundary in FvMesh numbering).
     const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<label>& pf = ctx_->mesh().polyFaces();
     const MeshGeometry& g = ctx_->mesh().hostGeometry();
     const thermo::FluidThermo& th = t.phase == 1 ? *thermo1_ : *thermo2_;
     const std::vector<scalar> a = (t.phase == 1 ? alpha1_ : alpha2_)->internal().toHost();
@@ -152,7 +164,7 @@ void CompressibleInterSolver::filmTransferRates(std::vector<scalar>& mass, std::
     energy.assign(mass.size(), scalar(0));
     momentum.assign(mass.size(), Vec3{});
     for (label k = 0; k < fp.size; ++k) {
-        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(fp.start + k)]);
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(pf[static_cast<std::size_t>(fp.start + k)])]);
         const auto j = static_cast<std::size_t>(k);
         const scalar w = (a[c] * rate[c]) * g.cellVolumes[c];
         mass[j] = w * r[c];

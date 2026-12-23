@@ -87,6 +87,10 @@ public:
     // rates (the models evaluate them when the equations are assembled).
     void correctVoFFilmTransfer(Region& r);
     void refreshVoFFilmTransfer(Region& r);
+    // Decomposed runs whose film surface faces and fluid faces are on
+    // different processors: the other region's coupling values, exchanged
+    // (collectively) before each of region r's stages (all regions: null).
+    void refreshFilmLinkCaches(Region* r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::ExternalWall parseFoundationExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);

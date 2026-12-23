@@ -1716,9 +1716,6 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // OpenFOAM 13 compressibleVoF region: run by its stages in the
             // foamMultiRun loop.
             if (!transient_) io::refuse("foundationDialect", "region " + r.name + ": steady compressibleVoF regions");
-            if (parallel::active())
-                io::refuse("foundationDialect",
-                           "region " + r.name + ": compressibleVoF regions in decomposed runs are not supported yet");
             r.vof = std::make_unique<CompressibleInterSolver>(caseDir, log_, false, false, r.name);
             r.vof->refuseInMultiRun(r.name);
             r.ctx = const_cast<fv::FvContext*>(&r.vof->context());
@@ -2438,9 +2435,12 @@ struct ChtMultiRegionSolver::FilmSurfaceLink {
     std::vector<T> fromFluid(const std::vector<T>& v) const { return pull(v, fluidOf); }
     template <class T>
     std::vector<T> fromFilm(const std::vector<T>& v) const { return pull(v, filmOf); }
-    // Device scratch of the global film surface velocity update.
-    Array<Vec3> mUc;
-    Array<scalar> mRho, mMu, mRhoT, mDc;
+    // Global mode: the other region's values on this region's faces,
+    // refreshed by refreshFilmLinkCaches at fixed points of the time step
+    // (a condition's update may run on some processors only, so it must not
+    // exchange values itself).
+    Array<Vec3> mUc, mUb;
+    Array<scalar> mRho, mMu, mRhoT, mDc, mP;
     // VoFFilmTransfer (the fluid is a compressibleVoF region) with the
     // film's filmVoFTransfer.
     bool vofTransfer = false;
@@ -2562,23 +2562,6 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     Region& b = *L->fluid;
                     const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
                     if (L->global) {
-                        const Patch& bp = b.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
-                        const label nb = bp.size, bo = bp.start - b.ctx->nInternalFaces();
-                        Array<Vec3> uc(nb);
-                        Array<scalar> dc(nb);
-                        faceCellsVecKernel(nb, bp.start, b.ctx->mesh().view(), filmNbrU(b).internal().data(),
-                                                  uc.data());
-                        patchDeltaCoeffsKernel(nb, bp.start, b.ctx->mesh().view(), dc.data());
-                        auto slice = [&](const scalar* d) {
-                            std::vector<scalar> all(static_cast<std::size_t>(b.ctx->nBoundaryFaces()));
-                            mem::copyBackendToHost(all.data(), d, all.size() * sizeof(scalar));
-                            return std::vector<scalar>(all.begin() + bo, all.begin() + bo + nb);
-                        };
-                        L->mUc.assign(L->fromFluid(uc.toHost()));
-                        L->mDc.assign(L->fromFluid(dc.toHost()));
-                        L->mRho.assign(L->fromFluid(slice(filmNbrRhoB(b))));
-                        L->mMu.assign(L->fromFluid(slice(filmNbrMuB(b))));
-                        L->mRhoT.assign(L->fromFluid(slice(L->Cs > 0 ? filmNbrRhoB(b) : filmNbrRhoThermoB(b))));
                         filmSurfaceVelocityMappedKernel(
                             fp.size, fp.start, f.ctx->mesh().view(), L->mUc.data(), L->mRho.data(), L->mMu.data(),
                             L->mRhoT.data(), L->mDc.data(), f.film13->velocityField().boundary().data(),
@@ -2600,10 +2583,7 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                 h->setHook([L](fv::RegionHookPatchField<Vec3>& pf, const fv::PatchUpdateArgs&) {
                     Region& f = *L->film;
                     if (L->global) {
-                        const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
-                        const std::vector<Vec3> ub = f.film13->velocityField().boundary().toHost();
-                        const auto o = ub.begin() + (fp.start - f.ctx->nInternalFaces());
-                        pf.refValue().assign(L->fromFilm(std::vector<Vec3>(o, o + fp.size)));
+                        mem::copyBackendToBackend(pf.refValue().data(), L->mUb.data(), sizeof(Vec3) * pf.size());
                         return;
                     }
                     mapPatchValuesKernel(pf.size(), f.ctx->nInternalFaces(), L->toFilm.data(),
@@ -2618,14 +2598,10 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
                     fv::volScalarField& pf = f.film13->pressureField();
                     if (L->global) {
-                        const Patch& bp = b.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
-                        const std::vector<scalar> pb = b.p->boundary().toHost();
-                        const auto o = pb.begin() + (bp.start - b.ctx->nInternalFaces());
-                        Array<scalar> mp(L->fromFluid(std::vector<scalar>(o, o + bp.size)));
                         std::vector<label> iota(static_cast<std::size_t>(fp.size));
                         for (label k = 0; k < fp.size; ++k) iota[static_cast<std::size_t>(k)] = k;
                         Array<label> id(iota);
-                        mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), 0, id.data(), mp.data(),
+                        mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), 0, id.data(), L->mP.data(),
                                                  pf.boundary().data(), pf.internal().data());
                     } else
                         mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), b.ctx->nInternalFaces(),
@@ -2654,6 +2630,7 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
             filmLinks_.push_back(std::move(link));
         }
     }
+    refreshFilmLinkCaches(nullptr);
     for (auto& rp : regions_) {
         bool linked = false;
         for (auto& l : filmLinks_)
@@ -2670,6 +2647,42 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     io::refuse("filmCloudTransfer", "region " + rp->name +
                                                         ": the cloud's cloudFilmTransfer has no film region with a "
                                                         "filmCloudTransfer fvModel next to it");
+}
+
+void ChtMultiRegionSolver::refreshFilmLinkCaches(Region* r) {
+    for (auto& lp : filmLinks_) {
+        FilmSurfaceLink& L = *lp;
+        if (!L.global) continue;
+        Region& f = *L.film;
+        Region& b = *L.fluid;
+        const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L.filmPatch)];
+        const Patch& bp = b.ctx->patches()[static_cast<std::size_t>(L.fluidPatch)];
+        if (!r || r == &f) {
+            // The fluid side of the film's surface velocity and pressure.
+            const label nb = bp.size, bo = bp.start - b.ctx->nInternalFaces();
+            Array<Vec3> uc(nb);
+            Array<scalar> dc(nb);
+            faceCellsVecKernel(nb, bp.start, b.ctx->mesh().view(), filmNbrU(b).internal().data(), uc.data());
+            patchDeltaCoeffsKernel(nb, bp.start, b.ctx->mesh().view(), dc.data());
+            auto slice = [&](const scalar* d) {
+                std::vector<scalar> all(static_cast<std::size_t>(b.ctx->nBoundaryFaces()));
+                mem::copyBackendToHost(all.data(), d, all.size() * sizeof(scalar));
+                return std::vector<scalar>(all.begin() + bo, all.begin() + bo + nb);
+            };
+            L.mUc.assign(L.fromFluid(uc.toHost()));
+            L.mDc.assign(L.fromFluid(dc.toHost()));
+            L.mRho.assign(L.fromFluid(slice(filmNbrRhoB(b))));
+            L.mMu.assign(L.fromFluid(slice(filmNbrMuB(b))));
+            L.mRhoT.assign(L.fromFluid(slice(L.Cs > 0 ? filmNbrRhoB(b) : filmNbrRhoThermoB(b))));
+            L.mP.assign(L.fromFluid(slice(b.p->boundary().data())));
+        }
+        if (!r || r == &b) {
+            // The film's surface velocity on the fluid's faces.
+            const std::vector<Vec3> ub = f.film13->velocityField().boundary().toHost();
+            const auto o = ub.begin() + (fp.start - f.ctx->nInternalFaces());
+            L.mUb.assign(L.fromFilm(std::vector<Vec3>(o, o + fp.size)));
+        }
+    }
 }
 
 void ChtMultiRegionSolver::correctVoFFilmTransfer(Region& r) {
@@ -2693,6 +2706,7 @@ void ChtMultiRegionSolver::correctVoFFilmTransfer(Region& r) {
 }
 
 void ChtMultiRegionSolver::refreshVoFFilmTransfer(Region& r) {
+    refreshFilmLinkCaches(&r);
     for (auto& lp : filmLinks_) {
         FilmSurfaceLink& L = *lp;
         if (!L.vofTransfer) continue;
@@ -4139,6 +4153,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         }
         log_ << "Time = " << time_->timeName() << "s\n\n";
         mem::orderFreeBlocks();
+        refreshFilmLinkCaches(nullptr);
         for (Region* r : order) {
             if (r->solid && transient_) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
@@ -4150,6 +4165,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
             // fvModels.correct(): the clouds evolve once per time step.
+            refreshFilmLinkCaches(nullptr);
             for (Region* r : order) {
                 if (outer == 0) evolveRegionCloud(*r);
                 if (r->film13) r->film13->correctEjection();

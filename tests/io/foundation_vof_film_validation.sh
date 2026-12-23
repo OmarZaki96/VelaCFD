@@ -27,6 +27,12 @@
 # a film). Tolerances: film 1e-10, VoF 2e-8.
 # Must-fail controls: VoF side transferRateCoeff 0.1 -> 0.11, film side
 # transferRateCoeff 0.1 -> 0.11.
+# Decomposed runs (mpirun -parallel; MPIRUN overrides the launcher) against
+# the same stored serial results and tolerances: 2 processors (method
+# simple, n (1 2 1): the processor boundary crosses the interface and the
+# film) and 4 (n (2 2 1) for the VoF region, (1 4 1) for the film, so that
+# film surface faces and their VoF faces are on different processors).
+# Each region is decomposed and reconstructed through a one-region case.
 #
 # The meshes (OpenFOAM 13 blockMesh and extrudeToRegionMesh) and the two
 # initial fields are stored with the reference.
@@ -50,6 +56,11 @@ END=0.005
 FILM_NAMES="delta alpha U phi alphaRhoPhi T"
 VOF_NAMES="alpha.liquid U p_rgh phi T"
 MESH="points faces owner neighbour boundary"
+PAR_CASES=${VELA_VOF_FILM_PAR_CASES-2:1_2_1:1_2_1 4:2_2_1:1_4_1}
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -323,6 +334,57 @@ fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS VoF film transfer"; else echo "FAIL VoF film transfer"; fail=1; fi
+regionCase() {  # case region work-dir
+    rm -rf "$3"; mkdir -p "$3/system" "$3/constant" "$3/0"
+    cp "$1/system/controlDict" "$3/system/"
+    ln -s "$1/constant/$2/polyMesh" "$3/constant/polyMesh"
+}
+for e in $PAR_CASES; do
+    IFS=: read -r np nv nf <<< "$e"
+    c="$WORK/parallel-$np"
+    setUp "$c"
+    for r in VoF film; do
+        mkdir -p "$c/constant/$r/polyMesh"
+        for f in $MESH; do gunzip -c "$REF/mesh/$r/$f.gz" > "$c/constant/$r/polyMesh/$f"; done
+    done
+    gunzip -c "$REF/initial/VoF/alpha.liquid.gz" > "$c/0/VoF/alpha.liquid"
+    gunzip -c "$REF/initial/film/delta.gz" > "$c/0/film/delta"
+    for r in VoF film; do
+        n=$nv; [ $r = film ] && n=$nf
+        t="$c/decompose-$r"
+        regionCase "$c" $r "$t"
+        cp "$c/0/$r/"* "$t/0/"
+        { printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n'
+          printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$np" "${n//_/ }"
+        } > "$t/system/decomposeParDict"
+        (cd "$t" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { tail -n 20 "$t/log.decomposePar"; echo "FAIL VoF film on $np processors: decomposePar $r"; exit 1; }
+        for ((p = 0; p < np; ++p)); do
+            mkdir -p "$c/processor$p/constant/$r" "$c/processor$p/0"
+            mv "$t/processor$p/constant/polyMesh" "$c/processor$p/constant/$r/"
+            mv "$t/processor$p/0" "$c/processor$p/0/$r"
+        done
+    done
+    (cd "$c" && VELA_SOLVER_SELECTION=exact $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict -case "$c" \
+        > log.vela 2>&1 < /dev/null) || { tail -n 20 "$c/log.vela"; echo "FAIL VoF film on $np processors"; exit 1; }
+    for r in VoF film; do
+        t="$c/reconstruct-$r"
+        regionCase "$c" $r "$t"
+        for ((p = 0; p < np; ++p)); do
+            mkdir -p "$t/processor$p/constant"
+            ln -s "$c/processor$p/constant/$r/polyMesh" "$t/processor$p/constant/polyMesh"
+            cp -r "$c/processor$p/$END/$r" "$t/processor$p/$END"
+        done
+        (cd "$t" && "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { tail -n 20 "$t/log.reconstructPar"; echo "FAIL VoF film on $np processors: reconstructPar $r"; exit 1; }
+        mkdir -p "$c/$END"; rm -rf "${c:?}/$END/$r"; mv "$t/$END" "$c/$END/$r"
+    done
+    if compare "$c"; then
+        echo "PASS VoF film transfer on $np processors (VoF $nv, film $nf)"
+    else
+        echo "FAIL VoF film transfer on $np processors"; fail=1
+    fi
+done
 for ctl in "0.11 0.1 VoF-side transferRateCoeff 0.11" "0.1 0.11 film-side transferRateCoeff 0.11"; do
     set -- $ctl
     setUp "$WORK/control" "$1" "$2"
