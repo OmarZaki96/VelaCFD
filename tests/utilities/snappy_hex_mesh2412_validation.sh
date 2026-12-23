@@ -48,8 +48,24 @@ header() {  # object
         "$BANNER" "$1"
 }
 
-make_case() {  # dir, ball radius
-    local d=$1
+make_case() {  # dir, ball radius [zone]
+    local d=$1 zone=${3:-}
+    local surf='ball { level (2 2); patchInfo { type wall; } }' steps='castellatedMesh true;
+snap true;
+addLayers true;' grow='' free=true plate=''
+    if [ -n "$zone" ]; then
+        # "zone": castellation only; the ball is a faceZone with an inside
+        # cellZone that v2412 grows by one layer (nCellZoneErodeIter -1),
+        # next to an unnamed box whose baffles the growth clears.
+        surf='ball { level (2 2); faceZone ballFaces; cellZone ballCells; cellZoneInside inside; }
+              plate { level (1 1); }'
+        steps='castellatedMesh true;
+snap false;
+addLayers false;'
+        grow='nCellZoneErodeIter -1;'
+        plate='plate { type searchableBox; min (0.47 -0.31 -0.29); max (0.69 0.33 0.27); }'
+        free=false
+    fi
     mkdir -p "$d/system" "$d/constant"
     { header controlDict
       printf '%s\n' 'application snappyHexMesh;' 'startFrom startTime;' 'startTime 0;' 'stopAt endTime;' \
@@ -69,13 +85,13 @@ make_case() {  # dir, ball radius
     } > "$d/system/fvSchemes"
     { header fvSolution; echo '{}' | sed 's/.*//'; } > "$d/system/fvSolution"
     { header snappyHexMeshDict
-      printf '%s\n' 'castellatedMesh true;' 'snap true;' 'addLayers true;' \
-          "geometry { ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; } }" \
+      printf '%s\n' "$steps" \
+          "geometry { ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; } $plate }" \
           'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
           '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
-          '    refinementSurfaces { ball { level (2 2); patchInfo { type wall; } } }' \
-          '    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 0.57);' \
-          '    allowFreeStandingZoneFaces true; }' \
+          "    refinementSurfaces { $surf }" \
+          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 0.57); $grow" \
+          "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; nFeatureSnapIter 10;' \
           '    implicitFeatureSnap false; explicitFeatureSnap false; multiRegionFeatureSnap false; }' \
           'addLayersControls { relativeSizes true; layers { ball { nSurfaceLayers 2; } }' \
@@ -103,42 +119,54 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
+make_case "$WORK/zone" 0.42 zone
+
+# Case dir -> its reference (the main case at the top, "zone" below it).
+refdir() { if [ "$(basename "$1")" = zone ]; then echo "$REF/zone"; else echo "$REF"; fi; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    run snappyHexMesh "$WORK/case" || { echo "OpenFOAM failed"; tail -5 "$WORK/case/log.snappyHexMesh"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    logpart "$WORK/case/log.snappyHexMesh" | gzip -9n > "$REF/log.gz"
-    outputs "$WORK/case" > "$REF/files"
-    while read -r f; do
-        mkdir -p "$REF/$(dirname "$f")"
-        sed -n '/^FoamFile/,$p' "$WORK/case/$f" | gzip -9n > "$REF/$f.gz"
-    done < "$REF/files"
+    for c in case zone; do
+        d="$WORK/$c"
+        R=$(refdir "$d")
+        mkdir -p "$R"
+        run snappyHexMesh "$d" || { echo "OpenFOAM failed"; tail -5 "$d/log.snappyHexMesh"; exit 1; }
+        logpart "$d/log.snappyHexMesh" | gzip -9n > "$R/log.gz"
+        outputs "$d" > "$R/files"
+        while read -r f; do
+            mkdir -p "$R/$(dirname "$f")"
+            sed -n '/^FoamFile/,$p' "$d/$f" | gzip -9n > "$R/$f.gz"
+        done < "$R/files"
+    done
     echo "reference written to $REF"
     exit 0
 fi
 
 compare() {  # case dir
-    local r=0 f
-    cmp -s <(gunzip -c "$REF/log.gz") <(logpart "$1/log.snappyHexMesh") ||
-        { echo "  log differs:"; diff <(gunzip -c "$REF/log.gz") <(logpart "$1/log.snappyHexMesh") | head -6; r=1; }
-    cmp -s "$REF/files" <(outputs "$1") || { echo "  written files differ"; r=1; }
+    local r=0 f R
+    R=$(refdir "$1")
+    cmp -s <(gunzip -c "$R/log.gz") <(logpart "$1/log.snappyHexMesh") ||
+        { echo "  log differs:"; diff <(gunzip -c "$R/log.gz") <(logpart "$1/log.snappyHexMesh") | head -6; r=1; }
+    cmp -s "$R/files" <(outputs "$1") || { echo "  written files differ"; r=1; }
     while read -r f; do
-        cmp -s <(gunzip -c "$REF/$f.gz") <(sed -n '/^FoamFile/,$p' "$1/$f" 2>/dev/null) ||
+        cmp -s <(gunzip -c "$R/$f.gz") <(sed -n '/^FoamFile/,$p' "$1/$f" 2>/dev/null) ||
             { echo "  $f differs"; r=1; }
-    done < "$REF/files"
+    done < "$R/files"
     return $r
 }
 
 fail=0
-if run "$BUILD/vela snappyHexMesh" "$WORK/case" && compare "$WORK/case"; then
-    echo "PASS case"
-else
-    echo "FAIL case"; tail -3 "$WORK/case/log.snappyHexMesh"; fail=1
-fi
+for c in case zone; do
+    if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
+        echo "PASS $c"
+    else
+        echo "FAIL $c"; tail -3 "$WORK/$c/log.snappyHexMesh"; fail=1
+    fi
+done
 if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
     echo "FAIL control (radius 0.43) matched"; fail=1
 else

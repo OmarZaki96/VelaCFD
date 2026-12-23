@@ -5544,6 +5544,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         const io::Dictionary* fzControls = refineDict.findDict("faceZoneControls");
 
+        // v2412 meshRefinement::MeshType: castellatedBufferLayer(2) adds a
+        // buffer layer on the faceZone (and addBufferLayers) patches before
+        // snapping.
+        if (!of13 && io::esiVersion() >= 2412 && dict.found("type")) {
+            const std::string meshType = dict.get<std::string>("type");
+            if (meshType == "castellatedBufferLayer" || meshType == "castellatedBufferLayer2")
+                io::refuse(kTool, "type " + meshType + " (v2412 snapping with buffer layers)");
+            if (meshType != "castellated") fatal("Unknown meshType " + meshType);
+        }
         const bool wantRefine = dict.get<bool>("castellatedMesh");
         if (hasLevels && (!of13 || wantRefine))
             io::refuse(kTool, "meshes that are already refined (cellLevel/pointLevel)");
@@ -8175,6 +8184,170 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 syncCoupledFaceMax(mesh, namedSurfaceIndex);
             }
+            const bool esi24Zonify = io::esiVersion() >= 2412 && !io::foundationDialect();
+            // meshRefinement::makeConsistentFaceIndex: zone faces only between
+            // different cellZones (standalone faceZone surfaces excepted).
+            auto makeConsistentFaceIndex = [&] {
+                std::cout << "Only keeping zone faces inbetween different cellZones.\n\n";
+                auto standalone = [&](label si) { return surfaces[static_cast<std::size_t>(si)].cellZone.empty(); };
+                for (label f = 0; f < nF; ++f) {
+                    label& si = namedSurfaceIndex[static_cast<std::size_t>(f)];
+                    if (si == -1 || standalone(si)) continue;
+                    const label q = f < nInt ? -1 : partner[static_cast<std::size_t>(f)];
+                    if (f >= nInt && q < 0) {
+                        si = -1;
+                        continue;
+                    }
+                    const label nc = f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)]
+                                              : mesh.owner[static_cast<std::size_t>(q)];
+                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ==
+                        cellToZone[static_cast<std::size_t>(nc)])
+                        si = -1;
+                }
+            };
+            // v2412 meshRefinement::growCellZone (nCellZoneErodeIter < 0): a
+            // wallPoints wave one layer out from the cellZones (tag = zone)
+            // and the walls (unnamed intersections and boundary faces, tag
+            // labelMax) moves cells within reach of another zone into the
+            // nearest one, then clears the intersections between cells of
+            // one zone around every reached cell.
+            auto growCellZone = [&](label nGrow) {
+                if (nGrow != 1) {
+                    std::cout << "--> FOAM Warning : \n    From void Foam::meshRefinement::growCellZone(Foam::label, "
+                                 "Foam::label, Foam::labelList&, Foam::labelList&, Foam::labelList&, "
+                                 "Foam::labelList&) const\n    in file meshRefinement/meshRefinementBaffles.C at line "
+                                 "2282\n    Growing currently only supported for single layer. Exiting zone growing\n";
+                    return;
+                }
+                for (label f = nInt; f < nF; ++f)
+                    if (partner[static_cast<std::size_t>(f)] >= 0)
+                        io::refuse(kTool, "nCellZoneErodeIter < 0 (v2412 growCellZone) with coupled patches");
+                constexpr label kWall = std::numeric_limits<label>::max();
+                struct WP {
+                    std::vector<Vec3> origin;
+                    std::vector<double> distSqr;
+                    std::vector<std::array<label, 3> > surface;
+                };
+                auto tagged = [](const Vec3& o, label tag) {
+                    WP w;
+                    w.origin.push_back(o);
+                    w.distSqr.push_back(0.0);
+                    w.surface.push_back({tag, tag == kWall ? kWall : 0, kWall});
+                    return w;
+                };
+                std::vector<WP> faceInfo(static_cast<std::size_t>(nF)), cellInfo(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (cellToZone[static_cast<std::size_t>(c)] >= 0)
+                        cellInfo[static_cast<std::size_t>(c)] =
+                            tagged(g.cellCentres[static_cast<std::size_t>(c)], cellToZone[static_cast<std::size_t>(c)]);
+                std::vector<label> seeds;
+                std::vector<WP> seedInfo;
+                auto unnamed = [&](label f) {
+                    return region1[static_cast<std::size_t>(f)] != -1 || region2[static_cast<std::size_t>(f)] != -1;
+                };
+                for (label f = 0; f < nInt; ++f) {
+                    const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const label nz = cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
+                    if (oz >= 0 && nz < 0) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(tagged(fc, oz));
+                    } else if (oz < 0 && nz >= 0) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(tagged(fc, nz));
+                    } else if (unnamed(f)) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(tagged(fc, kWall));
+                    }
+                }
+                for (label f = nInt; f < nF; ++f)
+                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] < 0) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(tagged(g.faceCentres[static_cast<std::size_t>(f)], kWall));
+                    }
+                // wallPoints::updateCell/updateFace (no blocked faces, limitless
+                // block size: everything propagates).
+                auto upd = [](const Vec3& pt, WP& info, const WP& nb) {
+                    bool changed = false;
+                    for (std::size_t i = 0; i < nb.surface.size(); ++i) {
+                        const Vec3 d = pt - nb.origin[i];
+                        const double d2 = dotV(d, d);
+                        const auto it = std::find(info.surface.begin(), info.surface.end(), nb.surface[i]);
+                        if (it == info.surface.end()) {
+                            info.origin.push_back(nb.origin[i]);
+                            info.distSqr.push_back(d2);
+                            info.surface.push_back(nb.surface[i]);
+                            changed = true;
+                            continue;
+                        }
+                        const auto idx = static_cast<std::size_t>(it - info.surface.begin());
+                        const double diff = info.distSqr[idx] - d2;
+                        if (diff < 0) continue;
+                        if (diff < fk::small() || (info.distSqr[idx] > fk::small() && diff / info.distSqr[idx] < 0.01))
+                            continue;
+                        info.distSqr[idx] = d2;
+                        info.origin[idx] = nb.origin[i];
+                        info.surface[idx] = nb.surface[i];
+                        changed = true;
+                    }
+                    return changed;
+                };
+                const auto cellsF = quality::cellFaces(mesh);
+                faceCellWave(
+                    mesh, cellsF, seeds, seedInfo, faceInfo, cellInfo, nGrow,
+                    [&](label c, label, const WP& nb, WP& info) {
+                        return upd(g.cellCentres[static_cast<std::size_t>(c)], info, nb);
+                    },
+                    [&](label f, label, const WP& nb, WP& info) {
+                        return upd(g.faceCentres[static_cast<std::size_t>(f)], info, nb);
+                    },
+                    [](const WP& a, const WP& b) {
+                        if (a.surface != b.surface || a.distSqr != b.distSqr || a.origin.size() != b.origin.size())
+                            return false;
+                        for (std::size_t i = 0; i < a.origin.size(); ++i)
+                            if (!(a.origin[i].x == b.origin[i].x && a.origin[i].y == b.origin[i].y &&
+                                  a.origin[i].z == b.origin[i].z))
+                                return false;
+                        return true;
+                    });
+                constexpr double kGreat2 = 1e30;  // sqr(GREAT)
+                std::vector<char> changedCell(static_cast<std::size_t>(mesh.nCells), 0);
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const WP& w = cellInfo[static_cast<std::size_t>(c)];
+                    if (w.origin.empty()) continue;
+                    changedCell[static_cast<std::size_t>(c)] = 1;
+                    if (w.surface.size() < 2) continue;
+                    double minD = kGreat2;
+                    label minZone = -1;
+                    for (std::size_t i = 0; i < w.surface.size(); ++i) {
+                        const label z = w.surface[i][0];
+                        if (z != cellToZone[static_cast<std::size_t>(c)] && w.distSqr[i] < minD) {
+                            minD = w.distSqr[i];
+                            minZone = z;
+                        }
+                    }
+                    if (minD < kGreat2 && minZone != cellToZone[static_cast<std::size_t>(c)] && minZone != kWall)
+                        cellToZone[static_cast<std::size_t>(c)] = minZone;
+                }
+                if (backgroundZoneID != -2)
+                    for (label& z : cellToZone)
+                        if (z == -2) z = backgroundZoneID;
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    if (!changedCell[static_cast<std::size_t>(c)]) continue;
+                    const label cz = cellToZone[static_cast<std::size_t>(c)];
+                    for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        // Uncoupled boundary faces: the cell's own zone.
+                        const label nbrZone = f < nInt ? cellToZone[static_cast<std::size_t>(
+                                                             o != c ? o : mesh.neighbour[static_cast<std::size_t>(f)])]
+                                                       : cellToZone[static_cast<std::size_t>(o)];
+                        if (nbrZone != cz) continue;
+                        region1[static_cast<std::size_t>(f)] = -1;
+                        region2[static_cast<std::size_t>(f)] = -1;
+                        if (!namedSurfaceIndex.empty()) namedSurfaceIndex[static_cast<std::size_t>(f)] = -1;
+                    }
+                }
+            };
             // 5. Unassigned regions: walk from known cellZones.
             if (!namedSurfaces.empty() && nErodeCellZones > 0) {
                 std::cout << "Eroding cellZone cells to make these consistent with faceZone faces\n\n";
@@ -8211,6 +8384,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     cellToZone.swap(eroded);
                     if (nChanged == 0) break;
                 }
+            } else if (esi24Zonify && nErodeCellZones < 0 && !namedSurfaces.empty()) {
+                std::cout << "Growing cellZones by " << -nErodeCellZones << " layers\n\n";
+                growCellZone(-nErodeCellZones);
+                if (!allowFreeStanding) makeConsistentFaceIndex();
             } else if (!namedSurfaces.empty()) {
                 std::cout << "Walking from known cellZones; crossing a faceZone face changes cellZone\n\n";
                 std::vector<char> blocked(static_cast<std::size_t>(nF), 0);
@@ -8290,26 +8467,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         regionToCellZone[static_cast<std::size_t>(r)] != -2)
                         cellToZone[static_cast<std::size_t>(c)] = regionToCellZone[static_cast<std::size_t>(r)];
                 }
-                // makeConsistentFaceIndex: zone faces only between different
-                // cellZones (standalone faceZone surfaces excepted).
-                if (!allowFreeStanding) {
-                    std::cout << "Only keeping zone faces inbetween different cellZones.\n\n";
-                    auto standalone = [&](label si) { return surfaces[static_cast<std::size_t>(si)].cellZone.empty(); };
-                    for (label f = 0; f < nF; ++f) {
-                        label& si = namedSurfaceIndex[static_cast<std::size_t>(f)];
-                        if (si == -1 || standalone(si)) continue;
-                        const label q = f < nInt ? -1 : partner[static_cast<std::size_t>(f)];
-                        if (f >= nInt && q < 0) {
-                            si = -1;
-                            continue;
-                        }
-                        const label nc = f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)]
-                                                  : mesh.owner[static_cast<std::size_t>(q)];
-                        if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ==
-                            cellToZone[static_cast<std::size_t>(nc)])
-                            si = -1;
-                    }
-                }
+                if (!allowFreeStanding) makeConsistentFaceIndex();
+            } else if (esi24Zonify && nErodeCellZones < 0 &&
+                       std::any_of(cellToZone.begin(), cellToZone.end(), [](label z) { return z >= 0; })) {
+                // v2412: with non-trivial cellZones (several locationsInMesh)
+                // the zones grow even without named surfaces.
+                std::cout << "Growing cellZones by " << -nErodeCellZones << " layers\n\n";
+                growCellZone(-nErodeCellZones);
+                if (!allowFreeStanding && !namedSurfaceIndex.empty()) makeConsistentFaceIndex();
             }
             if (namedOut) *namedOut = std::move(namedSurfaceIndex);
             if (posOut) *posOut = std::move(posOrientation);
@@ -9787,6 +9952,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "    From function Foam::labelList Foam::meshRefinement::nearestPatch(const "
                                          "Foam::labelList&) const\n    in file "
                                          "meshRefinement/meshRefinementProblemCells.C at line 432\n";
+                        else if (io::esiVersion() >= 2412 && !io::foundationDialect())
+                            std::cout << "    From void Foam::meshRefinement::nearestPatch(const Foam::labelList&, "
+                                         "Foam::labelList&, Foam::labelList&) const\n    in file "
+                                         "meshRefinement/meshRefinement.C at line 632\n";
                         std::cout << "    Did not visit some faces, e.g. face " << f << " at "
                                   << out.vec(g.faceCentres[f])
                                   << (of13Mode() ? "\nAssigning  these cells to patch "
@@ -10138,8 +10307,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 } else if (!namedSurfaces.empty()) {
                     std::cout << "Setting cellZones according to named surfaces:\n";
+                    const bool esi24Names = io::esiVersion() >= 2412;
                     for (label si : namedSurfaces) {
                         const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                        if (esi24Names) {
+                            // v2412 surfaceZonesInfo: a faceZone name per region
+                            // (wordList output: one line up to 10 entries).
+                            const std::size_t n = std::max<std::size_t>(rs.regions.size(), 1);
+                            std::cout << "Surface : " << rs.name << "\n    faceZones : " << n;
+                            if (n <= 10) {
+                                std::cout << "(";
+                                for (std::size_t r = 0; r < n; ++r) std::cout << (r ? " " : "") << rs.faceZone;
+                                std::cout << ")";
+                            } else {
+                                std::cout << "\n(\n";
+                                for (std::size_t r = 0; r < n; ++r) std::cout << rs.faceZone << "\n";
+                                std::cout << ")";
+                            }
+                            std::cout << "\n    cellZone  : " << rs.cellZone << "\n";
+                            continue;
+                        }
                         std::cout << "Surface : " << rs.name << "\n    faceZone : " << rs.faceZone
                                   << "\n    cellZone : " << rs.cellZone << "\n";
                     }
@@ -10150,7 +10337,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (of13)
                     zonify13(cellToZone, named, posOrientation, allowFreeStandingZoneFaces);
                 else
-                    zonify(r1, r2, cellToZone, &named, &posOrientation, allowFreeStandingZoneFaces, -1);
+                    zonify(r1, r2, cellToZone, &named, &posOrientation, allowFreeStandingZoneFaces, -1, nErodeCellZone);
                 const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
                 std::vector<label> faceToZone(static_cast<std::size_t>(nF), -1);
                 for (label f = 0; f < nF && !named.empty(); ++f)
