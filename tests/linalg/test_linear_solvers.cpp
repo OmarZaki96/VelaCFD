@@ -564,7 +564,7 @@ void testNaturalDIC() {
         P.precondition(w.span(), rr.cspan());
         const std::vector<scalar> wh = w.toHost();
         const std::vector<double> Aw = h.mul(std::vector<double>(wh.begin(), wh.end()));
-        CHECK(test::maxAbsDiff(Aw, std::vector<scalar>(r.begin(), r.end())) < 1e-12);
+        CHECK(test::maxAbsDiff(Aw, std::vector<scalar>(r.begin(), r.end())) < test::tol(1e-12, 1e-5));
     }
     auto p = makeProblem(16, true, 0, 10);
     label it[2] = {0, 0};
