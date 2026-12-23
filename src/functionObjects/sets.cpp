@@ -28,6 +28,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
 #include "vela/functionObjects/tet_base_points13.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -957,6 +958,25 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
                                            "points on processor boundaries repeated");
         }
     };
+    if (io::v2412Dialect()) {
+        opts.readIfPresent("scale", f.scale);
+        if (const io::Dictionary* t = opts.findDict("transform")) {
+            Vec3 e1, e2, e3;
+            fv::options_detail::readCoordinateSystem(*t, f.origin, e1, e2, e3);
+            t->readIfPresent("rotationCentre", f.centre);
+            // The local axes are the columns.
+            const Vec3 cols[3] = {e1, e2, e3};
+            for (int i = 0; i < 3; ++i) {
+                f.R[3 * 0 + i] = static_cast<double>(cols[i].x);
+                f.R[3 * 1 + i] = static_cast<double>(cols[i].y);
+                f.R[3 * 2 + i] = static_cast<double>(cols[i].z);
+            }
+            constexpr double rootVSmall = 1e-150;
+            for (int i = 0; i < 9; ++i)
+                if (std::abs(f.R[i] - (i % 4 == 0 ? 1.0 : 0.0)) > rootVSmall) f.rotate = true;
+            f.translate = static_cast<double>(dot(f.origin, f.origin)) > rootVSmall;
+        }
+    }
     if (format == "vtk") {
         f.kind = Format::Vtk;
         const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
@@ -1171,6 +1191,24 @@ void Surfaces::build() {
             const io::Dictionary& pn = typed || d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
             Vec3 normal = pn.get<Vec3>("normal");
             normal = normal / mag(normal);
+            Vec3 point = pn.get<Vec3>("point");
+            if (io::v2412Dialect()) {
+                // v2412 sampledCuttingPlane::definePlane: the plane is given
+                // in a cartesian `coordinateSystem` (or `transform`).
+                const io::Dictionary* cs = d.findDict("coordinateSystem");
+                if (!cs) cs = d.findDict("transform");
+                if (cs) {
+                    Vec3 o, e1, e2, e3;
+                    fv::options_detail::readCoordinateSystem(*cs, o, e1, e2, e3);
+                    const auto g = [&](const Vec3& v) {
+                        return Vec3(e1.x * v.x + e2.x * v.y + e3.x * v.z, e1.y * v.x + e2.y * v.y + e3.y * v.z,
+                                    e1.z * v.x + e2.z * v.y + e3.z * v.z);
+                    };
+                    point = g(point) + o;
+                    normal = g(normal);
+                    normal = normal / mag(normal);
+                }
+            }
             d.findEntry("source");  // later OpenFOAM versions' cut source; v1912 does not read it
             Surface s;
             s.name = e->keyword();
@@ -1182,7 +1220,7 @@ void Surfaces::build() {
                 for (const char* k : {"isoMethod", "isoAlgorithm"})
                     if (d.found(k)) method = d.get<std::string>(k);
                 if (method == "topo" || method == "default") {
-                    buildTopoCuttingPlane(s, d, pn.get<Vec3>("point"), normal, file, key);
+                    buildTopoCuttingPlane(s, d, point, normal, file, key);
                     surfaces_.push_back(std::move(s));
                     continue;
                 }
@@ -1196,7 +1234,7 @@ void Surfaces::build() {
                 // v1912 sampledCuttingPlane: isoSurface (point algorithm) of
                 // the signed distance, regularised by default.
                 const bool regularise = readRegularise(d);
-                const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), pn.get<Vec3>("point"), normal, regularise,
+                const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), point, normal, regularise,
                                           d.getOrDefault<double>("mergeTol", 1e-6));
                 std::vector<label> cells = cut.cells;
                 s.faces.assign(cells);
@@ -1259,8 +1297,8 @@ void Surfaces::build() {
             std::vector<CutEdgePoint> edgePoints;
             std::vector<Vec3> cutPoints;
             std::map<std::pair<label, label>, label> ids;
-            planeCutPoints(host.polyMesh(), pn.get<Vec3>("point"), normal, edgePoints, cutPoints, &ids);
-            planeCut(host.polyMesh(), pn.get<Vec3>("point"), normal, cells, s.centres, &ids, &s.conn, &s.offsets);
+            planeCutPoints(host.polyMesh(), point, normal, edgePoints, cutPoints, &ids);
+            planeCut(host.polyMesh(), point, normal, cells, s.centres, &ids, &s.conn, &s.offsets);
             if (const io::Entry* be = d.findEntry("bounds")) {
                 // Only the cells whose centre is in the box (OpenFOAM v1912
                 // cuttingPlane cell selection).
@@ -3102,6 +3140,55 @@ void Surfaces::write() {
                 return a.nc != b.nc ? a.nc < b.nc : a.name < b.name;
             });
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;
+            const Format& out = s.fmt;
+            // surfaceWriter::adjustSurface: rotate about rotationCentre and
+            // move by the origin (local -> global), then scale; vector
+            // fields are rotated.
+            if (out.rotate || out.translate || out.scale != 1) {
+                const auto rot = [&](double x, double y, double z) {
+                    return std::array<double, 3>{out.R[0] * x + out.R[1] * y + out.R[2] * z,
+                                                 out.R[3] * x + out.R[4] * y + out.R[5] * z,
+                                                 out.R[6] * x + out.R[7] * y + out.R[8] * z};
+                };
+                const bool centred = static_cast<double>(dot(out.centre, out.centre)) > 1e-150;
+                for (Vec3& p : points) {
+                    double x = p.x, y = p.y, z = p.z;
+                    if (out.rotate) {
+                        if (centred) {
+                            x -= out.centre.x;
+                            y -= out.centre.y;
+                            z -= out.centre.z;
+                        }
+                        const auto r = rot(x, y, z);
+                        x = r[0] + out.origin.x;
+                        y = r[1] + out.origin.y;
+                        z = r[2] + out.origin.z;
+                        if (centred) {
+                            x += out.centre.x;
+                            y += out.centre.y;
+                            z += out.centre.z;
+                        }
+                    } else if (out.translate) {
+                        x += out.origin.x;
+                        y += out.origin.y;
+                        z += out.origin.z;
+                    }
+                    if (out.scale > 0 && out.scale != 1) {
+                        x *= out.scale;
+                        y *= out.scale;
+                        z *= out.scale;
+                    }
+                    p = Vec3(static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z));
+                }
+                if (out.rotate)
+                    for (VtpArray& a : arrays) {
+                        if (a.nc != 3) continue;
+                        for (std::size_t k = 0; k + 2 < a.values.size(); k += 3) {
+                            const auto r = rot(a.values[k], a.values[k + 1], a.values[k + 2]);
+                            for (int c = 0; c < 3; ++c) a.values[k + static_cast<std::size_t>(c)] = r[c];
+                        }
+                    }
+            }
             if (s.fmt.kind == Format::Ensight) {
                 if (s.offsets.empty()) continue;  // v1912 writes no empty surface
                 EnsightSurfaceSeries& series = ensightSeries_[s.name];

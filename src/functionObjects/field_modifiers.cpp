@@ -16,6 +16,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <ostream>
 #include <stdexcept>
 #include <system_error>
@@ -1045,6 +1046,106 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
         }
         ts.expectPunct(')');
         for (std::size_t k = 0; k < names.size(); ++k) zones.push_back({names[k], &dirs[k]});
+    } else if (mode == "cellZoneAndDirection") {
+        // ((cellZone (x y z)) ...): the faces bounding each cell zone whose
+        // unit normal is within `tolerance` of the direction (or of its
+        // opposite, flipped), split into connected faceZones
+        // <zone>:faceZone<i> (OpenFOAM fluxSummary::initialiseCellZoneAndDirection).
+        io::TokenStream ts(dict.lookupStream("cellZoneAndDirection"), dict.path() + "/cellZoneAndDirection");
+        ts.expectPunct('(');
+        std::vector<std::pair<std::string, Vec3>> cz;
+        while (!ts.peek().isPunct(')')) {
+            ts.expectPunct('(');
+            std::string z;
+            Vec3 d{};
+            io::readValue(ts, z);
+            io::readValue(ts, d);
+            ts.expectPunct(')');
+            cz.push_back({z, d});
+        }
+        ts.expectPunct(')');
+        if (parallel::nRanks() > 1)
+            io::refuse("functionObjects", dict.path() + ": fluxSummary cellZoneAndDirection in decomposed runs");
+        const PolyMesh& pm = host.polyMesh();
+        for (const Patch& pp : pm.patches)
+            if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processor" || pp.type == "processorCyclic")
+                io::refuse("functionObjects", dict.path() + ": fluxSummary cellZoneAndDirection with coupled patches");
+        const MeshGeometry pg = computeGeometry(pm);
+        for (const auto& [czName, dir] : cz) {
+            const Vec3 refDir = dir / (mag(dir) + scalar(1e-150));
+            const io::Zone* cell = nullptr;
+            for (const auto& z : host.caseRef().meshExtras().cellZones)
+                if (z.name == czName) cell = &z;
+            if (!cell) throw std::runtime_error(dict.path() + ": unable to find cellZone " + czName);
+            std::vector<char> in(static_cast<std::size_t>(pm.nCells), 0);
+            for (label c : cell->labels) in[static_cast<std::size_t>(c)] = 1;
+            std::vector<label> faces;
+            std::vector<bool> flips;
+            const auto pick = [&](label f) {
+                const Vec3 a = pg.faceAreas[static_cast<std::size_t>(f)];
+                const Vec3 n = a / mag(a);
+                if (dot(n, refDir) > tolerance) {
+                    faces.push_back(f);
+                    flips.push_back(false);
+                } else if (dot(n, -refDir) > tolerance) {
+                    faces.push_back(f);
+                    flips.push_back(true);
+                }
+            };
+            for (label f = 0; f < pm.nInternalFaces(); ++f) {
+                const bool o = in[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] != 0;
+                const bool nb = in[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])] != 0;
+                if (o != nb) pick(f);
+            }
+            for (label f = pm.nInternalFaces(); f < pm.nFaces(); ++f)
+                if (in[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])]) pick(f);
+            // Connected regions over shared edges, numbered from the first
+            // face of each (the edge-face wave seeded at the lowest unvisited
+            // face).
+            std::vector<label> parent(faces.size());
+            for (std::size_t k = 0; k < faces.size(); ++k) parent[k] = static_cast<label>(k);
+            const auto root = [&](label k) {
+                while (parent[static_cast<std::size_t>(k)] != k)
+                    k = parent[static_cast<std::size_t>(k)] =
+                        parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(k)])];
+                return k;
+            };
+            std::map<std::pair<label, label>, label> edgeFace;
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const label f = faces[k], b = pm.faceOffsets[static_cast<std::size_t>(f)],
+                            e = pm.faceOffsets[static_cast<std::size_t>(f) + 1];
+                for (label i = b; i < e; ++i) {
+                    const label p0 = pm.faceVertices[static_cast<std::size_t>(i)];
+                    const label p1 = pm.faceVertices[static_cast<std::size_t>(i + 1 < e ? i + 1 : b)];
+                    const auto key = std::minmax(p0, p1);
+                    const auto [it, fresh] =
+                        edgeFace.emplace(std::make_pair(key.first, key.second), static_cast<label>(k));
+                    if (!fresh) {
+                        const label r1 = root(it->second), r2 = root(static_cast<label>(k));
+                        if (r1 != r2) parent[static_cast<std::size_t>(std::max(r1, r2))] = std::min(r1, r2);
+                    }
+                }
+            }
+            std::map<label, std::size_t> region;  // root -> region index
+            std::vector<io::Zone> parts;
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const label r = root(static_cast<label>(k));
+                auto it = region.find(r);
+                if (it == region.end()) {
+                    it = region.emplace(r, parts.size()).first;
+                    io::Zone z;
+                    z.name = czName + ":faceZone" + std::to_string(parts.size());
+                    z.type = "faceZone";
+                    parts.push_back(std::move(z));
+                }
+                parts[it->second].labels.push_back(faces[k]);
+                parts[it->second].flipMap.push_back(flips[k]);
+            }
+            for (io::Zone& z : parts) {
+                cellZoneParts_.push_back(std::move(z));
+                cellZoneDirs_.push_back(refDir);
+            }
+        }
     } else if (mode == "functionObjectSurface" || mode == "surface") {
         // Surfaces kept by a surfaces function object (store true): the
         // flux is the sampled phi (a vector field) dotted with the face
@@ -1057,7 +1158,8 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
         return;
     } else {
         io::refuse("functionObjects", dict.path() + ": fluxSummary mode " + mode +
-                                          " is not supported (faceZone, faceZoneAndDirection, functionObjectSurface)");
+                                          " is not supported (faceZone, faceZoneAndDirection, cellZoneAndDirection, "
+                                          "functionObjectSurface)");
     }
     const std::string file = dict.sourceName(), scope = "functions/" + name_;
     const MeshGeometry& geo = host.context().mesh().hostGeometry();
@@ -1065,6 +1167,19 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
         host.log() << "fluxSummary " << name_ << " (" << mode << ") with selection:\n    " << zones.size() << "(";
         for (std::size_t k = 0; k < zones.size(); ++k) host.log() << (k ? " " : "") << zones[k].first;
         host.log() << ")\n";
+    }
+    for (std::size_t k = 0; k < cellZoneParts_.size(); ++k) {
+        const ZoneFaces zf = zoneFvFaces(host, cellZoneParts_[k], file, scope, "fluxSummary");
+        Zone z;
+        z.name = cellZoneParts_[k].name;
+        z.faces = zf.faces;
+        z.signs = zf.signs;
+        z.direction = cellZoneDirs_[k];
+        z.hasDirection = true;
+        double area = 0;
+        for (label f : z.faces) area += static_cast<double>(mag(geo.faceAreas[static_cast<std::size_t>(f)]));
+        z.area = parallel::sum(static_cast<scalar>(area));
+        zones_.push_back(std::move(z));
     }
     for (const auto& [zn, dir] : zones) {
         const io::Zone* zone = nullptr;

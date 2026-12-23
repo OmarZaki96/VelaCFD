@@ -918,6 +918,12 @@ private:
         bool vtpAscii = false;       // vtk { format ascii; }
         bool ensightBinary = false;  // ensight { format binary; }
         bool ensightCollate = true;  // ensight { collateTimes; }
+        // v2412 surfaceWriter scale and transform (adjustSurface): rotate
+        // about rotationCentre and move by the origin, then scale.
+        double scale = 1;
+        bool rotate = false, translate = false;
+        Vec3 origin{}, centre{};
+        double R[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         bool written() const { return kind != None && kind != Unknown; }
         bool polyData() const { return kind == Vtk || kind == Ensight; }
     };
@@ -2222,6 +2228,9 @@ private:
     bool surfaceMode_ = false, surfacesReady_ = false;
     std::vector<std::string> surfaceNames_;
     std::string phiName_;
+    // cellZoneAndDirection: the faceZones it builds, and their directions.
+    std::vector<io::Zone> cellZoneParts_;
+    std::vector<Vec3> cellZoneDirs_;
 };
 
 // psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the

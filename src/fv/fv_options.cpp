@@ -105,11 +105,46 @@ void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3
         io::refuse("coordinateSystem", cs.path() + ": coordinate system type " + csType + " is not supported");
     // The rotation: "rotation" (v1806+), "coordinateRotation" (older) or the
     // axes written directly in the coordinate system dictionary.
+    // "rotation <type>;" (a word) keeps the rotation's entries in the
+    // coordinate system dictionary itself (OpenFOAM's compact form).
     const io::Dictionary* rd = cs.findDict("rotation");
     if (!rd) rd = cs.findDict("coordinateRotation");
-    if (!rd) rd = &cs;
     std::string rType = "axes";
-    rd->readIfPresent("type", rType);
+    if (!rd) {
+        rd = &cs;
+        if (cs.found("rotation"))
+            rType = cs.get<std::string>("rotation");
+        else if (cs.found("coordinateRotation"))
+            rType = cs.get<std::string>("coordinateRotation");
+    } else {
+        rd->readIfPresent("type", rType);
+    }
+    if (rType == "axisAngle") {
+        // quaternion(axis/|axis|, angle).R(); identity for a zero angle or
+        // axis. The local axes are the columns of the rotation.
+        const Vec3 axis = rd->get<Vec3>("axis");
+        double angle = rd->get<double>("angle");
+        if (rd->getOrDefault<bool>("degrees", true)) angle = angle * M_PI / 180.0;  // degToRad
+        const double am = std::sqrt(static_cast<double>(dot(axis, axis)));
+        if (std::abs(angle) < 1e-300 || am < 1e-15) {
+            e1 = {1, 0, 0};
+            e2 = {0, 1, 0};
+            e3 = {0, 0, 1};
+            return;
+        }
+        const double w = std::cos(0.5 * angle), sh = std::sin(0.5 * angle);
+        const double x = sh * (axis.x / am), y = sh * (axis.y / am), z = sh * (axis.z / am);
+        const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
+        const double txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y, tyz = 2 * y * z,
+                     twx = 2 * w * x;
+        // Rows (xx xy xz), (yx yy yz), (zx zy zz); e_i is column i.
+        const double R[9] = {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
+                             tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
+        e1 = Vec3{static_cast<scalar>(R[0]), static_cast<scalar>(R[3]), static_cast<scalar>(R[6])};
+        e2 = Vec3{static_cast<scalar>(R[1]), static_cast<scalar>(R[4]), static_cast<scalar>(R[7])};
+        e3 = Vec3{static_cast<scalar>(R[2]), static_cast<scalar>(R[5]), static_cast<scalar>(R[8])};
+        return;
+    }
     if (rType == "none") {  // identity rotation (v1806+)
         e1 = {1, 0, 0};
         e2 = {0, 1, 0};
@@ -117,7 +152,8 @@ void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3
         return;
     }
     if (rType != "axes" && rType != "axesRotation")
-        io::refuse("coordinateSystem", rd->path() + ": rotation type " + rType + " is not supported (use axes)");
+        io::refuse("coordinateSystem",
+                   rd->path() + ": rotation type " + rType + " is not supported (axes, axisAngle, none)");
     const bool h1 = rd->found("e1"), h2 = rd->found("e2"), h3 = rd->found("e3");
     if (h1 && h2) {
         e1 = unit(rd->get<Vec3>("e1"), rd->path());

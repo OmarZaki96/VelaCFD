@@ -1013,6 +1013,16 @@ private:
     word patchType_ = "calculated";
 };
 using volScalarField = volField<scalar>;
+// regIOobject::store(ptr) (OpenFOAM): hands a heap field the code made to
+// the run; the pointer stays usable (correctBoundaryConditions() sends its
+// cell values back).
+struct regIOobject {
+    template <class F>
+    static F* store(F* p) {
+        p->store();
+        return p;
+    }
+};
 using volVectorField = volField<vector>;
 
 namespace detail {

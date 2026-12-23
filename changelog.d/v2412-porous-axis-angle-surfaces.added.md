@@ -1,0 +1,2 @@
+- OpenFOAM v2412 dialect: coordinate systems with the compact `rotation axisAngle;` form (the porosity frame of the angledDuct tutorials), fluxSummary `mode cellZoneAndDirection`, a surface's own `surfaceFormat` and `formatOptions` with the writers' `scale` and `transform`, the cuttingPlane `transform`, and v2412's ensight surface writer defaults (binary, `fieldsDict` state file). The rhoPorousSimpleFoam angledDuct/implicit tutorial now matches v2412. Gate `v2412PorousAxisAngle`.
+- The `coded` function object shim knows `regIOobject::store`.

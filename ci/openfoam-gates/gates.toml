@@ -265,6 +265,20 @@ script = "tests/solvers/v2412_sorption_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412AdiabaticDDES"
+title = "v2412 rhoPimpleAdiabaticFoam with SpalartAllmarasDDES, vanDriest and pressureInletOutletVelocity against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_adiabatic_ddes_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412PorousAxisAngle"
+title = "v2412 rhoPorousSimpleFoam with an axisAngle porosity frame, fluxSummary cellZoneAndDirection and per-surface formats and transforms against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_porous_axis_angle_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412TopoCuttingPlane"
 title = "v2412 cuttingPlane topo algorithm (surfaces, filters, snap, offsets, bounds, sampled surfaceFieldValue) against stored v2412 output"
 shard = "solvers-2"
