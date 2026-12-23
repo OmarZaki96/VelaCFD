@@ -93,9 +93,6 @@ struct MeshRefinement {
         std::vector<char> faceFlip;    // ... seen from the engine face's neighbour side
     };
     std::unique_ptr<Distribution> dist;
-    // OpenFOAM v2412 refinement of a moving mesh: the motion's initial
-    // points, mapped through the refinements (empty: no motion).
-    std::vector<Vec3> points0;
     MeshRefinement() = default;
     MeshRefinement(const MeshRefinement&) = delete;
     MeshRefinement& operator=(const MeshRefinement&) = delete;

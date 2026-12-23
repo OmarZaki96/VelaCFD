@@ -991,13 +991,6 @@ void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cel
     (void)faceOf;
 }
 
-void HexRefinement::setPoints(const std::vector<Vec3>& points) {
-    if (points.size() != mesh_.points.size())
-        throw std::runtime_error("hex refinement: " + std::to_string(points.size()) + " points for a mesh of " +
-                                 std::to_string(mesh_.points.size()));
-    mesh_.points = points;
-}
-
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
     for (std::size_t c = 0; c < refine.size(); ++c) {

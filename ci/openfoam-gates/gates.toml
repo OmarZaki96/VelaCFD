@@ -277,6 +277,8 @@ title = "OpenFOAM v2412 dsmcFoam (freeSpaceStream random draw order) against a s
 shard = "compressible-2"
 script = "tests/lagrangian/v2412_dsmc_validation.sh"
 estimate = 1
+
+[[gate]]
 name = "movingInjectorV2412"
 title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
 shard = "compressible-2"
