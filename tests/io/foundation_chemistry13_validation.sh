@@ -25,6 +25,8 @@
 #     about the ODE tolerance (1e-5 here; again the same against a
 #     perturbed Vela run). The rates and the jacobian are the ones the
 #     EulerImplicit run checks to round-off.
+#   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
+#     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -155,8 +157,33 @@ EOF
       fi
       echo '#include "reactions"'
     } > "$c/constant/chemistryProperties"
-    { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
-    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    if [ "${6:-}" = edc ]; then
+        # EDC (v2005) over k-epsilon: kappa from nu = mu/rho of the thermo
+        # and the chemistry integrated over tauStar from the old-time state.
+        { header dictionary combustionProperties
+          echo 'combustionModel EDC;'
+          echo 'EDCCoeffs { version v2005; }'
+        } > "$c/constant/combustionProperties"
+        { header dictionary momentumTransport
+          echo 'simulationType RAS;'
+          echo 'RAS { model kEpsilon; turbulence on; printCoeffs off; }'
+        } > "$c/constant/momentumTransport"
+        local io='type inletOutlet; inletValue uniform'
+        scalarField "$c" k 0.05 'type fixedValue; value uniform 0.01;' 'type fixedValue; value uniform 0.01;' \
+            "$io 0.05; value uniform 0.05;" '[0 2 -2 0 0 0 0]'
+        scalarField "$c" epsilon 20 'type fixedValue; value uniform 5;' 'type fixedValue; value uniform 5;' \
+            "$io 20; value uniform 20;" '[0 2 -3 0 0 0 0]'
+        scalarField "$c" nut 0 'type calculated; value uniform 0;' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' '[0 2 -1 0 0 0 0]'
+        scalarField "$c" alphat 0 'type calculated; value uniform 0;' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' '[1 -1 -1 0 0 0 0]'
+        sed -i 's/^    div(phi,K) Gauss linear;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
+            "$c/system/fvSchemes"
+        sed -i 's/"(U|h|Yi)(Final)?"/"(U|h|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
+    else
+        { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
+        { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    fi
     species "$c" H2 0.02 0.1 0
     species "$c" O2 0.22 0 0.23
     species "$c" N2 0.76 0.9 0.77
@@ -174,13 +201,13 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
-        IFS=: read -r name solver end steps <<< "$run"
+        IFS=: read -r name solver end steps mode <<< "$run"
         rm -rf "${DATA:?}/$name"; mkdir -p "$DATA/$name"
-        setUp "$WORK/ref-$name" "$solver" "$end" "$steps"
+        setUp "$WORK/ref-$name" "$solver" "$end" "$steps" "" "$mode"
         (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed"; exit 1; }
         for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$name/$end/$f" > "$DATA/$name/$f.gz"; done
@@ -203,9 +230,9 @@ reference() {  # name end -> dir
 
 fail=0
 for run in $RUNS; do
-    IFS=: read -r name solver end steps <<< "$run"
+    IFS=: read -r name solver end steps mode <<< "$run"
     r=$(reference "$name" "$end")
-    setUp "$WORK/$name" "$solver" "$end" "$steps"
+    setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
     runVela "$WORK/$name"
     if [ "$name" = tdac ]; then
         # ISAT's results move with the tree's history, which differs from
