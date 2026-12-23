@@ -17,7 +17,7 @@ constexpr std::int64_t kIndexLimit = std::int64_t{1} << 20;
 Octree::Octree(const std::array<double, 3>& origin, double h0, const std::array<int, 3>& n0)
     : origin_(origin), h0_(h0), n0_(n0) {
     for (int a = 0; a < 3; ++a)
-        if (n0[a] < 1 || static_cast<std::int64_t>(n0[a]) > (kIndexLimit >> kMaxLevel))
+        if (n0[a] < 1 || static_cast<std::int64_t>(n0[a]) > kIndexLimit)
             throw std::runtime_error("octree: level-0 cube count out of range");
     if (!(h0 > 0)) throw std::runtime_error("octree: the cube size must be positive");
     for (std::int64_t k = 0; k < n0[2]; ++k)
@@ -228,6 +228,11 @@ std::size_t Octree::refine(std::vector<char> flags, int buffer) {
         if (!flags[l]) continue;
         const Leaf c = leaves_[l];
         if (c.level >= kMaxLevel) throw std::runtime_error("octree: refinement beyond the maximum level");
+        // Cube indices are packed 20 bits a direction.
+        for (int a = 0; a < 3; ++a)
+            if (static_cast<std::int64_t>(n0_[a]) << (c.level + 1) > kIndexLimit)
+                throw std::runtime_error("octree: too many cubes across the domain at refinement level " +
+                                         std::to_string(c.level + 1));
         index_.erase(key(c.level, c.ijk));
         for (int q = 0; q < 8; ++q) {
             const Leaf ch{c.level + 1,

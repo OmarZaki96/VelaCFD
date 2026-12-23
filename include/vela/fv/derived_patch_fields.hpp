@@ -1286,7 +1286,10 @@ public:
     // Until its first update in the time loop the snGrad is OpenFOAM's
     // constructor coefficients' (valueFraction 0, refGradient 0): zero,
     // whatever the face values (an explicit laplacian of the first step).
-    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    // In the loop it is the mixed condition's, from the current refValue
+    // and valueFraction: an update changes them before the face values are
+    // evaluated (the gradient of the momentum equation's explicit stress).
+    bool snGradFromValue() const override { return false; }
     void snGrad(const T* internal, T* out) const override;
 
 private:

@@ -1,0 +1,27 @@
+# VelaCFD, CPU backend (OpenMP), as a container image.
+#   docker build -f packaging/docker/Dockerfile.cpu -t velacfd:cpu .
+#   docker run --rm -v "$PWD:/case" velacfd:cpu -case /case
+# See docs/install.md. UBUNTU_IMAGE picks a mirror of ubuntu:24.04
+# (e.g. public.ecr.aws/ubuntu/ubuntu:24.04) when Docker Hub limits pulls.
+ARG UBUNTU_IMAGE=ubuntu:24.04
+FROM ${UBUNTU_IMAGE} AS build
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        cmake make g++ zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev dpkg-dev file \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -S . -B /build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF \
+        -DVELA_BUILD_TESTS=OFF -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF -DCMAKE_SKIP_INSTALL_ALL_DEPENDENCY=ON \
+    && cmake --build /build -j"$(nproc)" --target vela_cli \
+    && cd /build && cpack -G "TGZ;DEB"
+
+FROM ${UBUNTU_IMAGE}
+COPY --from=build /build/velacfd-*.deb /tmp/
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/velacfd-*.deb openmpi-bin \
+    && rm -rf /var/lib/apt/lists/* /tmp/velacfd-*.deb
+# The image's own user "ubuntu" (uid 1000); `docker run --user "$(id -u)"`
+# writes results as you on a mounted case.
+USER ubuntu
+WORKDIR /case
+ENTRYPOINT ["vela"]
+CMD ["-help"]

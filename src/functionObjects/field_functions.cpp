@@ -12,6 +12,7 @@
 #include <fstream>
 #include <limits>
 #include <ostream>
+#include <regex>
 #include <sstream>
 #include <type_traits>
 
@@ -1096,10 +1097,39 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const std::string regionName = foundationRegion.empty() ? dict.get<std::string>("name") : foundationRegion;
+    // v2412 may give `names` (words or regexes) instead of, or with, `name`:
+    // the region is named by `name`, else by the first literal of `names`.
+    const auto isRegex = [](const std::string& n) { return n.find_first_of(".*+?[](){}|^$\\") != std::string::npos; };
+    std::vector<std::string> names;
+    std::string regionName = foundationRegion;
+    if (regionName.empty()) {
+        if (dict.found("names")) {
+            names = dict.get<std::vector<std::string>>("names");
+            for (const std::string& n : names)
+                if (!isRegex(n)) {
+                    regionName = n;
+                    break;
+                }
+        }
+        if (dict.found("name") || regionName.empty()) regionName = dict.get<std::string>("name");
+    }
+    if (names.empty()) names = {regionName};
     if (regionType == "patch") {
-        patch_ = selectPatches({regionName}).front();
-        region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
+        // The patches matching any of the names, in patch order.
+        std::vector<label> sel;
+        const auto& allPatches = host.context().patches();
+        for (label pi = 0; pi < static_cast<label>(allPatches.size()); ++pi)
+            for (const std::string& n : names)
+                if (allPatches[static_cast<std::size_t>(pi)].name == n ||
+                    (isRegex(n) && std::regex_match(allPatches[static_cast<std::size_t>(pi)].name, std::regex(n)))) {
+                    sel.push_back(pi);
+                    break;
+                }
+        if (sel.empty()) sel = selectPatches({regionName});  // its error message
+        patches_ = sel;
+        patch_ = sel.front();
+        region_ = "patch " +
+                  (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
     } else {
         region_ = regionType + " " + regionName;
     }
@@ -1261,8 +1291,9 @@ void SurfaceFieldValue::setPatchFaces() {
     magSf_.clear();
     Sf_.clear();
     area_ = 0;
-    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
-    if (p.type != "empty") {
+    for (label pi : patches_) {
+        const auto& p = ctx.patches()[static_cast<std::size_t>(pi)];
+        if (p.type == "empty") continue;
         for (label f = 0; f < p.size; ++f) {
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
             magSf_.push_back(mag(Sf));

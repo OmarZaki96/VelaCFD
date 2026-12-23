@@ -3,8 +3,12 @@
 
 #include "coded/coded_library.hpp"
 
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#endif
+#if !defined(_WIN32)
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
 
 #include <cctype>
@@ -190,6 +194,11 @@ std::string generateSource(const Source& src) {
 }
 
 EntryFunction load(const Source& src, std::ostream& log) {
+#if defined(_WIN32)
+    (void)log;
+    throw std::runtime_error(src.where + ": coded entries are not supported by Windows builds of VelaCFD "
+                             "(they compile and load a shared library); run this case with a Linux build");
+#else
     static std::mutex mutex;
     static std::map<std::string, EntryFunction> loaded;
     const std::lock_guard<std::mutex> lock(mutex);
@@ -275,6 +284,7 @@ EntryFunction load(const Source& src, std::ostream& log) {
     if (!f) throw std::runtime_error(src.where + ": " + lib.string() + " has no vela_coded_entry");
     loaded[lib.string()] = f;
     return f;
+#endif
 }
 
 std::string codeEntry(const io::Dictionary& d, const std::string& key) {

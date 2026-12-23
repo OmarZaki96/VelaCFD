@@ -27,6 +27,30 @@
 #include "vela/io/values.hpp"
 #include "vela/mesh/geometry.hpp"
 
+#if defined(_WIN32)
+extern "C" double _j0(double);  // hidden by <math.h> in strict C++ modes
+extern "C" double _j1(double);
+#endif
+
+namespace {
+// The C library's Bessel functions (OpenFOAM calls ::j0 and ::j1); Windows
+// names them _j0 and _j1.
+double besselJ0(double x) {
+#if defined(_WIN32)
+    return ::_j0(x);
+#else
+    return ::j0(x);
+#endif
+}
+double besselJ1(double x) {
+#if defined(_WIN32)
+    return ::_j1(x);
+#else
+    return ::j1(x);
+#endif
+}
+}  // namespace
+
 namespace vela::utilities {
 
 namespace {
@@ -138,8 +162,8 @@ int runEngineSwirl(const std::vector<std::string>& argv) {
         zT = normalised(zT);
 
         const double Vphi = (swirlRPMRatio * rpm) * (M_PI / 30.0);
-        const double b1 = ::j1(swirlProfile);
-        const double b2 = 2.0 * b1 / swirlProfile - ::j0(swirlProfile);
+        const double b1 = besselJ1(swirlProfile);
+        const double b2 = 2.0 * b1 / swirlProfile - besselJ0(swirlProfile);
         const double omega = 0.125 * (((Vphi * bore) * swirlProfile) / b2);
         const double cylinderRadius = 0.5 * bore;
 
@@ -154,7 +178,7 @@ int runEngineSwirl(const std::vector<std::string>& argv) {
             const double cx = dotp(cc, xT), cy = dotp(cc, yT);
             double r = std::pow(cx * cx + cy * cy, 0.5);
             if (r <= cylinderRadius) {
-                const double b = ::j1((swirlProfile * r) / cylinderRadius);
+                const double b = besselJ1((swirlProfile * r) / cylinderRadius);
                 const double vEff = omega * b;
                 r = std::max(r, 1e-15);
                 const double a = (vEff / r) * cy;

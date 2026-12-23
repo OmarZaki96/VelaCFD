@@ -1,0 +1,1 @@
+- `vela surfaceToFMS` and `vela FMSToSurface`, matching OpenFOAM v2412's cfMesh tools byte for byte, and `vela cartesian2DMesh`, which reads cfMesh's `meshDict` and builds an equivalent 2-D mesh with the poly-hexcore mesher (boundary refinement and layers), for the v2412 adjoint topology-optimisation tutorials.

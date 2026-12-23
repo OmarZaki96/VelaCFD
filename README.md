@@ -71,6 +71,11 @@ post-processing (forces, force coefficients, y+, wall shear stress, ...).
 `vela setFields` sets initial fields from `system/setFieldsDict` without
 OpenFOAM installed ([docs/utilities.md](docs/utilities.md)).
 
+## Installing
+
+Ubuntu packages (CPU or NVIDIA GPU), container images and a Windows
+build: see [docs/install.md](docs/install.md).
+
 ## Building
 
 Requirements: CMake 3.24+, a C++17 compiler, and the CUDA Toolkit 12.x or

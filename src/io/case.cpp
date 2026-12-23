@@ -373,7 +373,8 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     }
                 } else if (type == "compressible::VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
-                } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
+                } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
+                           type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
