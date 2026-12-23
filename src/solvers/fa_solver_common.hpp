@@ -76,7 +76,7 @@ inline void readSchemeDefaults(const io::Dictionary& faSchemes) {
 inline void markUsedTree(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
-        for (const std::string& k : e.dict().keys()) markUsedTree(*e.dict().findEntry(k));
+        for (const io::Entry* c : e.dict().entries()) markUsedTree(*c);  // (pattern keys too)
 }
 // What OpenFOAM's solution class reads when fvSolution/faSolution is
 // constructed: the solvers dictionary (looked up per field later) and the
@@ -85,9 +85,23 @@ inline void readSolutionCommon(const io::Dictionary& d) {
     if (const io::Entry* e = d.findEntry("solvers")) e->markUsed();
     if (const io::Entry* e = d.findEntry("relaxationFactors")) markUsedTree(*e);
 }
-// Reads system/<name> into `d` (a member, so the unread scan can see it).
+// v2412 keeps the finite-area files of a single area region under
+// finite-area/: system/finite-area/{faSchemes,faSolution} and
+// <time>/finite-area/<area or edge field>; the volume fields stay in
+// <time>. Chosen by the files present, as FaMesh::read chooses
+// constant/finite-area/faMesh (a v1912 system/faSchemes wins without a
+// v2412 banner).
+inline bool finiteAreaSubdir(const io::Case& c) {
+    const std::string sys = c.dir() + "/system/";
+    return io::fileExists(sys + "finite-area/faSchemes") &&
+           (io::esiVersion() >= 2412 || !io::fileExists(sys + "faSchemes"));
+}
+
+
+// Reads system/<name> (system/finite-area/<name> in the v2412 layout)
+// into `d` (a member, so the unread scan can see it).
 inline void readSystemDict(const io::Case& c, const char* name, io::Dictionary& d) {
-    const std::string path = c.dir() + "/system/" + name;
+    const std::string path = c.dir() + (finiteAreaSubdir(c) ? "/system/finite-area/" : "/system/") + name;
     d = io::readDictionary(path, c.parseOptions());
     io::notices().watch(d, path);
 }

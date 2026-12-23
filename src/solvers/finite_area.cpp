@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
 #include <ostream>
 #include <stdexcept>
 
@@ -23,6 +24,29 @@ namespace vela::solvers {
 using namespace vela::fa;  // P3 operators
 
 using namespace fa_common;
+
+namespace {
+// The time directory name of the area fields of time `t`.
+std::string areaTime(const io::Case& c, const std::string& t) { return finiteAreaSubdir(c) ? t + "/finite-area" : t; }
+
+// Writes the area and edge fields of the time being written: into
+// <time>/finite-area in the v2412 layout (writeTime then writes the
+// volume fields and uniform/time), else with the volume fields.
+void writeAreaFields(const io::Case& c, const std::string& timeName, std::vector<const io::FieldData*>& vol,
+                     const std::vector<const io::FieldData*>& area, int precision) {
+    if (!finiteAreaSubdir(c)) {
+        vol.insert(vol.begin(), area.begin(), area.end());
+        return;
+    }
+    const std::string loc = timeName + "/finite-area";
+    const std::string dir = c.dataDir() + "/" + loc;
+    std::filesystem::create_directories(dir);
+    io::WriteOptions opts = c.control().writeOptions();
+    opts.precision = precision;
+    for (const io::FieldData* f : area) io::writeField(dir + "/" + f->name, *f, loc, opts);
+}
+
+}  // namespace
 
 SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log, bool sphere)
     : log_(log), case_(caseDir), sphere_(sphere) {
@@ -50,7 +74,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
     fa::EdgeLookup lookup = [this](const std::string& n) -> const std::vector<double>* {
         return n == "phis" ? &phis_ : nullptr;
     };
-    Cs_ = fa::readAreaField<double>(case_.dataDir(), t0.name, "Cs", m, lookup);
+    Cs_ = fa::readAreaField<double>(case_.dataDir(), areaTime(case_, t0.name), "Cs", m, lookup);
     if (sphere_) {
         label nb = 0;
         for (const fa::FaPatch& p : m.patches) nb += p.processor() ? 0 : p.size();
@@ -94,7 +118,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
         io::notices().watch(tp, tpPath);
         log_ << "Reading diffusivity D\n\n";
         Ds_ = fa::readDimensionedDouble(tp, "Ds");
-        Us_ = fa::readAreaField<fa::P3>(case_.dataDir(), t0.name, "Us", m);
+        Us_ = fa::readAreaField<fa::P3>(case_.dataDir(), areaTime(case_, t0.name), "Us", m);
     }
     Cs_.oldInternal = Cs_.internal;
     // phis = linearEdgeInterpolate(Us) & Le
@@ -130,7 +154,9 @@ void SurfactantSolver::write() {
     const io::FieldData cs = fa::areaFieldData(Cs_);
     const io::FieldData cvf = fa::volFieldFromArea(*polyMesh_, *mesh_, "Cvf", dimsOf({0, -1}), Cs_.internal);
     const io::FieldData u = fa::volFieldFromArea(*polyMesh_, *mesh_, "U", dimsOf({0, 1, -1}), Us_.internal);
-    case_.writeTime(time_->value(), {&cs, &cvf, &u}, time_->timeIndex(), time_->deltaT());
+    std::vector<const io::FieldData*> vol{&cvf, &u};
+    writeAreaFields(case_, time_->timeName(), vol, {&cs}, precision_);
+    case_.writeTime(time_->value(), vol, time_->timeIndex(), time_->deltaT());
 }
 
 // Function objects run where OpenFOAM's Time::run runs them: after the
@@ -278,21 +304,21 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
 
     // createFaFields.H
     log_ << "Reading field h\n";
-    h_ = fa::readAreaField<double>(case_.dataDir(), t0.name, "h", m);
+    h_ = fa::readAreaField<double>(case_.dataDir(), areaTime(case_, t0.name), "h", m);
     log_ << "Reading field Us\n";
-    Us_ = fa::readAreaField<fa::P3>(case_.dataDir(), t0.name, "Us", m);
+    Us_ = fa::readAreaField<fa::P3>(case_.dataDir(), areaTime(case_, t0.name), "Us", m);
     for (const fa::PatchField<double>& pf : h_.bf)
         if (pf.kind == fa::BcKind::InletOutlet)
             io::refuse(kFilm, "field h: inletOutlet patches (no flux named phi in liquidFilmFoam)");
     for (const fa::PatchField<fa::P3>& pf : Us_.bf)
         if (pf.kind == fa::BcKind::InletOutlet)
             io::refuse(kFilm, "field Us: inletOutlet patches (no flux named phi in liquidFilmFoam)");
-    if (!fa::readEdgeScalarField(case_.dataDir(), t0.name, "phis", m, phis_)) {
+    if (!fa::readEdgeScalarField(case_.dataDir(), areaTime(case_, t0.name), "phis", m, phis_)) {
         const fa::EdgeField<fa::P3> Ue = fa::interpolate(Us_);
         phis_.resize(Ue.size());
         for (std::size_t e = 0; e < Ue.size(); ++e) phis_[e] = fa::dot(Ue[e], m.Le[e]);
     }
-    if (!fa::readEdgeScalarField(case_.dataDir(), t0.name, "phi2s", m, phi2s_)) {
+    if (!fa::readEdgeScalarField(case_.dataDir(), areaTime(case_, t0.name), "phi2s", m, phi2s_)) {
         fa::AreaField<fa::P3> hU(m, "(h*Us)", Us_.dims, fa::P3{0, 0, 0});
         for (std::size_t i = 0; i < hU.internal.size(); ++i) hU.internal[i] = h_.internal[i] * Us_.internal[i];
         for (std::size_t p = 0; p < hU.bf.size(); ++p)
@@ -334,7 +360,7 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
         log_ << "View factor: min = min((faceAreaNormals&(g|mag(g)))) [0 0 0 0 0 0 0] " << num(vmin, precision_)
              << " max = max((faceAreaNormals&(g|mag(g)))) [0 0 0 0 0 0 0] " << num(vmax, precision_) << "\n";
     }
-    manning_ = fa::readAreaField<double>(case_.dataDir(), t0.name, "manningField", m);
+    manning_ = fa::readAreaField<double>(case_.dataDir(), areaTime(case_, t0.name), "manningField", m);
     // aMesh.setFluxRequired("h"): hEqn.flux() is allowed.
 
     // createTimeControls.H
@@ -404,7 +430,9 @@ void LiquidFilmSolver::write() {
     const io::FieldData phi2s = fa::edgeFieldData(m, "phi2s", dimsOf({0, 3, -1}), phi2s_);
     const io::FieldData H = fa::volFieldFromArea(*polyMesh_, m, "H", dimsOf({0, 1}), h_.internal);
     const io::FieldData U = fa::volFieldFromArea(*polyMesh_, m, "U", dimsOf({0, 1, -1}), Us_.internal);
-    case_.writeTime(time_->value(), {&h, &us, &mf, &phis, &phi2s, &ps, &H, &U}, time_->timeIndex(), time_->deltaT());
+    std::vector<const io::FieldData*> vol{&H, &U};
+    writeAreaFields(case_, time_->timeName(), vol, {&h, &us, &mf, &phis, &phi2s, &ps}, precision_);
+    case_.writeTime(time_->value(), vol, time_->timeIndex(), time_->deltaT());
 }
 
 int LiquidFilmSolver::run() {
