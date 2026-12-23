@@ -756,7 +756,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
-    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "shockFluid") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "rhoCentralDyMFoam" : "rhoCentralFoam";
+    }
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
