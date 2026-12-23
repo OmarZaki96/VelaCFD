@@ -16,6 +16,9 @@
 # and the parcels to 1e-14. Tolerances 1e-9.
 # Must-fail controls: the injected mass flow 0.02 -> 0.021 kg/s, and cell
 # instead of cellPoint interpolation of the carrier velocity.
+# Restart: a run from OpenFOAM 13's written state at 0.02 s (its barycentric
+# `positions`, the cloud's particleCount and injection state in uniform/)
+# against OpenFOAM 13's own restarted run to 0.04 s.
 #
 # The tutorial's own injectors sit on an internal face plane (x = 0), where
 # which cell's tetrahedron a parcel is tracked in is decided by round-off;
@@ -37,6 +40,7 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 CLOUD="$HERE/../lagrangian/compare_cloud.py"
 TOL=${VELA_VOF_CLOUDS_TOL:-1e-9}
 END=0.04
+MID=0.02
 FILM_NAMES="delta alpha U T"
 VOF_NAMES="alpha.liquid U p_rgh T"
 CLOUD_NAMES="U d T age nParticle origId origProcId"
@@ -67,6 +71,20 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $CLOUD_NAMES; do
         gzip -9 -n -c "$WORK/ref/$END/VoF/lagrangian/cloud/$f" > "$REF/cloud/$f.gz"
     done
+    # The restart: OpenFOAM 13 from its own 0.02 state.
+    setUp "$WORK/refRestart"
+    cp -r "$WORK/ref/$MID" "$WORK/refRestart/"
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$WORK/refRestart/system/controlDict"
+    (cd "$WORK/refRestart" && foamMultiRun > log.foamMultiRun 2>&1) ||
+        { tail -20 "$WORK/refRestart/log.foamMultiRun"; echo "OpenFOAM restart failed"; exit 1; }
+    rm -rf "${REF:?}/restart"
+    mkdir -p "$REF/restart/VoF" "$REF/restart/film" "$REF/restart/cloud"
+    tar -C "$WORK/ref" -czf "$REF/restart/start.tar.gz" --owner=0 --group=0 --numeric-owner --mtime=@0 "$MID"
+    for f in $FILM_NAMES; do gzip -9 -n -c "$WORK/refRestart/$END/film/$f" > "$REF/restart/film/$f.gz"; done
+    for f in $VOF_NAMES; do gzip -9 -n -c "$WORK/refRestart/$END/VoF/$f" > "$REF/restart/VoF/$f.gz"; done
+    for f in $CLOUD_NAMES; do
+        gzip -9 -n -c "$WORK/refRestart/$END/VoF/lagrangian/cloud/$f" > "$REF/restart/cloud/$f.gz"
+    done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -76,22 +94,37 @@ runVela() {  # dir
         { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
-compare() {  # dir
+compare() {  # dir [reference]
+    local r=${2:-$WORK/reference}
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/film" "$TOL" $FILM_NAMES &&
-        python3 "$FIELDS" "$1/$END/VoF" "$WORK/reference/VoF" "$TOL" $VOF_NAMES &&
-        python3 "$CLOUD" "$WORK/reference/cloud" "$1/$END/VoF/lagrangian/cloud" "$TOL" U,d,T,age,nParticle
+    python3 "$FIELDS" "$1/$END/film" "$r/film" "$TOL" $FILM_NAMES &&
+        python3 "$FIELDS" "$1/$END/VoF" "$r/VoF" "$TOL" $VOF_NAMES &&
+        python3 "$CLOUD" "$r/cloud" "$1/$END/VoF/lagrangian/cloud" "$TOL" U,d,T,age,nParticle
 }
 
-rm -rf "$WORK/reference"
-for r in VoF film cloud; do mkdir -p "$WORK/reference/$r"; done
-for f in $FILM_NAMES; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
-for f in $VOF_NAMES; do gunzip -c "$REF/VoF/$f.gz" > "$WORK/reference/VoF/$f"; done
-for f in $CLOUD_NAMES; do gunzip -c "$REF/cloud/$f.gz" > "$WORK/reference/cloud/$f"; done
+unpackReference() {  # stored dir, work dir
+    rm -rf "$2"
+    for r in VoF film cloud; do mkdir -p "$2/$r"; done
+    for f in $FILM_NAMES; do gunzip -c "$1/film/$f.gz" > "$2/film/$f"; done
+    for f in $VOF_NAMES; do gunzip -c "$1/VoF/$f.gz" > "$2/VoF/$f"; done
+    for f in $CLOUD_NAMES; do gunzip -c "$1/cloud/$f.gz" > "$2/cloud/$f"; done
+}
+
+unpackReference "$REF" "$WORK/reference"
+unpackReference "$REF/restart" "$WORK/referenceRestart"
 fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS VoF clouds"; else echo "FAIL VoF clouds"; fail=1; fi
+setUp "$WORK/restart"
+tar -C "$WORK/restart" -xzf "$REF/restart/start.tar.gz"
+sed -i 's/^startFrom .*/startFrom latestTime;/' "$WORK/restart/system/controlDict"
+runVela "$WORK/restart"
+if compare "$WORK/restart" "$WORK/referenceRestart"; then
+    echo "PASS VoF clouds restart from OpenFOAM 13's state"
+else
+    echo "FAIL VoF clouds restart from OpenFOAM 13's state"; fail=1
+fi
 for ctl in "0.021 cellPoint injected mass flow 0.021" "0.02 cell cell interpolation of U"; do
     set -- $ctl
     setUp "$WORK/control" "$1" "$2"

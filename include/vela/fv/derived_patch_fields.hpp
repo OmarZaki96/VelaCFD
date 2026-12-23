@@ -1205,6 +1205,9 @@ public:
                          const PatchFieldSpec<T>& spec, std::string typeName)
         : MixedPatchField<T>(ctx, patchi, kind, spec, std::move(typeName)) {}
     void setHook(Hook h) { hook_ = std::move(h); }
+    // As OpenFOAM 13 (mixed and mappedValue read `value`): the file's value
+    // until the first update; another region may read it before that.
+    bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override {
         if (hook_) hook_(*this, args);
         MixedPatchField<T>::updateCoeffs(args);

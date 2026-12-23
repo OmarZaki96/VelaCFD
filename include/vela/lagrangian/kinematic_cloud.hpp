@@ -951,6 +951,9 @@ private:
     // OpenFOAM's particle counter is one static shared by every cloud of
     // a run (shareParticleCounter links the clouds).
     std::shared_ptr<label> origCounter_ = std::make_shared<label>(0);
+    // OpenFOAM 13: the particle ids its injection models take to locate
+    // their positions at construction (after a restart's particleCount too).
+    label foundationLocateIds_ = 0;
 
     ParcelArrays parcels_;
     const Array<scalar>* rho_ = nullptr;
