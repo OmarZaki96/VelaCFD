@@ -357,7 +357,7 @@ void IncompressibleSolver::createMeshToMesh() {
     // #calc results are written at the stream precision: writePrecision
     // once OpenFOAM has read controlDict (`cycle #calc "1.0/300.0";`).
     po.evalPrecision = case_.control().writePrecision;
-    const io::Dictionary dict = io::readDynamicMeshDict(case_.dir() + "/constant/dynamicMeshDict", po);
+    const io::Dictionary dict = io::readDynamicMeshDict(case_.constantDir() + "/dynamicMeshDict", po);
     const io::Dictionary* d = dict.findDict("topoChanger");
     if (!d) throw std::logic_error("createMeshToMesh: no topoChanger");
     d->findEntry("type");
@@ -407,7 +407,9 @@ bool IncompressibleSolver::changeMeshToMesh() {
     meshTime = static_cast<double>(index) * c.timeDelta;
     const std::string meshTimeName = io::timeName(meshTime, case_.control());
     log_ << "Mapping to mesh time " << meshTimeName << "\n";
-    const std::string dir = case_.dataDir() + "/constant/meshes/" + meshTimeName + "/polyMesh";
+    // (foamMultiRun regions: constant/meshes/<time>/<region>/polyMesh)
+    const std::string regionDir = case_.region().empty() ? "" : "/" + case_.region();
+    const std::string dir = case_.dataDir() + "/constant/meshes/" + meshTimeName + regionDir + "/polyMesh";
     if (!io::fileExists(dir + "/faces")) throw std::runtime_error("meshToMesh: no mesh " + dir);
     io::MeshExtras extras;
     // Read as the start mesh is: non-conformal couples stitched again at
@@ -570,8 +572,9 @@ bool IncompressibleSolver::changeMeshToMesh() {
 void IncompressibleSolver::writeMeshToMeshMesh() const {
     if (!meshToMesh_ || meshToMesh_->meshWritten) return;
     const std::string tname = time_->timeName();
-    io::writePolyMesh(*movedMesh_, case_.dataDir() + "/" + tname + "/polyMesh", case_.control().writeOptions(),
-                      &case_.meshExtras(), tname + "/polyMesh");
+    const std::string rel = tname + (case_.region().empty() ? "" : "/" + case_.region()) + "/polyMesh";
+    io::writePolyMesh(*movedMesh_, case_.dataDir() + "/" + rel, case_.control().writeOptions(), &case_.meshExtras(),
+                      rel);
     meshToMesh_->meshWritten = true;
 }
 

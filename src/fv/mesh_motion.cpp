@@ -419,6 +419,8 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
                                                                       const io::Dictionary& dict,
                                                                       const std::string& /*caseDir*/) {
     const io::Dictionary& c = coeffs(dict, type);
+    // OpenFOAM 13 reads the functions' arguments in the time's user unit.
+    const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
     if (type == "rotatingMotion") return std::make_unique<RotatingMotion>(c);
     if (type == "linearMotion") return std::make_unique<LinearMotion>(c);
     if (type == "oscillatingLinearMotion") return std::make_unique<OscillatingLinearMotion>(c);

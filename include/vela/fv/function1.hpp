@@ -28,6 +28,24 @@ class Dictionary;
 
 namespace vela::fv {
 
+// OpenFOAM 13 Function1 arguments in user units: while one of these is
+// alive, the x-quantities read from dictionaries without their own units
+// (table and csv arguments, repeat period/start, squarePulse and ramp
+// start/duration) are taken in a unit of `seconds` seconds and stored in
+// seconds, as OpenFOAM 13 reads them with the time's user unit (a solid
+// body motion in an engine case: crank-angle degrees).
+class Function1ArgumentUnit {
+public:
+    explicit Function1ArgumentUnit(double seconds);
+    ~Function1ArgumentUnit();
+    Function1ArgumentUnit(const Function1ArgumentUnit&) = delete;
+    Function1ArgumentUnit& operator=(const Function1ArgumentUnit&) = delete;
+    static double seconds();
+
+private:
+    double previous_;
+};
+
 template <class T>
 class Function1 {
 public:

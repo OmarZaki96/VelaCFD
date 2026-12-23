@@ -118,10 +118,15 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = setup_.engineMesh ? fv::MeshMotion::Engine(case_.dir())
                                 : fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras(), setup_.region);
     if (!motion_) return;
-    // foamMultiRun regions: solid-body motion only so far.
-    if (!setup_.region.empty() && (!motion_->solidBody() || motion_->multi() || motion_->list()))
+    // foamMultiRun regions: one mover, no topology changer (a mesh swap
+    // rebuilds a solver, which the multi-region driver cannot do for one
+    // region yet).
+    if (!setup_.region.empty() && (motion_->multi() || motion_->list()))
+        io::refuse("dynamicMesh",
+                   "region " + setup_.region + ": moving region meshes with more than one mover are not supported yet");
+    if (!setup_.region.empty() && (motion_->topoChanger() || motion_->meshToMesh()))
         io::refuse("dynamicMesh", "region " + setup_.region +
-                                      ": moving region meshes other than one solidBody motion are not supported yet");
+                                      ": a topoChanger (meshToMesh) in a foamMultiRun region is not supported yet");
     if (motion_->overset() != setup_.overset) {
         io::refuse("dynamicMesh", motion_->overset()
                                       ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
@@ -937,8 +942,9 @@ void IncompressibleSolver::writeMovedPoints() const {
     if (!meshMoving()) return;
     // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
     const std::string tdir = case_.dataDir() + "/" + time_->timeName();
-    io::writePoints(movedMesh_->points, tdir + "/polyMesh", time_->timeName() + "/polyMesh",
-                    case_.control().writeOptions());
+    // (foamMultiRun regions: <time>/<region>/polyMesh)
+    const std::string rel = time_->timeName() + (setup_.region.empty() ? "" : "/" + setup_.region) + "/polyMesh";
+    io::writePoints(movedMesh_->points, case_.dataDir() + "/" + rel, rel, case_.control().writeOptions());
     if (interfaceTracking_)
         interfaceTracking_->write(tdir, io::timeName(time_->value(), case_.control()), case_.control().writeOptions());
     writeBodyState();

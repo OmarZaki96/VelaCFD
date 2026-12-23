@@ -769,6 +769,24 @@ steps with its own schemes and to 1e-8 with upwind turbulence (gate
 decomposed cases, with a transform, and outside the multi-region
 solvers.
 
+OpenFOAM 13 engine foamMultiRun cases (multiRegion/CHT/engine2Valve2D)
+run up to their first mesh swap: the engine user time (`userTime { type
+engine; rpm|omega; }`) names times and sets the time step in crank-angle
+degrees for every region, solid regions move with any single mover
+(`solidBody` with `sixDoFMotion` and so on) and write their moved points
+per region, `mappedWall` patches with `method intersection` couple the
+temperatures area-weighted over the overlapping faces (recomputed as the
+regions move; without a method they map from the nearest face), and a
+fluid region without `p_rgh` and `g` runs without buoyancy. Function1
+gains `repeat`, `crankConnectingRodMotion`, `scale` with `xScale`, a
+unit on `constant` values and `table` with `format csv`; arguments of
+mesh-motion functions are read in the user time unit, and
+`$<file>!<path>` takes an entry from another dictionary file (relative to
+the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
+`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
+and `thermalInertia` on intersection walls.
+
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the
 Courant number is above small, the step grows by at most `deltaTFactor`

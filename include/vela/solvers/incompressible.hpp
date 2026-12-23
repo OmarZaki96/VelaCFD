@@ -317,6 +317,11 @@ void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConfo
                                         const NonConformalStitchLayout& after,
                                         const std::vector<fv::volScalarField*>& more = {});
 
+// OpenFOAM 13 controlDict `userTime { type engine; omega|rpm ..; }`: user
+// time units (crank-angle degrees) per second, 1 for real time; registers
+// the CAD unit.
+double foundationUserTimeScale(const io::ControlDict& control);
+
 class IncompressibleSolver {
 public:
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);

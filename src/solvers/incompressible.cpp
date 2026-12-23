@@ -372,6 +372,27 @@ private:
     IncompressibleSolver& s() const { return *sp_; }
 };
 
+double foundationUserTimeScale(const io::ControlDict& control) {
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (!userTime) return 1;
+    const std::string type = userTime->get<std::string>("type");
+    if (type == "engine") {
+        const bool omega = userTime->found("omega"), rpm = userTime->found("rpm");
+        if (omega == rpm)
+            throw std::runtime_error(
+                "system/controlDict/userTime: give one of the rotational speeds omega "
+                "and rpm");
+        constexpr double pi = 3.14159265358979323846;
+        const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
+        const double userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
+        io::setUserTimeUnit("CAD", 1 / userScale);
+        return userScale;
+    }
+    if (type != "real")
+        throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
+    return 1;
+}
+
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
     : IncompressibleSolver(caseDir, log, algorithm, Setup{}) {}
 
@@ -412,22 +433,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // OpenFOAM 13: controlDict `userTime { type engine; omega <rad/s>; }`
     // (or rpm) runs in crank-angle degrees too.
     const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
-    if (userTime) {
-        const std::string type = userTime->get<std::string>("type");
-        if (type == "engine") {
-            const bool omega = userTime->found("omega"), rpm = userTime->found("rpm");
-            if (omega == rpm)
-                throw std::runtime_error(
-                    "system/controlDict/userTime: give one of the rotational speeds omega "
-                    "and rpm");
-            constexpr double pi = 3.14159265358979323846;
-            const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
-            userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
-            io::setUserTimeUnit("CAD", 1 / userScale);
-        } else if (type != "real") {
-            throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
-        }
-    }
+    if (userTime) userScale = foundationUserTimeScale(control);
     if (setup.engineMesh || (userTime && userScale != 1)) {
         if (setup.engineMesh) {
             const std::string eg = case_.constantDir() + "/engineGeometry";

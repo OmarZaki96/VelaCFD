@@ -125,6 +125,16 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             throw std::runtime_error("nonConformalError patch " + p.name + ": no original patch");
         errorOrig[static_cast<std::size_t>(pi)] = oi;
         nE += 2 * mesh.patches[static_cast<std::size_t>(oi)].size;
+        // OpenFOAM 13 writes no error faces for an original patch coupled
+        // between regions only (its error faces here have no area).
+        bool cyclicOrig = false;
+        for (const Patch& q : mesh.patches)
+            cyclicOrig =
+                cyclicOrig || (q.type == "nonConformalCyclic" && q.coupling.originalPatch == p.coupling.originalPatch);
+        if (!cyclicOrig) {
+            if (couplings_.stitchedPatchSize.empty()) couplings_.stitchedPatchSize.assign(mesh.patches.size(), -1);
+            couplings_.stitchedPatchSize[static_cast<std::size_t>(pi)] = 0;
+        }
     }
     nInternalFaces_ = nPI + nG;
     nFaces_ = nPF + nG + nM + nE;

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <sstream>
 
@@ -205,6 +206,9 @@ private:
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
+    // OpenFOAM 13 "$<file>!<keys>": an entry of another dictionary file
+    // (relative to this file's directory), keys separated by '/'.
+    const Entry* findInFile(Lexer& lx, const std::string& name, const std::string& fileDir);
     void warn(const std::string& msg) const {
         if (opts_.warnings) opts_.warnings->push_back(msg);
     }
@@ -241,7 +245,9 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
                 // "${_${FOAM_EXECUTABLE}}").
                 const std::string name = resolveName(lx, tok.text, dict);
-                const Entry* e = dict.findScoped(name, true, false);
+                const Entry* e = name.find('!') != std::string::npos && name[0] != '!'
+                                     ? findInFile(lx, name, fileDir)
+                                     : dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
@@ -1052,6 +1058,19 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
     lx.error("undefined variable $" + name);
 }
 
+const Entry* Parser::findInFile(Lexer& lx, const std::string& name, const std::string& fileDir) {
+    const std::size_t bang = name.find('!');
+    const std::string file = expandPath(lx, name.substr(0, bang), fileDir);
+    // (the files stay parsed: the entries found are used after this call)
+    static thread_local std::map<std::string, Dictionary> files;
+    auto it = files.find(file);
+    if (it == files.end()) {
+        if (!fs::exists(file)) lx.error("$" + name + ": cannot find file " + file);
+        it = files.emplace(file, readDictionary(file, opts_)).first;
+    }
+    return it->second.findScoped(name.substr(bang + 1), false, false);
+}
+
 std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
     std::string p;
     std::size_t i = 0;
@@ -1254,6 +1273,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
 
 void setUserTimeUnit(const std::string& name, double seconds) { userTimeUnit() = {name, seconds}; }
+double userTimeUnitSeconds() { return userTimeUnit().first.empty() ? 1.0 : userTimeUnit().second; }
 
 void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
                          char closing) {
