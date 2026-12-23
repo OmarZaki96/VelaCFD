@@ -647,6 +647,13 @@ script = "tests/io/foundation_reverse_burner_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationNonBuoyantRegion"
+title = "OpenFOAM 13 foamMultiRun fluid region without p_rgh (p solved, g ignored) beside a solid against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_non_buoyant_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFilmClouds"
 title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
