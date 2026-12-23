@@ -129,11 +129,13 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
     s.deltaTChemIni = static_cast<scalar>(d.get<double>("initialChemicalTimeStep"));
     s.deltaTChemMax = static_cast<scalar>(
         d.getOrDefault<double>("maxChemicalTimeStep", 1 / static_cast<double>(std::numeric_limits<scalar>::epsilon())));
-    if (d.found("Treact")) io::notices().ignored(d, "Treact", "OpenFOAM 13 reacts at every temperature");
+    // Treact and equilibriumRateLimiter are v1912 settings OpenFOAM 13 never
+    // reads (it reacts at every temperature, with no rate limiter): left
+    // unread there as here, so not a difference to report.
+    if (const io::Entry* e = d.findEntry("Treact")) e->markUsed();
     const io::Dictionary& ei = d.subDict("EulerImplicitCoeffs");
     s.cTauChem = static_cast<scalar>(ei.get<double>("cTauChem"));
-    if (ei.found("equilibriumRateLimiter"))
-        io::notices().ignored(ei, "equilibriumRateLimiter", "OpenFOAM 13 has no equilibrium rate limiter");
+    if (const io::Entry* e = ei.findEntry("equilibriumRateLimiter")) e->markUsed();
     if (d.found("odeCoeffs")) markAllUsed(d.subDict("odeCoeffs"));  // (unread with EulerImplicit)
     for (const char* k : {"log", "cpuLoad"})
         if (d.found(k) && d.get<bool>(k)) io::notices().ignored(d, k, "the chemistry timing files are not written");
