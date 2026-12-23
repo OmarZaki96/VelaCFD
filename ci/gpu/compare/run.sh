@@ -280,7 +280,8 @@ fi
 echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
 # CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
 # (VelaCFD only), run as <case>-<variant>. Variants: mixed (mixedPrecision yes),
-# pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol).
+# pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol),
+# dic (PCG preconditioned by DIC, same tolerance and relTol).
 for cv in ${CASE_VARIANTS:-}; do
   name=${cv%%:*}; v=${cv#*:}; src=/opt/vela/cases/$name; [ -d "$src" ] || continue
   dst=$src-$v; cp -r "$src" "$dst"; f=$dst/system/fvSolution
@@ -289,6 +290,7 @@ for cv in ${CASE_VARIANTS:-}; do
     mixed) perl -0pi -e "s/$head/\${1}solver          GAMG;\n        mixedPrecision  yes;/" "$f" ;;
     pre1)  perl -0pi -e "s/$head/\${1}solver          GAMG;\n        nPreSweeps      1;/" "$f" ;;
     pcg)   perl -0pi -e "s/$head/\${1}solver          PCG;\n        preconditioner  { preconditioner GAMG; smoother GaussSeidel; }/" "$f" ;;
+    dic)   perl -0pi -e "s/$head/\${1}solver          PCG;\n        preconditioner  DIC;/" "$f" ;;
   esac
   if cmp -s "$src/system/fvSolution" "$f"; then
     echo "WARNING: could not apply variant $v to $name"; rm -rf "$dst"; continue
@@ -300,7 +302,7 @@ while read -r name kind _; do
   [ -n "$name" ] || continue
   [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
-  case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
+  case $name in *-mixed|*-pre1|*-pcg|*-dic) continue ;; esac
   has spuma && runOne spuma "$name" ""
   has openfoam && runOne openfoam "$name" ""
   has openfoam1 && runOne openfoam1 "$name" ""

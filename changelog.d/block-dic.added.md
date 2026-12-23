@@ -1,0 +1,1 @@
+- `VELA_BLOCK_DIC=<n>` (opt-in, every backend): `DIC`/`DILU` in a block multicolour order (compact blocks of n cells, coloured block graph, natural order inside a block); fewer iterations than the multicolour order on structured and stretched meshes with parallel sweeps, results independent of the thread count. The default is unchanged.

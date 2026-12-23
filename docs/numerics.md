@@ -522,6 +522,21 @@ not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 ignore the switch. Results differ from the default within the solver
 tolerances.
 
+### Block multicolour DIC/DILU (opt-in)
+
+`VELA_BLOCK_DIC=<n>` (every backend) runs `DIC` and `DILU` in a block
+multicolour order: the cells are grouped into compact blocks of up to n
+cells (grown breadth-first over the faces), the blocks are coloured so that
+blocks of one colour share no face, and a sweep handles one colour at a
+time with one thread per block, in natural cell order inside each block.
+It converges between the multicolour and the natural order (v2412 adjoint
+sbend: about 270 PCG iterations per p solve with n = 64, against 570 and
+150) and keeps the sweeps parallel. On CPU builds with 4 threads it ran
+sbend in 12.3 s against 15.9 s for the multicolour order. The order depends
+on n only, so results do not change with the thread count; they differ
+from the default within the solver tolerances. Unset or 0: off.
+When both this and `VELA_NATURAL_DIC` are set, this one is used.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
