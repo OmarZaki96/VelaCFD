@@ -392,6 +392,19 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         // OpenFOAM 13 etc/caseDicts/fvModels/clouds.
         return "clouds\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n}\n";
     }
+    if (directive == "includeModel" && positional.empty() &&
+        (name == "parcelCloud" || name == "kinematicParcelCloud" || name == "particleCloud" ||
+         name == "kinematicParticleCloud")) {
+        // OpenFOAM 13 etc/caseDicts/fvModels/Lagrangian/<name>: the cloud
+        // fvModel, named by the `name` argument (else the file's name).
+        std::string entry = name;
+        for (const auto& [k, v] : named) {
+            if (k != "name") return "";
+            entry = v;
+        }
+        return entry + "\n{\ntype " + name +
+               ";\nlibs (\"libLagrangianCloud.so\");\nexecuteControl timeStep;\nwriteControl writeTime;\n}\n";
+    }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;
     std::string type;
@@ -974,6 +987,8 @@ std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictio
         if (const Entry* e = ctx.findScoped(var, false); e && !e->isDict()) {
             e->markUsed();
             for (const Token& t : e->stream()) value += (value.empty() ? "" : " ") + t.toString();
+        } else if (var == "FOAM_CASE" && !opts_.caseDir.empty()) {
+            value = opts_.caseDir;
         } else if (const char* env = std::getenv(var.c_str())) {
             value = env;
         }
@@ -985,6 +1000,29 @@ std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictio
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
     const std::string& name = var.text;
+    // OpenFOAM's "$<file>!<keyword>": an entry of another dictionary file
+    // (a relative path from the case directory).
+    if (const std::size_t bang = name.find('!'); bang != std::string::npos && bang > 0) {
+        std::string file = name.substr(0, bang);
+        if (!file.empty() && file[0] != '/' && !opts_.caseDir.empty()) file = opts_.caseDir + "/" + file;
+        ParseOptions o = opts_;
+        const Dictionary other = readDictionary(file, o);
+        const Entry* e = other.findScoped(name.substr(bang + 1), false);
+        if (!e) lx.error("undefined variable $" + name + " (no " + name.substr(bang + 1) + " in " + file + ")");
+        if (e->isDict()) {
+            Lexer sub(e->dict().toString(), lx.sourceName());
+            for (Token t; sub.next(t);) {
+                t.line = var.line;
+                out.push_back(std::move(t));
+            }
+        } else {
+            for (Token t : e->stream()) {
+                t.line = var.line;
+                out.push_back(std::move(t));
+            }
+        }
+        return;
+    }
     if (const Entry* e = ctx.findScoped(name, false)) {
         if (e->isDict()) {
             // As in OpenFOAM, a dictionary inside a value (e.g. a list of
@@ -1038,6 +1076,14 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
         i = 1;
     }
     while (i < raw.size()) {
+        // "${${FOAM_CASE}/system/x" (OpenFOAM 13 tutorials): OpenFOAM reads
+        // the unclosed outer "${" as nothing.
+        if (raw.compare(i, 3, "${$") == 0 && raw.find('}', i) != std::string::npos &&
+            std::count(raw.begin() + static_cast<std::ptrdiff_t>(i), raw.end(), '{') >
+                std::count(raw.begin() + static_cast<std::ptrdiff_t>(i), raw.end(), '}')) {
+            i += 2;
+            continue;
+        }
         if (raw[i] == '$') {
             std::size_t j = i + 1;
             std::string name;

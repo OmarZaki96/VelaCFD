@@ -533,7 +533,8 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
     // outside wall; the region's top is an ordinary patch.
     im.internal = md.getOrDefault<bool>("internal", true);
     if (baffles.size() != (im.internal ? 2u : 1u))
-        io::refuse("thermalBaffle", "T: " + std::to_string(baffles.size()) + " compressible::thermalBaffle patches (" +
+        io::refuse("thermalBaffle", "T: " + std::to_string(baffles.size()) +
+                                        " compressible::thermalBaffle patches (" +
                                         (im.internal ? "one master/slave pair" : "one master with internal false") +
                                         " is supported)");
     if (im.internal) im.slave = baffles[0] == im.master ? baffles[1] : baffles[0];

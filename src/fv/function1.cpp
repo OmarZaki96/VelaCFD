@@ -7,12 +7,14 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
 
+#include "coded/coded_library.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/expression.hpp"
@@ -303,6 +305,36 @@ public:
 
 private:
     std::string text_, where_;
+};
+
+// OpenFOAM's coded Function1: value(x) is the case's code, compiled with
+// the coded conditions' machinery (docs/coded.md) and run on the host.
+template <class T>
+class CodedF : public Function1<T> {
+public:
+    CodedF(coded::EntryFunction entry, std::string where) : entry_(entry), where_(std::move(where)) {}
+    std::string type() const override { return "coded"; }
+    T value(double x) const override {
+        constexpr int nc = FieldTraits<T>::nComponents;
+        double out[3] = {0, 0, 0};
+        VelaCodedContext c{};
+        c.kind = VELA_CODED_FUNCTION1;
+        c.nComponents = nc;
+        c.nFaces = 1;
+        c.value = out;
+        c.x = x;
+        c.patchIndex = -1;
+        c.patchName = where_.c_str();
+        c.fieldName = "";
+        coded::run(entry_, c, where_, 0, 0, 0, 0, "0");
+        T v{};
+        for (int k = 0; k < nc; ++k) FieldTraits<T>::setCmpt(v, k, static_cast<scalar>(out[k]));
+        return v;
+    }
+
+private:
+    coded::EntryFunction entry_;
+    std::string where_;
 };
 
 // OpenFOAM v2412 step: 1 on the closed interval [start, start + duration],
@@ -785,6 +817,23 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         (void)io::evaluateExpressionValue(text, 0.0);  // syntax check
         return std::make_unique<ExpressionF<T>>(std::move(text), key);
     }
+    if (type == "coded") {
+        coded::Source src;
+        src.kind = coded::Source::Kind::function1;
+        if (!coeffs.readIfPresent("name", src.name)) src.name = key;
+        src.fieldType = std::is_same_v<T, scalar> ? "scalar" : "vector";
+        src.code = coded::codeEntry(coeffs, "code");
+        src.codeInclude = coded::codeEntry(coeffs, "codeInclude");
+        src.localCode = coded::codeEntry(coeffs, "localCode");
+        if (src.code.empty()) fail(owner, key, "coded Function1 needs `code`");
+        io::notices().ignored(coeffs, "codeOptions",
+                              "VelaCFD compiles the code against its own interface header; compiler options for "
+                              "OpenFOAM libraries do not apply");
+        io::notices().ignored(coeffs, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
+        src.where = ctx;
+        src.caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+        return std::make_unique<CodedF<T>>(coded::load(src, std::cout), ctx);
+    }
     if (type == "step") {
         if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
         return std::make_unique<StepF<T>>(coeffs.getOrDefault<double>("start", 0.0), coeffs.get<double>("duration"));
@@ -797,27 +846,11 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
 }  // namespace
 
 std::vector<std::string> supportedFunction1Types() {
-    return {"constant",
-            "uniform",
-            "zero",
-            "one",
-            "table",
-            "tableFile",
-            "csvFile",
-            "tableFile",
-            "polynomial",
-            "sine",
-            "cosine",
-            "square",
-            "scale",
-            "linearRamp",
-            "squarePulse",
-            "step",
-            "expression",
-            "quadraticRamp",
-            "halfCosineRamp",
-            "quarterSineRamp",
-            "quarterCosineRamp"};
+    return {
+        "constant",         "uniform",    "zero",       "one",    "table",         "tableFile",      "csvFile",
+        "tableFile",        "polynomial", "sine",       "cosine", "square",        "scale",          "linearRamp",
+        "squarePulse",      "step",       "expression", "coded",  "quadraticRamp", "halfCosineRamp", "quarterSineRamp",
+        "quarterCosineRamp"};
 }
 
 template <class T>

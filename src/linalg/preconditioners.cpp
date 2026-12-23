@@ -199,4 +199,72 @@ void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scala
     copy(x, tmp);
 }
 
+// ------------------------------------------- sequential DIC/DILU (OpenFOAM)
+void SequentialDILUPreconditioner::update(const LduMatrix& A) {
+    A_ = &A;
+    const label n = A.nCells();
+    const label nf = A.addressing().nFaces();
+    if (rD_.size() != n) rD_ = Array<scalar>(n);
+    if (losortFor_ != A.addressing().id() || losort_.size() != nf) {
+        // Faces by neighbour, ties in face order (OpenFOAM's losort).
+        const std::vector<label>& up = A.addressing().hostUpper();
+        std::vector<label> count(static_cast<std::size_t>(n) + 1, 0), order(static_cast<std::size_t>(nf));
+        for (label f = 0; f < nf; ++f) ++count[static_cast<std::size_t>(up[f]) + 1];
+        for (label c = 0; c < n; ++c) count[c + 1] += count[c];
+        for (label f = 0; f < nf; ++f) order[static_cast<std::size_t>(count[up[f]]++)] = f;
+        losort_.assign(order);
+        losortFor_ = A.addressing().id();
+    }
+    const LduMatrixView M = A.view();
+    scalar* rD = rD_.data();
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            for (label c = 0; c < M.addr.nCells; ++c) rD[c] = M.diag[c];
+            for (label f = 0; f < M.addr.nFaces; ++f) {
+                const label l = M.addr.lowerAddr[f], u = M.addr.upperAddr[f];
+                rD[u] -= M.upper[f] * M.lower[f] / rD[l];
+            }
+            for (label c = 0; c < M.addr.nCells; ++c) rD[c] = scalar(1) / rD[c];
+        });
+}
+
+void SequentialDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const {
+    const LduMatrixView M = A_->view();
+    const scalar* rD = rD_.data();
+    const label* lo = losort_.data();
+    scalar* pw = w.data();
+    const scalar* pr = r.data();
+    // OpenFOAM's orders: DILU forward in neighbour (losort) order with the
+    // lower coefficients, backward in reverse face order with the upper
+    // ones; transposed, forward in face order with the upper ones and
+    // backward in reverse neighbour order with the lower ones. DIC: both
+    // in face order.
+    const scalar* fwd = transposed ? M.upper : M.lower;
+    const scalar* bwd = transposed ? M.lower : M.upper;
+    const bool fwdLosort = !symmetric_ && !transposed;
+    const bool bwdLosort = !symmetric_ && transposed;
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            for (label c = 0; c < M.addr.nCells; ++c) pw[c] = rD[c] * pr[c];
+            for (label k = 0; k < M.addr.nFaces; ++k) {
+                const label f = fwdLosort ? lo[k] : k;
+                const label u = M.addr.upperAddr[f];
+                pw[u] -= rD[u] * fwd[f] * pw[M.addr.lowerAddr[f]];
+            }
+            for (label k = M.addr.nFaces - 1; k >= 0; --k) {
+                const label f = bwdLosort ? lo[k] : k;
+                const label l = M.addr.lowerAddr[f];
+                pw[l] -= rD[l] * bwd[f] * pw[M.addr.upperAddr[f]];
+            }
+        });
+}
+
+void SequentialDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, false); }
+void SequentialDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, true); }
+
+std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
+    const LduMatrixView M = A_->view();
+    return {this, rD_.data(), losort_.data(), &A_->addressing(), M.diag, M.upper, M.lower};
+}
+
 }  // namespace vela::linalg

@@ -386,6 +386,10 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "parcelCloud") {
+                    for (const char* k : {"type", "libs", "executeControl", "writeControl"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.parcelClouds.push_back(n);
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -694,6 +698,8 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             refuse("thermophysicalTransport", file + ": " + type + " model " + model +
                                                   " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
                                                   "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+        t.temperatureGradientHeatFlux =
+            model == "eddyDiffusivity" || model == "nonUnityLewisEddyDiffusivity" || model == "Fourier";
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {

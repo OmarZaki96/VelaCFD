@@ -488,6 +488,23 @@ x component of the boundary's diagonal coefficients for every component
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
 
+### Stalled DIC/DILU solves
+
+VelaCFD's DIC and DILU preconditioners are multicolour (parallel on a GPU),
+which makes them weaker than OpenFOAM's natural-order factorisations. On
+ordinary meshes that costs a few iterations; on extreme ones (the 0.5 mm,
+strongly sheared ice cells of v2412's `windshieldDefrost`, with a
+conductivity of about 3000) a `PCG`/`PBiCGStab` solve can stop at `maxIter`
+far from the tolerance where OpenFOAM converges. GAMG does not rescue those
+solves either. So when such a solve reaches `maxIter` without converging,
+VelaCFD solves it again from the same initial guess with OpenFOAM's
+sequential DIC/DILU (`sequentialDIC`, `sequentialDILU`, natural face order)
+and the same controls, and reports one `approximated` notice for that
+solver entry. The sequential sweeps run on one thread, so they are slow on
+a GPU, but only for these solves. Solves that converge are unchanged (the
+cost is one copy of the initial guess). `VELA_DIC_SEQUENTIAL_FALLBACK=0`
+turns the fallback off. Coupled solves and GAMG are not affected.
+
 ### Cached gradients (`cache`)
 
 fvSolution's `cache { grad(U); }` (OpenFOAM `solution::cache`) is honoured

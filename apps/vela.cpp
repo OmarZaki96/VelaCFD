@@ -5,6 +5,7 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -842,10 +843,13 @@ int esiBannerVersion(const std::string& caseDir) {
     for (int i = 0; i < 12 && std::getline(in, line); ++i) {
         const auto at = line.find("Version:");
         if (at == std::string::npos) continue;
+        // "v2412" in the tutorials, "2412" in files that v2412's own
+        // utilities (foamDictionary, ...) rewrote.
         std::size_t k = line.find_first_not_of(' ', at + 8);
-        if (k == std::string::npos || line[k] != 'v') return 0;
+        if (k == std::string::npos) return 0;
+        if (line[k] == 'v') ++k;
         int v = 0, n = 0;
-        while (++k < line.size() && std::isdigit(static_cast<unsigned char>(line[k])) && n < 4) {
+        for (; k < line.size() && std::isdigit(static_cast<unsigned char>(line[k])) && n < 4; ++k) {
             v = 10 * v + (line[k] - '0');
             ++n;
         }

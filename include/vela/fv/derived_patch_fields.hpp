@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/coded_patch_function1.hpp"
+#include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/patch_fields.hpp"
 
@@ -379,6 +381,31 @@ public:
 private:
     scalar mass_ = 0, Cp_ = 0;
     long long timeIndex_ = -1;
+};
+
+// externalWallHeatFluxTemperature outside multi-region cases (the
+// multi-region solvers update it themselves): a wall given a power Q (W, a
+// Function1 of time, spread over the patch area), a flux q (W/m^2) or a heat
+// transfer coefficient h to an ambient Ta through optional layers
+// (thicknessLayers/kappaLayers). Every update recomputes the coefficients
+// from the fluid's kappaEff on the face (kappaMethod fluidThermo): power and
+// flux give refGrad = q/kappaEff and valueFraction 0; coefficient gives
+// hp = 1/(1/h + sum t/k), refValue Ta, refGrad 0 and valueFraction
+// hp/(hp + kappaEff deltaCoeffs).
+class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    Array<scalar> q_, h_;
+    // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
+    // every update (it may look up the temperature itself).
+    std::unique_ptr<CodedPatchFunction1<scalar>> hCoded_;
+    std::string fieldName_;
+    scalar area_ = 0, solidRes_ = 0;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
@@ -970,6 +997,9 @@ public:
     enum class Quantity { velocity, k, epsilon };
     AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // OpenFOAM 13 constructs it with valueFraction 1: before the first
+    // update an assignment leaves the profile (refValue).
+    void assign(const T* values, T* boundary) const override;
 
 private:
     std::vector<T> profile() const;
@@ -987,10 +1017,17 @@ template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {
 public:
     UniformFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~UniformFixedValuePatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
+    void setFromPatchFunction();
     std::unique_ptr<Function1<T>> uniformValue_;
+    // OpenFOAM.com: uniformValue is a PatchFunction1; a coded one gives
+    // values per face.
+    std::unique_ptr<CodedPatchFunction1<T>> patchFunction_;
+    // OpenFOAM v2412: an expression uniformValue is a patch expression.
+    std::unique_ptr<PatchExpression<T>> patchExpr_;
     bool set_ = false;
 };
 
@@ -1271,6 +1308,9 @@ class FreestreamPressurePatchField : public MixedPatchField<scalar> {
 public:
     FreestreamPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad comes from the coefficients, also after a
+    // field relaxation blended the face values (simpleFoam p.relax()).
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:

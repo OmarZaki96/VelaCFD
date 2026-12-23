@@ -119,6 +119,10 @@ struct FoundationOptions {
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;
+    // fvModels parcelCloud (the OpenFOAM 13 Lagrangian library's coupled
+    // parcel cloud): entry names. Only OpenFOAM Foundation `fluid`
+    // (single region, transient) applies them.
+    std::vector<std::string> parcelClouds;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -197,6 +201,10 @@ struct TurbulenceProperties {
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
     // number (0: unity Lewis number).
     double Sct = 0;
+    // OpenFOAM 13 eddyDiffusivity, nonUnityLewisEddyDiffusivity and Fourier:
+    // the heat flux is -fvc::laplacian(kappaEff, T) with an implicit
+    // laplacianCorrection(alphaEff, he), not fvm::laplacian(alphaEff, he).
+    bool temperatureGradientHeatFlux = false;
     std::string file;
     Dictionary dict;
 };

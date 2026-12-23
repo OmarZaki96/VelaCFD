@@ -1,0 +1,1 @@
+- `viewFactor` radiation runs cases written by OpenFOAM v2412 without `finalAgglom`: every wall face is then its own radiating surface, as v2412's `viewFactorsGen` writes them (multiRegionHeaterRadiation, externalSolarLoad).

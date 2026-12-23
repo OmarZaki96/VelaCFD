@@ -23,7 +23,11 @@ enum VelaCodedKind {
     VELA_CODED_FO_WRITE = 7,
     VELA_CODED_FO_END = 8,
     VELA_CODED_FO_DESTROY = 9,
-    VELA_CODED_STREAM = 10  // #codeStream in a dictionary
+    VELA_CODED_STREAM = 10,  // #codeStream in a dictionary
+    // coded Function1: value(x) of the argument x into value[0..nComponents)
+    VELA_CODED_FUNCTION1 = 11,
+    // coded PatchFunction1: value(x) on the patch (nFaces values)
+    VELA_CODED_PATCH_FUNCTION1 = 12
 };
 
 struct VelaCodedContext {
@@ -121,6 +125,16 @@ struct VelaCodedContext {
     // field of that name exists or the type is not supported.
     int (*registerField)(void* host, const char* name, int nComponents, const double* cells, const double* dims,
                          const char* patchType);
+
+    // coded Function1 / PatchFunction1: the argument of value(x).
+    double x;
+    // coded PatchFunction1: the patch's index in the boundary (for the
+    // boundary values that lookupField gives), -1 when unknown.
+    int patchIndex;
+    // coded PatchFunction1: value at x of a Function1 entry of the coded
+    // entry's dictionary (OpenFOAM's Function1<T>::New(key, dict) in the
+    // code); nComponents 1 or 3; 0 if there is no such entry.
+    int (*function1Value)(void* host, const char* key, int nComponents, double x, double* value);
 };
 }
-#define VELA_CODED_ABI 5
+#define VELA_CODED_ABI 6

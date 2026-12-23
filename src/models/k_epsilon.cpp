@@ -28,6 +28,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::devTwoSymmDdot;
 using detail::maxS;
@@ -421,7 +422,17 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             o[c] = maxS(r, psiMin);
         });
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
-    parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    if (io::foundationDialect()) {
+        // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
+        const label* fc = v.m.owner + v.m.nInternalFaces;
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar f = pb[b];
+                pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
+            });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
     for (label i = 0; i < psi.nPatches(); ++i) {
@@ -594,6 +605,10 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutkAtmRoughPatches_.push_back(pi);
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+            // The tutorials #include the whole atmospheric boundary layer
+            // dictionary here (OpenFOAM reads z0 only, and ignores the rest).
+            for (const char* key : {"flowDir", "zDir", "Uref", "Zref", "zGround"})
+                if (const io::Entry* e = nutData_.patches[i].dict.findEntry(key)) e->markUsed();
             for (std::size_t j = 0; j < n; ++j)
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt == "nutkFilmWallFunction") {
@@ -1687,7 +1702,7 @@ void KEpsilon::storeOldTimes() {
 }
 
 // OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
-// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu.
+// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu ...
 void KEpsilon::boundEpsilon13() {
     const label nc = k_.context().nCells();
     const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
@@ -1699,6 +1714,21 @@ void KEpsilon::boundEpsilon13() {
             const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
             if (ei[c] < b) ei[c] = b;
         });
+    // ... and on the patches that take an assignment.
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* eb = epsilon_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = (Cmu * (kb[f] * kb[f])) / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = eb[f] < b ? b : eb[f];
+        });
+    assignBoundaryValues(epsilon_, o);
 }
 
 void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {

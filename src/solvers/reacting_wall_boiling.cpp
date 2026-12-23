@@ -21,6 +21,7 @@
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -246,7 +247,7 @@ void TwoPhaseEulerSolver::readPhaseChangeWall(int i, label patch, const io::Dict
             if (const io::Dictionary* m = filmModel("CHFSubCoolModel", "HuaXu"))
                 w->Kburn = static_cast<scalar>(m->getOrDefault<double>("Kburn", 1.5));
             if (const io::Dictionary* m = filmModel("MHFModel", "Jeschar"))
-                w->Kmhf = static_cast<scalar>(m->getOrDefault<double>("Kmhf", 1));
+                w->Kmhf = static_cast<scalar>(m->getOrDefault<double>("Kmhf", io::v2412Dialect() ? 0.16 : 1));
             if (const io::Dictionary* m = filmModel("TDNBModel", "Schroeder"))
                 w->kg = static_cast<scalar>(m->getOrDefault<double>("kg", 1.666));
             if (const io::Dictionary* m = filmModel("filmBoilingModel", "Bromley")) {
@@ -341,20 +342,32 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
     }
     const scalar relax = static_cast<scalar>(w.relax->value(time_->value()));
     const Partition part{w.partitioning, w.alphaCrit, w.alphaLiquid1, w.alphaLiquid0};
+    // OpenFOAM v2412's rewrite of the wall function (see the liquid below).
+    const bool v24 = io::v2412Dialect();
     if (!w.liquid) {
-        // Vapour: alphat = (1 - fLiquid(1 - alpha_v)) calcAlphat(alphat)/max(alpha_v, 1e-8).
+        // Vapour: alphat = (1 - fLiquid(1 - alpha_v)) calcAlphat(alphat)/max(alpha_v, 1e-8);
+        // v2412: (1 - fLiquid(1 - av)) (calcAlphat + alpha)/max(av, 1e-8)
+        // with av = max(alpha_v, 1e-16).
         const scalar* av = ph.alpha->boundary().data();
         parallel_for(
             n, VELA_LAMBDA(label k) {
                 const label b = b0 + k, f = s0 + k;
-                const scalar fl = fLiquid(part, 1 - av[b]);
+                const scalar avw = v24 ? maxS(av[b], scalar(1e-16)) : av[b];
+                const scalar fl = fLiquid(part, 1 - avw);
                 const scalar at = jayAlphat(jc, ab[b], aw[b], hs[k], rb[b], kb[b], yb[b], mub[b],
                                             magV(uc[v.m.owner[f]] - ub[b]), magV(ub[b]));
-                ab[b] = (1 - fl) * at / maxS(av[b], scalar(1e-8));
+                ab[b] = (1 - fl) * (v24 ? at + aw[b] : at) / maxS(avw, scalar(1e-8));
             });
         return;
     }
-    // Liquid: the RPI heat flux partitioning.
+    // Liquid: the RPI heat flux partitioning. OpenFOAM v2412 differs from
+    // v1912 in: the latent heat L from the liquid's enthalpy at Tsat (not
+    // the cell's); the liquid temperature Tl = the cell's (v2412's
+    // liquidTatYplus has no effect: its y+ = 250 estimate is a shadowed
+    // local); the quenching flux restarting from zero each update; the
+    // CHF, MHF and film models taking both densities (and the vapour Cp)
+    // from the equations of state at (p_wall, Tsat); and Jeschar's MHF
+    // without its 0.09 factor (default Kmhf 0.16).
     const Phase& pv = phases_[static_cast<std::size_t>(w.other)];
     const thermo::FluidThermo& tv = *pv.thermo;
     const thermo::FluidThermo::MixtureView ml = th.mixtureView();
@@ -410,14 +423,15 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
             const scalar Prat = Pr / Prt;
             const scalar P = jayPsmooth(Prat);
             const scalar Tw = Tb[b], Tcc = Tc[c];
-            const scalar hw = eL ? hb[c] + pb[b] / rc[c] : hb[c];
+            const scalar hlc = v24 ? ml.face(b).HE(pb[b], tsc[k]) : hb[c];
+            const scalar hw = eL ? hlc + pb[b] / rc[c] : hlc;
             const scalar hv = mvv.face(b).HE(pb[b], tsc[k]);
             const scalar L = eV ? hv + pb[b] / rvb[b] - hw : hv - hw;
             const scalar liq = alb[b];
             const scalar fl = fLiquid(part, liq);
             const scalar TplusY250 = Prt * (std::log(jc.E * 250) / jc.kappa + P);
             const scalar Tplus = Prt * (std::log(jc.E * yPlus) / jc.kappa + P);
-            const scalar Tl = maxS(Tcc - 40, Tw - (TplusY250 / Tplus) * (Tw - Tcc));
+            const scalar Tl = v24 ? Tcc : maxS(Tcc - 40, Tw - (TplusY250 / Tplus) * (Tw - Tcc));
             const scalar Tsat = tsw[k];
             const scalar N = Cn * 9.922e5 * std::pow(maxS((Tw - Tsat) / 10, scalar(0)), scalar(1.805));
             const scalar rhoL = rb[b], rhoV = rvb[b];
@@ -436,28 +450,33 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
             scalar Qtb = 0, tDNB = scalar(1e15), TLeid = scalar(1e15), htcFilm = 0;
             if (film) {
                 const scalar Cpw = ml.face(b).Cp(pb[b], Tw);
+                // The CHF/MHF/film densities: the walls' (v1912), the
+                // equations of state at (p_wall, Tsat) (v2412).
+                const scalar rhoLs = v24 ? ml.face(b).rho(pb[b], Tsat) : rhoL;
+                const scalar rhoVs = v24 ? mvv.face(b).rho(pb[b], Tsat) : rhoV;
                 const scalar CHF =
-                    chfCn * rhoV * L *
-                    std::pow(sigmaPair * magG * (maxS(rhoL - rhoV, scalar(0)) / (rhoV * rhoV)), scalar(0.25));
+                    chfCn * rhoVs * L *
+                    std::pow(sigmaPair * magG * (maxS(rhoLs - rhoVs, scalar(0)) / (rhoVs * rhoVs)), scalar(0.25));
                 const scalar Pe = std::pow(sigmaPair, scalar(0.75)) /
-                                  (atl[b] * std::pow(magG * (rhoL - rhoV), scalar(0.25)) * sqrtS(rhoV));
-                const scalar JaSub = rhoL * Cpw * maxS(Tsat - Tl, scalar(0)) / (rhoV * L);
+                                  (atl[b] * std::pow(magG * (rhoLs - rhoVs), scalar(0.25)) * sqrtS(rhoVs));
+                const scalar JaSub = rhoLs * Cpw * maxS(Tsat - Tl, scalar(0)) / (rhoVs * L);
                 const scalar CHFSubCool = Kburn * (1 + 0.345 * JaSub / std::pow(Pe, scalar(0.25)));
                 const scalar CHFtotal = CHF * CHFSubCool;
                 const scalar W = scalar(1e-3) * ml.face(b).W;
                 tDNB = Tsat / (1 - std::log(2 * kg + 1) * (Rgas * Tsat) / (W * L));
-                const scalar MHF = Kmhf * 0.09 * rhoV * L *
-                                   (std::pow(sigmaPair / (magG * (rhoL - rhoV)), scalar(0.25)) *
-                                    sqrtS(magG * (rhoL - rhoV) / (rhoL + rhoV)));
+                const scalar MHF = Kmhf * (v24 ? scalar(1) : scalar(0.09)) * rhoVs * L *
+                                   (std::pow(sigmaPair / (magG * (rhoLs - rhoVs)), scalar(0.25)) *
+                                    sqrtS(magG * (rhoLs - rhoVs) / (rhoLs + rhoVs + (v24 ? kVSmallWb : scalar(0)))));
                 TLeid = TLeidenfrost;
                 // Bromley: the vapour's conductivity Cp alpha, viscosity and
                 // heat capacity on the face, and radiation.
-                const scalar CpV = mvv.face(b).Cp(pb[b], Tvb[b]);
-                const scalar kappaV = CpV * atv[b];
+                const scalar CpVw = mvv.face(b).Cp(pb[b], Tvb[b]);
+                const scalar kappaV = CpVw * atv[b];
+                const scalar CpV = v24 ? mvv.face(b).Cp(pb[b], Tsat) : CpVw;
                 const scalar dT = Tw - Tsat;
                 const scalar Tw2 = Tw * Tw, Ts2 = Tsat * Tsat;
                 const scalar htcRad = emissivity * kSigmaSB * (Tw2 * Tw2 - Ts2 * Ts2) / maxS(dT, scalar(1e-4));
-                htcFilm = filmCn * std::pow(kappaV * (kappaV * kappaV) * rhoV * (rhoL - rhoV) * magG *
+                htcFilm = filmCn * std::pow(kappaV * (kappaV * kappaV) * rhoVs * (rhoLs - rhoVs) * magG *
                                                 (L + 0.4 * CpV * maxS(dT, scalar(0))) /
                                                 (filmL * muv[b] * maxS(dT, scalar(1e-4))),
                                             scalar(0.25)) +
@@ -497,7 +516,8 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
                 const scalar aw2 = ahe[b];
                 const scalar hQ =
                     2 * (aw2 * Cpw) * fDep * sqrtS((0.8 / maxS(fDep, kSmallValue)) / (kPiWb * aw2 / rb[b]));
-                qq[k] = (1 - relax) * qq[k] + relax * A2 * hQ * maxS(Tw - Tl, scalar(0));
+                // v2412 zeroes the quenching flux before relaxing it.
+                qq[k] = (v24 ? scalar(0) : (1 - relax) * qq[k]) + relax * A2 * hQ * maxS(Tw - Tl, scalar(0));
                 ab[b] =
                     maxS(A1 * conv + ((qq[k] + mL[k] / abv[k]) / maxS(hs[k], scalar(1e-16))) / maxS(liq, scalar(1e-8)),
                          scalar(1e-8));

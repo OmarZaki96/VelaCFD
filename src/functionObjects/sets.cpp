@@ -1463,7 +1463,8 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     const std::string surf = d.get<std::string>("surface");
     namespace fs = std::filesystem;
     const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
-    if (!fs::exists(path)) throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    if (!io::fileExists(path.string()))
+        throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
     const std::string raw = io::readFileContents(path.string());
     const std::string ext = path.extension().string();
     utilities::TriSurfaceData t;
@@ -1684,7 +1685,8 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     const std::string surf = d.getOrDefault<std::string>("surfaceName", name);
     namespace fs = std::filesystem;
     const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
-    if (!fs::exists(path)) throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    if (!io::fileExists(path.string()))
+        throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
     const std::string raw = io::readFileContents(path.string());
     const std::string ext = path.extension().string();
     utilities::TriSurfaceData t;

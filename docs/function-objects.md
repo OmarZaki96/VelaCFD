@@ -686,7 +686,49 @@ nuTilda = k/omega take epsilon's, `R` = 2/3 k I - nut dev(twoSymm(grad U))
 takes k's, and `devReff` = -nuEff dev(twoSymm(grad U)), `L` = Cmu^0.75
 k^1.5/epsilon and `I` = sqrt(2k/3)/max(|U|, sqrt(2k/3)) are `calculated`
 (Cmu = 0.09), all as OpenFOAM v1912. For k-omega models epsilon = Cmu k
-omega keeps omega's boundary types (approximated).
+omega keeps omega's boundary types (approximated). OpenFOAM v2412 also
+estimates k and epsilon of Spalart-Allmaras (cases with a v2412 banner):
+k = cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad U)| and
+epsilon = sqrt(fv1) (sqrt(Cmu) k)^2 / (nuTilda + nut), with `calculated`
+patches, and adds SMALL to the denominators of `L` and `I` (v1912 too).
+`mag` and `magSqr` also take the symmetric tensors turbulenceFields writes
+(`turbulenceProperties:R`): sqrt(t && t).
+
+## momentumError and exprField (OpenFOAM v2412)
+
+`momentumError` writes `momentError` = div(phi, U) + grad(p) +
+divDevRhoReff, the residual of the steady momentum equation, with the
+divDevRhoReff of the run's model (- div(nuEff dev2(T(grad U))) -
+laplacian(nuEff, U), times rho in compressible solvers) and the case's
+`div(phi,U)`, `grad(p)`, `div((nuEff*dev2(T(grad(U)))))` and
+`laplacian(nuEff,U)` schemes, as v2412's incompressible/simpleFoam/airFoil2D
+tutorial. Its boundary values are those of the terms (grad(p) corrected by
+each patch's snGrad). `p`, `U` and `phi` name other fields. With
+`cellZones` (names or regular expressions) and `nLayers` it is computed on
+a sub-mesh, as v2412's zoneSubSet: the zones' cells grown by nLayers layers
+of face neighbours, with the fields' cell, face and patch values copied and
+the exposed faces in an empty patch (so the terms see nothing there). It
+writes `momentErrorMap`: the result on the zones' cells, zero elsewhere and
+in the added layers (rhoSimpleFoam/aerofoilNACA0012 matches v2412 to
+2e-13). The sub-mesh helper (`src/functionObjects/zone_sub_mesh.hpp`)
+serves other function objects too; decomposed runs and sub-meshes that cut
+a coupled patch are refused.
+
+`exprField` makes a field from an expression of the run's fields, in the
+expression language of setExprFields (`pos()`, `mag`, `magSqr`, `vector(...)`,
+`variables`, ...) plus `cellZone(<name>)` selections: `action new` (the
+default) creates `field` with zeroGradient patches, dimensionless unless
+`dimensions` is given; `action modify` sets an earlier exprField's field
+from the expression in the cells where the logical `fieldMask` holds and
+logs "set N of M values". It is evaluated at execute times and again at
+write times, as v2412 (compressible/rhoSimpleFoam/squareBend's total
+pressure). Refused: modifying the solver's own fields, `autowrite true`,
+`store false`, `functions<...>` entries and logical results.
+
+`syncObjects` exchanges the database values of `mappedMixedField`
+couplings with `sampleDatabase true` between the worlds of a multi-world
+run after each time step (see [parallel.md](parallel.md)); `root` is
+refused.
 
 `Lambda2` is computed exactly. The Ubuntu OpenFOAM v1912 package's own
 `Lambda2` differs from the exact value in part of the cells of 2D cases

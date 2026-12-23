@@ -18,7 +18,9 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/foam_eigen.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -327,7 +329,8 @@ void FieldOperation::execute() {
         switch (kind_) {
             case Kind::mag:
             case Kind::magSqr: {
-                if (!scalarField(fields_[0]) && !vectorField(fields_[0])) {
+                if (!scalarField(fields_[0]) && !vectorField(fields_[0]) &&
+                    !host_.functionObjectSymmTensors.count(fields_[0])) {
                     throw std::runtime_error("function object " + name_ + ": field " + fields_[0] + " not found");
                 }
                 const io::DimensionSet d = dimensionsOf(fields_[0]);
@@ -425,10 +428,25 @@ void FieldOperation::execute() {
             if (const fv::volScalarField* x = scalarField(fields_[0])) {
                 magScalar(x->internal().size(), x->internal().data(), sq, r.internal().data());
                 magScalar(x->boundary().size(), x->boundary().data(), sq, r.boundary().data());
-            } else {
-                const fv::volVectorField* v = vectorField(fields_[0]);
+            } else if (const fv::volVectorField* v = vectorField(fields_[0])) {
                 magVector(v->internal().size(), v->internal().data(), sq, r.internal().data());
                 magVector(v->boundary().size(), v->boundary().data(), sq, r.boundary().data());
+            } else {
+                // A symmetric tensor of an earlier function object (6 values
+                // xx xy xz yy yz zz per cell or face): sqrt(t && t).
+                const Host::HostSymmTensorField& t = host_.functionObjectSymmTensors.at(fields_[0]);
+                auto magT = [sq](const std::vector<double>& in) {
+                    std::vector<scalar> out(in.size() / 6);
+                    for (std::size_t i = 0; i < out.size(); ++i) {
+                        const double* a = &in[6 * i];
+                        const double m2 =
+                            a[0] * a[0] + a[3] * a[3] + a[5] * a[5] + 2 * (a[1] * a[1] + a[2] * a[2] + a[4] * a[4]);
+                        out[i] = static_cast<scalar>(sq ? m2 : std::sqrt(m2));
+                    }
+                    return out;
+                };
+                r.setInternal(magT(*t.internal));
+                r.boundary().assign(magT(*t.boundary));
             }
             break;
         }
@@ -611,8 +629,12 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},   {"R", {0, 2, -2}},     {"devReff", {0, 2, -2}},
         {"L", {0, 1, 0}},    {"I", {0, 0, 0}}};
     const auto& model = host.turbulence();
-    const bool hasK = model.findField("k") != nullptr;
-    const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
+    // v2412's SpalartAllmaras estimates k and epsilon (SpalartAllmarasBase
+    // k(), epsilon()); v1912's has none.
+    saEstimate_ = io::v2412Dialect() && dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
+    const bool hasK = saEstimate_ || model.findField("k") != nullptr;
+    const bool hasEps = saEstimate_ || model.findField("epsilon") != nullptr,
+               hasOmega = model.findField("omega") != nullptr;
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         const auto d = dims.find(f);
         if (d == dims.end()) throw std::runtime_error(dict.path() + ": turbulenceFields field " + f + " is not known");
@@ -626,7 +648,9 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         Item it;
         it.field = f;
         it.dims.exponents = {d->second[0], d->second[1], d->second[2], 0, 0, 0, 0};
-        if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
+        if (saEstimate_ && (f == "k" || f == "epsilon" || f == "R")) {
+            it.typesOf.clear();  // expressions of the model's fields: calculated
+        } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
         } else if (f == "omega" || f == "nuTilda") {
             it.typesOf = hasEps ? "epsilon" : "omega";
@@ -660,6 +684,44 @@ void TurbulenceFields::execute() {
     values(model.findField("omega"), omega[0], omega[1]);
     values(model.findField("nut"), nut[0], nut[1]);
     values(&model.nuEff(), nuEff[0], nuEff[1]);
+    if (saEstimate_) {
+        // k = cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad U)|,
+        // epsilon = sqrt(fv1) (sqrt(Cmu) k)^2 / (nuTilda + nut + SMALL),
+        // on cells and boundary faces (OpenFOAM field algebra).
+        const auto& sa = dynamic_cast<const models::SpalartAllmaras&>(model);
+        const scalar Cv1 = sa.coeffs().Cv1;
+        std::vector<double> nt[2], nu[2];
+        values(&sa.nuTilda(), nt[0], nt[1]);
+        const scalar* vc = sa.nuCells();
+        const scalar* vf = sa.nuFaces();
+        std::vector<scalar> nuC, nuB;
+        if (vc) {
+            nuC.resize(static_cast<std::size_t>(ctx.nCells()));
+            nuB.resize(static_cast<std::size_t>(ctx.nBoundaryFaces()));
+            mem::copyBackendToHost(nuC.data(), vc, nuC.size() * sizeof(scalar));
+            mem::copyBackendToHost(nuB.data(), vf, nuB.size() * sizeof(scalar));
+        }
+        const auto g = fv::fvc::grad(host_.U(), host_.schemes().grad("grad(" + host_.U().name() + ")"));
+        const std::vector<Tensor> G[2] = {g.internalToHost(), g.boundaryToHost()};
+        const double nu0 = host_.nu();
+        for (int w = 0; w < 2; ++w) {
+            k[w].assign(nt[w].size(), 0.0);
+            eps[w].assign(nt[w].size(), 0.0);
+            for (std::size_t i = 0; i < nt[w].size(); ++i) {
+                const double nuL = vc ? static_cast<double>(w == 0 ? nuC[i] : nuB[i]) : nu0;
+                if (!(nuL > 0)) continue;  // empty faces
+                const double chi = nt[w][i] / nuL, chi3 = chi * chi * chi;
+                const double fv1 = chi3 / (chi3 + static_cast<double>(Cv1) * Cv1 * Cv1);
+                const Tensor& t = G[w][i];
+                const double sxy = 0.5 * (t.xy + t.yx), sxz = 0.5 * (t.xz + t.zx), syz = 0.5 * (t.yz + t.zy);
+                const double magS =
+                    std::sqrt(t.xx * t.xx + t.yy * t.yy + t.zz * t.zz + 2 * (sxy * sxy + sxz * sxz + syz * syz));
+                k[w][i] = std::cbrt(fv1) * nt[w][i] * std::sqrt(2.0 / Cmu) * magS;
+                const double sk = std::sqrt(Cmu) * k[w][i];
+                eps[w][i] = std::sqrt(fv1) * sk * sk / (nt[w][i] + nut[w][i] + 1e-15);
+            }
+        }
+    }
     for (int w = 0; w < 2; ++w) {
         if (eps[w].empty() && !omega[w].empty()) {
             for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(Cmu * k[w][i] * omega[w][i]);
@@ -734,6 +796,7 @@ void TurbulenceFields::execute() {
             }
             host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
                                                                                    &it.tensorBoundary};
+            host_.functionObjectDimensions["turbulenceProperties:" + it.field] = it.dims;
             continue;
         }
         std::vector<double> out[2];
@@ -755,10 +818,10 @@ void TurbulenceFields::execute() {
                 } else if (it.field == "nuEff") {
                     v = nuEff[w][i];
                 } else if (it.field == "L") {
-                    v = div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
+                    v = std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15);  // + eps0 (SMALL)
                 } else if (it.field == "I") {
                     const double up = std::sqrt(2.0 / 3.0 * std::max(k[w][i], 0.0));
-                    v = div(up, std::max(static_cast<double>(mag(U[w][i])), up));
+                    v = up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15);  // U0 = SMALL
                 }
                 out[w][i] = v;
             }
@@ -865,12 +928,14 @@ void PecletNo::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
+    // "all <mesh region>" (region0, or the region of a multi-region case).
+    const std::string meshRegion = host.regionName().empty() ? "region0" : host.regionName();
     if (!dict.found("regionType") && dict.found("cellZone")) {
         // OpenFOAM 13 fvCellSet: cellZone <name>, "all" for every cell.
         selection_ = dict.get<std::string>("cellZone");
-        region_ = selection_ == "all" ? "all region0" : "cellZone " + selection_;
+        region_ = selection_ == "all" ? "all " + meshRegion : "cellZone " + selection_;
     } else if (regionType == "all") {
-        region_ = "all region0";
+        region_ = "all " + meshRegion;
     } else if (regionType == "cellZone") {
         region_ = "cellZone " + dict.get<std::string>("name");
     } else {
@@ -886,6 +951,10 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    // OpenFOAM v2412's postOperation (none, mag, sqrt): only the default.
+    if (const std::string post = dict.getOrDefault<std::string>("postOperation", "none"); post != "none") {
+        throw std::runtime_error(dict.path() + ": postOperation " + post + " is not supported yet (none)");
+    }
     // OpenFOAM v1912's initialise() ends its (otherwise empty) report with
     // two newlines.
     if (log_) {
@@ -905,7 +974,7 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
 }
 
 void VolFieldValue::setCells() {
-    if (region_ == "all region0") {
+    if (region_.rfind("all ", 0) == 0) {
         cells_.resize(static_cast<std::size_t>(host_.context().mesh().nCells()));
         std::iota(cells_.begin(), cells_.end(), 0);
         return;

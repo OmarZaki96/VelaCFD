@@ -718,6 +718,10 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
+    // solution altogether (the field, its boundary values included, stays
+    // as it is, and nothing is logged).
+    if (solver.controls().maxIter == 0) return {};
     const FvContext& ctx = context();
     if (const Overset* ov = ctx.overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {
