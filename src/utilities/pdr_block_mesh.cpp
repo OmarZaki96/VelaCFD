@@ -40,6 +40,8 @@ constexpr const char* kTool = "PDRblockMesh";
 // Info output at the controlDict's writePrecision.
 struct Out {
     int precision = 6;
+    // v2412's flatOutput: (a b ...), without the size.
+    bool esi24 = false;
     std::string num(double v) const {
         std::ostringstream os;
         os.precision(precision);
@@ -55,17 +57,18 @@ struct Out {
             else
                 return std::to_string(x);
         };
-        bool uniform = v.size() > 1;
+        bool uniform = v.size() > 1 && !esi24;
         for (std::size_t i = 1; uniform && i < v.size(); ++i) uniform = v[i] == v[0];
         if (uniform) return std::to_string(v.size()) + "{" + str(v[0]) + "}";
-        std::string s = std::to_string(v.size()) + "(";
+        std::string s = (esi24 ? std::string() : std::to_string(v.size())) + "(";
         for (std::size_t i = 0; i < v.size(); ++i) s += (i ? " " : "") + str(v[i]);
         return s + ")";
     }
 };
 
-std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double scale, const Out& out,
-                                bool verbose = true) {
+// (`expand`: v2412's top-level expansion type, uniform | ratio | relative.)
+std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double scale, const Out& out, bool verbose = true,
+                                const std::string& expand = "ratio") {
     static const char* const names[] = {"x", "y", "z"};
     const std::string where = std::string(names[cmpt]) + " direction";
     if (verbose) std::cout << "Reading grid control for " << names[cmpt] << " direction\n";
@@ -93,7 +96,23 @@ std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double sca
         if (r < 0) r = 1.0 / (-r);
     if (!ratios.empty() && ratios.size() != nSegments)
         fatal("Mismatch in number of expansion ratios and divisions: in " + where);
-    if (ratios.empty()) {
+    if (out.esi24) {
+        // v2412: no ratios = uniform spacing (said unless asked for);
+        // `relative` ratios are per cell, the geometric one r^(n-1).
+        if (ratios.empty()) {
+            ratios.assign(nSegments, 1.0);
+            if (verbose && expand != "uniform") std::cout << "Warning: no 'ratios', use uniform spacing\n";
+        } else if (expand == "uniform") {
+            ratios.assign(nSegments, 1.0);
+        } else if (expand == "relative") {
+            if (verbose) std::cout << "  relative : " << out.flat(ratios) << "\n";
+            for (std::size_t s = 0; s < nSegments; ++s)
+                ratios[s] = divisions[s] > 1 ? std::pow(ratios[s], double(divisions[s] - 1)) : 1.0;
+            if (verbose) std::cout << "    ratios : " << out.flat(ratios) << "\n";
+        } else if (verbose) {
+            std::cout << "    ratios : " << out.flat(ratios) << "\n";
+        }
+    } else if (ratios.empty()) {
         ratios.assign(nSegments, 1.0);
         if (verbose) std::cout << "Warning: 'ratios' not specified, using constant spacing\n";
     } else if (verbose) {
@@ -125,25 +144,34 @@ struct BoundaryEntry {
     label size = 0;
 };
 
+// v2412's `expansion` (uniform | ratio | relative; default ratio).
+std::string expansionType(const io::Dictionary& dict, const Out& out) {
+    if (!out.esi24) return "ratio";
+    const std::string e = dict.getOrDefault<std::string>("expansion", "ratio");
+    if (e != "uniform" && e != "ratio" && e != "relative") fatal("expansion " + e + " (uniform, ratio or relative)");
+    return e;
+}
+
 }  // namespace
 
 std::array<std::vector<double>, 3> readPDRblockGrid(const io::Dictionary& dict, int precision) {
     Out out;
     out.precision = precision;
+    out.esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
     const double scale = dict.getOrDefault<double>("scale", -1.0);
     std::array<std::vector<double>, 3> grid;
     for (int c = 0; c < 3; ++c)
         grid[static_cast<std::size_t>(c)] = gridControl(dict.subDict(c == 0   ? "x"
                                                                      : c == 1 ? "y"
                                                                               : "z"),
-                                                        c, scale, out, false);
+                                                        c, scale, out, false, expansionType(dict, out));
     return grid;
 }
 
 int runPDRblockMesh(const std::vector<std::string>& argv) {
     try {
         std::string caseDir = ".", dictPath, timeName;
-        bool noClean = false;
+        bool noClean = false, noOuter = false;
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             if (s == "-case" && i + 1 < argv.size()) {
@@ -154,10 +182,13 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
                 timeName = argv[++i];
             } else if (s == "-noClean") {
                 noClean = true;
+            } else if (s == "-no-outer") {
+                noOuter = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela PDRblockMesh [-case <dir>] [-dict <file>] [-noClean] [-time <time>]\n"
-                             "Create a rectilinear polyMesh from system/PDRblockMeshDict, as OpenFOAM's\n"
-                             "PDRblockMesh does.\n";
+                std::cout
+                    << "Usage: vela PDRblockMesh [-case <dir>] [-dict <file>] [-noClean] [-no-outer] [-time <time>]\n"
+                       "Create a rectilinear polyMesh from system/PDRblockMeshDict, as OpenFOAM's\n"
+                       "PDRblockMesh does.\n";
                 return 0;
             } else {
                 io::refuse(kTool, s + " is not supported");
@@ -167,6 +198,9 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         Out out;
         out.precision = wo.precision > 0 ? wo.precision : 6;
+        const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        out.esi24 = esi24;
+        if (noOuter && !esi24) io::refuse(kTool, "-no-outer (an OpenFOAM v2412 option)");
         std::string instance = "constant";
         bool useTime = false;
         if (!timeName.empty() && timeName != "constant") {
@@ -195,7 +229,7 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
             grid[static_cast<std::size_t>(c)] = gridControl(dict.subDict(c == 0   ? "x"
                                                                          : c == 1 ? "y"
                                                                                   : "z"),
-                                                            c, scale, out);
+                                                            c, scale, out, true, expansionType(dict, out));
         const label ni = static_cast<label>(grid[0].size()) - 1, nj = static_cast<label>(grid[1].size()) - 1,
                     nk = static_cast<label>(grid[2].size()) - 1;
         auto nBoundaryFaces = [&](int shapeFace) -> label {
@@ -285,6 +319,38 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
         for (std::size_t p = 0; p < patches.size(); ++p)
             std::cout << "    patch: " << p << " (size: " << patches[p].size << " type: " << patches[p].type
                       << ") name: " << patches[p].name << " faces: " << out.flat(patches[p].faces) << "\n";
+        // v2412's outer region (none | extend | box | sphere): reported; an
+        // active one is meshed by blockMesh generation (not ported) unless
+        // -no-outer.
+        if (esi24) {
+            std::string outerType = "none";
+            const io::Dictionary* od = dict.findDict("outer");
+            if (od) outerType = od->getOrDefault<std::string>("type", "none");
+            if (outerType != "none" && outerType != "extend" && outerType != "box" && outerType != "sphere")
+                fatal("outer: unknown type " + outerType + " (none, extend, box or sphere)");
+            if (outerType == "none") {
+                std::cout << "No outer region\n";
+            } else {
+                if (!noOuter)
+                    io::refuse(kTool, "an active outer region (type " + outerType +
+                                          "; v2412 meshes it by blockMesh generation)");
+                // getLazyPair: one value or a pair.
+                auto pair = [&](const char* key) {
+                    const io::TokenList& t = od->lookupStream(key);
+                    std::vector<double> v;
+                    for (const auto& tk : t)
+                        if (tk.isNumber()) v.push_back(tk.number());
+                    if (v.size() == 1) v.push_back(v[0]);
+                    if (v.size() != 2) fatal(std::string("outer: ") + key + " must be one value or a pair");
+                    return v;
+                };
+                const std::vector<double> sizes = pair("size"), cells = pair("nCells");
+                std::cout << "Has outer region: " << outerType
+                          << "\n onGround : " << (od->getOrDefault<bool>("onGround", false) ? "true" : "false")
+                          << "\n    sizes : (" << out.num(sizes[0]) << " " << out.num(sizes[1]) << ")\n   nCells : ("
+                          << static_cast<long>(cells[0]) << " " << static_cast<long>(cells[1]) << ")\n";
+            }
+        }
 
         if (useTime) std::cout << "Writing polyMesh to " << instance << "\n\n";
         const fs::path outDir = fs::path(caseDir) / instance / "polyMesh";
@@ -293,6 +359,9 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
             fs::remove_all(outDir);
         }
         std::cout << "\nCreating polyMesh from PDRblockMesh\n";
+        if (esi24)
+            std::cout << (noOuter ? "Outer region disabled, using ijk generation\n"
+                                  : "Outer region is inactive, using ijk generation\n");
 
         PolyMesh mesh;
         auto pointLabel = [&](label i, label j, label k) { return i + (ni + 1) * (j + (nj + 1) * k); };
