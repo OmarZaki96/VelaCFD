@@ -435,6 +435,7 @@ private:
     void updateShapeBounds();
     std::vector<scalar> shapeDesignVariables() const;
     std::vector<scalar> shapeIsqpCorrection();
+    void ensureShapeIsqp();
     void writeShapeBounds(std::string& designVariablesFile, const io::WriteOptions& o) const;
     // Bounded control-point movement of a correction (one entry per control
     // point of all boxes).

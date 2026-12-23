@@ -150,15 +150,21 @@ void AdjointOptimisationSolver::updateShapeBounds() {
     }
 }
 
-std::vector<scalar> AdjointOptimisationSolver::shapeIsqpCorrection() {
+// v2412 constructs ISQP with the update method, so its whole (zero)
+// state is written at the first write time, before any update.
+void AdjointOptimisationSolver::ensureShapeIsqp() {
+    if (isqp_) return;
     if (!boundsInit_) initShapeBounds();
+    const bool bounds = !dvLower_.empty() && !dvUpper_.empty();
+    isqp_ = std::make_shared<Isqp>();
+    isqp_->read(*isqpCoeffs_, shapeDesignVariables().size(), activeDesignVars_.size(),
+                static_cast<std::size_t>(nConstraintValues()), bounds, log_);
+}
+
+std::vector<scalar> AdjointOptimisationSolver::shapeIsqpCorrection() {
+    ensureShapeIsqp();
     const std::vector<scalar> x = shapeDesignVariables();
     const bool bounds = !dvLower_.empty() && !dvUpper_.empty();
-    if (!isqp_) {
-        isqp_ = std::make_shared<Isqp>();
-        isqp_->read(*isqpCoeffs_, x.size(), activeDesignVars_.size(), static_cast<std::size_t>(nConstraintValues()),
-                    bounds, log_);
-    }
     Isqp::Inputs in;
     in.x = &x;
     in.active = &activeDesignVars_;

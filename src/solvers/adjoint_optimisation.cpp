@@ -1071,6 +1071,9 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     }
     log_ << "Found 0 adjoint solvers acting as constraints\n";
     if (steadyOpt_) readOptimisationLoop();
+    // v2412 builds the ISQP update method with the optimisation loop, so its
+    // whole (zero) state is written at the first write time.
+    if (steadyOpt_ && v2412Layout_ && updateMethod_ == "ISQP" && isqpCoeffs_ && !boxes_.empty()) ensureShapeIsqp();
 }
 
 // steadyOptimisation: optimisationType shapeOptimisation, the update method
