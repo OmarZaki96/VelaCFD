@@ -531,6 +531,9 @@ private:
     // OpenFOAM 13: the face zone of a `faceZone { type ...; }` generator.
     std::unique_ptr<io::Zone> generatedZone_;
     std::string operation_, weightField_;
+    // OpenFOAM 13: weightField or weightFields, multiplied together and
+    // applied to every summing operation.
+    std::vector<std::string> foundationWeights_;
     std::vector<std::string> fields_;
     double scaleFactor_ = 1;
     std::vector<double> magSf_, Sf_;  // this processor's patch faces

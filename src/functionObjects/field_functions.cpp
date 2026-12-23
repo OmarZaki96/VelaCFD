@@ -1198,8 +1198,16 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         region_ = regionType + " " + regionName;
     }
     // v1912 reads weightField for every operation; the weighted ones and
-    // uniformity use it.
-    if (operation_.rfind("weighted", 0) == 0) {
+    // uniformity use it. OpenFOAM 13 has no weighted operations: the
+    // product of weightFields (or the one weightField) weights sum, sumMag,
+    // orientedSum, average, areaAverage, areaIntegrate and the areaNormal
+    // operations.
+    if (io::foundationDialect() && (dict.found("weightFields") || dict.found("weightField"))) {
+        if (dict.found("weightFields"))
+            foundationWeights_ = dict.get<std::vector<std::string>>("weightFields");
+        else
+            foundationWeights_ = {dict.get<std::string>("weightField")};
+    } else if (operation_.rfind("weighted", 0) == 0) {
         weightField_ = dict.get<std::string>("weightField");
     } else if (const io::Entry* e = dict.findEntry("weightField")) {
         e->markUsed();
@@ -1487,6 +1495,21 @@ void SurfaceFieldValue::write() {
             }
         }
     }
+    // OpenFOAM 13: the product of the weight fields' face values (scalar).
+    std::vector<double> w13;
+    if (!foundationWeights_.empty()) {
+        w13.assign(nf, 1.0);
+        for (const std::string& wn : foundationWeights_) {
+            int nc = 0;
+            const std::vector<double> wv = patchValues(wn, nc);
+            if (nc != 1)
+                throw std::runtime_error("function object " + name_ + ": weight field " + wn +
+                                         (nc == 0 ? " not found" : " is not a scalar field"));
+            for (std::size_t f = 0; f < nf; ++f) w13[f] *= wv[f];
+        }
+    }
+    // OpenFOAM's stabilise(x, vSmall).
+    const auto stabilise = [](double x) { return x >= 0 ? x + 1e-300 : x - 1e-300; };
     struct Out {
         std::string column, field;
         int nc;
@@ -1542,33 +1565,45 @@ void SurfaceFieldValue::write() {
             outs.push_back(o);  // independent of scaleFactor
             continue;
         } else if (normal) {
-            double num = 0;
+            double num = 0, den = 0;
             for (std::size_t f = 0; f < nf; ++f) {
-                num += at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2];
+                const double wf = w13.empty() ? 1.0 : w13[f];
+                num += wf * (at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2]);
+                den += std::abs(wf) * magSf_[f];
             }
             num = parallel::sum(static_cast<scalar>(num));
-            o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
+            if (w13.empty()) {
+                o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
+            } else {
+                // OpenFOAM 13: sum(w U . Sf) / sum(|w Sf|).
+                den = parallel::sum(static_cast<scalar>(den));
+                o.v[0] = operation_ == "areaNormalAverage" ? num / den : num;
+            }
         } else {
             // orientedSum (OpenFOAM 13): the faceZone values times the
             // flipMap signs.
             const bool signVolume = operation_ == "orientedSum" && patch_ < 0;
             for (int c = 0; c < nc; ++c) {
                 double num = 0, den = 0;
+                // OpenFOAM 13 weights: sum(w x), sum(w |x|), sum(sign w x),
+                // sum(w x)/sum(w), sum(w A x)/sum(w A), sum(w A x).
+                const bool weighted13 = !w13.empty() && operation_ != "CoV";
                 for (std::size_t f = 0; f < nf; ++f) {
-                    const double xf = at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
+                    const double w13f = weighted13 ? w13[f] : 1.0;
+                    const double xf = w13f * at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
                     const double wAf = wA.empty() ? A : wA[f];
                     if (operation_ == "sum") {
                         num += xf;
                     } else if (operation_ == "orientedSum") {
                         num += signVolume && f < zoneSign_.size() ? zoneSign_[f] * xf : xf;
                     } else if (operation_ == "sumMag") {
-                        num += std::abs(xf);
+                        num += w13f * std::abs(at(f, c));
                     } else if (operation_ == "average") {
                         num += xf;
-                        den += 1;
+                        den += w13f;
                     } else if (operation_ == "areaAverage" || operation_ == "CoV") {
                         num += A * xf;
-                        den += A;
+                        den += w13f * A;
                     } else if (operation_ == "areaIntegrate") {
                         num += A * xf;
                     } else if (operation_ == "weightedSum") {
@@ -1586,6 +1621,7 @@ void SurfaceFieldValue::write() {
                 num = parallel::sum(static_cast<scalar>(num));
                 den = parallel::sum(static_cast<scalar>(den));
                 double r = den != 0 ? num / den : num;
+                if (weighted13 && (operation_ == "average" || operation_ == "areaAverage")) r = num / stabilise(den);
                 if (operation_ == "CoV") {
                     const double mean = r;
                     double s2 = 0;

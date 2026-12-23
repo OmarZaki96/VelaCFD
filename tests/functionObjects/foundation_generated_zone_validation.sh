@@ -8,6 +8,12 @@
 #   lidAvg    faceZone { type box; ...; zone { type patch; patch movingWall; } }
 #             (the lid faces with centres in a box), areaAverage of p and U
 #   wallsSum  faceZone { type patch; patches (...); name walls; }, sum of p
+# and OpenFOAM 13's weights (weightField, or the product of weightFields,
+# applied to sum, average and areaAverage alike; v1912 weights only its
+# weighted* operations):
+#   weightedSum       sum of p and U on movingWall, weightField p
+#   weightedAverages  areaAverage of p and U on movingWall, weightFields (p p)
+#   weightedMean      average of p on fixedWalls, weightField p
 # on a laminar 2-D lid-driven cavity (OpenFOAM 13 incompressibleFluid, 4
 # steps, linear schemes, tight tolerances). OpenFOAM v1912, which CI
 # installs, is not OpenFOAM 13, so the output files are compared with the
@@ -31,7 +37,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationGeneratedZone"
-FOS="lidAvg wallsSum"
+FOS="lidAvg wallsSum weightedSum weightedAverages weightedMean"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() { printf 'FoamFile { format ascii; class %s; object %s; }\n' "$1" "$2"; }
@@ -79,6 +85,33 @@ functions
         faceZone { type patch; patches (fixedWalls movingWall); name walls; }
         operation sum;
         fields (p);
+    }
+    weightedSum
+    {
+        type surfaceFieldValue; libs ("libfieldFunctionObjects.so");
+        writeControl timeStep; writeInterval 1; writeFields no;
+        patch movingWall;
+        operation sum;
+        fields (p U);
+        weightField p;
+    }
+    weightedAverages
+    {
+        type surfaceFieldValue; libs ("libfieldFunctionObjects.so");
+        writeControl timeStep; writeInterval 1; writeFields no;
+        patch movingWall;
+        operation areaAverage;
+        fields (p U);
+        weightFields (p p);
+    }
+    weightedMean
+    {
+        type surfaceFieldValue; libs ("libfieldFunctionObjects.so");
+        writeControl timeStep; writeInterval 1; writeFields no;
+        patch fixedWalls;
+        operation average;
+        fields (p);
+        weightField p;
     }
 }
 X
