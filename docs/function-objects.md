@@ -355,9 +355,12 @@ type ...; axis ...; ... } )`, written to
 `<set>_<vector fields>.xy` at write times, in OpenFOAM's raw layout. Set
 types: `uniform` (`start`, `end`, `nPoints`), `face` (where the line
 crosses faces), `midPoint` (the middle of each cell the line crosses),
-`midPointAndFace` and `cloud` (`points`); `axis` is `x`, `y`, `z`, `xyz` or
+`midPointAndFace`, `cloud` (`points`) and `cellCentre` (every cell centre,
+inside `bounds (min) (max)` if given; `axis` defaults to `xyz`, and its
+`distance` is the global cell index); `axis` is `x`, `y`, `z`, `xyz` or
 `distance`. As in OpenFOAM v1912, a line set starts at the first face after
-`start` and, when `end` is inside the mesh, finishes the cell that holds
+`start` (or at `start` itself when it lies on a face of its cell) and, when
+`end` is inside the mesh and not on a face, finishes the cell that holds
 it, and a uniform point on a face takes the cell the line enters. Values
 are cell values (`interpolationScheme cell`) or `cellPoint` values; the
 other interpolation schemes are reported as approximated. Other set types and
@@ -1426,7 +1429,7 @@ and compares every output:
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
-| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
+| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud, cellCentre; lines starting inside and outside the mesh, a line ending on a face) | 1.2e-10 |
 | pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
 | pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |

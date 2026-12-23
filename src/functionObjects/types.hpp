@@ -737,6 +737,7 @@ private:
         std::string name, type, axis;
         Vec3 start{};
         bool cumulative = false;   // distance along the points (cloud)
+        bool keyDistance = false;  // distance = the sample key (cellCentre: global cell index)
         std::vector<double> keys;  // order along the set
         std::vector<Vec3> points;
         std::vector<label> cells;
