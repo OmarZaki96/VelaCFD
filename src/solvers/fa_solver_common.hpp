@@ -84,6 +84,10 @@ inline void markUsedTree(const io::Entry& e) {
 inline void readSolutionCommon(const io::Dictionary& d) {
     if (const io::Entry* e = d.findEntry("solvers")) e->markUsed();
     if (const io::Entry* e = d.findEntry("relaxationFactors")) markUsedTree(*e);
+    // cache { grad(h); }: v2412's finite-area gradScheme recalculates a
+    // cached gradient whenever its field changed (upToDate), so on these
+    // static area meshes caching gives the same values.
+    if (const io::Entry* e = d.findEntry("cache")) markUsedTree(*e);
 }
 // v2412 keeps the finite-area files of a single area region under
 // finite-area/: system/finite-area/{faSchemes,faSolution} and

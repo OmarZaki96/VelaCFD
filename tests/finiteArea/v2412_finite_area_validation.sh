@@ -17,8 +17,10 @@
 # every point of a column, so the cells stay valid), which bends the top
 # patch, the area mesh, in both directions. Cs comes in at the inlet edges and
 # is carried by a uniform surface velocity (1, 0, 0) and diffused (Ds 0.01);
-# 10 steps of 0.05. Cs (finite-area), Cvf and U must agree within 1e-10 of
-# their largest reference value (they agree to ~1e-15).
+# 10 steps of 0.05. Cs and the surfaceCourantNumber field (finite-area), Cvf
+# and U must agree within 1e-10 of their largest reference value (they agree
+# to ~1e-15), and the function object's surfaceCourantNumber.dat must be the
+# same file.
 # Must-fail control: the same case with VELA_OPENFOAM_DIALECT=v1912 (v1912
 # point normals) must FAIL against the references.
 #
@@ -82,6 +84,15 @@ application surfactantFoam;
 startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.05;
 writeControl timeStep; writeInterval 10; writeFormat ascii; writePrecision 17;
 writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable no;
+functions
+{
+    courant
+    {
+        type surfaceCourantNumber; libs (regionFaModels); area region0;
+        result surfaceCourantNumberField; phis phis; writePrecision 8;
+        executeControl timeStep; executeInterval 1; writeControl writeTime;
+    }
+}
 EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -165,7 +176,8 @@ open(p, "w").write(head + sep + pat.sub(move, body))
 EOF
 }
 
-AREA_FIELDS="Cs"
+AREA_FIELDS="Cs surfaceCourantNumberField"
+DAT=postProcessing/courant/0/surfaceCourantNumber.dat
 VOL_FIELDS="Cvf U"
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of
@@ -178,6 +190,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     mkdir -p "$REF/finite-area"
     for f in $VOL_FIELDS; do cp "$of/$END/$f" "$REF/"; done
     for f in $AREA_FIELDS; do cp "$of/$END/finite-area/$f" "$REF/finite-area/"; done
+    cp "$of/$DAT" "$REF/"
     echo "references written to $REF"
     exit 0
 fi
@@ -198,6 +211,11 @@ compareCase() {  # label case-dir
     python3 "$FIELDS" "$d/$END" "$REF" "$TOL" $VOL_FIELDS || ok=1
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$d/$END/finite-area" "$REF/finite-area" "$TOL" $AREA_FIELDS || ok=1
+    if cmp -s "$d/$DAT" "$REF/surfaceCourantNumber.dat"; then
+        echo "  surfaceCourantNumber.dat: same file"
+    else
+        echo "  surfaceCourantNumber.dat: differs"; diff "$d/$DAT" "$REF/surfaceCourantNumber.dat" | head -5; ok=1
+    fi
     [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
 }
 fail=0

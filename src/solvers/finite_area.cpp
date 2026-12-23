@@ -166,6 +166,7 @@ void SurfactantSolver::runFunctionObjects() {
     const fa::FaMesh& m = *mesh_;
     functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
                                                   time_->timeName(), time_->timeIndex(), time_->writeTime()};
+    st.edgeFields = {{"phis", &phis_}};
     functions_->afterStep(m, st,
                           [&]() {
                               return std::vector<functionObjects::AreaFieldValues>{
@@ -612,6 +613,7 @@ void LiquidFilmSolver::runFunctionObjects() {
     const fa::FaMesh& m = *mesh_;
     functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
                                                   time_->timeName(), time_->timeIndex(), time_->writeTime()};
+    st.edgeFields = {{"phis", &phis_}, {"phi2s", &phi2s_}};
     functions_->afterStep(m, st,
                           [&]() {
                               const std::size_t nf = m.Nf.size();

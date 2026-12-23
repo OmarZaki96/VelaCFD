@@ -1647,6 +1647,13 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   weighted by the inverse squared side lengths) and the skew correction
   vectors are always kept (v1912 drops them below a skewness of 0.1). The
   planeTransport and sphereTransport tutorials match v2412 to round-off.
+  The v2412 `surfaceCourantNumber` function object runs in these solvers:
+  `0.5 deltaT sum|phis|/S` per face, its min, max and mean in
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and the
+  field (`result`, zeroGradient patches) at its write times; a `cache`
+  sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
+  gradient whenever its field changed, so it changes nothing). The
+  liquidFilmFoam cylinder tutorial matches v2412.
 
 ## Where newer releases compute something else
 
