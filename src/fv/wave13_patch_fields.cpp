@@ -6,11 +6,13 @@
 // constant/waveProperties and constant/g; the patch values are computed on
 // the host in double precision, as OpenFOAM 13 does, and uploaded.
 
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "vela/core/exec.hpp"
@@ -41,6 +43,7 @@ struct State : RegistryObject {
     std::unique_ptr<WaveMesh> faces;  // faces only
     std::unique_ptr<WaveMesh> cells;  // with the tet decomposition
     std::vector<Vec3> points;         // the points geo was computed from
+    std::uint64_t generation = 0;     // counts the point sets geo followed
 };
 
 const char* kKey = "waveSuperposition13";
@@ -54,6 +57,7 @@ void followPoints(State& s, const PolyMesh& pm) {
     for (std::size_t i = 0; same && i < pts.size(); ++i)
         same = s.points[i].x == pts[i].x && s.points[i].y == pts[i].y && s.points[i].z == pts[i].z;
     if (same) return;
+    ++s.generation;
     s.mesh = &pm;
     s.points = pts;
     s.geo = computeGeometry(pm);
@@ -125,6 +129,38 @@ std::vector<P3> cellCentres(const State& s) {
 }
 }  // namespace
 
+std::uint64_t pointsGeneration(const FvContext& ctx) { return state(ctx).generation; }
+
+CellWaves cellWaves(const FvContext& ctx, double t, const std::vector<label>& cells) {
+    State& s = state(ctx);
+    const WaveMesh& wm = cellMesh(s);
+    // The waves at these cells' centres and at their points only.
+    std::vector<P3> cc(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) cc[i] = toP(s.geo.cellCentres[static_cast<std::size_t>(cells[i])]);
+    std::vector<char> used(wm.points.size(), 0);
+    for (label c : cells)
+        wm.forTets(c, [&](label a, label b, label d) {
+            used[static_cast<std::size_t>(a)] = used[static_cast<std::size_t>(b)] = used[static_cast<std::size_t>(d)] =
+                1;
+        });
+    std::vector<label> pi;
+    for (std::size_t p = 0; p < used.size(); ++p)
+        if (used[p]) pi.push_back(static_cast<label>(p));
+    std::vector<P3> pp(pi.size());
+    for (std::size_t i = 0; i < pi.size(); ++i) pp[i] = wm.points[static_cast<std::size_t>(pi[i])];
+    auto spread = [&](const auto& v) {
+        std::vector<typename std::decay_t<decltype(v)>::value_type> out(wm.points.size());
+        for (std::size_t i = 0; i < pi.size(); ++i) out[static_cast<std::size_t>(pi[i])] = v[i];
+        return out;
+    };
+    const std::vector<double> hc = s.waves->height(t, cc), hp = spread(s.waves->height(t, pp));
+    CellWaves w;
+    w.alpha = cellFraction(wm, cells, hc, hp, false);
+    w.U = cellAverage(wm, cells, hc, hp, s.waves->UGas(t, cc), spread(s.waves->UGas(t, pp)), s.waves->ULiquid(t, cc),
+                      spread(s.waves->ULiquid(t, pp)));
+    return w;
+}
+
 std::vector<double> cellFraction(const FvContext& ctx, double t) {
     State& s = state(ctx);
     const WaveMesh& wm = cellMesh(s);
@@ -178,6 +214,24 @@ template <class T>
 void Wave13PatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (this->size_ == 0) return;
     const double t = this->ctx_.registry().time();
+    // The values depend on the time and the points only: computed again
+    // when either changed.
+    const std::uint64_t gen = waves13::pointsGeneration(this->ctx_);
+    if (!cached_ || t != cachedTime_ || gen != cachedGeneration_ || this->refValue().size() != this->size_) {
+        updateValues(t);
+        cached_ = true;
+        cachedTime_ = t;
+        cachedGeneration_ = gen;
+    }
+    if (args.phiBoundary || this->ctx_.registry().surfaceScalar(phiName_)) {
+        const scalar* phi = this->patchFlux(args, phiName_);
+        scalar* o = outflow_.data();
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = phi[i] >= 0 ? scalar(1) : scalar(0); });
+    }
+}
+
+template <class T>
+void Wave13PatchField<T>::updateValues(double t) {
     std::vector<T> v(static_cast<std::size_t>(this->size_));
     if constexpr (std::is_same_v<T, scalar>) {
         const std::vector<double> a = waves13::patchFraction(this->ctx_, this->patchi_, t, liquid_);
@@ -188,11 +242,6 @@ void Wave13PatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
             v[i] = Vec3{static_cast<scalar>(u[i].x), static_cast<scalar>(u[i].y), static_cast<scalar>(u[i].z)};
     }
     this->refValue().assign(v);
-    if (args.phiBoundary || this->ctx_.registry().surfaceScalar(phiName_)) {
-        const scalar* phi = this->patchFlux(args, phiName_);
-        scalar* o = outflow_.data();
-        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = phi[i] >= 0 ? scalar(1) : scalar(0); });
-    }
 }
 
 template <class T>
@@ -201,10 +250,13 @@ void Wave13PatchField<T>::valueInternalCoeffs(T* out) const {
     const scalar* p = outflow_.data();
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
+            // Captured outside the constexpr-if (a CUDA device lambda rule).
+            const scalar f = p[i];
+            T& r = o[i];
             if constexpr (std::is_same_v<T, scalar>) {
-                o[i] = p[i];
+                r = f;
             } else {
-                o[i] = Vec3{p[i], p[i], p[i]};
+                r = Vec3{f, f, f};
             }
         });
 }

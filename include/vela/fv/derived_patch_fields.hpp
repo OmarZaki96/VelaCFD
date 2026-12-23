@@ -9,6 +9,7 @@
 // settings and do host-side setup (nvcc does not allow device lambdas in
 // constructors), the kernels live in free functions.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -1532,9 +1533,13 @@ public:
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
 
 private:
+    void updateValues(double t);
     bool liquid_ = true;
     std::string phiName_ = "phi";
     Array<scalar> outflow_;  // pos0(phi) per face
+    bool cached_ = false;    // refValue holds the waves at cachedTime_
+    double cachedTime_ = 0;
+    std::uint64_t cachedGeneration_ = 0;
 };
 extern template class Wave13PatchField<scalar>;
 extern template class Wave13PatchField<Vec3>;

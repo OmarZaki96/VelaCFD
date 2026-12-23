@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/notices.hpp"
 
@@ -312,53 +313,82 @@ WaveMesh::WaveMesh(const PolyMesh& m, const MeshGeometry& g, bool tets) : mesh(m
 }
 
 // levelSetFraction / levelSetAverage on the cells.
+std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<label>& cells, const std::vector<double>& hc,
+                                 const std::vector<double>& hp, bool above) {
+    const label n = static_cast<label>(cells.size());
+    std::vector<double> out(cells.size());
+    hostParallelFor(
+        n,
+        [&](label i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const label c = cells[ui];
+            const P C = toP(wm.geo.cellCentres[static_cast<std::size_t>(c)]);
+            double v = 0, r = 0;
+            wm.forTets(c, [&](label a, label b, label d) {
+                const std::array<P, 4> tet{C, wm.points[static_cast<std::size_t>(a)],
+                                           wm.points[static_cast<std::size_t>(b)],
+                                           wm.points[static_cast<std::size_t>(d)]};
+                const std::array<double, 4> lv{hc[ui], hp[static_cast<std::size_t>(a)], hp[static_cast<std::size_t>(b)],
+                                               hp[static_cast<std::size_t>(d)]};
+                v += tetVolume(tet);
+                Op<double, 4> none, vol;
+                vol.kind = OpKind::measure;
+                r += valueOf(above ? tetCut(tet, lv, vol, none) : tetCut(tet, lv, none, vol));
+            });
+            out[ui] = r / v;
+        },
+        256);
+    return out;
+}
+
+std::vector<P> cellAverage(const WaveMesh& wm, const std::vector<label>& cells, const std::vector<double>& hc,
+                           const std::vector<double>& hp, const std::vector<P>& posC, const std::vector<P>& posP,
+                           const std::vector<P>& negC, const std::vector<P>& negP) {
+    const label n = static_cast<label>(cells.size());
+    std::vector<P> out(cells.size());
+    hostParallelFor(
+        n,
+        [&](label i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const label c = cells[ui];
+            const P C = toP(wm.geo.cellCentres[static_cast<std::size_t>(c)]);
+            double v = 0;
+            P r{0, 0, 0};
+            wm.forTets(c, [&](label a, label b, label d) {
+                const auto ua = static_cast<std::size_t>(a), ub = static_cast<std::size_t>(b),
+                           ud = static_cast<std::size_t>(d);
+                const std::array<P, 4> tet{C, wm.points[ua], wm.points[ub], wm.points[ud]};
+                const std::array<double, 4> lv{hc[ui], hp[ua], hp[ub], hp[ud]};
+                Op<P, 4> pos, neg;
+                pos.kind = neg.kind = OpKind::integrate;
+                pos.x = {posC[ui], posP[ua], posP[ub], posP[ud]};
+                neg.x = {negC[ui], negP[ua], negP[ub], negP[ud]};
+                v += tetVolume(tet);
+                r = addT(r, valueOf(tetCut(tet, lv, pos, neg)));
+            });
+            out[ui] = divT(r, v);
+        },
+        256);
+    return out;
+}
+
+namespace {
+std::vector<label> allCells(const WaveMesh& wm) {
+    std::vector<label> c(static_cast<std::size_t>(wm.mesh.nCells));
+    for (label i = 0; i < wm.mesh.nCells; ++i) c[static_cast<std::size_t>(i)] = i;
+    return c;
+}
+}  // namespace
+
 std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<double>& hc, const std::vector<double>& hp,
                                  bool above) {
-    const label nc = wm.mesh.nCells;
-    std::vector<double> out(static_cast<std::size_t>(nc));
-    for (label c = 0; c < nc; ++c) {
-        const P C = toP(wm.geo.cellCentres[static_cast<std::size_t>(c)]);
-        double v = 0, r = 0;
-        wm.forTets(c, [&](label a, label b, label d) {
-            const std::array<P, 4> tet{C, wm.points[static_cast<std::size_t>(a)],
-                                       wm.points[static_cast<std::size_t>(b)], wm.points[static_cast<std::size_t>(d)]};
-            const std::array<double, 4> lv{hc[static_cast<std::size_t>(c)], hp[static_cast<std::size_t>(a)],
-                                           hp[static_cast<std::size_t>(b)], hp[static_cast<std::size_t>(d)]};
-            v += tetVolume(tet);
-            Op<double, 4> none, vol;
-            vol.kind = OpKind::measure;
-            r += valueOf(above ? tetCut(tet, lv, vol, none) : tetCut(tet, lv, none, vol));
-        });
-        out[static_cast<std::size_t>(c)] = r / v;
-    }
-    return out;
+    return cellFraction(wm, allCells(wm), hc, hp, above);
 }
 
 std::vector<P> cellAverage(const WaveMesh& wm, const std::vector<double>& hc, const std::vector<double>& hp,
                            const std::vector<P>& posC, const std::vector<P>& posP, const std::vector<P>& negC,
                            const std::vector<P>& negP) {
-    const label nc = wm.mesh.nCells;
-    std::vector<P> out(static_cast<std::size_t>(nc));
-    for (label c = 0; c < nc; ++c) {
-        const auto uc = static_cast<std::size_t>(c);
-        const P C = toP(wm.geo.cellCentres[uc]);
-        double v = 0;
-        P r{0, 0, 0};
-        wm.forTets(c, [&](label a, label b, label d) {
-            const auto ua = static_cast<std::size_t>(a), ub = static_cast<std::size_t>(b),
-                       ud = static_cast<std::size_t>(d);
-            const std::array<P, 4> tet{C, wm.points[ua], wm.points[ub], wm.points[ud]};
-            const std::array<double, 4> lv{hc[uc], hp[ua], hp[ub], hp[ud]};
-            Op<P, 4> pos, neg;
-            pos.kind = neg.kind = OpKind::integrate;
-            pos.x = {posC[uc], posP[ua], posP[ub], posP[ud]};
-            neg.x = {negC[uc], negP[ua], negP[ub], negP[ud]};
-            v += tetVolume(tet);
-            r = addT(r, valueOf(tetCut(tet, lv, pos, neg)));
-        });
-        out[uc] = divT(r, v);
-    }
-    return out;
+    return cellAverage(wm, allCells(wm), hc, hp, posC, posP, negC, negP);
 }
 
 // The same on the faces of a patch (triangles about the face centres).

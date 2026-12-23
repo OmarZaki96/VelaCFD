@@ -48,7 +48,15 @@ BoundaryCoupledView FvMesh::boundaryCoupledView() const {
     return v;
 }
 
+namespace {
+std::uint64_t nextGeometryVersion() {
+    static std::atomic<std::uint64_t> versions{0};
+    return ++versions;
+}
+}  // namespace
+
 void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
+    geometryVersion_ = nextGeometryVersion();
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         // Processor patches are coupled by the decomposed-run setup
@@ -260,6 +268,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
     }
+    geometryVersion_ = nextGeometryVersion();
     if (newTimeStep || !moving_) {
         if (oldCf_.size() != Cf_.size()) oldCf_ = Array<Vec3>(Cf_.size());
         if (Cf_.size() > 0) mem::copyBackendToBackend(oldCf_.data(), Cf_.data(), sizeof(Vec3) * Cf_.size());
@@ -392,6 +401,13 @@ std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
         parallel_for(n, VELA_LAMBDA(label i) { o[i] = C[idx[i]]; });
     }
     return out.toHost();
+}
+
+std::vector<Vec3> FvMesh::cellCentresHost() const {
+    if (!geometryStale_) return geometry_.cellCentres;
+    std::vector<Vec3> c = C_.toHost();
+    c.resize(static_cast<std::size_t>(nCells_));
+    return c;
 }
 
 void FvMesh::refreshHostGeometry() const {

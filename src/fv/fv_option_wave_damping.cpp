@@ -12,6 +12,7 @@
 // with c = rho forceCoeff in density-weighted momentum equations.
 
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/wave13.hpp"
@@ -83,8 +85,7 @@ protected:
     }
     // forcing::scale(): the largest scale(x) over the (origin, direction)
     // pairs, x = (C - origin) & direction at the current cell centres.
-    std::vector<scalar> cellScale() const {
-        const auto& C = host_.ctx.mesh().hostGeometry().cellCentres;
+    std::vector<scalar> cellScale(const std::vector<Vec3>& C) const {
         const label nc = host_.ctx.nCells();
         std::vector<scalar> s(static_cast<std::size_t>(nc), 0);
         for (std::size_t i = 0; i < origins_.size(); ++i) {
@@ -100,15 +101,22 @@ protected:
     // The scale at the current cell centres (again after a move) and
     // forceCoeff = lambda scale (lambdaBoundary scale next to boundaries).
     virtual bool scaleFollowsMesh() const { return true; }
+    // The centres are looked at again only after the mesh geometry changed.
     void refresh() {
-        const auto& C = host_.ctx.mesh().hostGeometry().cellCentres;
-        bool moved = C.size() != scaleCentres_.size();
-        for (std::size_t i = 0; !moved && i < C.size(); ++i)
-            moved = C[i].x != scaleCentres_[i].x || C[i].y != scaleCentres_[i].y || C[i].z != scaleCentres_[i].z;
-        if (moved && (scaleCentres_.empty() || scaleFollowsMesh())) {
-            scaleHost_ = cellScale();
-            scale_.assign(scaleHost_);
-            scaleCentres_ = C;
+        const FvMesh& fm = host_.ctx.mesh();
+        bool moved = false;
+        if (fm.geometryVersion() != scaleGeometry_ || scaleCentres_.empty()) {
+            scaleGeometry_ = fm.geometryVersion();
+            std::vector<Vec3> C = fm.cellCentresHost();
+            moved = C.size() != scaleCentres_.size();
+            for (std::size_t i = 0; !moved && i < C.size(); ++i)
+                moved = C[i].x != scaleCentres_[i].x || C[i].y != scaleCentres_[i].y || C[i].z != scaleCentres_[i].z;
+            if (moved && (scaleCentres_.empty() || scaleFollowsMesh())) {
+                scaleHost_ = cellScale(C);
+                scale_.assign(scaleHost_);
+                scaleCentres_ = std::move(C);
+                ++scaleVersion_;
+            }
         }
         updateLambda();
         if (!moved && lambda_ == coefLambda_ && lambdaBoundary_ == coefLambdaBoundary_ && forceCoeff_.size() > 0)
@@ -127,6 +135,8 @@ protected:
     std::string UName_;
     double lambda_ = 0, lambdaBoundary_ = 0, coefLambda_ = -1, coefLambdaBoundary_ = -1;
     std::vector<Vec3> origins_, directions_, scaleCentres_;
+    std::uint64_t scaleGeometry_ = 0;  // FvMesh::geometryVersion of scaleCentres_
+    std::uint64_t scaleVersion_ = 0;   // counts the scaleHost_ updates
     std::unique_ptr<Function1<scalar>> scaleFn_;
     std::vector<label> boundaryCells_;
     std::vector<scalar> scaleHost_;
@@ -142,8 +152,7 @@ public:
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
-private:
-    // eqn == -fvm::Sp(c, U) + c value
+    // eqn == -fvm::Sp(c, U) + c value (public: it launches a device lambda)
     void apply(fvVectorMatrix& eqn, const scalar* rho) {
         refresh();
         const FvView v = eqn.context().view();
@@ -159,6 +168,8 @@ private:
                 src[c] += V * (fc * val);
             });
     }
+
+private:
     Vec3 value_;
 };
 
@@ -184,8 +195,7 @@ public:
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
-private:
-    // eqn == -forceCoeff (gg & rho U)
+    // eqn == -forceCoeff (gg & rho U) (public: it launches a device lambda)
     void apply(fvVectorMatrix& eqn, const scalar* rho) {
         refresh();
         const FvView v = eqn.context().view();
@@ -201,6 +211,8 @@ private:
                 src[c] -= v.m.V[c] * (k[c] * ga);
             });
     }
+
+private:
     scalar gg_[6] = {0, 0, 0, 0, 0, 0};
 };
 
@@ -232,19 +244,54 @@ public:
         }
     }
     const std::string& phaseFraction() const override { return alphaName_; }
+    // alphaWaves and Uwaves only enter multiplied by forceCoeff: they are
+    // computed (on the host) at the forced cells only, zero elsewhere, and
+    // again only when the time, the points or the forced cells changed.
     void correctVoF() override {
         const double t = host_.ctx.registry().time();
-        const std::vector<double> a = waves13::cellFraction(host_.ctx, t);
-        const std::vector<waves13::P3> u = waves13::cellVelocity(host_.ctx, t);
-        std::vector<scalar> as(a.size());
-        std::vector<Vec3> us(u.size());
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            as[i] = static_cast<scalar>(a[i]);
-            us[i] = Vec3{static_cast<scalar>(u[i].x), static_cast<scalar>(u[i].y), static_cast<scalar>(u[i].z)};
+        refresh();
+        const std::uint64_t gen = waves13::pointsGeneration(host_.ctx);
+        if (corrected_ && t == wavesTime_ && gen == wavesGeneration_ && scaleVersion_ == wavesScale_) return;
+        const label nc = host_.ctx.nCells();
+        if (wavesScale_ != scaleVersion_ || !corrected_) {
+            std::vector<label> cells;
+            for (label c = 0; c < nc; ++c)
+                if (scaleHost_[static_cast<std::size_t>(c)] != 0) cells.push_back(c);
+            forcedCells_ = std::move(cells);
+            forcedCellsDev_.assign(forcedCells_);
         }
-        alphaWaves_.assign(as);
-        Uwaves_.assign(us);
+        const waves13::CellWaves w = waves13::cellWaves(host_.ctx, t, forcedCells_);
+        const label n = static_cast<label>(forcedCells_.size());
+        std::vector<scalar> as(static_cast<std::size_t>(n));
+        std::vector<Vec3> us(static_cast<std::size_t>(n));
+        for (std::size_t i = 0; i < as.size(); ++i) {
+            as[i] = static_cast<scalar>(w.alpha[i]);
+            us[i] = Vec3{static_cast<scalar>(w.U[i].x), static_cast<scalar>(w.U[i].y), static_cast<scalar>(w.U[i].z)};
+        }
+        if (alphaWaves_.size() != nc) {
+            alphaWaves_ = Array<scalar>(nc);
+            Uwaves_ = Array<Vec3>(nc);
+        }
+        fillArray(alphaWaves_, nc, scalar(0));
+        fillArray(Uwaves_, nc, Vec3{0, 0, 0});
+        if (n > 0) {
+            Array<scalar> ad(as);
+            Array<Vec3> ud(us);
+            const label* idx = forcedCellsDev_.data();
+            const scalar* a = ad.data();
+            const Vec3* u = ud.data();
+            scalar* ao = alphaWaves_.data();
+            Vec3* uo = Uwaves_.data();
+            parallel_for(
+                n, VELA_LAMBDA(label i) {
+                    ao[idx[i]] = a[i];
+                    uo[idx[i]] = u[i];
+                });
+        }
         corrected_ = true;
+        wavesTime_ = t;
+        wavesGeneration_ = gen;
+        wavesScale_ = scaleVersion_;
     }
     // Su = fc alphaWaves, Sp = -fc.
     void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) override {
@@ -363,6 +410,10 @@ private:
     Array<scalar> alphaWaves_;
     Array<Vec3> Uwaves_;
     bool corrected_ = false;
+    double wavesTime_ = 0;
+    std::uint64_t wavesGeneration_ = 0, wavesScale_ = 0;
+    std::vector<label> forcedCells_;
+    Array<label> forcedCellsDev_;
 };
 
 }  // namespace

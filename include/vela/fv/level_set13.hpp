@@ -56,6 +56,13 @@ std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<double>& 
 std::vector<P3> cellAverage(const WaveMesh& wm, const std::vector<double>& hc, const std::vector<double>& hp,
                             const std::vector<P3>& posC, const std::vector<P3>& posP, const std::vector<P3>& negC,
                             const std::vector<P3>& negP);
+// The same for the given cells only: hc[i] at the centre of cells[i], hp
+// at the points (only those of these cells are read).
+std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<label>& cells, const std::vector<double>& hc,
+                                 const std::vector<double>& hp, bool above);
+std::vector<P3> cellAverage(const WaveMesh& wm, const std::vector<label>& cells, const std::vector<double>& hc,
+                            const std::vector<double>& hp, const std::vector<P3>& posC, const std::vector<P3>& posP,
+                            const std::vector<P3>& negC, const std::vector<P3>& negP);
 // The faces of a patch (poly-mesh patch): hf at the face centres.
 std::vector<double> faceFraction(const WaveMesh& wm, const Patch& pp, const std::vector<double>& hf,
                                  const std::vector<double>& hp, bool above);
