@@ -547,6 +547,38 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### Engine meshes: the multiValveEngine mover (OpenFOAM 13)
+
+`mover { type multiValveEngine; piston {...} valves {...} }` moves a piston
+(`crankConnectingRodMotion` or a Function1 of crank angle) and valves (lift
+tables, `minLift`) along their axes, each scaling its displacement per point
+from 1 at the object to 0 at the static patches and frozen zones (frozen
+layer thicknesses, `maxMotionDistance`, `travelInterval`, `cosineScale`), in
+serial runs of `fluid`, `XiFluid` and `incompressibleFluid`. With it:
+
+- controlDict `userTime { type engine; omega|rpm ...; }` runs in crank-angle
+  degrees (times, write intervals, Function1 arguments, written time
+  steps);
+- the `cylinderHeadPoints` zone generator (constant/zonesGenerator) makes
+  the point zone `cylinderHead`: the points above, along the piston axis,
+  the lowest point shared by a liner patch and a static patch;
+- zone generators with `moveUpdate yes` are generated again after every
+  motion, as OpenFOAM 13 does; the zones' users keep the zones they started
+  with, so the run stops if a motion would change one (zones in frozen parts
+  of the mesh, such as kivaTest's ignition sphere, stay the same);
+- OpenFOAM 13's `setTimeStep` function object sets the step from its
+  `deltaT` Function1 (in crank-angle degrees, arguments and values) at the
+  start of every step but the first, and only when `adjustTimeStep` is off
+  (v1912's acts only when it is on);
+- `leanInhomogeneousMixture` (XiFluid) is v1912's inhomogeneousMixture:
+  species ft and b, the fuel fraction from b.
+
+kivaTest matches OpenFOAM 13 to 2e-7 through its ignition (-180 to -12 CAD)
+with upwind schemes; with the tutorial's limitedLinear the limiters switch
+on round-off of its near-uniform fields. Gates
+`foundationMultiValveEngine` (cases "fluid" and "head") and
+`foundationXiFluid` (case "lean").
+
 ### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)
 
 `topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a

@@ -493,6 +493,16 @@ namespace vela::functionObjects {
 
 SetTimeStep::SetTimeStep(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (setTimeStepFunctionObject): acts only when the
+        // solver does not adjust the step; deltaT's arguments and values are
+        // in user time (crank-angle degrees under an engine userTime).
+        std::shared_ptr<fv::Function1<scalar>> f = fv::Function1<scalar>::New("deltaT", dict);
+        if (host.caseRef().control().adjustTimeStep) return;
+        const double s = host.caseRef().userTimeScale();
+        host.setStepStartDeltaTFunction([f, s](double t) { return static_cast<double>(f->value(t * s)) / s; });
+        return;
+    }
     if (!host.caseRef().control().adjustTimeStep) {
         throw std::runtime_error(dict.path() + ": set adjustTimeStep true to allow time step control (setTimeStep)");
     }

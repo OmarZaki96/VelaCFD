@@ -132,6 +132,10 @@ public:
     // Every time step size the solver sets is replaced by f(time)
     // (setTimeStep).
     virtual void setDeltaTFunction(std::function<double(double)> /*f*/) {}
+    // OpenFOAM 13 setTimeStep: deltaT = f(time) at the start of each step.
+    virtual void setStepStartDeltaTFunction(std::function<double(double)> /*f*/) {
+        throw std::runtime_error("setTimeStep: this solver cannot set its time step from a function object");
+    }
     // The time step of the next step (OpenFOAM's Time::setDeltaT with
     // adjustment to the write times); false where the run cannot change it.
     virtual bool setDeltaT(double /*dt*/) { return false; }

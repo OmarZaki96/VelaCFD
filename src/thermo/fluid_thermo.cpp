@@ -300,9 +300,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const bool singleStep = mixture == "singleStepReactingMixture";
     const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
     const bool egr13 = premixed && mixture == "inhomogeneousEGRMixture" && io::foundationDialect();
-    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13)
+    // OpenFOAM 13's leanInhomogeneousMixture is v1912's inhomogeneousMixture:
+    // species {ft, b}, the fuel fraction fu = b ft + (1 - b) fres(ft).
+    const bool lean13 = premixed && mixture == "leanInhomogeneousMixture" && io::foundationDialect();
+    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13 && !lean13)
         refuseModel("mixture", mixture + " with heheuPsiThermo",
-                    io::foundationDialect() ? "homogeneousMixture, inhomogeneousMixture, inhomogeneousEGRMixture"
+                    io::foundationDialect() ? "homogeneousMixture, inhomogeneousMixture, "
+                                              "leanInhomogeneousMixture, inhomogeneousEGRMixture"
                                             : "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
         refuseModel("mixture", mixture,
@@ -629,7 +633,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // OpenFOAM 13's inhomogeneousMixture transports fu as well: species
         // {ft, fu, b}, mixture(ft, fu); its inhomogeneousEGRMixture also the
         // exhaust gas fraction: {ft, fu, b, egr}, mixture(ft, fu, egr).
-        const bool fu13 = !homo && io::foundationDialect();
+        const bool fu13 = !homo && !lean13 && io::foundationDialect();
         s.premixed = homo    ? homogeneousMixture
                      : egr13 ? inhomogeneousEGRMixture
                      : fu13  ? inhomogeneousFuMixture

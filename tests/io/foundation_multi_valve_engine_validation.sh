@@ -21,6 +21,14 @@
 # making the flux mesh-relative; v1912 after). Must-fail control: rpm 500 ->
 # 505.
 #
+# Case "head": the liner stops at 0.8 (static side walls above it) and the
+# piston freezes the points of the cylinderHeadPoints zone (constant/
+# zonesGenerator; the points above the lowest point shared by the liner and
+# a static patch), with a moveUpdate cell zone in the frozen head that the
+# motion must not change; adjustTimeStep off and OpenFOAM 13's setTimeStep
+# function object with a step table in crank-angle degrees (1 CAD, 0.5 CAD
+# from 64 CAD on). Must-fail control: 0.5 CAD -> 0.25 CAD.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]
@@ -220,13 +228,89 @@ EOF
     } > "$c/60/T"
 }
 
+headCase() {  # dir second-time-step
+    engineCase "$1" 500
+    python3 - "$1" "$2" <<'PYEOF'
+import sys
+
+c, dt2 = sys.argv[1], sys.argv[2]
+
+
+def sub(path, old, new):
+    with open(c + "/" + path) as f:
+        s = f.read()
+    assert old in s, (path, old)
+    with open(c + "/" + path, "w") as f:
+        f.write(s.replace(old, new))
+
+
+H = "FoamFile { version 2.0; format ascii; class dictionary; object %s; }\n"
+xs = (0, 0.4, 0.6, 1)
+zs = (0, 0.8, 1)
+verts = [(x, y, z) for y in (0, 0.1) for z in zs for x in xs]
+
+
+def v(i, j, k):  # x index, z index, y index
+    return k * 12 + j * 4 + i
+
+
+blocks = []
+for j, nz in ((0, 16), (1, 4)):
+    for i, nx in ((0, 8), (1, 4), (2, 8)):
+        blocks.append("hex (%d %d %d %d %d %d %d %d) (%d 1 %d) simpleGrading (1 1 1)" % (
+            v(i, j, 0), v(i + 1, j, 0), v(i + 1, j, 1), v(i, j, 1),
+            v(i, j + 1, 0), v(i + 1, j + 1, 0), v(i + 1, j + 1, 1), v(i, j + 1, 1), nx, nz))
+
+
+def quad(a, b, cc, d):
+    return "(%d %d %d %d)" % (a, b, cc, d)
+
+
+piston = " ".join(quad(v(i, 0, 0), v(i + 1, 0, 0), v(i + 1, 0, 1), v(i, 0, 1)) for i in range(3))
+head = quad(v(0, 2, 0), v(0, 2, 1), v(1, 2, 1), v(1, 2, 0)) + " " + quad(v(2, 2, 0), v(2, 2, 1), v(3, 2, 1), v(3, 2, 0))
+valve = quad(v(1, 2, 0), v(1, 2, 1), v(2, 2, 1), v(2, 2, 0))
+liner = quad(v(0, 0, 0), v(0, 0, 1), v(0, 1, 1), v(0, 1, 0)) + " " + quad(v(3, 0, 0), v(3, 1, 0), v(3, 1, 1), v(3, 0, 1))
+sides = quad(v(0, 1, 0), v(0, 1, 1), v(0, 2, 1), v(0, 2, 0)) + " " + quad(v(3, 1, 0), v(3, 2, 0), v(3, 2, 1), v(3, 1, 1))
+empty = " ".join(quad(v(i, j, 0), v(i, j + 1, 0), v(i + 1, j + 1, 0), v(i + 1, j, 0)) + " " +
+                 quad(v(i, j, 1), v(i + 1, j, 1), v(i + 1, j + 1, 1), v(i, j + 1, 1))
+                 for j in range(2) for i in range(3))
+with open(c + "/system/blockMeshDict", "w") as f:
+    f.write(H % "blockMeshDict" + "convertToMeters 1;\nvertices\n(\n" +
+            "".join("    (%g %g %g)\n" % p for p in verts) + ");\nblocks\n(\n" +
+            "".join("    %s\n" % b for b in blocks) + ");\nboundary\n(\n" +
+            "    piston { type wall; faces (%s); }\n" % piston +
+            "    head { type wall; faces (%s); }\n" % head +
+            "    headSides { type wall; faces (%s); }\n" % sides +
+            "    valveHead { type wall; faces (%s); }\n" % valve +
+            "    liner { type wall; faces (%s); }\n" % liner +
+            "    frontAndBack { type empty; faces (%s); }\n);\n" % empty)
+sub("60/U", "    head { type noSlip; }", "    head { type noSlip; }\n    headSides { type noSlip; }")
+sub("system/controlDict", "runTimeModifiable false;",
+    "runTimeModifiable false;\nadjustTimeStep no;\nfunctions\n{\n    setDeltaT\n    {\n"
+    "        type setTimeStep;\n        libs (\"libutilityFunctionObjects.so\");\n"
+    "        deltaT { type table; values ((60 1) (64 %s)); interpolationScheme step; outOfBounds clamp; }\n"
+    "    }\n}" % dt2)
+sub("system/controlDict", "writeControl timeStep;", "writeControl runTime;")
+sub("constant/dynamicMeshDict", "        cosineScale 0.5;\n", "        cosineScale 0.5;\n        frozenZones (cylinderHead);\n")
+with open(c + "/constant/zonesGenerator", "w") as f:
+    f.write(H % "zonesGenerator" + "cylinderHead { type cylinderHeadPoints; }\n"
+            "probe { type sphere; zoneType cell; moveUpdate true; centre (0.125 0.05 0.875); radius 0.03; }\n")
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
+    rm -rf "${REF:?}"; mkdir -p "$REF/head"
     engineCase "$WORK/ref" 500
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed"; exit 1; }
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/$END/polyMesh/points" > "$REF/points.gz"
+    headCase "$WORK/refhead" 0.5
+    (cd "$WORK/refhead" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed (head)"; exit 1; }
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/refhead/$END/$f" > "$REF/head/$f.gz"; done
+    gzip -9 -n -c "$WORK/refhead/$END/polyMesh/points" > "$REF/head/points.gz"
+    grep "^Time = " "$WORK/refhead/log.foamRun" > "$REF/head/times.txt"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -278,6 +362,32 @@ if comparePoints "$WORK/control/$END/polyMesh/points" "$WORK/reference/points" "
     fail=1
 else
     echo "PASS must-fail control (rpm 500 -> 505)"
+fi
+
+rh="$WORK/reference/head/$END"
+mkdir -p "$rh"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/head/$f.gz" > "$rh/$f"; done
+gunzip -c "$REF/head/points.gz" > "$WORK/reference/head/points"
+for v in head headControl; do
+    if [ "$v" = head ]; then headCase "$WORK/$v" 0.5; else headCase "$WORK/$v" 0.25; fi
+    runVela "$WORK/$v"
+done
+# shellcheck disable=SC2086
+if comparePoints "$WORK/head/$END/polyMesh/points" "$WORK/reference/head/points" "$TOL" &&
+    python3 "$FIELDS" "$WORK/head/$END" "$rh" "$TOL" $FLUIDFIELDS &&
+    grep "^Time = " "$WORK/head/log.vela" | sed 's/$/CAD/' | cmp -s - "$REF/head/times.txt"; then
+    echo "PASS cylinder head zone, setTimeStep and moveUpdate zone (fluid)"
+else
+    echo "FAIL cylinder head zone, setTimeStep and moveUpdate zone (fluid)"
+    fail=1
+fi
+# shellcheck disable=SC2086
+if comparePoints "$WORK/headControl/$END/polyMesh/points" "$WORK/reference/head/points" "$TOL" > /dev/null 2>&1 &&
+    python3 "$FIELDS" "$WORK/headControl/$END" "$rh" "$TOL" $FLUIDFIELDS > /dev/null 2>&1; then
+    echo "FAIL must-fail control (setTimeStep 0.5 -> 0.25 CAD) passed"
+    fail=1
+else
+    echo "PASS must-fail control (setTimeStep 0.5 -> 0.25 CAD)"
 fi
 
 [ $fail = 0 ] && echo "== foundation multiValveEngine validation: PASS" || echo "== foundation multiValveEngine validation: FAIL"

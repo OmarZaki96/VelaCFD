@@ -18,6 +18,7 @@
 //  - movingWallVelocity walls move with the mesh;
 //  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <ostream>
@@ -39,6 +40,7 @@
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/interface_tracking.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace vela::solvers {
 
@@ -381,6 +383,35 @@ void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
 
+namespace fs = std::filesystem;
+
+// OpenFOAM 13 generates the zones of moveUpdate generators again after
+// every mesh motion (zonesGenerator::movePoints). The zones' users here
+// keep the zones they were built with, so a run stops when a moved mesh
+// would change one (a zone inside a frozen part of the mesh stays the same).
+void IncompressibleSolver::checkMoveUpdateZones() {
+    if (!moveUpdateZonesRead_) {
+        moveUpdateZonesRead_ = true;
+        if (!io::foundationDialect()) return;
+        fs::path zg = fs::path(case_.dataDir()) / "constant";
+        if (!case_.region().empty()) zg /= case_.region();
+        zg /= "zonesGenerator";
+        if (!fs::exists(zg)) return;
+        io::ParseOptions zpo;
+        zpo.caseDir = case_.dataDir();
+        auto d = std::make_shared<io::Dictionary>(io::readDictionary(zg.string(), zpo));
+        for (const io::Entry* e : d->entries())
+            if (e->isDict() && e->dict().getOrDefault<bool>("moveUpdate", false)) moveUpdateZones_ = d;
+    }
+    if (!moveUpdateZones_) return;
+    const std::vector<std::string> changed =
+        utilities::changedMoveUpdateZones(*movedMesh_, case_.meshExtras(), *moveUpdateZones_, case_.dataDir());
+    if (!changed.empty())
+        io::refuse("zonesGenerator", "zone " + changed.front() +
+                                         " (moveUpdate yes) changes with the mesh motion: zones that follow a "
+                                         "moving mesh are not supported yet");
+}
+
 void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const double dt = time_->deltaT();
     // Moves within one time step (moveMeshOuterCorrectors) all sweep from
@@ -501,6 +532,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         turbulence_->meshMoved();
     }
     if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_, dt);
+    checkMoveUpdateZones();
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();

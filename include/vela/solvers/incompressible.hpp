@@ -103,6 +103,10 @@ public:
             dt_ = dtFunction_(t_);
         }
     }
+    // OpenFOAM 13's setTimeStep function object (adjustTimeStep off): its
+    // execute, at the start of every step but the first, sets deltaT =
+    // f(time) (write-adjusted) before the time advances.
+    void setStepStartDeltaTFunction(std::function<double(double)> f) { stepStartDt_ = std::move(f); }
     // OpenFOAM 13's functionObjectList::timeToNextAction (a function
     // object's next action, such as the meshToMesh topology changer's next
     // mesh): with adjustableRunTime the step lands on it as on a write time.
@@ -134,6 +138,7 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    std::function<double(double)> stepStartDt_;
     std::function<double(double)> nextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
@@ -847,6 +852,11 @@ protected:
     // mapped rho*U (OpenFOAM 13's rhoU), which the first move's stitch
     // interpolates onto the non-conformal faces.
     std::unique_ptr<fv::VolField<Vec3>> mappedRhoU_;
+    // OpenFOAM 13 zone generators with moveUpdate (constant/zonesGenerator),
+    // checked after every mesh motion (checkMoveUpdateZones).
+    std::shared_ptr<const io::Dictionary> moveUpdateZones_;
+    bool moveUpdateZonesRead_ = false;
+    void checkMoveUpdateZones();
     Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
     int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created

@@ -135,6 +135,7 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
+    if (stepStartDt_ && index_ > startIndex_) setDeltaT(stepStartDt_(t_));
     // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
     // increment (in the first step, the start's time step). A run from
     // index 0 has no use for it in its first step (backward is Euler
@@ -316,6 +317,9 @@ public:
         return s().regionFunctionObjectHost(*this, region);
     }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    void setStepStartDeltaTFunction(std::function<double(double)> f) override {
+        s().time_->setStepStartDeltaTFunction(std::move(f));
+    }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;
@@ -442,10 +446,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum")
+                if (type != "coded" && type != "momentum" && type != "setTimeStep")
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded and momentum are supported");
+                                                "only coded, momentum and setTimeStep are supported");
             }
         }
     }

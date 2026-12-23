@@ -29,6 +29,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <regex>
 #include <stdexcept>
 
 #include "tri_surface_io.hpp"
@@ -638,9 +639,81 @@ ZoneSet surfaceGenerate(const io::Dictionary& d, Ctx& c) {
     return r;
 }
 
+// A patch name selected by an OpenFOAM wordRe (a regular expression when it
+// has one's characters).
+bool wordReMatch(const std::string& pattern, const std::string& name) {
+    if (pattern == name) return true;
+    if (pattern.find_first_of(".*+?[]()|^$\\{}") == std::string::npos) return false;
+    try {
+        return std::regex_match(name, std::regex(pattern));
+    } catch (const std::regex_error&) {
+        return false;
+    }
+}
+
+// OpenFOAM 13 zoneGenerators::cylinderHeadPoints (multiValveEngine): the
+// points above (along the piston axis) the lowest point shared by a static
+// patch and a liner patch. Static patches: the non-constraint patches that
+// are neither sliding nor the piston's or a valve's.
+ZoneSet cylinderHeadGenerate(const io::Dictionary& d, Ctx& c) {
+    io::ParseOptions po;
+    po.caseDir = c.caseDir;
+    const io::Dictionary dm = io::readDictionary(c.caseDir + "/constant/dynamicMeshDict", po);
+    const io::Dictionary* mv = dm.findDict("mover");
+    if (!mv || mv->getOrDefault<std::string>("type", "") != "multiValveEngine")
+        throw std::runtime_error(d.path() + ": cylinderHeadPoints needs the multiValveEngine mover");
+    const PolyMesh& m = *c.mesh;
+    auto patchSet = [&](const std::vector<std::string>& names) {
+        std::vector<char> in(m.patches.size(), 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (const std::string& n : names)
+                if (wordReMatch(n, m.patches[p].name)) in[p] = 1;
+        return in;
+    };
+    const std::vector<char> liner = patchSet(mv->get<std::vector<std::string>>("linerPatches"));
+    const std::vector<char> sliding = patchSet(mv->get<std::vector<std::string>>("slidingPatches"));
+    const io::Dictionary* pd = mv->findDict("piston");
+    if (!pd) throw std::runtime_error(mv->path() + ": no piston dictionary");
+    const Vec3 axis = pd->get<Vec3>("axis");
+    std::vector<std::string> moving = pd->get<std::vector<std::string>>("patches");
+    if (const io::Dictionary* vd = mv->findDict("valves"))
+        for (const io::Entry* e : vd->entries())
+            if (e->isDict()) {
+                const auto v = e->dict().get<std::vector<std::string>>("patches");
+                moving.insert(moving.end(), v.begin(), v.end());
+            }
+    const std::vector<char> movingSet = patchSet(moving);
+    std::vector<char> head(static_cast<std::size_t>(m.nPoints()), 0), lin(head.size(), 0);
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        const bool st = !io::isConstraintPatchType(m.patches[p].type) && !sliding[p] && !movingSet[p];
+        if (!st && !liner[p]) continue;
+        for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f)
+            for (label k = 0; k < m.faceSize(f); ++k) {
+                const auto q = static_cast<std::size_t>(m.face(f)[k]);
+                if (st) head[q] = 1;
+                if (liner[p]) lin[q] = 1;
+            }
+    }
+    double minZ = std::numeric_limits<double>::max();  // OpenFOAM great
+    bool found = false;
+    for (std::size_t q = 0; q < head.size(); ++q)
+        if (head[q] && lin[q]) {
+            minZ = std::min(minZ, double(dot(axis, m.points[q])));
+            found = true;
+        }
+    if (!found) minZ = -1e15;  // -great: every point
+    ZoneSet r;
+    r.points.emplace();
+    for (label q = 0; q < m.nPoints(); ++q)
+        if (dot(axis, m.points[q]) > minZ) r.points->push_back(q);
+    return r;
+}
+
 ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::string& type, Ctx& c) {
     const std::string zoneName = d.getOrDefault<std::string>("name", name);
-    if (d.getOrDefault<bool>("moveUpdate", false)) io::refuse(kTool, d.path() + ": moveUpdate yes");
+    // moveUpdate: see changedMoveUpdateZones (only a top-level generator's
+    // flag is used, as OpenFOAM 13's zoneGeneratorList::movePoints).
+    d.findEntry("moveUpdate");
     if (type == "lookup") return lookupZone(zoneName, d, c);
     if (type == "box") {
         std::vector<std::pair<Vec3, Vec3>> boxes;
@@ -708,9 +781,10 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "union") return unionGenerate(d, c, false);
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
+    if (type == "cylinderHeadPoints") return cylinderHeadGenerate(d, c);
     io::refuse(kTool, d.path() + ": zone generator " + type +
                           " (box, sphere, cylinder, annulus, containsPoints, lookup, face, plane, point, union, "
-                          "difference and surface are supported)");
+                          "difference, surface and cylinderHeadPoints are supported)");
     return {};
 }
 
@@ -761,6 +835,44 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
         if (zs.cells) store(extras.cellZones, io::Zone{zoneName, "cellZone", *zs.cells, {}, true});
         if (zs.faces) store(extras.faceZones, io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented});
     }
+}
+
+std::vector<std::string> changedMoveUpdateZones(const PolyMesh& mesh, const io::MeshExtras& extras,
+                                                const io::Dictionary& dict, const std::string& caseDir) {
+    std::vector<std::string> changed;
+    std::optional<MeshGeometry> geo;
+    Ctx c;
+    io::MeshExtras tmp = extras;
+    for (const io::Entry* e : dict.entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& sd = e->dict();
+        if (!sd.getOrDefault<bool>("moveUpdate", false)) continue;
+        if (!geo) {
+            geo = computeGeometry(mesh);
+            c.mesh = &mesh;
+            c.geo = &*geo;
+            c.extras = &tmp;
+            c.caseDir = caseDir;
+            c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+                if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+            }
+            for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+        }
+        const std::string zoneName = sd.getOrDefault<std::string>("name", e->keyword());
+        const ZoneSet zs = generate(e->keyword(), sd, sd.found("type") ? sd.get<std::string>("type") : e->keyword(), c);
+        auto differs = [&](const std::vector<io::Zone>& zones, const std::optional<std::vector<label>>& now) {
+            if (!now) return false;
+            for (const io::Zone& z : zones)
+                if (z.name == zoneName) return z.labels != *now;
+            return true;
+        };
+        if (differs(extras.pointZones, zs.points) || differs(extras.cellZones, zs.cells) ||
+            differs(extras.faceZones, zs.faces))
+            changed.push_back(zoneName);
+    }
+    return changed;
 }
 
 int runCreateZones(const std::vector<std::string>& argv) {
