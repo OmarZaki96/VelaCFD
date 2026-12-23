@@ -1343,12 +1343,23 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (alpha > 0) E.relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(E);
     profileMark("energy assembly");
+    if (holdEnergy_) {
+        // v2412 coupled energy (useImplicit): the equation joins the
+        // regions' assembled matrix; finishEnergy() follows its solution.
+        heldEnergy_ = std::make_unique<fv::fvScalarMatrix>(std::move(E));
+        (void)nb;
+        return;
+    }
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
-    fvOptions_->correct(he);
+    finishEnergy(finalIter);
+    (void)nb;
+}
+
+void CompressibleSolver::finishEnergy(bool finalIter) {
+    fv::volScalarField& he = thermo_->he();
     thermo_->correct();
     if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
-    (void)nb;
 }
 
 // ============================================================== continuity

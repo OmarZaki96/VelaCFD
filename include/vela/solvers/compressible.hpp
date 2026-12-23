@@ -133,6 +133,14 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // The energy equation's post-solve part: fvOptions.correct(he),
+    // thermo.correct() and the radiation correction.
+    void finishEnergy(bool finalIter);
+    // v2412 coupled energy (chtMultiRegionFoam with useImplicit coupled
+    // walls): while set, solveEnergy() keeps the assembled equation in
+    // heldEnergy instead of solving it.
+    void holdEnergy(bool hold) { holdEnergy_ = hold; }
+    std::unique_ptr<fv::fvScalarMatrix> takeHeldEnergy() { return std::move(heldEnergy_); }
     // Momentum resistance added after the momentum equation's relaxation
     // (rhoPorousSimpleFoam's porosity zones).
     void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) override {}
@@ -422,6 +430,8 @@ protected:
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
+    bool holdEnergy_ = false;
+    std::unique_ptr<fv::fvScalarMatrix> heldEnergy_;
     // ... or its own scheme of a multivariateIndependent scheme.
     const fv::DivScheme* heConvectionScheme_ = nullptr;
     // Species (setupSpecies): the inert specie (-1: no species transport),

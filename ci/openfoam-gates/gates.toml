@@ -237,6 +237,13 @@ script = "tests/cht/cht_validation.sh"
 estimate = 440
 
 [[gate]]
+name = "implicitCouplingV2412"
+title = "chtMultiRegionFoam v2412 coupled energy solve (useImplicit) against stored v2412 references"
+shard = "heat-a"
+script = "tests/cht/implicit_coupling_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "chtTwoPhaseEuler"
 title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
 shard = "heat-a"

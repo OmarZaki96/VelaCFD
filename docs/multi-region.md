@@ -391,6 +391,42 @@ the first energy corrector, so the first wall-boiling update sees them.
 Single-phase coupling conditions next to a two-phase region, external wall
 conditions in it, and non-reacting two-phase systems are refused.
 
+## One energy matrix across regions (v2412 useImplicit)
+
+In an OpenFOAM v2412 case (the controlDict banner says v2412),
+`compressible::turbulentTemperatureRadCoupledMixed` with `useImplicit true`
+on both sides of a fluid-solid interface makes chtMultiRegionFoam solve the
+energy of all regions together, as v2412's `fvMatrixAssembly` does (the
+2DImplicitCyclic tutorial). In each outer corrector every fluid region
+solves rho and U, then assembles its relaxed and constrained energy
+equation without solving it. Every solid assembles its own the same way.
+The matrices then go side by side, fluids first and then solids. Each pair
+of coupled faces becomes a face between the two regions' cells. On each
+side's row, the patch's internal coefficient goes onto the diagonal, minus
+that coefficient onto the other region's cell, and the patch's source
+`alpha deltaCoeffs magSf vf (he_nbr(Tw) - he(Tw))` onto the right-hand side.
+The patch's own boundary coefficients stay out. One linear solve follows,
+with the first fluid region's (non-final) `h` controls, logged as "Solving
+energy coupled regions". Then every region's thermo is corrected, and each
+fluid runs its pressure correctors and turbulence.
+
+As in v2412, the wall temperature `Tw` in that source is the value that T's
+last evaluation left on the patch. That is the one evaluated after the
+previous coupled solve, from the cells before the thermo correction (the
+file's value in the first step), so it lags the coefficients by one solve.
+Plain `cyclic` patches are allowed in fluid regions (cyclicAMI and
+processorCyclic are still refused).
+
+Refused with useImplicit: steady runs, OpenFOAM 13 cases and solidFoam,
+`nOuterCorrectors` above 1, externalCoupled, fluids without PIMPLE,
+multi-species fluids, `qr`/`qrNbr` radiation, `thermalInertia`,
+`thicknessLayers`, decomposed runs, two-phase Euler regions, a coupling
+where only one side is implicit, and patches of different sizes.
+The residual that v2412 logs for the joint solve is normalised differently
+from Vela's (its factor is many times smaller on the same matrix, for
+reasons not yet found). The answer is the same at tight tolerances, but
+iteration counts differ at loose ones.
+
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
@@ -399,7 +435,8 @@ other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
 fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
-patches; cyclic patches in regions; time schemes other than Euler (and
+patches; cyclic patches in solid regions, and cyclicAMI or processorCyclic
+patches in fluid regions; time schemes other than Euler (and
 `steadyState` in solids); `energyCoupling` loops with two-phase Euler
 fluid regions or in solidFoam; function objects other than
 `externalCoupled` and `scalarTransport` (in fluid regions, with
@@ -471,6 +508,17 @@ thermal phase change) with tight solvers for 20 steps of 1e-5 s in both
 codes: water fields within 3e-8 (U.gas, T.gas), solid T 3e-10. Its must-fail
 control changes Bromley's `L` by 0.1 %; VelaCFD runs twice and must write
 identical bytes.
+
+`tests/cht/implicit_coupling_v2412_validation.sh` checks the v2412 coupled
+energy solve on a case made in the script
+(`tests/cht/make_implicit_coupling_v2412_case.py`). A solid and a gas sit
+side by side, each with its own blockMesh, and the gas is split by a cyclic
+baffle pair. It runs 20 steps of 10 s, so the heat crosses the interface.
+Both regions' T at 100 s and 200 s, with useImplicit true and false, match
+references that OpenFOAM v2412 computed (in
+`tests/cht/data/implicitCouplingV2412`) to 3e-14. Its must-fail control
+compares the explicit run with the implicit reference, which differ by
+6e-3 of the temperature rise.
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

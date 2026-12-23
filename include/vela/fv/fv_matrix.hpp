@@ -86,6 +86,14 @@ public:
     // modifying the stored equation (OpenFOAM solve(UEqn == -grad(p))).
     std::vector<linalg::SolverPerformance> solve(linalg::LinearSolver& solver, const Array<T>& su);
 
+    // The first component's system that solve() hands the linear solver,
+    // (diag + boundary internal coefficients) and (source + boundary
+    // coefficients), from the given per-boundary-face coefficients in place
+    // of the stored ones (the v2412 coupled-energy assembly leaves its
+    // implicit patches out).
+    void boundedSystem(const Array<T>& internalCoeffs, const Array<T>& boundaryCoeffs, Array<scalar>& diag,
+                       Array<scalar>& source) const;
+
     // Central coefficient A = (diag + cmptAv(internalCoeffs)) / V.
     Array<scalar> A() const;
     // OpenFOAM H(): (source + boundary sources - offdiag*psi + boundary

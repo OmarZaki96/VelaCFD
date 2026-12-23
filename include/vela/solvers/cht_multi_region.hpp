@@ -79,6 +79,12 @@ public:
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
+    // v2412 coupled energy (useImplicit coupled walls): one outer corrector
+    // of chtMultiRegionFoam with the fluid and solid energy equations solved
+    // as one matrix (fvMatrix::addFvMatrix and lduPrimitiveMeshAssembly).
+    void outerCoupledEnergy(bool firstOuter, bool finalIter);
+    void solveCoupledEnergy();
+    void checkCoupledEnergy(label nOuter);
     void write();
     scalar solidDiffusionNumber() const;
 
@@ -88,6 +94,8 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    bool coupledEnergy_ = false;
+    std::unique_ptr<linalg::LduAddressing> coupledAddr_;
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;

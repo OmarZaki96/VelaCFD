@@ -717,6 +717,16 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
 }
 
 template <class T>
+void FvMatrix<T>::boundedSystem(const Array<T>& ic, const Array<T>& bc, Array<scalar>& diag,
+                                Array<scalar>& source) const {
+    const label n = context().nCells();
+    if (diag.size() != n) diag = Array<scalar>(n);
+    if (source.size() != n) source = Array<scalar>(n);
+    fv::componentSystem(context().view(), A_.diag().data(), source_.data(), ic.data(), bc.data(),
+                        static_cast<const T*>(nullptr), 0, diag.data(), source.data());
+}
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
     if (const Overset* ov = ctx.overset()) {
