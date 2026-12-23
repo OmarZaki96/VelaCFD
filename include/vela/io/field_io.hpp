@@ -32,6 +32,9 @@ struct PatchFieldData {
     // Write `type` where dict holds it (epsilonWallFunction writes
     // lowReCorrection first), not as the first entry.
     bool typeInPlace = false;
+    // Entries written after the value (OpenFOAM 13 Prgh* conditions write
+    // their rho again there).
+    Dictionary trailing;
 };
 
 struct FieldData {

@@ -333,10 +333,318 @@ estimate = 2
 
 [[gate]]
 name = "createZones"
-title = "createZones (OpenFOAM 13 zone generators) against stored OpenFOAM 13 zone files"
+title = "createZones (OpenFOAM 13 zone generators), createBaffles, splitBaffles and zeroDimensionalMesh against stored OpenFOAM 13 files"
 shard = "utilities"
 script = "tests/utilities/create_zones_validation.sh"
 estimate = 2
+
+[[gate]]
+name = "surfaceFeatures"
+title = "surfaceFeatures (OpenFOAM 13) against stored OpenFOAM 13 feature edge files"
+shard = "utilities"
+script = "tests/utilities/surface_features_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foamPostProcess"
+title = "foamPostProcess (OpenFOAM 13) sets function object against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foam_post_process_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setWaves"
+title = "setWaves (OpenFOAM 13) wave fields against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_waves_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMeshConfig"
+title = "snappyHexMeshConfig (OpenFOAM 13) dictionaries against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_config_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foamSetupCHT13"
+title = "foamSetupCHT (OpenFOAM 13) region files, regionSolvers and couples template against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foam_setup_cht13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "star3ToFoam13"
+title = "star3ToFoam (OpenFOAM 13) mesh and log against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/star3_to_foam13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setAtmBoundaryLayer13"
+title = "setAtmBoundaryLayer (OpenFOAM 13) U, k and epsilon against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_atm_boundary_layer13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "blockMesh13"
+title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/block_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "blockMesh2412"
+title = "blockMesh on OpenFOAM v2412 cases (arc origin form, v2412 arcs, grading forms, v2412 dictionary syntax, sphere/spheroid/cylinder/triSurfaceMesh projection) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/block_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "topoSet2412"
+title = "topoSet on an OpenFOAM v2412 case (planeToFaceZone, setAndNormalToFaceZone) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/topo_set2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "checkMesh2412"
+title = "checkMesh on OpenFOAM v2412 cases (all checks and default, zones, broken, 2-D and cyclicAMI meshes, set order) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/check_mesh2412_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "makeFaMesh2412"
+title = "makeFaMesh on OpenFOAM v2412 cases (system/finite-area layout, neighbour-only matching, default and empty patches, log) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/fa_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "decomposePar2412"
+title = "decomposePar on OpenFOAM v2412 cases (log, constraints, binary forms, regions) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/decompose_par2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructPar2412"
+title = "reconstructPar on OpenFOAM v2412 cases (log sections, region, library patch forms) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "createPatch13"
+title = "createPatch on OpenFOAM 13 cases (zone generators, dictionary and list forms, -noOverwrite) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/create_patch13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setFields13"
+title = "setFields on OpenFOAM 13 cases (defaultValues, zone generators, face zones, optional-entry lines) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_fields13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "transformPoints13"
+title = "transformPoints on OpenFOAM 13 cases (transformation string, point zones and sets) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/transform_points13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "transformPoints2412"
+title = "transformPoints on an OpenFOAM v2412 case (recentre, centres, every rotation, scale, cylToCart, times, rotated fields) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/transform_points2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setFields2412"
+title = "setFields on an OpenFOAM v2412 case (cyclicAMI values and AMI log, generic/fixedFluxPressure/totalPressure written forms, internal-face warning) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/set_fields2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "surfaceTransformPoints2412"
+title = "surfaceTransformPoints in an OpenFOAM v2412 case (OBJ/STL in, every option, v2412 point merging and number reading) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/surface_transform_points2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "extrudeMesh13"
+title = "extrudeMesh on OpenFOAM 13 cases (model sub-dictionary, wedge edge collapse, plane, constructFrom mesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/extrude_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParRegions"
+title = "decomposePar/reconstructPar -allRegions and -region on a multi-region OpenFOAM 13 case against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_regions_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParRebuild"
+title = "reconstructPar rebuilding missing complete meshes from the processor meshes on an OpenFOAM 13 case against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_rebuild_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMesh13"
+title = "snappyHexMesh castellation on OpenFOAM 13 cases (triSurface/collection geometry, insidePoints, etc defaults) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "createNonConformalCouples13"
+title = "createNonConformalCouples (OpenFOAM 13 patch intersection, stitcher log, boundary and polyFaces) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/create_non_conformal_couples13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "renumberMesh13"
+title = "renumberMesh on an OpenFOAM 13 case (overwrite default, -noOverwrite, -noFields) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/renumber_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "renumberMesh2412"
+title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/renumber_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "subsetMesh2412"
+title = "subsetMesh on an OpenFOAM v2412 case (pointMesh/boundary, v2412 sets and warnings, new -patch, uniformFixedValue on new points, refusal) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/subset_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "changeDictionary2412"
+title = "changeDictionary on an OpenFOAM v2412 case (v2412 log, merged boundary print, spaced file form, -disablePatchGroups, -constant, missing field) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/change_dictionary2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setAlphaField2412"
+title = "setAlphaField on an OpenFOAM v2412 case (implicit functions, composedFunction modes, cutCellIso values to the last bit, invert) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/set_alpha_field2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "extrudeMesh2412"
+title = "extrudeMesh on an OpenFOAM v2412 case (v2412 log, addedCells hash order, VTK surface reader log, refusal next to cyclics) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/extrude_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "createBaffles2412"
+title = "createBaffles on an OpenFOAM v2412 case (v2412 log, zone indices, fan and fanPressure written forms, existing patches) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/create_baffles2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "refineMesh2412"
+title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/refine_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "surfaceFeatureExtract2412"
+title = "surfaceFeatureExtract curvature and writeVTK on OpenFOAM v2412 cases against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/surface_feature_extract2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "refineHexMesh2412"
+title = "refineHexMesh on an OpenFOAM v2412 case (cellLevel/pointLevel IOLists, cellZones, binary history and level0Edge, pointBoundaryMesh debug log) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/refine_hex_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructParMesh2412"
+title = "reconstructParMesh on OpenFOAM v2412 cases (v2412's default all-at-once merge of matched processor patches, zones, addressing) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "stitchMesh2412"
+title = "stitchMesh on OpenFOAM v2412 cases (Side0/Side1 zones, meshPhi, meshModifiers, uniform/time layouts) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/stitch_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "mirrorMesh2412"
+title = "mirrorMesh on an OpenFOAM v2412 case (log naming the -dict file, ASCII and binary) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/mirror_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "surfaceMeshExtract2412"
+title = "surfaceMeshExtract -featureAngle on OpenFOAM v2412 cases (feature point patches in pointMesh/boundary, -extractZonePoints, debug report) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/surface_mesh_extract2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "splitMeshRegions2412"
+title = "splitMeshRegions on OpenFOAM v2412 cases (-cellZones, -cellZonesOnly; v2412 log, mapped patches, region files, refusal) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/split_mesh_regions2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "refineMesh13"
+title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/refine_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "extrudeToRegionMesh13"
+title = "extrudeToRegionMesh on OpenFOAM 13 cases (patches, intrude, coupling patch names and types, adaptMesh zones, oneD, -noOverwrite) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/extrude_to_region_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "subsetMesh13"
+title = "subsetMesh -noFields on OpenFOAM 13 cases (subsetMeshDict zone generator, -cellZone, -cellSet, overwrite default) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/subset_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParForms"
+title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_forms_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "postprocessingUtilities"
@@ -760,7 +1068,7 @@ estimate = 2
 
 [[gate]]
 name = "foundationShockFluid"
-title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms, moving mesh with a meshToMesh swap) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_shock_fluid_validation.sh"
 estimate = 1
@@ -1109,11 +1417,18 @@ script = "tests/multiphase/compressible_inter_iso_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "hPolynomialV2412"
+title = "hPolynomial enthalpy reference through liquid evaporation (reactingParcelFoam, OpenFOAM v2412)"
+shard = "heat-b"
+script = "tests/lagrangian/hpolynomial_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_v2412_validation.sh"
-estimate = 2
+estimate = 3
 
 [[gate]]
 name = "icoReactingMultiphase"
@@ -1256,6 +1571,13 @@ script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
 
 [[gate]]
+name = "meshPath13"
+title = "OpenFOAM 13 -mesh pipeline (blockMesh, mirrorMesh, transformPoints, mergeMeshes, createBaffles, splitBaffles, createPatch, createNonConformalCouples) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/mesh_path13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "adjointParallel"
 title = "adjointOptimisationFoam decomposed on 4 processors and continued from a BFGS state (sbend BFGS-continuation)"
 shard = "solvers-1"
@@ -1296,6 +1618,34 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "mapFields2412"
+title = "mapFields without -consistent on OpenFOAM v2412 cases (volume fields, mixed patch, a Lagrangian cloud) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/map_fields2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "createPatch2412"
+title = "createPatch on an OpenFOAM v2412 case (log, group matching, empty patches removed, zones) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/create_patch2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "setsToZones2412"
+title = "setsToZones on an OpenFOAM v2412 case (sets in name order, flip maps) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/sets_to_zones2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "meshTidy2412"
+title = "collapseEdges, mergeOrSplitBaffles and extrudeToRegionMesh on OpenFOAM v2412 cases against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/mesh_tidy2412_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "foundationZeroDimensional"

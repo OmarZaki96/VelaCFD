@@ -158,6 +158,11 @@ public:
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
     }
+    // Whether hostGeometry() is current without a copy from the device.
+    bool hostGeometryCurrent() const { return !geometryStale_; }
+    // The centres of the given cells, gathered on the device and copied to
+    // the host (when only a few are needed while hostGeometry() is stale).
+    std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
 
     // Moves the mesh to the points of `moved` (the same topology as the
     // mesh this FvMesh was built from): recomputes the geometry and the

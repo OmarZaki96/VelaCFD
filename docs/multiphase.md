@@ -2305,17 +2305,39 @@ neighbours). The reconstruction schemes:
 
 `writeFields true` writes `interfaceNormal.<phase>` (the area vector of each
 cut cell's isoface or plane, pointing into the fluid) and
-`interfaceCentre.<phase>` of the last reconstruction. Not yet in the v2412
-dialect: moving, refining and decomposed meshes, cyclic patches,
-`porosityEnabled`, and plicRDF on contact-angle walls (all refused).
+`interfaceCentre.<phase>` of the last reconstruction.
+
+**Porosity** (v2412 interIsoFoam, `constant/porosityProperties` with
+`porosityEnabled true`; the key in the alpha dictionary is overridden by
+it, as v2412): the field `0/porosity` (pore fraction, in (0, 1]) is read
+and written with the results, and the JensenEtAl2014 model
+(`JensenEtAl2014Coeffs`: `alpha`, `beta`, `d50`, `KC`, `gamma_p`) adds to
+the momentum equation an implicit Darcy-Forchheimer drag
+alpha (1-n)^2 mu/(n^2 d50^2) + rho |U| beta (1 + 7.5/KC) (1-n)/(n^2 d50),
+with mu the mixture viscosity of the limited alpha, and the added mass
+gamma_p (1-n) ddt(rho, U); the equation is then divided by the porosity n
+(rows of the matrix, its source and its boundary coefficients). The
+isoAdvection divides the isoface speed by n and advects and bounds alpha
+over the pore volume n V; the mass flux is divided by the linearly
+interpolated porosity, and the phase fraction and both Courant numbers use
+the pore volume. Porosity needs an Euler `ddt(rho,U)` and no MRF zones
+(refused otherwise). compressibleInterIsoFoam refuses `porosityEnabled`
+(v2412 stops there too, as it creates no porosity field).
+
+Not yet in the v2412 dialect: moving, refining and decomposed meshes,
+cyclic patches, and plicRDF on contact-angle walls (all refused).
 The v2412 tutorials damBreak, iobasin, notchedDiscInSolidBodyRotation,
-standingWave, weirOverflow, discInConstantFlow and waveExampleStreamFunction
-agree with v2412 after one step (discInConstantFlow to 1e-14 over 150 steps).
-`tests/multiphase/inter_iso_v2412_validation.sh <build-dir>` compares four
-generated 2-D cases (a sloshing layer with a drop under each scheme, and a
-plicRDF disc carried out through the walls) with stored v2412 results to
-1e-8 (they agree to ~1e-12); its must-fail controls change the water
-viscosity by 1% and limit plicRDF to one iteration.
+standingWave, weirOverflow, discInConstantFlow, waveExampleStreamFunction
+and porousDamBreak (verificationAndValidation) agree with v2412 after one
+step (discInConstantFlow to 1e-14 over 150 steps; porousDamBreak to 1e-10,
+its solver tolerances).
+`tests/multiphase/inter_iso_v2412_validation.sh <build-dir>` compares five
+generated 2-D cases (a sloshing layer with a drop under each scheme, the
+isoAlpha one again with a porosity falling from 1 to 0.4 across the box,
+and a plicRDF disc carried out through the walls) with stored v2412
+results to 1e-8 (they agree to ~1e-12); its must-fail controls change the
+water viscosity by 1%, limit plicRDF to one iteration and change gamma_p
+by 1%.
 
 ## icoReactingMultiphaseInterFoam cases
 

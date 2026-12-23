@@ -342,7 +342,17 @@ if python3 "$COMPARE" "${c}_vela_control/0.01" "$c/0.01" 1e-7 alpha.water U p_rg
 else
     echo "  must-fail control: detected (as required)"
 fi
-python3 "$COMPARE_PP" "${c}_vela" "$c" 1e-8 || fail=1
+# The v1912 layout's surfaceFieldValue (regionType/name) against v1912;
+# the Foundation layout's (`patch`) writes OpenFOAM 13's header
+# (Selection/Faces/Area) over the same rows.
+python3 "$COMPARE_PP" "${c}_v1912vela" "$c" 1e-8 || fail=1
+sfv=postProcessing/outletFlux/0/surfaceFieldValue.dat
+if grep -q '^# Selection *: patch(leftWall)$' "${c}_vela/$sfv" &&
+    cmp -s <(grep -v '^#' "${c}_vela/$sfv") <(grep -v '^#' "${c}_v1912vela/$sfv"); then
+    echo "  $sfv: OpenFOAM 13 header, rows identical to the v1912 layout's"
+else
+    echo "  $sfv: Foundation layout differs (OpenFOAM 13 header and the v1912 layout's rows expected)"; fail=1
+fi
 grep -q "running as interFoam" "${c}_vela/log.vela" || { echo "  foundationVoF: not mapped to interFoam"; fail=1; }
 grep -q "interfaceCompression (OpenFOAM Foundation) runs as" "${c}_vela/log.vela" ||
     { echo "  foundationVoF: no interfaceCompression notice"; fail=1; }

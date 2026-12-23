@@ -466,28 +466,52 @@ void appendLabels(std::string& out, const std::vector<label>& v) {
 }  // namespace
 
 void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& faceLabels,
-                      const std::vector<FaPatch>& patches) {
+                      const std::vector<FaPatch>& patches, const std::string& location, bool v2412,
+                      const io::WriteOptions& opts) {
     fs::create_directories(faMeshDir);
-    const io::WriteOptions opts;
-    // v2412 keeps the area mesh under constant/finite-area/faMesh.
-    const bool v2412 = fs::path(faMeshDir).parent_path().filename() == "finite-area";
-    const std::string location = v2412 ? "constant/finite-area/faMesh" : "constant/faMesh";
+    // A binary list: "\nN\n(bytes)" ("\n0\n" when empty).
+    auto binaryLabels = [](std::string& out, const std::vector<label>& v) {
+        out += "\n" + std::to_string(v.size()) + "\n";
+        if (v.empty()) return;
+        std::vector<std::int32_t> l(v.begin(), v.end());
+        out += "(";
+        out.append(reinterpret_cast<const char*>(l.data()), l.size() * sizeof(std::int32_t));
+        out += ")";
+    };
     std::string fl = io::fileHeader("labelList", location, "faceLabels", opts);
-    appendLabels(fl, faceLabels);
+    if (opts.binary) {
+        binaryLabels(fl, faceLabels);
+    } else {
+        appendLabels(fl, faceLabels);
+    }
     fl += "\n\n// ************************************************************************* //\n";
     io::writeFileContents((fs::path(faMeshDir) / "faceLabels").string(), fl, false);
 
     std::string fb = io::fileHeader("faBoundaryMesh", location, "faBoundary", opts);
-    fb += std::to_string(patches.size()) + "\n(\n";
+    // (v2412 writes an empty list on one line.)
+    fb += v2412 && patches.empty() ? "0(" : std::to_string(patches.size()) + "\n(\n";
     for (const FaPatch& p : patches) {
         fb += "    " + p.name + "\n    {\n";
         fb += "        type            " + p.type + ";\n";
-        const std::string ngb = "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
-        if (v2412) fb += ngb;  // v2412 writes it first
+        if (v2412) {
+            // Constraint types are in their type's group.
+            if (p.type == "empty" || p.type == "symmetry" || p.type == "wedge" || p.type == "cyclic" ||
+                p.type == "processor")
+                fb += "        inGroups        1(" + p.type + ");\n";
+            fb += "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
+        }
         fb += "        edgeLabels      List<label> ";
-        appendLabels(fb, p.edgeLabels);
+        if (opts.binary && p.edgeLabels.empty())
+            fb += "0";  // (an empty binary entry: its size alone)
+        else if (opts.binary)
+            binaryLabels(fb, p.edgeLabels);
+        else
+            appendLabels(fb, p.edgeLabels);
         fb += ";\n";
-        if (!v2412) fb += ngb;
+        if (!v2412) fb += "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
+        if (p.processor())
+            fb += "        myProcNo        " + std::to_string(p.myProcNo) + ";\n        neighbProcNo    " +
+                  std::to_string(p.neighbProcNo) + ";\n";
         fb += "    }\n";
     }
     fb += ")\n\n// ************************************************************************* //\n";
@@ -521,9 +545,15 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     }
     const auto pts = utilities::readMeshPointsDouble(polyDir);
     fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
-    // OpenFOAM v2412 layout.
-    if (!fs::exists(faDir / "faceLabels") && fs::exists(fs::path(caseDir) / "constant" / "finite-area" / "faMesh"))
-        faDir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
+    // v2412's layout: constant/finite-area/faMesh (chosen by the files
+    // present, as a case of the system/finite-area layout has no banner
+    // to tell; constant/faMesh wins when both exist with v1912 banners).
+    {
+        const fs::path v2412Dir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
+        if (fs::exists(v2412Dir / "faceLabels") &&
+            (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
+            faDir = v2412Dir;
+    }
     if (!fs::exists(faDir / "faceLabels"))
         throw std::runtime_error("finiteArea: " + (faDir / "faceLabels").string() + " not found (run makeFaMesh)");
     std::vector<label> labels = readFaceLabels((faDir / "faceLabels").string());

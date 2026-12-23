@@ -150,12 +150,10 @@ void IncompressibleSolver::setupMeshMotion() {
         scalar* m = meshPhi_.data();
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { m[f] = 0; });
     }
-    meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
     // A restart: the mesh flux written at the start time.
     if (case_.hasField("meshPhi", startTimeName_)) {
         const fv::surfaceScalarField m = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
-        meshPhiHost_ = m.values().toHost();
-        meshPhi_.assign(meshPhiHost_);
+        meshPhi_.assign(m.values().toHost());
     }
     // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
     {
@@ -472,9 +470,6 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             const scalar* m0 = meshPhiPrev_.data();
             scalar* md = meshPhiDdt_.data();
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { md[f] = c * m[f] - c00 * m0[f]; });
-            meshPhiHost_ = meshPhiDdt_.toHost();
-        } else {
-            meshPhiHost_ = meshPhi_.toHost();
         }
     }
 
@@ -483,7 +478,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
-    if (walls && !correctPhi) U.correctFixedValueBoundaries();
+    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
