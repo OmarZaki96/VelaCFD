@@ -299,6 +299,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equation gains the interface fraction times `C2` (`beta/betaStar^2`)
   `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
   phase's thermo. Per-phase turbulence (`phase`) is refused.
+- fvModels `porosityForce` (`DarcyForchheimer` and the other porosity
+  models): in the momentum equation the resistance takes the mixture
+  density and dynamic viscosity `alpha1 mu1 + alpha2 mu2`, and the
+  temperature equation takes the work of the force, `-U & (source & U)`,
+  as OpenFOAM 13 does with `totalInternalEnergy`.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
