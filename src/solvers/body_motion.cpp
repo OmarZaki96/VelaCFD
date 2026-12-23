@@ -3,9 +3,11 @@
 //
 // The mesh points that follow a rigid body, and the body-motion factory.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 
 #include "body_motion_detail.hpp"
 #include "vela/core/tensor.hpp"
@@ -208,8 +210,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         }
     }
     if (!symmetryPatches.empty()) {
-        if (parallel::nRanks() > 1)
-            io::refuse("dynamicMesh", path + ": symmetryPlane point conditions with " + what + " in decomposed runs");
+        const bool decomposed = parallel::nRanks() > 1;
         const MeshGeometry g = computeGeometry(mesh);
         std::vector<Vec3> normal(mesh.patches.size());
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -224,6 +225,17 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                     sum = sum + a / mag(a);
                 }
                 normal[i] = sum / scalar(p.size);
+            }
+            if (sym && decomposed) {
+                // Over the whole patch (gAverage).
+                scalar v[4] = {0, 0, 0, scalar(p.size)};
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+                    const Vec3 u = a / mag(a);
+                    v[0] += u.x, v[1] += u.y, v[2] += u.z;
+                }
+                parallel::sum(v, 4);
+                normal[i] = v[3] > 0 ? Vec3{v[0], v[1], v[2]} / v[3] : Vec3{};
             }
             if (pointData.patches[i].type == "fixedValue" || (sym && p.size > 0)) {
                 PatchCondition pc;
@@ -240,11 +252,35 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             Vec3 d{};
         };
         std::vector<Constraint> con(points0.size());
+        // pointConstraint::applyConstraint: a plane, then the line of two
+        // planes, then a fixed point.
+        auto addConstraint = [](Constraint& c, const Vec3& cd) {
+            if (c.n == 0) {
+                c.n = 1;
+                c.d = cd;
+            } else if (c.n == 1) {
+                const Vec3 pn = cross(cd, c.d);
+                const scalar m = mag(pn);
+                if (m > scalar(1e-3)) {
+                    c.n = 2;
+                    c.d = pn / m;
+                }
+            } else if (c.n == 2) {
+                if (std::abs(dot(cd, c.d)) > scalar(1e-3)) {
+                    c.n = 3;
+                    c.d = Vec3{};
+                }
+            }
+        };
+        std::vector<std::vector<label>> memberOf(decomposed ? points0.size() : 0);
         std::vector<char> listed(points0.size(), 0);
         std::vector<label> order;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
-            if (p.type == "empty" || p.size == 0) continue;
+            const bool symPatch = p.type == "symmetryPlane";
+            // (Decomposed: every processor joins a symmetry patch's edge
+            // count, also where it has none of its faces.)
+            if (p.type == "empty" || (p.size == 0 && !(decomposed && symPatch))) continue;
             std::map<std::pair<label, label>, int> edges;
             for (label f = p.start; f < p.start + p.size; ++f) {
                 const label* fv = mesh.face(f);
@@ -255,8 +291,34 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                 }
             }
             std::vector<label> bp;
-            for (const auto& [e, cnt] : edges)
-                if (cnt == 1) bp.insert(bp.end(), {e.first, e.second});
+            if (decomposed && symPatch) {
+                // An edge cut by a processor boundary is used once on each
+                // side: count the edges over the processors (by the
+                // points' coordinates, the same on every processor).
+                std::vector<double> mine;
+                std::vector<std::pair<label, label>> local;
+                for (const auto& [e, cnt] : edges)
+                    if (cnt == 1) {
+                        local.push_back(e);
+                        const Vec3 &x = points0[e.first], &y = points0[e.second];
+                        const bool sw = std::make_tuple(y.x, y.y, y.z) < std::make_tuple(x.x, x.y, x.z);
+                        const Vec3 &u = sw ? y : x, &w = sw ? x : y;
+                        mine.insert(mine.end(),
+                                    {double(u.x), double(u.y), double(u.z), double(w.x), double(w.y), double(w.z)});
+                    }
+                const std::vector<double> all = parallel::allGathervOf(mine);
+                std::map<std::array<double, 6>, int> count;
+                for (std::size_t k = 0; k + 5 < all.size(); k += 6)
+                    ++count[{all[k], all[k + 1], all[k + 2], all[k + 3], all[k + 4], all[k + 5]}];
+                for (std::size_t k = 0; k < local.size(); ++k) {
+                    const std::array<double, 6> key{mine[6 * k],     mine[6 * k + 1], mine[6 * k + 2],
+                                                    mine[6 * k + 3], mine[6 * k + 4], mine[6 * k + 5]};
+                    if (count[key] == 1) bp.insert(bp.end(), {local[k].first, local[k].second});
+                }
+            } else {
+                for (const auto& [e, cnt] : edges)
+                    if (cnt == 1) bp.insert(bp.end(), {e.first, e.second});
+            }
             std::sort(bp.begin(), bp.end());
             bp.erase(std::unique(bp.begin(), bp.end()), bp.end());
             const bool sym = p.type == "symmetryPlane";
@@ -267,23 +329,38 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                     order.push_back(q);
                 }
                 if (!sym) continue;
-                Constraint& c = con[qi];
-                const Vec3& cd = normal[i];
-                if (c.n == 0) {
-                    c.n = 1;
-                    c.d = cd;
-                } else if (c.n == 1) {
-                    const Vec3 pn = cross(cd, c.d);
-                    const scalar m = mag(pn);
-                    if (m > scalar(1e-3)) {
-                        c.n = 2;
-                        c.d = pn / m;
-                    }
-                } else if (c.n == 2) {
-                    if (std::abs(dot(cd, c.d)) > scalar(1e-3)) {
-                        c.n = 3;
-                        c.d = Vec3{};
-                    }
+                if (decomposed) {
+                    memberOf[qi].push_back(static_cast<label>(i));
+                    continue;
+                }
+                addConstraint(con[qi], normal[i]);
+            }
+        }
+        if (decomposed) {
+            // A point on a processor boundary takes the constraints of the
+            // symmetry patches it is an edge point of on any processor
+            // (pointConstraints' synchronisation), in patch order.
+            std::vector<double> mine;
+            for (std::size_t q = 0; q < memberOf.size(); ++q)
+                for (const label i : memberOf[q]) {
+                    const Vec3& x = points0[q];
+                    mine.insert(mine.end(), {double(x.x), double(x.y), double(x.z), double(i)});
+                }
+            const std::vector<double> all = parallel::allGathervOf(mine);
+            std::map<std::array<double, 3>, std::vector<label>> byPoint;
+            for (std::size_t k = 0; k + 3 < all.size(); k += 4)
+                byPoint[{all[k], all[k + 1], all[k + 2]}].push_back(static_cast<label>(all[k + 3]));
+            for (std::size_t q = 0; q < points0.size(); ++q) {
+                const Vec3& x = points0[q];
+                const auto it = byPoint.find({double(x.x), double(x.y), double(x.z)});
+                if (it == byPoint.end()) continue;
+                std::vector<label> ps = it->second;
+                std::sort(ps.begin(), ps.end());
+                ps.erase(std::unique(ps.begin(), ps.end()), ps.end());
+                for (const label i : ps) addConstraint(con[q], normal[static_cast<std::size_t>(i)]);
+                if (!listed[q]) {
+                    listed[q] = 1;
+                    order.push_back(static_cast<label>(q));
                 }
             }
         }

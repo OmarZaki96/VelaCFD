@@ -83,9 +83,19 @@ blockMeshDict() {
     echo "    walls { type wall; faces ($(faceZm 0 0) $(faceZm 1 0) $(faceZm 2 0)" \
         "$(faceXm 0 0) $(faceXm 0 1) $(faceXm 0 2) $(faceXp 2 0) $(faceXp 2 1) $(faceXp 2 2)); }"
     echo "    hull { type wall; faces ($(faceZp 1 0) $(faceZm 1 2) $(faceXp 0 1) $(faceXm 2 1)); }"
-    echo "    frontAndBack { type empty; faces ("
-    for b in $BLOCKS; do i=${b%,*}; k=${b#*,}; echo "        $(faceYm "$i" "$k") $(faceYp "$i" "$k")"; done
-    echo "    ); }"
+    if [ "$FB" = empty ]; then
+        echo "    frontAndBack { type empty; faces ("
+        for b in $BLOCKS; do i=${b%,*}; k=${b#*,}; echo "        $(faceYm "$i" "$k") $(faceYp "$i" "$k")"; done
+        echo "    ); }"
+    else
+        # A symmetry plane must be planar: one per side.
+        echo "    frontAndBack0 { type $FB; faces ("
+        for b in $BLOCKS; do i=${b%,*}; k=${b#*,}; echo "        $(faceYm "$i" "$k")"; done
+        echo "    ); }"
+        echo "    frontAndBack1 { type $FB; faces ("
+        for b in $BLOCKS; do i=${b%,*}; k=${b#*,}; echo "        $(faceYp "$i" "$k")"; done
+        echo "    ); }"
+    fi
     echo ");"
 }
 
@@ -218,7 +228,7 @@ boundaryField
     atmosphere { type pressureInletOutletVelocity; value uniform (0 0 0); }
     walls { type noSlip; }
     hull { type movingWallVelocity; value uniform (0 0 0); }
-    frontAndBack { type empty; }
+    frontAndBack { type $FB; }
 }
 EOF
     } > "$c/0/U"
@@ -231,7 +241,7 @@ boundaryField
     atmosphere { type prghTotalPressure; p0 uniform 0; }
     walls { type fixedFluxPressure; value uniform 0; }
     hull { type fixedFluxPressure; value uniform 0; }
-    frontAndBack { type empty; }
+    frontAndBack { type $FB; }
 }
 EOF
     } > "$c/0/p_rgh"
@@ -244,7 +254,7 @@ boundaryField
     atmosphere { type inletOutlet; inletValue uniform 0; value uniform 0; }
     walls { type zeroGradient; }
     hull { type zeroGradient; }
-    frontAndBack { type empty; }
+    frontAndBack { type $FB; }
 }
 EOF
     } > "$c/0/alpha.water"
@@ -257,31 +267,40 @@ boundaryField
     atmosphere { type fixedValue; value uniform (0 0 0); }
     walls { type fixedValue; value uniform (0 0 0); }
     hull { type calculated; }
-    frontAndBack { type empty; }
+    frontAndBack { type $FB; }
 }
 EOF
     } > "$c/0/pointDisplacement"
+    # (The field files above are written verbatim.)
+    sed -i "s/\$FB/$FB/g" "$c"/0/*
+    [ "$FB" = empty ] || sed -i 's/^\( *\)frontAndBack {/\1"frontAndBack.*" {/' "$c"/0/*
 }
 
 MASS=3
+FB=empty
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    c=$WORK/floatingBox
-    rm -rf "${c:?}"; makeCase "$c" "$MASS"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
-        { echo "OpenFOAM failed"; exit 1; }
-    for f in $COMPARED; do gzip -9 -c "$c/$END/$f" > "$REF/$f.gz"; done
-    cp "$c/$FORCES" "$REF/rigidBodyForces.dat"
-    cp "$c/$STATE" "$REF/rigidBodyState.dat"
+    # The 2-D tank, and the same with symmetry planes instead of the empty
+    # front and back (a one-cell 3-D case, run decomposed below).
+    rm -rf "${REF:?}"; mkdir -p "$REF/symmetry"
+    for FB in empty symmetryPlane; do
+        c=$WORK/floatingBox-$FB
+        r=$REF; [ "$FB" = empty ] || r=$REF/symmetry
+        rm -rf "${c:?}"; makeCase "$c" "$MASS"
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed"; exit 1; }
+        for f in $COMPARED; do gzip -9 -c "$c/$END/$f" > "$r/$f.gz"; done
+        cp "$c/$FORCES" "$r/rigidBodyForces.dat"
+        cp "$c/$STATE" "$r/rigidBodyState.dat"
+    done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
-refDir() {  # an unpacked copy of the reference
-    local d=$WORK/ref
+refDir() {  # [reference] an unpacked copy of the reference
+    local d=$WORK/ref r=${1:-$REF}
     rm -rf "${d:?}"; mkdir -p "$d"
-    for f in $COMPARED; do gunzip -c "$REF/$f.gz" > "$d/$f"; done
+    for f in $COMPARED; do gunzip -c "$r/$f.gz" > "$d/$f"; done
     echo "$d"
 }
 
@@ -331,10 +350,11 @@ run() {  # dir mass label
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
         "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $3"; tail -20 "$1/log.vela"; exit 1; }
 }
-compare() {  # dir label
-    if python3 "$FIELDS" "$1/$END" "$(refDir)" "$TOL" $COMPARED &&
-        tableCompare rigidBodyForces "$1/$FORCES" "$REF/rigidBodyForces.dat" &&
-        tableCompare rigidBodyState "$1/$STATE" "$REF/rigidBodyState.dat" headers; then
+compare() {  # dir label [reference]
+    local r=${3:-$REF}
+    if python3 "$FIELDS" "$1/$END" "$(refDir "$r")" "$TOL" $COMPARED &&
+        tableCompare rigidBodyForces "$1/$FORCES" "$r/rigidBodyForces.dat" &&
+        { [ ! -f "$r/rigidBodyState.dat" ] || tableCompare rigidBodyState "$1/$STATE" "$r/rigidBodyState.dat" headers; }; then
         echo "PASS $2"
     else
         echo "FAIL $2"; return 1
@@ -343,6 +363,26 @@ compare() {  # dir label
 
 run "$WORK/floatingBox" "$MASS" floatingBox
 compare "$WORK/floatingBox" floatingBox || fail=1
+
+# Symmetry planes instead of the empty front and back, decomposed (2
+# processors, the cut through both planes and the body): the planes'
+# normals and the constraints of their edge points (where they meet the
+# walls and the body) are the whole patches', also at points on the
+# processor boundary. Skipped where mpirun is missing.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    d=$WORK/symmetryParallel
+    rm -rf "${d:?}"; FB=symmetryPlane makeCase "$d" "$MASS"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$d/system/decomposeParDict"
+    (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "vela failed for symmetryParallel"; for l in "$d"/log.*; do tail -n 20 "$l"; done; exit 1; }
+    compare "$d" "symmetryParallel (2 processors)" "$REF/symmetry" || fail=1
+fi
 
 # Must-fail control: the body 1% heavier.
 run "$WORK/heavier" 3.03 heavier
