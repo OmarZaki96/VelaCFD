@@ -314,7 +314,10 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
         for (std::size_t pi = 0; pi < om.patches.size() && pi < f.patches.size(); ++pi) {
             const Patch& p = om.patches[pi];
             const std::vector<double> pv = f.patchValues(pi, static_cast<std::size_t>(p.size));
-            if (pv.empty()) continue;
+            // A stitched non-conformal patch (no poly faces): its values are
+            // left unset by the change, as OpenFOAM 13 leaves them (the
+            // rebuilt solver's stitch sets them again).
+            if (pv.empty() || pv.size() != static_cast<std::size_t>(p.size) * static_cast<std::size_t>(n)) continue;
             std::copy(pv.begin(), pv.end(), oldAll.begin() + static_cast<std::ptrdiff_t>(p.start) * n);
         }
         const label nF = nm.nFaces(), nI = nm.nInternalFaces();
@@ -357,6 +360,7 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
             io::PatchFieldData& pd = f.patches[pi];
             if (!pd.hasValue || pd.valueUniform) continue;
             const Patch& p = nm.patches[pi];
+            if (p.size == 0 && om.patches[pi].size == 0) continue;  // stitched: kept for the rebuilt solver
             pd.value.assign(all.begin() + static_cast<std::ptrdiff_t>(p.start) * n,
                             all.begin() + static_cast<std::ptrdiff_t>(p.start + p.size) * n);
         }
@@ -927,12 +931,14 @@ void IncompressibleSolver::createRefinement() {
         if (!setup_.movingRefinement)
             io::refuse("dynamicMesh", "a mover with the refiner topology changer works in incompressibleVoF only "
                                       "so far");
-        const bool wholeSolidBody = motion_->solidBody() && motion_->nMovingPoints() == polyMesh_->points.size();
-        if (!wholeSolidBody && motion_->solver() != "rigidBodyMotion")
+        if (!motion_->solidBody() && motion_->solver() != "rigidBodyMotion")
             io::refuse("dynamicMesh",
-                       "a mover with the refiner topology changer: only the solidBody motion solver "
-                       "moving the whole mesh (cellZone all) and rigidBodyMotion are supported so "
-                       "far");
+                       "a mover with the refiner topology changer: only the solidBody and rigidBodyMotion "
+                       "motion solvers are supported so far");
+        if (motion_->solidBody() && motion_->nMovingPoints() != polyMesh_->points.size() && motion_->cellZone().empty())
+            io::refuse("dynamicMesh",
+                       "a mover with the refiner topology changer: a solidBody motion of a cellSet is not "
+                       "supported yet (use a cellZone)");
         if (parallel::active())
             io::refuse("dynamicMesh", "a mover with the refiner topology changer in a decomposed run is not "
                                       "supported yet");
@@ -973,6 +979,7 @@ void IncompressibleSolver::createRefinement() {
     c.maxCells = d.get<label>("maxCells");
     c.dumpLevel = d.getOrDefault<bool>("dumpLevel", false);
     c.foundation = io::foundationDialect();
+    if (c.foundation) d.readIfPresent("cellZone", c.cellZone);
     if (const io::Entry* e = d.findEntry("correctFluxes")) {
         // ((phi none) (nHatf none) ...)
         const io::TokenList& t = e->stream();
@@ -1258,6 +1265,18 @@ bool IncompressibleSolver::refineMesh() {
         }
     }
 
+    if (!c.cellZone.empty()) {
+        if (dist) io::refuse("dynamicMesh", "the refiner's cellZone in a decomposed run is not supported yet");
+        std::vector<char> zc(static_cast<std::size_t>(polyMesh_->nCells), 0);
+        bool found = false;
+        for (const io::Zone& z : case_.meshExtras().cellZones)
+            if (z.name == c.cellZone) {
+                found = true;
+                for (label ci : z.labels) zc[static_cast<std::size_t>(ci)] = 1;
+            }
+        if (!found) throw std::runtime_error("refiner: cannot find cellZone " + c.cellZone);
+        refinement_->engine->setZoneCells(std::move(zc));
+    }
     std::vector<std::unique_ptr<PolyMesh>> meshes;
     std::vector<HexRefinementMap> maps;
     std::vector<std::vector<scalar>> oldVolumes;
@@ -1270,8 +1289,9 @@ bool IncompressibleSolver::refineMesh() {
     else if (motion_)
         refinement_->engine->hex().setPoints(movedMesh_->points);
     meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
+    // OpenFOAM 13 refines the disconnected mesh: the poly geometry.
     const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
-        MeshGeometry g = computeGeometry(m);
+        MeshGeometry g = computePolyGeometry(m);
         cc = std::move(g.cellCentres);
         fc = std::move(g.faceCentres);
     };
@@ -1360,14 +1380,44 @@ bool IncompressibleSolver::refineMesh() {
         // OpenFOAM's solidBodyMotionSolver::topoChange: a kept point keeps
         // its initial position, a new one takes the inverse of the last
         // motion's transformation (the previous time's) of its position.
+        // With a cellZone only the zone's new points are transformed back,
+        // the others keep their position (the zone follows the cells).
         const fv::RigidTransform tr = motion_->transformation(time_->value() - time_->deltaT());
         std::vector<Vec3> p0 = meshPoints0_;
+        std::vector<char> zoneCell;
+        if (motion_->nMovingPoints() != polyMesh_->points.size()) {
+            const std::string& zone = motion_->cellZone();
+            zoneCell.assign(static_cast<std::size_t>(meshes.front()->nCells), 0);
+            for (const io::Zone& z : case_.meshExtras().cellZones)
+                if (z.name == zone)
+                    for (label ci : z.labels) zoneCell[static_cast<std::size_t>(ci)] = 1;
+        }
         for (std::size_t i = 0; i < maps.size(); ++i) {
-            const std::vector<Vec3>& np = meshes[i + 1]->points;
+            const PolyMesh& nm = *meshes[i + 1];
+            const std::vector<Vec3>& np = nm.points;
+            std::vector<char> inSet;
+            if (!zoneCell.empty()) {
+                std::vector<char> next(maps[i].cellMap.size());
+                for (std::size_t c = 0; c < next.size(); ++c) {
+                    const label src = maps[i].cellMap[c] >= 0 ? maps[i].cellMap[c] : maps[i].cellSources[c][0];
+                    next[c] = zoneCell[static_cast<std::size_t>(src)];
+                }
+                zoneCell = std::move(next);
+                inSet.assign(np.size(), 0);
+                for (label f = 0; f < nm.nFaces(); ++f) {
+                    if (!zoneCell[static_cast<std::size_t>(nm.owner[f])] &&
+                        !(f < nm.nInternalFaces() && zoneCell[static_cast<std::size_t>(nm.neighbour[f])]))
+                        continue;
+                    const label* v = nm.face(f);
+                    for (label k = 0; k < nm.faceSize(f); ++k) inSet[static_cast<std::size_t>(v[k])] = 1;
+                }
+            }
             std::vector<Vec3> q(np.size());
             for (std::size_t k = 0; k < q.size(); ++k) {
                 const label o = maps[i].pointMap[k];
-                q[k] = o >= 0 ? p0[static_cast<std::size_t>(o)] : tr.invApply(np[k]);
+                q[k] = o >= 0                      ? p0[static_cast<std::size_t>(o)]
+                       : inSet.empty() || inSet[k] ? tr.invApply(np[k])
+                                                   : np[k];
             }
             p0 = std::move(q);
         }
@@ -1399,7 +1449,8 @@ bool IncompressibleSolver::refineMesh() {
         }
     }
     std::vector<MeshGeometry> newGeometry;
-    for (std::size_t i = 0; i < maps.size(); ++i) newGeometry.push_back(computeGeometry(*meshes[i + 1]));
+    for (std::size_t i = 0; i < maps.size(); ++i)
+        newGeometry.push_back(c.foundation ? computePolyGeometry(*meshes[i + 1]) : computeGeometry(*meshes[i + 1]));
     auto map = [&](io::FieldData& f) {
         for (std::size_t i = 0; i < maps.size(); ++i) {
             const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
@@ -1482,8 +1533,9 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || !d.patches[i].hasValue) continue;
         const std::vector<double> v = d.patchValues(static_cast<std::size_t>(i), static_cast<std::size_t>(pf.size()));
         // A patch the new mesh's stitch filled (a nonConformalError patch,
-        // stored with no faces) keeps the values the stitch gave it.
-        if (v.size() < static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1 : 3)) continue;
+        // stored with no faces) keeps the values the stitch gave it, as
+        // does a stitched patch of the new stitch: no mapped values.
+        if (v.size() != static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1u : 3u)) continue;
         for (label k = 0; k < pf.size(); ++k) {
             if constexpr (std::is_same_v<T, scalar>) {
                 b[pf.boundaryStart() + k] = static_cast<scalar>(v[k]);

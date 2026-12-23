@@ -804,6 +804,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         } else {
             if (!z) throw std::runtime_error(c.path() + "/cellZone: no cellZone " + zone + " in the mesh");
             for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
+            cellZone_ = zone;
         }
     } else if (c.found("cellSet")) {
         if (caseDir_.empty()) io::refuse("dynamicMesh", c.path() + "/cellSet: select the moving cells with a cellZone");

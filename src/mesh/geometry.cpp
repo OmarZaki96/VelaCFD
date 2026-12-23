@@ -44,6 +44,22 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
 }
 
 MeshGeometry computeGeometry(const PolyMesh& mesh) {
+    MeshGeometry g = computePolyGeometry(mesh);
+    stitchNonConformalCouples(mesh, g);
+    // v2412 createAMIFaces: the split faces' areas (the cells above keep
+    // the raw geometry of the copies, as v2412's fvGeometryScheme builds
+    // them before cyclicAMIPolyPatch::restoreScaledGeometry).
+    for (const Patch& p : mesh.patches) {
+        const std::vector<Vec3>& a = p.coupling.amiFaceAreas;
+        if (a.empty()) continue;
+        if (static_cast<label>(a.size()) != p.size)
+            throw std::logic_error("computeGeometry: patch " + p.name + ": split AMI face areas do not match");
+        for (label i = 0; i < p.size; ++i) g.faceAreas[p.start + i] = a[i];
+    }
+    return g;
+}
+
+MeshGeometry computePolyGeometry(const PolyMesh& mesh) {
     const label nF = mesh.nFaces();
     const label nC = mesh.nCells;
     MeshGeometry g;
@@ -115,17 +131,6 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
             g.cellCentres[c] = cEst[c];
         }
         g.cellVolumes[c] *= scalar(1) / scalar(3);
-    }
-    stitchNonConformalCouples(mesh, g);
-    // v2412 createAMIFaces: the split faces' areas (the cells above keep
-    // the raw geometry of the copies, as v2412's fvGeometryScheme builds
-    // them before cyclicAMIPolyPatch::restoreScaledGeometry).
-    for (const Patch& p : mesh.patches) {
-        const std::vector<Vec3>& a = p.coupling.amiFaceAreas;
-        if (a.empty()) continue;
-        if (static_cast<label>(a.size()) != p.size)
-            throw std::logic_error("computeGeometry: patch " + p.name + ": split AMI face areas do not match");
-        for (label i = 0; i < p.size; ++i) g.faceAreas[p.start + i] = a[i];
     }
     return g;
 }

@@ -499,6 +499,7 @@ void EmptyPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
 // --------------------------------------------------------- symmetry
 template <class T>
 void SymmetryPatchField<T>::evaluate(const T* internal, T* boundary) const {
+    mapped_ = false;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;

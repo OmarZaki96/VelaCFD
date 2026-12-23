@@ -1010,8 +1010,10 @@ static tank with sub-cycled alpha and an MRF annulus):
   zones share moves by both (gate foundationMotionSolverList, exact
   points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
   constraint patches (movingCone's mover alone matches OpenFOAM 13).
-  Other movers with the refiner (a `solidBody` zone, solver lists,
-  several moving bodies) and other topology changers are refused.
+  A `solidBody` mover of one `cellZone` works with the refiner too, also
+  across moving non-conformal couples (rotatingCube, below). Other movers
+  with the refiner (solver lists, several moving bodies, a `cellSet`) and
+  other topology changers are refused.
 - The `refiner` topology changer follows OpenFOAM 13, which differs from
   v1912's dynamicRefineFvMesh: no refinement on the first step of a run,
   then every `refineInterval` steps counted before the time step advances;
@@ -1043,7 +1045,24 @@ static tank with sub-cycled alpha and an MRF annulus):
   matches OpenFOAM 13 to 1e-11, also in a closed turning box, and a cube
   floating in the dam break to 6e-9 (U in a few cells next to split
   faces; the other fields 5e-11) after 40 steps and 25 mesh changes (gate
-  `foundationRefiner`). Restarts and decomposed
+  `foundationRefiner`). The refiner's `cellZone` limits the candidates to
+  its cells (the buffer layers and the unrefinement are not limited), and a
+  cell is a candidate when its error is above zero. With a `solidBody`
+  mover of a `cellZone`, a new point takes the inverse of the last motion
+  only inside the (mapped) zone. With moving non-conformal couples the
+  refiner works on the unstitched mesh, as OpenFOAM 13 disconnects the
+  couples first: the new face and cell middles and the face velocities it
+  interpolates use the unstitched geometry, and the couples' faces are
+  stitched again afterwards (their face velocities interpolated from the
+  mapped U). After an unrefinement, a merged face of a condition that does
+  not set its value on update (symmetry planes, zeroGradient) keeps its
+  mapped value, the mean of its parts, until the pressure solve, as
+  OpenFOAM 13's: the laplacian's non-orthogonal correction sees it. The
+  incompressibleVoF/rotatingCube tutorial (a cube turning inside a sphere of
+  non-conformal couples, the stationary part refined on alpha.water)
+  matches OpenFOAM 13 to 7e-12 over 40 steps with 14 unrefinements on the
+  tutorial mesh with tight pressure tolerances (gate
+  `foundationRotatingCube`, on a coarse copy of the mesh). Restarts and decomposed
   runs with a mover and the refiner, and other movers with it, are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
@@ -1247,7 +1266,9 @@ mesh-flux mismatch of the faceted interface. On those faces the velocity is
 `movingWallSlipVelocity` when the original patch's velocity is a moving
 wall (`movingWallVelocity`, `movingWallSlipVelocity`), and the face
 velocity Uf of every coupled and error face is the interpolate of U after
-the stitch. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
+the stitch. A `movingWallVelocity` original patch (the uncovered rest of
+its faces) takes the motion of its unstitched face centres, with the
+normal part of the stitched faces' mesh flux, as OpenFOAM 13's. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
 adjustable time steps, laminar and kEpsilon, restarts from OpenFOAM 13 or
 VelaCFD output), and so does a rotating sector with rotated couples and
 rotational cyclics. The moving impeller tutorial (cellLimited gradients)

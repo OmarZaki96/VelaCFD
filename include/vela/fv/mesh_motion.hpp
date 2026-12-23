@@ -117,6 +117,8 @@ public:
     const std::vector<Vec3>& points0() const { return points0_; }
     RigidTransform transformation(double t) const { return function_->transformation(t); }
     std::size_t nMovingPoints() const { return moving_.size(); }
+    // Solid-body motion of a cellZone: its name (empty: every cell, or a cellSet).
+    const std::string& cellZone() const { return cellZone_; }
     // OpenFOAM Foundation `mover` with a `topoChanger { type refiner; }`:
     // the motion is this one's, the solver refines (dictionary topoChanger).
     bool refiner() const { return refiner_; }
@@ -189,6 +191,7 @@ private:
     std::vector<std::unique_ptr<MeshMotion>> parts_;
     std::vector<std::pair<std::string, std::unique_ptr<MeshMotion>>> sequence_;
     std::vector<label> zonePoints_;
+    std::string cellZone_;
     std::unique_ptr<io::Dictionary> dict_;
     std::vector<Vec3> points0_;
     std::vector<label> moving_;  // the moving points

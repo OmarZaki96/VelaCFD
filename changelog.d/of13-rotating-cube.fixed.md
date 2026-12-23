@@ -1,0 +1,1 @@
+- OpenFOAM 13 refiner: candidates need an error above zero (cells exactly at a refinement level were candidates), and after an unrefinement the pressure's symmetry-plane and zeroGradient faces keep their mapped values until the pressure solve.

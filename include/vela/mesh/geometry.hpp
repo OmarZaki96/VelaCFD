@@ -40,6 +40,9 @@ struct MeshGeometry {
 // patches' faces and the faces at their edges get the stitched geometry,
 // the cells keep theirs.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
+// computeGeometry without the stitch: the poly mesh's own geometry (what
+// OpenFOAM 13's topology changers see, the mesh being disconnected).
+MeshGeometry computePolyGeometry(const PolyMesh& mesh);
 // The stitch of computeGeometry (no-op without nonConformalCyclic or
 // nonConformalMappedWall patches).
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);

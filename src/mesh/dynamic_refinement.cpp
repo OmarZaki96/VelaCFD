@@ -234,7 +234,9 @@ bool DynamicRefinement::updateFoundation(
     std::vector<char> refineCell(static_cast<std::size_t>(nCells), 0);
     for (label ci = 0; ci < nCells; ++ci) {
         const scalar v = field[static_cast<std::size_t>(ci)];
-        if (std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v) >= 0) refineCell[ci] = 1;
+        if (!zoneCells_.empty() && !zoneCells_[static_cast<std::size_t>(ci)]) continue;
+        // error() is -1 outside [lower, upper]; candidates have an error > 0.
+        if (std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v) > 0) refineCell[ci] = 1;
     }
     for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
     if (nCells < c.maxCells) {

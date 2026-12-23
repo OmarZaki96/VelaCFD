@@ -1375,6 +1375,13 @@ script = "tests/io/foundation_refiner_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "foundationRotatingCube"
+title = "OpenFOAM 13 incompressibleVoF/rotatingCube (solidBody cellZone across moving non-conformal couples with the refiner, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_rotating_cube_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationMeshToMesh"
 title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping; incompressibleFluid and fluid) against stored OpenFOAM 13 results"
 shard = "heat-b"
