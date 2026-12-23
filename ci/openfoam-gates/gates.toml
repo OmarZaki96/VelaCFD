@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "movingInjectorV2412"
+title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/moving_injector_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "particleDragV2412"
 title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
 shard = "compressible-2"
@@ -1261,6 +1268,13 @@ title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nul
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "v2412VibrationShell"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/vibration_shell_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "filmShell"

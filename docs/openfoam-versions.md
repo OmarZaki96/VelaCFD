@@ -342,6 +342,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equation gains the interface fraction times `C2` (`beta/betaStar^2`)
   `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
   phase's thermo. Per-phase turbulence (`phase`) is refused.
+- fvModels `porosityForce` (`DarcyForchheimer` and the other porosity
+  models): in the momentum equation the resistance takes the mixture
+  density and dynamic viscosity `alpha1 mu1 + alpha2 mu2`, and the
+  temperature equation takes the work of the force, `-U & (source & U)`,
+  as OpenFOAM 13 does with `totalInternalEnergy`.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
@@ -873,6 +878,25 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   cases on a coarser mesh agree with v2412 to round-off over three
   cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
   designs, turbulent porosity, and restarts of a topology run.
+
+- **vibrationShell** (an acousticFoam pressure patch carrying a v2412
+  `KirchhoffShell` plate on its finite-area mesh, as the obliqueAirJet main
+  tutorial): every coefficient update evolves the plate (once per pressure
+  matrix, as v2412) and sets the gradient `rho*a` with `valueFraction` 0.
+  The plate solves `d2dt2(w) + D/(rho h) laplacian(laplacian(w))` with the
+  `f0`, `f1`, `f2` damping terms, `nSubCycles` sub-steps and
+  `nNonOrthCorr + 1` solves (diagonal solver), following v2412's old-time
+  bookkeeping (sub-cycles have their own time indices; the model saves and
+  restores the old levels), with `clampedPlate` edges that also zero the
+  faces beside them. The `externalFileSource` finite-area option
+  (`constant/` or `system/faOptions`) adds a sampled pressure: an ensight
+  surface series (ascii or C binary, one part, tria3/quad4/nsided, values
+  read as floats), smoothed by `filterRadius`/`filterSweeps` (v2412's
+  FilterField, area weights as v2412 indexes them), mapped by planar
+  interpolation and interpolated in time, once per time index. Writes
+  `ws_`, `as_` and `h_<region>` under `<time>/finite-area/`. Refused:
+  boundaryData samples, `setAverage`, `offset`, other finite-area options,
+  restarts from `ws_<region>_0`, decomposed runs.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
