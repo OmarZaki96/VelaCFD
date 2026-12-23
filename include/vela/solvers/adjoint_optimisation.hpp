@@ -236,6 +236,12 @@ private:
     // steadyOptimisation: the shape optimisation loop (shapeOptimisation
     // with a volumetricBSplines mesh movement).
     bool steadyOpt_ = false;
+    // designVariables type shape, shapeType volumetricBSplines (v2412 writes
+    // uniform/volumetricBSplinesDesignVariables even in sensitivity runs).
+    bool volBSplinesDesignVars_ = false;
+    // v2412 Bezier displacement by laplacianMotionSolver: its (zero)
+    // pointMotionU/cellMotionU are written with every time.
+    bool laplacianMotionFields_ = false;
     label primalInitialIters_ = 0, adjointInitialIters_ = 0;
     long long cycleStartIndex_ = 0;  // time index before the first cycle
     bool writeEachMesh_ = false, updateGeometry_ = true;

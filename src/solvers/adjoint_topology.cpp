@@ -1226,15 +1226,17 @@ void AdjointOptimisationSolver::topOUpdateDesign() {
 void AdjointOptimisationSolver::writeTopOFields(std::vector<io::FieldData>& data) const {
     const TopO& t = *topO_;
     if (t.alphaTilda) data.push_back(toFieldData(*t.alphaTilda, dimensions(0, 0, -1)));
-    if (t.aTilda) data.push_back(toFieldData(*t.aTilda, dimensions(0, 0, 0)));
-    if (t.signedDistances) data.push_back(toFieldData(*t.signedDistances, dimensions(0, 0, 0)));
+    // v2412 writes the zeroGradient design fields as zeroGradient (no value).
+    const std::string zg = v2412Layout_ ? "zeroGradient" : "calculated";
+    if (t.aTilda) data.push_back(toFieldData(*t.aTilda, dimensions(0, 0, 0), zg));
+    if (t.signedDistances) data.push_back(toFieldData(*t.signedDistances, dimensions(0, 0, 0), zg));
     if (t.levelSet && t.alphaWriteIndex == time_->timeIndex()) {
         fv::volScalarField alpha(*ctx_, "alpha", scalar(0), "calculated");
         mem::synchronize();
         for (label c = 0; c < ctx_->nCells(); ++c) alpha.internal().data()[c] = t.alpha[c];
         data.push_back(toFieldData(alpha, dimensions(0, 1, 0)));
     }
-    data.push_back(toFieldData(*t.beta, dimensions(0, 0, 0)));
+    data.push_back(toFieldData(*t.beta, dimensions(0, 0, 0), t.levelSet ? std::string("calculated") : zg));
 }
 
 // <time>/uniform/topOVars (the design variables) and, in an optimisation,

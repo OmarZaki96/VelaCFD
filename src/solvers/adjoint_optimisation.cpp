@@ -666,6 +666,10 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     io::ParseOptions po;
     po.caseDir = case_.dir();
     optDict_ = io::readDictionary(case_.dir() + "/system/optimisationDict", po);
+    if (const io::Dictionary* o = optDict_.findDict("optimisation"))
+        if (const io::Dictionary* dv = o->findDict("designVariables"))
+            volBSplinesDesignVars_ = dv->getOrDefault<std::string>("type", "") == "shape" &&
+                                     dv->getOrDefault<std::string>("shapeType", "") == "volumetricBSplines";
     v2412Layout_ = translateV2412OptimisationDict(optDict_);
     // A v2412 run without design variables (reEval: primal and objectives
     // only) is recognised by the case's v2412 dialect.
@@ -1330,6 +1334,15 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
         // v2412 builds the mesh's volumetricBSplines motion solver whatever
         // the parameterisation, so its boxes' files are written too.
         const std::string dmPath = case_.dir() + "/constant/dynamicMeshDict";
+        if (v2412Layout_ && std::filesystem::exists(dmPath) &&
+            io::readDictionary(dmPath).getOrDefault<std::string>("solver", "") == "laplacianMotionSolver") {
+            const std::string start = case_.dataDir() + "/" + startTimeName_;
+            for (const char* f : {"pointMotionU", "cellMotionU", "pointMotionU.gz", "cellMotionU.gz"})
+                if (std::filesystem::exists(start + "/" + f))
+                    io::refuse("laplacianMotionSolver",
+                               std::string("Bezier displacement starting from ") + startTimeName_ + "/" + f);
+            laplacianMotionFields_ = true;
+        }
         if (v2412Layout_ && boxes_.empty() && std::filesystem::exists(dmPath) &&
             io::readDictionary(dmPath).getOrDefault<std::string>("solver", "") == "volumetricBSplinesMotionSolver") {
             const std::vector<label> keep = activeDesignVars_;
@@ -3053,10 +3066,24 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
     const std::string tn = time_->timeName();
     io::WriteOptions o = case_.control().writeOptions();
     if (!steadyOpt_) {
-        // Sensitivity runs: only the morphing boxes' control points.
-        if (parallel::master())
-            for (const auto& box : boxes_)
-                writeBoxControlPointsV2412(box, case_.dataDir() + "/" + tn + "/uniform", tn, o);
+        // Sensitivity runs: the morphing boxes' control points, and with
+        // volumetricBSplines design variables their (unchanged) values.
+        if (!parallel::master()) return;
+        const std::string base = case_.dataDir() + "/" + tn + "/uniform";
+        std::vector<scalar> dv;
+        for (const auto& box : boxes_) {
+            writeBoxControlPointsV2412(box, base, tn, o);
+            for (const Vec3& c : box.controlPoints()) dv.insert(dv.end(), {c.x, c.y, c.z});
+        }
+        if (volBSplinesDesignVars_) {
+            std::string k = "designVariables";
+            k.resize(16, ' ');
+            io::writeFileContents(
+                base + "/volumetricBSplinesDesignVariables",
+                io::fileHeader("volumetricBSplines", tn + "/uniform", "volumetricBSplinesDesignVariables", o) + k +
+                    v2412ScalarList(dv, o) + ";\n" + io::fileFooter(),
+                o.compress);
+        }
         return;
     }
     if (meshMoved_) io::writePoints(polyMesh_->points, case_.dataDir() + "/" + tn + "/polyMesh", tn + "/polyMesh", o);
@@ -5561,6 +5588,28 @@ std::string AdjointOptimisationSolver::volBSplinesDerivativeFile(const std::vect
 
 void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     if (topO_) writeTopOFields(data);
+    // v2412 laplacianMotionSolver (Bezier sensitivity runs never move the
+    // mesh): pointMotionU and cellMotionU, zero with fixedValue patches.
+    if (laplacianMotionFields_)
+        for (const char* cls : {"pointVectorField", "volVectorField"}) {
+            io::FieldData f;
+            f.name = cls[0] == 'p' ? "pointMotionU" : "cellMotionU";
+            f.className = cls;
+            f.nComponents = 3;
+            f.dimensions = dimensions(0, 0, 0);
+            f.internalUniform = true;
+            f.internal = {0, 0, 0};
+            for (const auto& p : ctx_->patches()) {
+                io::PatchFieldData pd;
+                pd.name = p.name;
+                pd.type = io::isConstraintPatchType(p.type) ? p.type : "fixedValue";
+                pd.hasValue = pd.type == "fixedValue";
+                pd.valueUniform = true;
+                if (pd.hasValue) pd.value = {0, 0, 0};
+                f.patches.push_back(std::move(pd));
+            }
+            data.push_back(std::move(f));
+        }
     // v2412 writes the mesh flux of the last shape update (swept volume /
     // deltaT) once the mesh has moved.
     if (v2412Layout_ && meshMoved_) {
