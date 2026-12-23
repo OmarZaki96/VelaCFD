@@ -1,1 +1,0 @@
-- `vela surfaceWrap`: wraps messy CAD surfaces (holes, gaps, overlapping parts, duplicate or inverted triangles, zero-thickness sheets) into one closed, manifold surface around the fluid, from `system/surfaceWrapDict`, with a leak check that writes the path through a hole, regions taken from the input and a quality report (docs/surface-wrapping.md).

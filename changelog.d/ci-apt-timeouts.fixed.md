@@ -1,1 +1,0 @@
-- CI: apt downloads time out after 30 s and retry, and installing OpenFOAM in a gate job stops after 15 minutes, so a stuck Ubuntu mirror no longer holds a runner for the whole two-hour job timeout (it did on PR 502's heat-b shard).
