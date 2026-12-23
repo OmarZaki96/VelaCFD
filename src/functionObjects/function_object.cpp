@@ -524,6 +524,14 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 host.log() << "--> VelaCFD notice: " << file << ": functions/" << name << ": " << msg << "\n";
             continue;
         }
+        if (type == "parProfiling") {
+            // OpenFOAM v2412: reports the time spent in parallel
+            // communication at the end; no effect on the results.
+            markAllUsed(d);
+            io::notices().add({io::NoticeKind::approximated, file, "functions/" + name,
+                               "parProfiling (communication timing) is not reported", false});
+            continue;
+        }
         auto fo = create(type, *foHost, name, d);
         if (!fo) {
             markAllUsed(d);
