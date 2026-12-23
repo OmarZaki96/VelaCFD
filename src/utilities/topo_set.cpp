@@ -400,6 +400,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
             LabelHashModel hash(16384);
             // The order a source inserts its labels in (ascending unless set).
             std::vector<label> sourceOrder;
+            std::vector<label> zoneSetOrder;  // a zone set's file order (empty: sorted)
             if (action != "new" && action != "clear") {
                 if (st.zone && zoneIt != zones.end()) {
                     for (std::size_t k = 0; k < zoneIt->labels.size(); ++k) {
@@ -444,8 +445,15 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 if (st.zone && (isZoneSource(source) || st.kind == SetKind::face)) {
                     std::vector<std::string> warnings;
                     const std::vector<char> current = action == "new" ? std::vector<char>(n, 0) : in;
+                    std::vector<label> walked;
                     std::string line = applyZoneSource(source, sd, ctx, st.kind, action == "subtract", current, sel,
-                                                       selFlip, &warnings);
+                                                       selFlip, &warnings, &walked);
+                    // v2412 faceZoneSet "new" setsToFaceZone: the set file
+                    // lists the faces in the order the source added them
+                    // (the faceSet's hash order); the zone stays sorted.
+                    if (io::esiVersion() >= 2412 && !io::foundationDialect() && action == "new" &&
+                        source == "setsToFaceZone")
+                        zoneSetOrder = walked;
                     if (io::esiVersion() >= 2412) line = esi2412Message(line);
                     std::cout << "    " << line << "\n";
                     for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
@@ -538,6 +546,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     if (in[static_cast<std::size_t>(l)]) hash.insert(l);
                 for (label l : labels) hash.insert(l);
                 writeSetFile(setsDir, setsLocation, st.setClass, name, hash.keys(), wo);
+            } else if (!zoneSetOrder.empty()) {
+                std::vector<label> ordered;
+                for (label l : zoneSetOrder)
+                    if (in[static_cast<std::size_t>(l)]) ordered.push_back(l);
+                writeSetFile(setsDir, setsLocation, st.setClass, name, ordered, wo);
             } else {
                 writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
             }

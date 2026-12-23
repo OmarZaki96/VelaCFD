@@ -3306,12 +3306,26 @@ v2412's hash order (the set's copy has twice its size in buckets), and `construc
 surface` reads legacy ASCII VTK surfaces (`<constant>/...` names expanded)
 with the debug log of v2412's VTK reader, which is on by default. Edges
 that v2412 would collapse, extrusions whose side faces would go to a
-cyclic (v2412 aborts), `sourceFaceZones`, VTK files of version 5 or later
-and other surface formats are refused. The `extrudeMesh2412` gate
+cyclic (v2412 aborts), VTK files of version 5 or later
+and other surface formats are refused.
+
+`constructFrom mesh` with `sourceFaceZones` (v2412) grows the layers from
+the zone faces inside the mesh, along the zone normals (the face normals,
+reversed for flipped faces), as v2412's addPatchCellLayer does: the cells
+on that side move to the new layer points, the cell behind each face keeps
+the old ones, the added cells take its cellZone, the top faces keep the
+face's zone (internal ones reversed, their flip toggled) and the zone faces
+themselves become internal faces outside any zone. The addedCells set holds
+v2412's choice (the owners of the top faces, which for an internal zone
+face is the cell it grew into). Only linearNormal and linearDirection are
+taken; meshes with coupled patches, faces in several zones, flipped
+boundary faces in the zones and zone edges inside the mesh are refused. The `extrudeMesh2412` gate
 (`tests/utilities/extrude_mesh2412_validation.sh`) compares files and logs
 with stored v2412 output for linearNormal, linearDirection, wedge,
 `constructFrom mesh`, a VTK surface with point, cell and field data, and
-a source case in a sub-directory with its own `writePrecision`; all 7
+a source case in a sub-directory with its own `writePrecision`, and
+`sourceFaceZones` (a box of cells' outside faces, a flipped plane in two
+layers); the faceZoneExtrusion tutorial (both extrusions) is identical; all 7
 extrudeMesh calls of the v2412 tutorials that run are identical, as are
 the wingMotion and obliqueAirJet precursor calls (run by hand: their
 Allrun works in sub-cases), and so is sphere7's (commented out in its Allrun; `sourcePatches (".*")`, 600
