@@ -1247,8 +1247,11 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
         if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
             io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
     }
-    const std::string format = dict.get<std::string>("setFormat");
-    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
+    format_ = dict.get<std::string>("setFormat");
+    if (format_ != "raw" && !(format_ == "gnuplot" && io::v2412Dialect())) {
+        io::refuse("functionObjects",
+                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2412 cases)");
+    }
     bool iso = false;
     dict.readIfPresent("isoPlanes", iso);
     if (iso) io::refuse("functionObjects", dict.path() + ": isoPlanes");
@@ -1407,7 +1410,10 @@ void RegionSizeDistribution::write() {
         totalMesh = t[1];
     }
     // v1912 takes d^3/6 (no pi) as the largest droplet volume.
-    const double maxDropletVol = maxDiameter_ * maxDiameter_ * maxDiameter_ / 6;
+    // v1912: d^3/6; v2412: the sphere's volume, pi d^3/6 (it also decides
+    // which regions are background).
+    const double d3 = maxDiameter_ * maxDiameter_ * maxDiameter_;
+    const double maxDropletVol = io::v2412Dialect() ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
     enum Kind : char { droplet, core, background, other };
     std::vector<char> kind(nR, other);
     {
@@ -1477,7 +1483,10 @@ void RegionSizeDistribution::write() {
     std::vector<std::size_t> drops;
     for (std::size_t r = 0; r < nR; ++r)
         if (kind[r] == droplet) drops.push_back(r);
-    if (drops.empty()) {
+    // OpenFOAM v2412 writes the bins (all zero) also when there are no
+    // droplets; v1912 writes nothing.
+    const bool v2412 = io::v2412Dialect();
+    if (drops.empty() && !v2412) {
         if (log_) log << "\n";
         return;
     }
@@ -1508,7 +1517,43 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b) f.os() << g((b + 0.5) * delta) << " \t" << g(v[sz(b)]) << "\n";
         f.os() << std::flush;
     };
-    writeDist("count", count);
+    // OpenFOAM v2412 coordSetWriter layout: one file per graph, named
+    // diameter_<columns>.xy (raw: x and the columns, " \t" between) or
+    // .gplt (gnuplot: a plot script with one inline data block per column).
+    const auto writeGraph = [&](const std::string& file, const std::vector<std::string>& names,
+                                const std::vector<const std::vector<double>*>& cols, bool logIt) {
+        const std::string ext = format_ == "gnuplot" ? ".gplt" : ".xy";
+        if (log_ && logIt) {
+            log << "    Writing distribution of " << names.front().substr(0, names.front().rfind('_')) << " to \""
+                << caseDir << "/postProcessing/" << name_ << "/" << host_.timeName() << "/" << file << ext << "\"\n";
+        }
+        DatFile f(host_, name_, file, ext, host_.timeName());
+        if (!parallel::master()) return;
+        std::ostream& os = f.os();
+        if (format_ == "gnuplot") {
+            os << "set term pngcairo\nset output \"" << file << ".png\"\n";
+            for (std::size_t k = 0; k < names.size(); ++k)
+                os << (k ? ", \\\n" : "plot \\\n") << "  '-' title \"" << names[k] << "\" with lines";
+            os << "\n\n";
+            for (const std::vector<double>* c : cols) {
+                for (int b = 0; b < nBins_; ++b) os << g((b + 0.5) * delta) << " \t" << g((*c)[sz(b)]) << "\n";
+                os << "end_data\n\n";
+            }
+            os << "# end plot\n";
+        } else {
+            for (int b = 0; b < nBins_; ++b) {
+                os << g((b + 0.5) * delta);
+                for (const std::vector<double>* c : cols) os << " \t" << g((*c)[sz(b)]);
+                os << "\n";
+            }
+        }
+        os << std::flush;
+    };
+    if (v2412) {
+        writeGraph("diameter_count", {"count"}, {&count}, false);
+    } else {
+        writeDist("count", count);
+    }
     if (log_) {
         log << "    Bins:\n    \tBin\tMin diameter\tCount:\n";
         for (int b = 0; b < nBins_; ++b) log << "    \t" << b << '\t' << g(b * delta) << '\t' << count[sz(b)] << "\n";
@@ -1524,6 +1569,11 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b)
             if (count[sz(b)] > 0)
                 dev[sz(b)] = std::sqrt(std::max(dev[sz(b)] / count[sz(b)] - avg[sz(b)] * avg[sz(b)], 0.0));
+        if (v2412) {
+            const std::vector<std::string> cols{name + "_sum", name + "_avg", name + "_dev"};
+            writeGraph("diameter_" + cols[0] + "_" + cols[1] + "_" + cols[2], cols, {&sum, &avg, &dev}, true);
+            return;
+        }
         writeDist(name + "_sum", sum);
         writeDist(name + "_avg", avg);
         writeDist(name + "_dev", dev);
@@ -1547,15 +1597,17 @@ void RegionSizeDistribution::write() {
         return v;
     };
     // Scalar fields, then vector fields; names that are not fields are
-    // skipped, as in v1912.
-    for (const std::string& name : fields_) {
+    // skipped, as in v1912. v2412 takes each kind in name order.
+    std::vector<std::string> names = fields_;
+    if (v2412) std::sort(names.begin(), names.end());
+    for (const std::string& name : names) {
         if (const fv::volScalarField* s = scalarField(name)) {
             if (log_) log << "    Scalar field " << name << "\n";
             const std::vector<scalar> x = s->internalToHost();
             stats(name, average([&](std::size_t c) { return static_cast<double>(x[c]); }));
         }
     }
-    for (const std::string& name : fields_) {
+    for (const std::string& name : names) {
         if (scalarField(name)) continue;
         if (const fv::volVectorField* u = vectorField(name)) {
             if (log_) log << "    Vector field " << name << "\n";

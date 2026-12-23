@@ -1197,6 +1197,7 @@ private:
     double threshold_ = 0, minDiameter_ = 0, maxDiameter_ = 0;
     int nBins_ = 1;
     std::vector<std::string> fields_;
+    std::string format_ = "raw";     // setFormat: raw or (v2412) gnuplot
     std::vector<label> patchCells_;  // owner cells of the faces of `patches`
     std::vector<scalar> volumes_;
     std::vector<parallel::ProcessorPatch> procs_;  // decomposed runs

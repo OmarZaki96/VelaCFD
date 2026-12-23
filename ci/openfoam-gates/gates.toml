@@ -286,6 +286,13 @@ script = "tests/functionObjects/cylindrical_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "v2412RegionSize"
+title = "regionSizeDistribution in an OpenFOAM v2412 case (raw and gnuplot set writers, pi d^3/6 droplet volume) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_region_size_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
