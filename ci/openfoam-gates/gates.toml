@@ -216,6 +216,13 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "movingInjectorV2412"
+title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/moving_injector_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "particleDragV2412"
 title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
 shard = "compressible-2"

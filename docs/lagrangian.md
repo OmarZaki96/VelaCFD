@@ -802,7 +802,13 @@ parcel state):
   with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
-  mass, as OpenFOAM;
+  mass, as OpenFOAM. v2412's moving injector: `position` and `direction`
+  as `table`s of the time since SOI (point injectors); each parcel is
+  placed at the table's position at its injection time and gets the
+  injector velocity (position(t) - position(t0))/(t - t0) since the
+  previous parcel, a direction table gets new tangents per parcel, and
+  `t0` is written to the OutputProperties (movingInjectorBox matches
+  v2412);
 - `injectedParticleInjection` (`cloud`, `positionOffset`,
   `ignoreOutOfBounds`; parcel basis `fixed`): replays an injectedParticle
   cloud (the output of the `extractEulerianParticles` function object, in
