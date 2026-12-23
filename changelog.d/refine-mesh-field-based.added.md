@@ -1,1 +1,0 @@
-- `vela refineMesh` accepts `coordinateSystem fieldBased` (per-cell direction fields, applied in the order listed, inherited by split cells) as OpenFOAM v1912 does.

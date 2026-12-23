@@ -1,1 +1,0 @@
-- Thermal phase change in the reacting Euler solvers: the `polynomial` saturation model (Tsat as a polynomial in p), validated against OpenFOAM v1912.

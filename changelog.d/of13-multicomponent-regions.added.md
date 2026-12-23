@@ -1,1 +1,0 @@
-- OpenFOAM 13 `foamMultiRun` cases with `multicomponentFluid` regions (next to films and solids): the region solves its species with the energy's multivariate scheme and unity-Lewis diffusion, as OpenFOAM 13 does. Film `filmContactAngle` walls take the `constant` contact angle. Gate `foundationMulticomponentRegion`.
