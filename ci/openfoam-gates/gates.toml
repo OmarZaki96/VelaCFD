@@ -1126,7 +1126,7 @@ name = "adjointShapeV2412"
 title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, ISQP with line search and bounds, CG with normalisation, Bezier) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
-estimate = 300
+estimate = 330
 
 [[gate]]
 name = "adjointTopologyV2412"

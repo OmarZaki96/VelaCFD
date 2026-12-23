@@ -26,6 +26,9 @@
 #               flowRate objectives (v2412 only)
 #   bezier      Bezier parameterisation, E-SI, SI and FI derivatives of one
 #               sensitivity run (sensitivityType multiple)
+#   bezierSA    the same on the turbulent (Spalart-Allmaras) primalAdjoint
+#               tutorial: E-SI adds the wall distance's term to its own
+#               gradDxDbMult, which the following SI must not see
 # Further: serial, linear solvers tightened to tolerance 1e-15, relTol 0
 # (maxIter 5000), 15 iterations per solver.
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -95,7 +98,7 @@ def drop_block(s, key, start=0):
 p = case + '/system/optimisationDict'
 s = open(p).read()
 s = re.sub(r'nIters\s+\d+;', f'nIters {nIters};', s)
-if name == 'bezier':
+if name in ('bezier', 'bezierSA'):
     dv = ('designVariables\n    {\n        type shape;\n        shapeType Bezier;\n'
           '        sensitivityType multiple;\n        sensitivityTypes (FI ESI SI);\n'
           '        patches (lower upper);\n'
@@ -160,26 +163,28 @@ PY
 
 # prepare <case> <dir> <cycles>: the v1912 tutorial written the v2412 way
 prepare() {
-    local n=$1 c=$2 t
+    local n=$1 c=$2 t flow=laminar
     case $n in
         bfgs | bfgsRestart) t=opt/unconstrained/BFGS ;;
         sqp | isqp) t=opt/constrained/SQP ;;
         cg) t=opt/unconstrained/SD ;;
         bezier) t=primalAdjoint ;;
+        bezierSA) t=primalAdjoint flow=turbulent ;;
     esac
     rm -rf "${c:?}"
     mkdir -p "$c"
-    cp -r "$TUT/shapeOptimisation/sbend/laminar/$t/0" "$TUT/shapeOptimisation/sbend/laminar/$t/constant" \
-        "$TUT/shapeOptimisation/sbend/laminar/$t/system" "$c/"
+    cp -r "$TUT/shapeOptimisation/sbend/$flow/$t/0" "$TUT/shapeOptimisation/sbend/$flow/$t/constant" \
+        "$TUT/shapeOptimisation/sbend/$flow/$t/system" "$c/"
     rm -f "$c/system/decomposeParDict"
     cp -r "$TUT/resources/meshes/sbend/polyMesh" "$c/constant/"
-    [ "$n" = bezier ] && cp -f "$TUT/resources/param/sbend/"* "$c/0/"
+    case $n in bezier*) cp -f "$TUT/resources/param/sbend/"* "$c/0/" ;; esac
     chmod -R u+w "$c"
     to2412 "$c" "$n"
     local end=${3:-3}
     [ "$n" = isqp ] && end=4
-    [ "$n" = bezier ] ||
-        sed -i -E "s/^endTime +[0-9.]+;/endTime $end;/; s/^(writeInterval +)[0-9.]+;/\11;/" "$c/system/controlDict"
+    case $n in bezier*) ;; *)
+        sed -i -E "s/^endTime +[0-9.]+;/endTime $end;/; s/^(writeInterval +)[0-9.]+;/\11;/" "$c/system/controlDict" ;;
+    esac
 }
 
 # extract <case dir> <out dir> <start time>: the compared outputs as text
@@ -261,7 +266,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-CASES=${VELA_SHAPE_CASES:-"bfgs bfgsRestart sqp isqp cg bezier"}
+CASES=${VELA_SHAPE_CASES:-"bfgs bfgsRestart sqp isqp cg bezier bezierSA"}
 
 # run <case> <dir> <command...>: the case run as the gate runs it
 run() {
