@@ -659,11 +659,12 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         if (sa && !saEstimates && (f == "omega" || f == "nuTilda" || f == "L" || f == "I")) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f +
-                                      " of a v1912 Spalart-Allmaras model divides by its zero k or epsilon (OpenFOAM v1912 stops with a floating-point exception)");
+                                      " of a v1912 Spalart-Allmaras model divides by its zero k or epsilon (OpenFOAM "
+                                      "v1912 stops with a floating-point exception)");
             continue;
         }
-        if ((needsK && !hasK) || ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps &&
-                                  !hasOmega && !sa)) {
+        if ((needsK && !hasK) ||
+            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa)) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f + " needs a k-epsilon or k-omega model");
             continue;
@@ -740,9 +741,9 @@ void TurbulenceFields::execute() {
                 const double fv1 = chi3 / (chi3 + Cv1 * Cv1 * Cv1);
                 const Tensor& g = G[w][i];
                 const double sxy = 0.5 * (g.xy + g.yx), sxz = 0.5 * (g.xz + g.zx), syz = 0.5 * (g.yz + g.zy);
-                const double magS = std::sqrt(static_cast<double>(g.xx) * g.xx + 2 * sxy * sxy + 2 * sxz * sxz +
-                                              static_cast<double>(g.yy) * g.yy + 2 * syz * syz +
-                                              static_cast<double>(g.zz) * g.zz);
+                const double magS =
+                    std::sqrt(static_cast<double>(g.xx) * g.xx + 2 * sxy * sxy + 2 * sxz * sxz +
+                              static_cast<double>(g.yy) * g.yy + 2 * syz * syz + static_cast<double>(g.zz) * g.zz);
                 k[w][i] = std::cbrt(fv1) * nuT[w][i] * std::sqrt(2.0 / Cmu) * magS;
                 const double sk = std::sqrt(Cmu) * k[w][i];
                 eps[w][i] = std::sqrt(fv1) * sk * sk / (nuT[w][i] + nut[w][i] + small);
@@ -852,9 +853,8 @@ void TurbulenceFields::execute() {
                                            : div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
                 } else if (it.field == "I") {
                     const double up = std::sqrt(2.0 / 3.0 * std::max(k[w][i], 0.0));
-                    v = io::v2412Dialect()
-                            ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
-                            : div(up, std::max(static_cast<double>(mag(U[w][i])), up));
+                    v = io::v2412Dialect() ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
+                                           : div(up, std::max(static_cast<double>(mag(U[w][i])), up));
                 }
                 out[w][i] = v;
             }
