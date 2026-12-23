@@ -1,1 +1,0 @@
-- simpleReactingParcelFoam, simpleSprayFoam and simpleCoalParcelFoam run decomposed (`-parallel`), matching OpenFOAM v1912's own decomposed runs (new `parallel`/`parallelSpray` gate cases).

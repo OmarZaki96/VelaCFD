@@ -326,6 +326,7 @@ void FvContext::setLduHalo() {
 }
 template void FvContext::pinGhosts<scalar>(const scalar*, label, const std::vector<scalar>&) const;
 template void FvContext::pinGhosts<Vec3>(const Vec3*, label, const std::vector<Vec3>&) const;
+template void FvContext::pinGhosts<Tensor>(const Tensor*, label, const std::vector<Tensor>&) const;
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;
 template void FvContext::fillGhosts<Tensor>(Tensor*) const;

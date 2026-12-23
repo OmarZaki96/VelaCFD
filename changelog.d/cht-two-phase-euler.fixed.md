@@ -1,2 +1,0 @@
-- Two-phase Euler: `mixtureKEpsilon`'s bubble-induced turbulence uses the configured drag model's CdRe instead of always Schiller-Naumann.
-- Function1 file paths (`csvFile`, `tableFile`) in region dictionaries (`constant/<region>/...`) resolve from the case directory.

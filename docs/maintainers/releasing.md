@@ -22,7 +22,13 @@ fixes only.
    - regenerates the supported-features matrix with
      `python3 ci/docs/features.py build/vela` (from a build of the release
      commit) so `docs/features.md` matches the release. CI warns on every
-     run where the committed page is out of date.
+     run where the committed page is out of date;
+   - brings the front page and roadmap up to the release: the status line
+     in `README.md` (version and the v1912 solver and utility counts from
+     `docs/features.md`) and its "What it runs" table, and in
+     `docs/roadmap.md` a section for the release and the "applications
+     that `vela` runs" list. Nothing checks these, so they fall behind
+     unless the release PR updates them.
 3. Merge the release PR (squash).
 4. Tag the merge commit and push the tag:
 

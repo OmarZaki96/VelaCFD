@@ -1,1 +1,0 @@
-- `vela zipUpMesh`: close cells with hanging vertices (`-region`), matching OpenFOAM v1912 cycle by cycle.

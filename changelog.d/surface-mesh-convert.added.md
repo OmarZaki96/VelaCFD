@@ -1,1 +1,0 @@
-- `vela surfaceMeshConvert`: polygon surface conversion with `-scaleIn`, `-scaleOut` and `-tri`, matching OpenFOAM v1912.
