@@ -128,6 +128,12 @@ struct VelaCodedContext {
     // Digits of scalars in Info/Pout (0: 6). OpenFOAM 13 prints at
     // writePrecision.
     int infoPrecision;
+    // Function objects: the gradient of the field of the run of that name
+    // (OpenFOAM's fvc::grad with the grad(<name>) scheme, boundary values
+    // corrected by the patch normal gradient): 3 components per value for
+    // a scalar field, 9 (xx xy xz yx ... zz) for a vector field. 0 if
+    // there is no such field.
+    int (*gradField)(void* host, const char* name, int* nComponents, const double** cells, const double** boundary);
 };
 }
-#define VELA_CODED_ABI 7
+#define VELA_CODED_ABI 8

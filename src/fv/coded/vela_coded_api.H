@@ -283,6 +283,60 @@ inline vector operator&(const sphericalTensor& s, const vector& v) {
     return {s.ii() * v.x(), s.ii() * v.y(), s.ii() * v.z()};
 }
 inline scalar tr(const tensor& t) { return t.xx() + t.yy() + t.zz(); }
+// OpenFOAM's tensor magnitude: the root of the sum of the squared
+// components, in component order.
+inline scalar magSqr(const tensor& t) {
+    scalar r = 0;
+    for (int i = 0; i < 9; ++i) r += t[i] * t[i];
+    return r;
+}
+inline scalar mag(const tensor& t) { return std::sqrt(magSqr(t)); }
+
+class symmTensor {
+public:
+    symmTensor() = default;
+    symmTensor(scalar xx, scalar xy, scalar xz, scalar yy, scalar yz, scalar zz) : v_{xx, xy, xz, yy, yz, zz} {}
+    scalar xx() const { return v_[0]; }
+    scalar xy() const { return v_[1]; }
+    scalar xz() const { return v_[2]; }
+    scalar yy() const { return v_[3]; }
+    scalar yz() const { return v_[4]; }
+    scalar zz() const { return v_[5]; }
+    scalar operator[](int i) const { return v_[i]; }
+    scalar& operator[](int i) { return v_[i]; }
+
+private:
+    scalar v_[6] = {0, 0, 0, 0, 0, 0};
+};
+inline symmTensor symm(const tensor& t) {
+    return {t.xx(), 0.5 * (t.xy() + t.yx()), 0.5 * (t.xz() + t.zx()), t.yy(), 0.5 * (t.yz() + t.zy()), t.zz()};
+}
+inline symmTensor twoSymm(const tensor& t) {
+    return {2 * t.xx(), t.xy() + t.yx(), t.xz() + t.zx(), 2 * t.yy(), t.yz() + t.zy(), 2 * t.zz()};
+}
+// OpenFOAM's order of the terms (off-diagonal ones counted twice).
+inline scalar magSqr(const symmTensor& t) {
+    return t.xx() * t.xx() + 2 * t.xy() * t.xy() + 2 * t.xz() * t.xz() + t.yy() * t.yy() + 2 * t.yz() * t.yz() +
+           t.zz() * t.zz();
+}
+inline scalar mag(const symmTensor& t) { return std::sqrt(magSqr(t)); }
+inline scalar tr(const symmTensor& t) { return t.xx() + t.yy() + t.zz(); }
+inline symmTensor operator*(scalar s, const symmTensor& t) {
+    symmTensor r;
+    for (int i = 0; i < 6; ++i) r[i] = s * t[i];
+    return r;
+}
+inline symmTensor operator*(const symmTensor& t, scalar s) { return s * t; }
+inline symmTensor operator+(const symmTensor& a, const symmTensor& b) {
+    symmTensor r;
+    for (int i = 0; i < 6; ++i) r[i] = a[i] + b[i];
+    return r;
+}
+inline symmTensor operator-(const symmTensor& a, const symmTensor& b) {
+    symmTensor r;
+    for (int i = 0; i < 6; ++i) r[i] = a[i] - b[i];
+    return r;
+}
 
 namespace detail {
 inline VelaCodedContext*& context() {
@@ -564,6 +618,9 @@ VELA_CODED_UNARY(pos0)
 VELA_CODED_UNARY(neg)
 VELA_CODED_UNARY(normalised)
 VELA_CODED_UNARY(cmptMag)
+VELA_CODED_UNARY(symm)
+VELA_CODED_UNARY(twoSymm)
+VELA_CODED_UNARY(tr)
 #undef VELA_CODED_UNARY
 
 #define VELA_CODED_STD_UNARY(F)                                   \
@@ -1038,6 +1095,8 @@ public:
     static tmp<volField> New(const word& name, const fvMesh& mesh, const dimensionSet& d,
                              const word& patchType = "calculated");
 
+    // OpenFOAM's GeometricField::New(name, field): a copy under that name.
+    static tmp<volField> New(const word& name, const volField& f) { return tmp<volField>(volField(name, f)); }
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
     const fvMesh& mesh() const {
@@ -1107,6 +1166,8 @@ private:
 };
 using volScalarField = volField<scalar>;
 using volVectorField = volField<vector>;
+using volTensorField = volField<tensor>;
+using volSymmTensorField = volField<symmTensor>;
 
 namespace detail {
 template <class T>
@@ -1450,6 +1511,38 @@ word volField<T>::objectPath() const {
     return word(c && c->timeName ? c->timeName : "") + "/" + name_;
 }
 
+// fvc::grad of a field of the run (function objects): the run computes it
+// from the field's values in the run, with the grad(<name>) scheme of
+// fvSchemes and boundary values corrected by the patch normal gradient,
+// as OpenFOAM's gaussGrad/leastSquares do. Changes the code made to its
+// copy of the field are not seen.
+namespace fvc {
+template <class T>
+auto grad(const volField<T>& f) {
+    static_assert(std::is_same_v<T, scalar> || std::is_same_v<T, vector>,
+                  "VelaCFD fvc::grad takes volScalarField and volVectorField");
+    using R = std::conditional_t<std::is_same_v<T, scalar>, vector, tensor>;
+    constexpr int nr = std::is_same_v<T, scalar> ? 3 : 9;
+    VelaCodedContext& c = detail::foContext("fvc::grad");
+    if (!c.gradField) throw std::runtime_error("fvc::grad: not available here");
+    int nc = 0;
+    const double *cells = nullptr, *bnd = nullptr;
+    if (!c.gradField(c.host, f.name().c_str(), &nc, &cells, &bnd) || nc != nr)
+        throw std::runtime_error("fvc::grad: no field " + f.name() +
+                                 " in this run (fvc::grad takes fields of the run)");
+    auto read = [](const double* p, long n) {
+        Field<R> r(static_cast<label>(n));
+        for (label i = 0; i < r.size(); ++i)
+            for (int k = 0; k < nr; ++k) r[i][k] = p[nr * i + k];
+        return r;
+    };
+    std::vector<Field<R>> b;
+    for (int i = 0; i < c.nPatches; ++i) b.push_back(read(bnd + nr * c.patchStart[i], c.patchSize[i]));
+    return volField<R>(read(cells, c.nCells), "grad(" + f.name() + ")", GeometricBoundaryField<R>(std::move(b)),
+                       f.dimensions() / dimLength, f.meshPtr());
+}
+}  // namespace fvc
+
 // max/min of a volume field: over its cells and boundary values, on all
 // processes (OpenFOAM's max(GeometricField), a dimensioned value).
 template <class T>
@@ -1486,7 +1579,7 @@ template <class T>
 struct isDim<dimensioned<T>> : std::true_type {};
 template <class X>
 constexpr bool isPlain = std::is_arithmetic_v<X> || std::is_same_v<X, vector> || std::is_same_v<X, tensor> ||
-                         std::is_same_v<X, sphericalTensor>;
+                         std::is_same_v<X, sphericalTensor> || std::is_same_v<X, symmTensor>;
 
 template <class X>
 decltype(auto) val(const X& x) {
@@ -1612,6 +1705,9 @@ VELA_CODED_VOL_UNARY(pos, 0)
 VELA_CODED_VOL_UNARY(pos0, 0)
 VELA_CODED_VOL_UNARY(neg, 0)
 VELA_CODED_VOL_UNARY(normalised, 0)
+VELA_CODED_VOL_UNARY(symm, 1)
+VELA_CODED_VOL_UNARY(twoSymm, 1)
+VELA_CODED_VOL_UNARY(tr, 1)
 #undef VELA_CODED_VOL_UNARY
 
 inline volField<scalar> pow(const volField<scalar>& a, scalar e) {

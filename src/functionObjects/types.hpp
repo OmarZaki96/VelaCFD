@@ -2525,6 +2525,8 @@ private:
     static int registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
                                const char* patchType);
     int registerField(const char* name, int nc, const double* cells, const double* dims, const char* patchType);
+    static int gradFieldCb(void* host, const char* name, int* nc, const double** cells, const double** boundary);
+    int gradient(const char* name, int* nc, const double** cells, const double** boundary);
     void releaseMesh() override;
 
     fv::coded::EntryFunction entry_ = nullptr;

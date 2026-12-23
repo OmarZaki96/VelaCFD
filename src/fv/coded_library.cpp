@@ -286,7 +286,12 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "Field.H",
                               "Ostream.H",
                               "IOstreams.H",
-                              "word.H"})
+                              "word.H",
+                              "fvc.H",
+                              "fvcGrad.H",
+                              "tensor.H",
+                              "symmTensor.H",
+                              "volFieldsFwd.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         for (const char* h : {"constants.H", "physicoChemicalConstants.H", "thermodynamicConstants.H",
                               "standardConstants.H", "fundamentalConstants.H"})

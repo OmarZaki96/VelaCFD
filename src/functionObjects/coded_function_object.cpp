@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -312,6 +313,51 @@ int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, c
     return self(host)->registerField(name, nc, cells, dims, patchType);
 }
 
+int CodedFunctionObject::gradFieldCb(void* host, const char* name, int* nc, const double** cells,
+                                     const double** boundary) {
+    return self(host)->gradient(name, nc, cells, boundary);
+}
+
+int CodedFunctionObject::gradient(const char* name, int* nc, const double** cells, const double** boundary) {
+    auto keep = [&](std::vector<double> v) -> const double* {
+        buffers_->store.push_back(std::move(v));
+        return buffers_->store.back().data();
+    };
+    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
+    const fv::GradScheme scheme = host_.schemes().grad("grad(" + std::string(name) + ")");
+    if (const fv::volScalarField* f = scalarField(name)) {
+        const auto G = fv::fvc::grad(*f, scheme);
+        auto flat = [](std::vector<Vec3> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(3 * v.size());
+            for (const Vec3& x : v) r.insert(r.end(), {double(x.x), double(x.y), double(x.z)});
+            return r;
+        };
+        *nc = 3;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    }
+    if (const fv::volVectorField* f = vectorField(name)) {
+        const auto G = fv::fvc::grad(*f, scheme);
+        auto flat = [](std::vector<Tensor> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(9 * v.size());
+            for (const Tensor& t : v)
+                r.insert(r.end(), {double(t.xx), double(t.xy), double(t.xz), double(t.yx), double(t.yy), double(t.yz),
+                                   double(t.zx), double(t.zy), double(t.zz)});
+            return r;
+        };
+        *nc = 9;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    }
+    return 0;
+}
+
 int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells, const double** boundary,
                                 const double** dims) {
     const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
@@ -538,6 +584,7 @@ void CodedFunctionObject::call(int kind) {
     c.cellZoneCells = zoneCells_.data();
     c.registerField = &CodedFunctionObject::registerFieldCb;
     c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
+    c.gradField = &CodedFunctionObject::gradFieldCb;
     if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
