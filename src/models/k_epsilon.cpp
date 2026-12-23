@@ -550,6 +550,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     std::vector<label> maxIter(blendN.size(), 0);
     std::vector<scalar> spaldingTol(blendN.size(), scalar(0.01));
     std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
+    bool nutCoeffsSet = false;
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
@@ -599,7 +600,14 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
                 csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
             }
-        } else if (nt == "nutkAtmRoughWallFunction") {
+        } else if (nt == "nutkAtmRoughWallFunction" || nt == "atmNutkWallFunction") {
+            // v2412's atmNutkWallFunction is the same law (z0 a
+            // PatchFunction1); its boundNut true (nut >= 0) is not ported.
+            if (nt == "atmNutkWallFunction") {
+                bool bound = false;
+                nutData_.patches[i].dict.readIfPresent("boundNut", bound);
+                if (bound) io::refuse(model, "atmNutkWallFunction boundNut true on patch " + patches[i].name);
+            }
             nutkAtmRoughPatches_.push_back(pi);
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
@@ -617,14 +625,18 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         } else {
             continue;
         }
+        // The nut wall functions' Cmu, kappa and E (one set for the model:
+        // patches giving different ones are refused).
         const io::Dictionary& d = nutData_.patches[i].dict;
-        double v = 0;
-        if ((d.readIfPresent("Cmu", v) && v != 0.09) || (d.readIfPresent("kappa", v) && v != 0.41) ||
-            (d.readIfPresent("E", v) && v != 9.8)) {
-            throw std::runtime_error(model +
-                                     ": nut wall-function coefficients other than Cmu 0.09, kappa 0.41, E 9.8"
-                                     " are not implemented (patch " +
-                                     patches[i].name + ")");
+        WallFunctionCoeffs c;
+        c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
+        c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
+        c.E = static_cast<scalar>(d.getOrDefault<double>("E", 9.8));
+        if (!nutCoeffsSet) {
+            wf_ = c;
+            nutCoeffsSet = true;
+        } else if (c.Cmu != wf_.Cmu || c.kappa != wf_.kappa || c.E != wf_.E) {
+            io::refuse(model, "nut wall functions with different Cmu, kappa or E (patch " + patches[i].name + ")");
         }
         if (!isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
@@ -1361,6 +1373,24 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     }
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
     if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
+    if (nCorrectors13 < 0 && io::v2412Dialect()) {
+        // v2412 meshWave ends with y.correctBoundaryConditions() (and n's):
+        // the non-wall patches are zeroGradient, so they take their cells'
+        // distance and normal (v1912 keeps the wave's face values).
+        const label nIn = pm.nInternalFaces();
+        for (const Patch& p : pm.patches) {
+            if (isWallPatchType(p.type) || p.type == "empty" || p.type.find("cyclic") != std::string::npos ||
+                p.type.find("processor") != std::string::npos)
+                continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const auto b = static_cast<std::size_t>(f - nIn);
+                const auto c = static_cast<std::size_t>(pm.owner[f]);
+                out.boundary[b] = out.cells[c];
+                if (withNormals && b < out.boundaryNormals.size() && c < out.normals.size())
+                    out.boundaryNormals[b] = out.normals[c];
+            }
+        }
+    }
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     return out;
@@ -1424,6 +1454,26 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
         }
     }
     return out;
+}
+
+void EddyViscosity::readEpsilonWallCoeffs(const io::FieldData& epsData, const std::vector<label>& patches,
+                                          const std::string& model, const char* bc) {
+    epsOwnCoeffs_ = io::v2412Dialect() && !patches.empty();
+    if (!epsOwnCoeffs_) return;
+    bool first = true;
+    for (label pi : patches) {
+        const io::Dictionary& d = epsData.patches[static_cast<std::size_t>(pi)].dict;
+        WallFunctionCoeffs c;
+        c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
+        c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
+        c.E = static_cast<scalar>(d.getOrDefault<double>("E", 9.8));
+        if (first) {
+            epsWf_ = c;
+            first = false;
+        } else if (c.Cmu != epsWf_.Cmu || c.kappa != epsWf_.kappa || c.E != epsWf_.E) {
+            io::refuse(model, std::string(bc) + " patches with different Cmu, kappa or E");
+        }
+    }
 }
 
 void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
@@ -1750,6 +1800,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     const auto& patches = mc.U.context().patches();
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
+    readEpsilonWallCoeffs(epsData_, epsWallPatches_, model);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& kt = kData_.patches[i].type;
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction" && kt != "kLowReWallFunction") {
@@ -1834,7 +1885,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
         return;
     }
-    models::epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    models::epsilonWallFunction(wall_, epsWf(), nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 }
 
 void KEpsilon::correct(bool finalIter) {

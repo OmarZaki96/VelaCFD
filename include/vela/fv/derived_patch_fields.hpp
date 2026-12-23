@@ -964,10 +964,16 @@ private:
 // U = flowDir U*/kappa ln((z - zGround + z0)/z0), k = U*^2/sqrt(Cmu),
 // epsilon = U*^3/(kappa (z - zGround + z0)). flowDir, zDir, Uref and Zref
 // are Function1s of time, z0 and zGround patch values.
+// In a v2412 case, as v2412: no zGround; the ground is the lowest patch
+// point along zDir (over all processors) plus the patch values d, k and
+// epsilon carry the factor sqrt(C1 ln((z - ground + z0)/z0) + C2), and
+// with initABL (default true) the starting value is the profile, not the
+// file's value. atmBoundaryLayerInletOmega (v2412 only):
+// omega = U*/(kappa sqrt(Cmu) (z - ground + z0)).
 template <class T>
 class AtmBoundaryLayerInletPatchField : public MixedPatchField<T> {
 public:
-    enum class Quantity { velocity, k, epsilon };
+    enum class Quantity { velocity, k, epsilon, omega };
     AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -976,9 +982,12 @@ private:
     Quantity q_;
     std::unique_ptr<Function1<Vec3>> flowDir_, zDir_;
     std::unique_ptr<Function1<scalar>> Uref_, Zref_;
-    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09);
+    bool initialValueFromFile() const override { return !initProfile_ && MixedPatchField<T>::initialValueFromFile(); }
+    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09), C1_ = 0, C2_ = 1;
+    bool v2412_ = false, initProfile_ = false;
     std::vector<double> z0_, zGround_;
     std::vector<Vec3> Cf_;
+    Vec3 ppMin_{};
     bool constant_ = false;
 };
 

@@ -2336,7 +2336,8 @@ PatchFieldSpec<T> ablSpec(PatchFieldSpec<T> s) {
 const char* ablName(int q) {
     return q == 0   ? "atmBoundaryLayerInletVelocity"
            : q == 1 ? "atmBoundaryLayerInletK"
-                    : "atmBoundaryLayerInletEpsilon";
+           : q == 2 ? "atmBoundaryLayerInletEpsilon"
+                    : "atmBoundaryLayerInletOmega";
 }
 }  // namespace
 
@@ -2357,14 +2358,48 @@ AtmBoundaryLayerInletPatchField<T>::AtmBoundaryLayerInletPatchField(const FvCont
     if (d.readIfPresent("Cmu", v)) Cmu_ = static_cast<scalar>(v);
     const std::size_t n = static_cast<std::size_t>(this->size_);
     z0_ = io::readPatchFunction1Constant(d, "z0", 1, n);
-    zGround_ = io::readPatchFunction1Constant(d, "zGround", 1, n);
     Cf_.resize(n);
     if (n) mem::copyBackendToHost(Cf_.data(), ctx.mesh().view().Cf + this->start_, sizeof(Vec3) * n);
+    v2412_ = io::v2412Dialect();
+    if (q == Quantity::omega && !v2412_) io::refuse(type, "is a v2412 condition: give the case a v2412 header");
+    if (!v2412_) {
+        zGround_ = io::readPatchFunction1Constant(d, "zGround", 1, n);
+    } else {
+        // v2412 atmBoundaryLayer: zGround = (zDir . min of the patch
+        // points' bounding box over all processors) + d. zDir is taken
+        // at the start time (its value at each update below).
+        if (d.readIfPresent("C1", v)) C1_ = static_cast<scalar>(v);
+        if (d.readIfPresent("C2", v)) C2_ = static_cast<scalar>(v);
+        bool init = true;
+        d.readIfPresent("initABL", init);
+        initProfile_ = init;
+        zGround_ = io::readPatchFunction1Constant(d, "d", 1, n);
+        const PolyMesh* pm = ctx.registry().polyMesh();
+        if (!pm)
+            io::refuse(type, "patch " + patchName(ctx, patchi) + ": the v2412 ground height needs the mesh points");
+        const Patch& pp = pm->patches[static_cast<std::size_t>(patchi)];
+        const double big = 1e300;
+        double lo[3] = {big, big, big};
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            for (label k = 0; k < pm->faceSize(f); ++k) {
+                const Vec3& x = pm->points[static_cast<std::size_t>(pm->face(f)[k])];
+                lo[0] = std::min(lo[0], double(x.x));
+                lo[1] = std::min(lo[1], double(x.y));
+                lo[2] = std::min(lo[2], double(x.z));
+            }
+        if (parallel::active())
+            for (double& c : lo) c = double(parallel::min(static_cast<scalar>(c)));
+        ppMin_ = Vec3{static_cast<scalar>(lo[0]), static_cast<scalar>(lo[1]), static_cast<scalar>(lo[2])};
+    }
     constant_ = flowDir_->isConstant() && zDir_->isConstant() && Uref_->isConstant() && Zref_->isConstant();
     const std::vector<T> p = profile();
     if (n) mem::copyHostToBackend(this->refValue().data(), p.data(), sizeof(T) * n);
-    // Without a value entry the first evaluation (value fraction 1) gives
-    // the profile, as OpenFOAM's constructor.
+    // As OpenFOAM's constructor (v1912 and v2412): value fraction 1 from
+    // the start, so before the first update the snGrad (seen by gradients
+    // taken then, such as the k-omega SST nut at the start) is that of the
+    // profile, and without a value entry the first evaluation gives it.
+    fillArray(this->valueFraction(), this->size_, scalar(1));
+    this->markCoeffsSet();
 }
 
 template <class T>
@@ -2385,6 +2420,20 @@ std::vector<T> AtmBoundaryLayerInletPatchField<T>::profile() const {
     for (std::size_t i = 0; i < Cf_.size(); ++i) {
         const scalar z0 = std::max(static_cast<scalar>(z0_[i]), rootVSmall);
         const scalar Ustar = kappa_ * Uref / std::log((Zref + z0) / z0);
+        if (v2412_) {
+            const scalar dz = dot(zDir, Cf_[i]) - dot(zDir, ppMin_) - static_cast<scalar>(zGround_[i]) + z0;
+            const scalar lg = std::log(dz / z0);
+            if constexpr (std::is_same_v<T, Vec3>) {
+                out[i] = flowDir * ((Ustar / kappa_) * lg);
+            } else if (q_ == Quantity::k) {
+                out[i] = Ustar * Ustar / std::sqrt(Cmu_) * std::sqrt(C1_ * lg + C2_);
+            } else if (q_ == Quantity::omega) {
+                out[i] = Ustar / (kappa_ * std::sqrt(Cmu_) * dz);
+            } else {
+                out[i] = Ustar * (Ustar * Ustar) / (kappa_ * dz) * std::sqrt(C1_ * lg + C2_);
+            }
+            continue;
+        }
         const scalar dz = dot(zDir, Cf_[i]) - static_cast<scalar>(zGround_[i]) + z0;
         if constexpr (std::is_same_v<T, Vec3>) {
             out[i] = flowDir * ((Ustar / kappa_) * std::log(dz / z0));

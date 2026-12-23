@@ -661,6 +661,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "atmBoundaryLayerInletVelocity",
             "atmBoundaryLayerInletK",
             "atmBoundaryLayerInletEpsilon",
+            "atmBoundaryLayerInletOmega",
             "inletOutlet",
             "zeroInletOutlet (OpenFOAM 13)",
             "uniformInletOutlet",
@@ -1147,10 +1148,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
-        t == "nutkAtmRoughWallFunction" || t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction" ||
-        t == "epsilonWallFunction" || t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
-        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
-        t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
+        t == "nutkAtmRoughWallFunction" || t == "atmNutkWallFunction" || t == "nutURoughWallFunction" ||
+        t == "nutTabulatedWallFunction" || t == "epsilonWallFunction" || t == "omegaWallFunction" ||
+        t == "v2WallFunction" || t == "fWallFunction" || t == "compressible::alphatWallFunction" ||
+        t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
+        t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
         t == "alphatFilmWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
@@ -1393,6 +1395,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "atmBoundaryLayerInletEpsilon")
             return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::epsilon);
+        if (t == "atmBoundaryLayerInletOmega")
+            return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
+                ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::omega);
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -1402,18 +1407,18 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "fanPressure" || t == "outletMachNumberPressure" ||
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" || t == "entrainmentPressure" ||
-            t == "prghTotalHydrostaticPressure" ||
-            t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
-            t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" ||
+            t == "entrainmentPressure" || t == "prghTotalHydrostaticPressure" || t == "totalTemperature" ||
+            t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" || t == "syringePressure" ||
+            t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
             t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "variableHeightFlowRate" || t == "multiphaseEuler::alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
-            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
-            t == "plenumPressure")
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "atmBoundaryLayerInletOmega" ||
+            t == "rotatingTotalPressure" || t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {

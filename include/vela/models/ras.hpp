@@ -308,6 +308,14 @@ protected:
     bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
+    // The epsilonWallFunction's coefficients: the nut wall function's in
+    // v1912, the epsilon condition's own (Cmu, kappa, E) in v2412.
+    WallFunctionCoeffs epsWf_;
+    bool epsOwnCoeffs_ = false;
+    const WallFunctionCoeffs& epsWf() const { return epsOwnCoeffs_ ? epsWf_ : wf_; }
+    // (Also omegaWallFunction's in v2412.)
+    void readEpsilonWallCoeffs(const io::FieldData& epsData, const std::vector<label>& patches,
+                               const std::string& model, const char* bc = "epsilonWallFunction");
     WallData wall_;  // set up by the derived model
     // Cells of the wall-patch faces (sorted) and the mesh topology they
     // belong to: meshMoved() copies only their centres from the device.

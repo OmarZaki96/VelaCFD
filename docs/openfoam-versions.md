@@ -24,7 +24,29 @@ the volumetric B-spline product order of adjoint shape optimisation;
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
 the wall-distance and wall-function details listed with the adjoint and
-interIsoFoam sections below.
+interIsoFoam sections below; the meshWave wall distance on patches that
+are not walls is their cell's distance (v2412 ends with
+`y.correctBoundaryConditions()`; v1912 keeps the wave's face value), which
+k-omega SST's F1/F2 see on inlet and outlet faces; `epsilonWallFunction`
+and `omegaWallFunction` take their own `Cmu`, `kappa` and `E` (v1912 the
+nut wall function's); the atmospheric conditions and `actuationDiskSource`
+listed below (gate `v2412Atmospheric`).
+
+Atmospheric boundary layer in v2412: `atmBoundaryLayerInletVelocity`, `K`,
+`Epsilon` and the new `Omega` put the ground at the lowest point of the
+patch along `zDir` (over all processors) plus the patch values `d`
+(v1912's `zGround` is gone); k and epsilon carry the factor
+sqrt(`C1` ln((z - ground + z0)/z0) + `C2`) (defaults 0 and 1); with
+`initABL` (default true) the starting value is the profile rather than the
+file's `value`. `atmNutkWallFunction` is the `nutkAtmRoughWallFunction`
+law (`boundNut true` is refused). `actuationDiskSource` in v2412:
+`variant Froude` or `variableScaling`, the reference velocity and density
+the mean over the monitor cells (`monitorMethod points` with
+`monitorCoeffs { points (...); }` or `upstreamPoint`, or `cellSet`), `Cp`
+and `Ct` Function1s of the reference speed, `diskDir` a Function1 of time,
+and the table `postProcessing/<disk>/<start>/actuationDiskSource.dat`
+(`writeToFile`, `writeFileStart`, `writeFileEnd`); `sink false` stops, as
+in v2412. In decomposed runs v2412 actuation disks are refused.
 
 ## OpenFOAM v2412 (ESI) syntax
 

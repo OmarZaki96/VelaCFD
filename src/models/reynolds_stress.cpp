@@ -340,6 +340,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     readNutWallFunctions(model);
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
+    readEpsilonWallCoeffs(epsData_, epsWallPatches_, model);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_));
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
@@ -578,7 +579,7 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
-    epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    epsilonWallFunction(wall_, epsWf(), nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 
     // Dissipation equation.
     {

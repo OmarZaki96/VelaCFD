@@ -128,6 +128,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
                                      ", which is not of type wall");
         }
     }
+    readEpsilonWallCoeffs(omegaData_, omegaWallPatches_, model, "omegaWallFunction");
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
@@ -354,9 +355,9 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
         return;
     }
     const FvMeshView m = k_.context().mesh().view();
-    const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar nu0 = nu_, kappa = epsWf().kappa, ypl = epsWf().yPlusLam();
     const scalar* vf = nuFaces();
-    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar Cmu25 = std::pow(epsWf().Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
     const scalar* bt = wallBeta1_.data();
     const scalar* bl = wallBlended_.data();
