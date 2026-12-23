@@ -93,7 +93,8 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     readProperties();
     initFields();
     startTimeIndex_ = time_->timeIndex();
-    createTurbulence();
+    readTurbulenceDensity();
+    createTurbulence(nullptr, !rhoVariable_);
     setupCorrectPhiAndMotion();
     if (isoControls_.v2412 && (meshDynamic() || parallel::nRanks() > 1))
         io::refuse("isoAdvectionV2412", "the v2412 isoAdvection (reconstructionScheme) on moving, refining or "
