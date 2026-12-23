@@ -334,6 +334,12 @@ protected:
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    // Cells of the wall-patch faces (sorted) and the mesh topology they
+    // belong to: meshMoved() copies only their centres from the device.
+    std::vector<label> wallOwnerCells_;
+    Array<label> wallOwnerCellsDev_;
+    std::uint64_t wallOwnerTopology_ = 0;
+    label wallOwnerNCells_ = -1;
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
