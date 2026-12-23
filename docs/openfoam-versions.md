@@ -37,7 +37,21 @@ there).
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
 | `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
+| `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
+| `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
+
+### Which rules apply
+
+Most case files read the same in v1912 and v2412 but some quantities are
+computed differently. VelaCFD follows v2412 where the case says it was
+written for it: a `system/controlDict` banner naming v2306 or later
+(`Version:  v2412`), or a keyword only v2412 has (interIsoFoam's
+`reconstructionScheme`, ...). Then wall-function wall distances treat all
+wall patches as one (v2412's `useCombinedWallPatch`): a corner cell's
+distance to a wall face is measured to the nearest face of either wall,
+which changes epsilon and omega in corner cells (v2412 hotRadiationRoom and
+circuitBoardCooling match v2412 to about 1e-8 with it, 1e-1 without).
 
 ## OpenFOAM Foundation (v11+) cases
 
