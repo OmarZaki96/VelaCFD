@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -70,9 +68,26 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     // 13's moving fvMeshStitcher), boundary faces after the poly ones.
     const label np = static_cast<label>(mesh.patches.size());
     std::vector<label> errorOrig(static_cast<std::size_t>(np), -1);
-    label nE = 0;
+    // OpenFOAM 13 couples between regions (nonConformalMappedWall, no poly
+    // faces): one boundary face per stitched face, after the poly ones.
+    std::vector<label> mappedSize(static_cast<std::size_t>(np), -1);
+    label nE = 0, nM = 0;
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+        if (p.type == "nonConformalMappedWall") {
+            if (!geometry_.stitch) throw std::logic_error("nonConformalMappedWall faces: the mesh was not stitched");
+            if (nE > 0)
+                throw std::runtime_error("patch " + p.name +
+                                         ": nonConformalMappedWall patches after the nonConformalError patches of "
+                                         "moving non-conformal couples are not supported");
+            mappedSize[static_cast<std::size_t>(pi)] =
+                static_cast<label>(geometry_.stitch->polyFaces[static_cast<std::size_t>(pi)].size());
+            nM += mappedSize[static_cast<std::size_t>(pi)];
+            continue;
+        }
+        if (nM > 0 && p.size > 0)
+            throw std::runtime_error("patch " + p.name +
+                                     ": patches with faces after the nonConformalMappedWall patches are not supported");
         if (p.type != "nonConformalError" || !p.coupling.stitchMoving) {
             if (nE > 0)
                 throw std::runtime_error("patch " + p.name +
@@ -89,7 +104,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         nE += 2 * mesh.patches[static_cast<std::size_t>(oi)].size;
     }
     nInternalFaces_ = nPI + nG;
-    nFaces_ = nPF + nG + nE;
+    nFaces_ = nPF + nG + nM + nE;
 
     // PolyMesh face of each FvMesh face.
     std::vector<label>& polyFace = polyFace_;
@@ -102,6 +117,19 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     for (Patch& p : patches_) p.start += nG;
     {
         label e = nPF + nG;
+        for (label pi = 0; pi < np; ++pi) {
+            const label n = mappedSize[static_cast<std::size_t>(pi)];
+            Patch& p = patches_[static_cast<std::size_t>(pi)];
+            if (n >= 0) {
+                const std::vector<int>& pf = geometry_.stitch->polyFaces[static_cast<std::size_t>(pi)];
+                p.start = e;
+                p.size = n;
+                for (label i = 0; i < n; ++i) polyFace[e + i] = pf[static_cast<std::size_t>(i)];
+                e += n;
+            } else if (nM > 0 && p.size == 0 && errorOrig[static_cast<std::size_t>(pi)] < 0 && e > nPF + nG) {
+                p.start = e;  // empty patches after the appended faces
+            }
+        }
         for (label pi = 0; pi < np; ++pi) {
             const label oi = errorOrig[static_cast<std::size_t>(pi)];
             if (oi < 0) continue;
@@ -132,6 +160,19 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
                 geometry_.faceCentres[nPI + gi] = cp.ghostCf[gi];
             }
     geometry_.stitch = pg.stitch;
+    // The faces of couples between regions: the stitched geometry.
+    for (label pi = 0; pi < np && nM > 0; ++pi) {
+        if (mappedSize[static_cast<std::size_t>(pi)] < 0) continue;
+        const Patch& p = patches_[static_cast<std::size_t>(pi)];
+        const auto& a = pg.stitch->Sf[static_cast<std::size_t>(pi)];
+        const auto& c = pg.stitch->Cf[static_cast<std::size_t>(pi)];
+        for (label i = 0; i < p.size; ++i) {
+            const ncc::D3& ai = a[static_cast<std::size_t>(i)];
+            const ncc::D3& ci = c[static_cast<std::size_t>(i)];
+            geometry_.faceAreas[p.start + i] = Vec3(scalar(ai.x), scalar(ai.y), scalar(ai.z));
+            geometry_.faceCentres[p.start + i] = Vec3(scalar(ci.x), scalar(ci.y), scalar(ci.z));
+        }
+    }
     // The error faces: +-rootVSmall n of the unstitched face, at its centre
     // (resized after each move to carry the mesh-flux error).
     if (nE > 0) {
@@ -216,7 +257,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             d = nf * dot(nf, g.faceCentres[f] - Co);
             if (!bcFace.empty() && bcFace[f - nInternalFaces_]) d = bcDelta[f - nInternalFaces_];
             // nonConformalErrorFvPatch::delta: Cf - C
-            if (f >= nPF + nG) d = g.faceCentres[f] - Co;
+            if (f >= nPF + nG + nM) d = g.faceCentres[f] - Co;
         }
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;

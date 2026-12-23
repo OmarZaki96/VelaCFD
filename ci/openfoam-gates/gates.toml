@@ -689,6 +689,13 @@ script = "tests/io/foundation_non_buoyant_region_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRegionNcc"
+title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces) in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_region_ncc_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFilmClouds"
 title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"

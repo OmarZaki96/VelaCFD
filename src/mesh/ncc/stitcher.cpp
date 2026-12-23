@@ -140,7 +140,7 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
     std::sort(specs.begin(), specs.end(), [](const auto& a, const auto& b) { return a.patch < b.patch; });
     std::map<int, const NccCoupleSpec*> specOf;
     for (const auto& s : specs) specOf[s.patch] = &s;
-    auto isOwner = [](const NccCoupleSpec& s) { return s.patch < s.nbrPatch; };
+    auto isOwner = [](const NccCoupleSpec& s) { return s.owner >= 0 ? s.owner == 1 : s.patch < s.nbrPatch; };
 
     // Face geometry being stitched (all faces; changed marks the modified).
     const int nFaces = mesh.nFaces();

@@ -1363,6 +1363,11 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         }
     }
     if (regions_.empty()) throw std::runtime_error("constant/regionProperties lists no regions");
+    // OpenFOAM 13 non-conformal couples between regions are stitched with
+    // the neighbour regions' meshes as stored in the case.
+    setNonConformalRegionMeshReader([caseDir](const std::string& region) {
+        return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
+    });
 
     for (auto& rp : regions_) {
         Region& r = *rp;
@@ -1740,7 +1745,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             std::vector<Vec3> candidates(Cnbr.begin(), Cnbr.end());
             if (c.gathered) candidates = parallel::allGathervOf(candidates);
             std::vector<label> map(static_cast<std::size_t>(p.size));
-            for (label k = 0; k < p.size; ++k) {
+            // OpenFOAM 13 couples between regions: the stitched faces of
+            // both patches correspond one to one.
+            const bool nonConformal = p.type == "nonConformalMappedWall";
+            if (nonConformal && (c.gathered || q.type != p.type || q.size != p.size))
+                io::refuse("multiRegionCoupled", where + "the non-conformal couple with " + q.name + " of region " +
+                                                     s.name +
+                                                     (c.gathered ? " in a decomposed run" : ": face counts differ"));
+            for (label k = 0; k < p.size && nonConformal; ++k) map[static_cast<std::size_t>(k)] = q.start + k;
+            for (label k = 0; k < p.size && !nonConformal; ++k) {
                 const Vec3 x = Cme[static_cast<std::size_t>(k)];
                 scalar best = std::numeric_limits<scalar>::max();
                 label arg = -1;

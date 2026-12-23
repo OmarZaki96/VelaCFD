@@ -734,10 +734,23 @@ than Euler, `moveMeshOuterCorrectors`, MRF zones,
 jump conditions on the couple, and turbulence models with a wall original
 patch. The error patches must be the last patches of the mesh (as
 `createNonConformalCouples` writes them). The other solvers' moving
-meshes, `nonConformalMappedWall` and processor
+meshes and processor
 couples still run each pair of original patches as a `cyclicAMI` pair
 (with the couple's transform), reported as approximated (mixerVessel2D
 then runs within about 0.5 % of OpenFOAM 13 after one step).
+
+Couples between two regions of a foamMultiRun case (an owner and a
+neighbour in different regions: `nonConformalMappedWall` patches) are
+stitched as OpenFOAM 13 stitches them: the regions' original patches are
+intersected together, the owner flag of the patch decides which side
+cuts, each region gets the coupled faces in the same order on both sides
+(so coupledTemperature maps face to face) and the rest of each original
+face stays on the original patch and its `nonConformalError` patch. The
+coupled faces are wall faces (patch-normal delta). The multiRegion/CHT
+misalignedDuct tutorial matches OpenFOAM 13 to round-off over 5 steps
+(gate `foundationRegionNcc`). Refused: these couples on moving meshes,
+in decomposed cases, with a transform, and outside the multi-region
+solvers.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the

@@ -82,6 +82,9 @@ struct StitchMesh {
 struct NccCoupleSpec {
     int patch = -1, origPatch = -1, nbrPatch = -1;
     NccTransform transform;
+    // 1/0: this side owns the couple or not (a couple between regions says
+    // so); -1: the lower patch index owns it.
+    int owner = -1;
 };
 
 struct StitchResult {

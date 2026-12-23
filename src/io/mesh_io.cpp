@@ -315,10 +315,11 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     // cyclicAMI pair instead: an approximation of OpenFOAM 13's
     // conservative face intersection.
     std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
-    bool stitchable = true;
+    bool stitchable = true, hasMappedCouple = false;
     for (const auto& [name, d] : entries) {
         const std::string t = d.get<std::string>("type");
-        if (t == "nonConformalMappedWall" || t == "nonConformalProcessorCyclic") stitchable = false;
+        if (t == "nonConformalProcessorCyclic") stitchable = false;
+        if (t == "nonConformalMappedWall") hasMappedCouple = true;
         if (t != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");
@@ -326,6 +327,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
     bool stitchMoving = false;
+    // Couples between regions (nonConformalMappedWall) are stitched with
+    // the neighbour region's mesh, on static meshes only.
+    if (hasMappedCouple && nonConformalMeshMoves(dir))
+        refuse("dynamicMesh",
+               (fs::path(dir) / "boundary").string() +
+                   ": non-conformal couples between regions (nonConformalMappedWall) on moving meshes are "
+                   "not supported yet");
     if (!nonConformal.empty() && stitchable && nonConformalMeshMoves(dir)) {
         stitchMoving = movingNonConformalStitchAllowed();
         stitchable = stitchMoving;
@@ -376,6 +384,27 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
                 info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
                 readCoupling(d, p.coupling);
             if (info.type == "nonConformalCyclic") p.coupling.stitchMoving = stitchMoving;
+            if (info.type == "nonConformalMappedWall") {
+                if (p.size != 0)
+                    refuse("nonConformalMappedWall", "patch " + name +
+                                                         " has faces: only meshes as createNonConformalCouples writes "
+                                                         "them (before stitching) are supported");
+                p.coupling.originalPatch = d.get<std::string>("originalPatch");
+                p.coupling.neighbourPatch = d.get<std::string>("neighbourPatch");
+                p.coupling.neighbourRegion = d.get<std::string>("neighbourRegion");
+                p.coupling.nonConformalOwner = d.getOrDefault<bool>("owner", false);
+                const std::string tt = d.getOrDefault<std::string>("transformType", "none");
+                if (tt != "none")
+                    refuse("nonConformalMappedWall", "patch " + name + ": transformType " + tt +
+                                                         " between regions is not supported yet (none is)");
+                // The coupled temperature conditions sample the neighbour
+                // patch face by face (both patches hold the same stitched
+                // faces, in the same order).
+                p.mapping.sampleMode = "nearestPatchFace";
+                p.mapping.sampleRegion = p.coupling.neighbourRegion;
+                p.mapping.samplePatch = p.coupling.neighbourPatch;
+                p.mapping.offsetMode = "uniform";
+            }
             // A moving couple's nonConformalError patches: two faces per
             // face of their original patch (FvMesh).
             if (info.type == "nonConformalError" && stitchMoving) {

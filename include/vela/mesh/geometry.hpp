@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -38,8 +40,15 @@ struct MeshGeometry {
 // patches' faces and the faces at their edges get the stitched geometry,
 // the cells keep theirs.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
-// The stitch of computeGeometry (no-op without nonConformalCyclic patches).
+// The stitch of computeGeometry (no-op without nonConformalCyclic or
+// nonConformalMappedWall patches).
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);
+// OpenFOAM 13 couples between regions (nonConformalMappedWall) are
+// stitched with the meshes of the regions they reach: multi-region solvers
+// give the reader of a region's polyMesh (as stored in the case) before
+// they build the regions' meshes.
+using RegionMeshReader = std::function<std::shared_ptr<const PolyMesh>(const std::string& region)>;
+void setNonConformalRegionMeshReader(RegionMeshReader reader);
 
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);
