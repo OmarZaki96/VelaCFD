@@ -47,6 +47,8 @@ LaunderSharmaKE::LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& c
 void LaunderSharmaKE::validate() { correctNutLS(); }
 
 void LaunderSharmaKE::correctNutLS() {
+    // OpenFOAM 13: boundEpsilon (epsilon >= Cmu k^2/(nutMaxCoeff nu)) first.
+    if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_, nu0 = nu_;
     const scalar* vc = nuCells();
@@ -176,7 +178,11 @@ void LaunderSharmaKE::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        // OpenFOAM 13: boundEpsilon (v1912: bound(epsilon, epsilonMin)).
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

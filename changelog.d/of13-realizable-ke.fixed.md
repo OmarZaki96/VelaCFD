@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases with `realizableKE` or `LaunderSharmaKE` now bound epsilon as OpenFOAM 13 does (epsilon >= Cmu k^2/(nutMaxCoeff nu), patches included, after the epsilon solve and before nut; realizableKE with Cmu 0.09) instead of the v1912 epsilonMin bound. compressibleVoF/ballValve (realizableKE) had nut 3x off OpenFOAM 13 and now matches to 1e-6.

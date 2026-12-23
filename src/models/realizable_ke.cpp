@@ -5,7 +5,9 @@
 // OpenFOAM v1912 realizableKE: Cmu = 1/(A0 + As U* k/epsilon) from the
 // strain and rotation invariants, the epsilon equation with the C1 eta/(5+eta)
 // production and the C2 epsilon^2/(k + sqrt(nu epsilon)) destruction, and the
-// k-epsilon wall functions. All field work runs in device kernels.
+// k-epsilon wall functions. All field work runs in device kernels. OpenFOAM
+// 13 bounds epsilon from below by 0.09 k^2/(nutMaxCoeff nu) (boundEpsilon)
+// where v1912 uses epsilonMin.
 #include <cmath>
 
 #include "ras_util.hpp"
@@ -53,6 +55,8 @@ RealizableKE::RealizableKE(const ModelContext& mc, const io::Dictionary& coeffs)
 void RealizableKE::validate() { correctNut(fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"))); }
 
 void RealizableKE::correctNut(const fv::volTensorField& gradU) {
+    // OpenFOAM 13: boundEpsilon (epsilon >= 0.09 k^2/(nutMaxCoeff nu)) first.
+    if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar A0 = A0_;
     const Tensor* gi = gradU.internal().data();
@@ -132,7 +136,11 @@ void RealizableKE::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        // OpenFOAM 13: boundEpsilon (v1912: bound(epsilon, epsilonMin)).
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

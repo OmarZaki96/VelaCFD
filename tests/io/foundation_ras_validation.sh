@@ -14,6 +14,9 @@
 #   - kOmegaSST: omega >= k/(nutMaxCoeff nu) after the omega and the k
 #     solves, nut from the F23 of before the solves, omegaWallFunction
 #     switching (not blending) by yPlus with the log-law G, area-averaged;
+#   - realizableKE and LaunderSharmaKE (bounded variants only): the same
+#     epsilon bound (realizableKE with Cmu 0.09) after the epsilon solve and
+#     before nut (v1912 bounds by epsilonMin);
 #   - the meshWave wall distance corrected by a two-layer wall-face wave,
 #     zeroGradient on the non-wall patches (F1 and F23 there);
 #   - OpenFOAM 13's face centres (round-off, but it decides the limitedLinear
@@ -29,7 +32,7 @@
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751.
+# 0.0751, realizableKE A0 4 -> 4.01, LaunderSharmaKE C1 1.44 -> 1.4401.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -66,7 +69,7 @@ model() {  # variant
 }
 
 names() {  # variant
-    if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+    if [ "$(model "$1")" = kOmegaSST ]; then echo "U p k omega nut"; else echo "U p k epsilon nut"; fi
 }
 
 refDir() {  # model
@@ -163,13 +166,17 @@ EOF
         'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded"
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKEBounded LaunderSharmaKEBounded"
 coeffs() {  # variant control
     case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
         kOmegaSST:1) echo "beta1 0.0751;" ;;
+        realizableKE:0) echo "A0 4.0;" ;;
+        realizableKE:1) echo "A0 4.01;" ;;
+        LaunderSharmaKE:0) echo "C1 1.44;" ;;
+        LaunderSharmaKE:1) echo "C1 1.4401;" ;;
     esac
 }
 
