@@ -780,6 +780,7 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 const label f = s0 + k;
                 g[k] = (ph[f] - dot(v.m.Sf[f], ub[b0 + k])) / (v.m.magSf[f] * ra[f]);
             });
+        fv::snGradConstrained(*mp);
     }
     // OpenFOAM only updates the gradient: the boundary values stay those of
     // the last evaluation (they enter grad(p) of the laplacian's

@@ -199,6 +199,31 @@ private:
     bool total_ = false, entrainment_ = false;
 };
 
+// prghPermeableAlphaTotalPressure (v2412): a mixed condition on p_rgh. The
+// pressure equation sets it (updateSnGrad from constrainPressure, the same
+// gradient as fixedFluxPressure): refValue = p0 - 0.5 rho neg(phi) |U|^2 -
+// rho (g.Cf - ghRef), refGrad = that gradient and, with `alpha`, a value
+// fraction 1 - pos(alpha - alphaMin) (fixed total pressure where the phase
+// is below alphaMin, the fixed-flux gradient elsewhere). Until then it keeps
+// refValue 1, refGrad 0 and valueFraction 0 (the dictionary constructor's),
+// and its value is the file's.
+class PrghPermeableAlphaTotalPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghPermeableAlphaTotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad comes from the coefficients.
+    bool snGradFromValue() const override { return false; }
+    // The coefficients change only in updateSnGrad.
+    void updateCoeffs(const PatchUpdateArgs&) override {}
+    // After the pressure equation wrote refGrad: the rest of the update.
+    void updateSnGrad();
+
+private:
+    Array<scalar> p0_;
+    std::string phiName_, rhoName_, UName_, alphaName_;
+    double alphaMin_ = 1;
+};
+
 // copiedFixedValue (reactingEulerFoam): the boundary values of another
 // registered field (sourceFieldName), copied at each update.
 // entrainmentPressure (OpenFOAM 13): fixed value p0 + rho 0.5 negPart(Un)
@@ -548,6 +573,26 @@ public:
 private:
     scalar lower_ = 0, upper_ = 1;
     std::string fluxName_ = "phi";
+};
+
+// permeableAlphaPressureInletOutletVelocity (v2412): a mixed condition with
+// refValue (phi/|Sf|) n (phi/(rho |Sf|) for a mass flux) and valueFraction
+// neg(phi); with `alpha`, valueFraction max(pos(alpha - alphaMin), neg(phi))
+// and refValue 0 where it is 1 (a wall to the phase). Assignment blends the
+// assigned value with its normal part by the value fraction.
+class PermeableAlphaPressureInletOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    PermeableAlphaPressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                        const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    bool snGradFromValue() const override { return false; }
+    bool assignable() const override { return true; }
+    void assign(const Vec3* values, Vec3* boundary) const override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string phiName_, rhoName_, alphaName_;
+    double alphaMin_ = 1;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
