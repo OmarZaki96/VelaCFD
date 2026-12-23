@@ -138,7 +138,11 @@ std::vector<std::string> readWords(const io::Dictionary& d, const std::string& k
     std::vector<std::string> out;
     if (!d.found(key)) return out;
     for (const io::Token& t : d.lookupStream(key))
-        if ((t.isWord() && t.text != "List<word>") || t.type == io::Token::Type::String) out.push_back(t.text);
+        if (t.isWord() || t.type == io::Token::Type::String) {
+            // OpenFOAM 13 writes a type before the list: List<word> 1(wall)
+            if (t.isWord() && t.text.rfind("List<", 0) == 0) continue;
+            out.push_back(t.text);
+        }
     return out;
 }
 

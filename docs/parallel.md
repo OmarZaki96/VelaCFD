@@ -296,9 +296,13 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   (incompressibleVoF rotatingCube) the stitch follows the refined whole
   mesh: the refiner's mesh and each processor's new addressing go to the
   rebuilt solver, and the refiner's `cellZone` is the whole mesh's.
-  Refused in decomposed runs:
-  PIMPLE `correctMeshPhi yes`, and couples together with split `cyclicAMI`
-  pairs.
+  `vela reconstructParMesh` keeps the couples' patches as they are
+  (OpenFOAM 13's own reconstructPar of a mesh that snappyHexMesh made in
+  parallel works too). Refused in decomposed runs: PIMPLE
+  `correctMeshPhi yes` (incompressibleFluid/propeller sets it: run that
+  case serially, or with `correctMeshPhi no`, where the decomposed run
+  matches Vela's serial run to round-off), and couples together with split
+  `cyclicAMI` pairs.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.

@@ -204,6 +204,7 @@ cyclicSlip { type cyclicSlip; }
 empty { type empty; }
 nonConformalCyclic { type nonConformalCyclic; value $internalField; }
 nonConformalError { type nonConformalError; }
+nonConformalProcessorCyclic { type nonConformalProcessorCyclic; value $internalField; }
 nonuniformTransformCyclic { type nonuniformTransformCyclic; }
 processor { type processor; value $internalField; }
 processorCyclic { type processorCyclic; value $internalField; }
