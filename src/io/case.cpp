@@ -356,7 +356,14 @@ namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
 std::string foundationSelection(const Dictionary& d) {
     std::string out;
-    if (d.found("selectionMode")) return "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+    if (d.found("selectionMode")) {
+        // With the keyword the mode names (cellZone, cellSet, points), which
+        // the copy of the other entries skips.
+        out = "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+        for (const char* k : {"cellZone", "cellSet", "points"})
+            if (d.found(k)) out += std::string(k) + " " + toString(d.lookupStream(k)) + ";\n";
+        return out;
+    }
     if (const Entry* ze = d.findEntry("cellZone"); ze && ze->isDict()) {
         // A zone generator (Foundation v12+).
         std::string why;
@@ -389,6 +396,24 @@ std::string foundationCopy(const Dictionary& d, std::initializer_list<const char
 }
 }  // namespace
 
+namespace {
+// True when the field file 0/<region>/<name> (or its .orig) is a
+// volVectorField.
+bool foundationVectorField(const std::string& caseDir, const std::string& region, const std::string& name) {
+    fs::path dir = fs::path(caseDir) / "0";
+    if (!region.empty()) dir /= region;
+    for (const std::string& f : {name, name + ".orig"}) {
+        std::ifstream in(dir / f);
+        if (!in) continue;
+        std::string head(4096, '\0');
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<std::size_t>(in.gcount()));
+        return head.find("volVectorField") != std::string::npos;
+    }
+    return false;
+}
+}  // namespace
+
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
     FoundationOptions r;
     ParseOptions po;
@@ -412,7 +437,10 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const Entry* fe : o.subDict("sources").entries()) {
                         if (!fe->isDict()) continue;
                         const Entry* ex = fe->dict().findEntry("explicit");
-                        const bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        // A Function1 dictionary (OpenFOAM 13) does not show
+                        // its rank: take it from the field file's class.
+                        if (ex && ex->isDict()) vec = foundationVectorField(caseDir, region, fe->keyword());
                         r.text += n + "_" + fe->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") +
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
@@ -886,6 +914,19 @@ void Case::reloadSystem() {
             // The SIMPLE copy's residualControl is the one read (and reported).
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
+            // OpenFOAM 13 runs up to nOuterCorrectors SIMPLE-like outer
+            // iterations inside every steady time step (until its
+            // outerCorrectorResidualControl is met); the SIMPLE application
+            // runs one per time step, so each written step differs.
+            if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nOuterCorrectors");
+                n && n->isStream() && toString(n->stream()) != "1") {
+                for (const char* d : {"PIMPLE", "SIMPLE"})
+                    if (const Entry* m = fvSolution_.subDict(d).findEntry("nOuterCorrectors")) m->markUsed();
+                notices().approximated(solution, "PIMPLE/nOuterCorrectors",
+                                       "a steady run does one outer iteration per time step (v1912 SIMPLE), not " +
+                                           toString(n->stream()) +
+                                           ": every time step before convergence differs from OpenFOAM 13");
+            }
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
                 n && n->isStream() && toString(n->stream()) != "1" && !foundationSteadyCorrectors())
                 notices().approximated(solution, "PIMPLE/nCorrectors",
@@ -907,6 +948,8 @@ void Case::reloadSystem() {
             if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
+            // SIMPLE has no final iteration: the copy is not read there.
+            if (std::string(algo) == "SIMPLE") a->findEntry("turbOnFinalIterOnly")->markUsed();
         }
         // ... and for v1912's SIMPLErho.
         if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {

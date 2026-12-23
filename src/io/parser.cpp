@@ -667,7 +667,8 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // lists; any other is an error, as in OpenFOAM. Returns "" when no file is
 // found (or a scoped "a/b=" argument is given, which is not supported).
 std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
-                             const std::vector<std::string>& etcDirs, bool& found, std::string& error) {
+                             const std::vector<std::string>& etcDirs, bool& found, std::string& error,
+                             const char* etcSub = "functions") {
     found = false;
     std::string call = rest;
     {
@@ -721,9 +722,11 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 
     namespace fs = std::filesystem;
     std::string path;
-    if (name != "controlDict" && name != "functions" && fileExists(fileDir + "/" + name)) path = fileDir + "/" + name;
+    if (name != "controlDict" && name != "functions" && name != "fvModels" && name != "fvConstraints" &&
+        fileExists(fileDir + "/" + name))
+        path = fileDir + "/" + name;
     for (std::size_t i = 0; path.empty() && i < etcDirs.size(); ++i) {
-        const fs::path root = fs::path(etcDirs[i]) / "caseDicts" / "functions";
+        const fs::path root = fs::path(etcDirs[i]) / "caseDicts" / etcSub;
         std::error_code ec;
         if (!fs::is_directory(root, ec)) continue;
         // OpenFOAM's search(): the directory itself first, then its
@@ -743,6 +746,9 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
     }
     if (path.empty()) return "";
     found = true;
+    const std::string directiveName = std::string(etcSub) == "fvModels"        ? "#includeModel "
+                                      : std::string(etcSub) == "fvConstraints" ? "#includeConstraint "
+                                                                               : "#includeFunc ";
     std::ifstream in(path);
     std::stringstream ss;
     ss << in.rdbuf();
@@ -877,7 +883,7 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             unset.push_back(x.key);
     for (const auto& k : unset)
         if (k != "fields" && k != "objects") {
-            error = "#includeFunc " + call + ": " + path + " needs " + k + " (not set by the arguments)";
+            error = directiveName + call + ": " + path + " needs " + k + " (not set by the arguments)";
             return "";
         }
     // Unset "fields"/"objects" become empty lists.
@@ -1955,7 +1961,30 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             p.parseEntries(sub, dict, fileDir, 0);
             return;
         }
-        if (d == "includeConstraint") lx.error("unsupported #includeConstraint" + rest);
+        // OpenFOAM 13 #includeModel / #includeConstraint of any other
+        // configuration file: constant/ (system/) of the case, then
+        // <etc>/caseDicts/fvModels (fvConstraints), as for #includeFunc.
+        if (d == "includeModel" || d == "includeConstraint") {
+            std::vector<std::string> dirs = opts_.etcDirs;
+            if (dirs.empty()) {
+                if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
+                if (const char* w = std::getenv("WM_PROJECT_DIR")) dirs.push_back(std::string(w) + "/etc");
+            }
+            bool found = false;
+            std::string error;
+            const std::string text = expandConfigFile(rest, fileDir, dirs, found, error,
+                                                      d == "includeModel" ? "fvModels" : "fvConstraints");
+            if (!error.empty()) lx.error(error);
+            if (!text.empty()) {
+                Lexer sub(text, "<#" + d + rest + ">");
+                Parser p(opts_, depth_ + 1);
+                p.mode_ = mode_;
+                p.parseEntries(sub, dict, fileDir, 0);
+                return;
+            }
+            // Dropping a model or constraint changes the answer.
+            lx.error("unsupported #" + d + rest + " (no configuration file found)");
+        }
         if (!opts_.foundation && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;

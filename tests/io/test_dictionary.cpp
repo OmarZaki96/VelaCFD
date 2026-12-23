@@ -248,6 +248,26 @@ boundaryField
     const Dictionary m = readDictionary(tmp / "case/system/merge", po);
     CHECK(m.subDict("a").get<int>("x") == 1 && m.subDict("a").get<int>("y") == 3 && m.subDict("a").get<int>("z") == 4);
 
+    // OpenFOAM 13 #includeModel of a configuration file in constant/ (with
+    // a named argument), and of one under <etc>/caseDicts/fvModels; an
+    // unknown one is an error, not a silently dropped model.
+    std::filesystem::create_directories(tmp / "case/constant");
+    std::filesystem::create_directories(tmp / "etc/caseDicts/fvModels/porosity");
+    writeText(tmp / "case/constant/gradP", "type semiImplicitSource;\nvolumeMode specific;\n");
+    writeText(tmp / "etc/caseDicts/fvModels/porosity/porousZone", "type porosityForce;\ncellZone <cellZoneName>;\n");
+    writeText(tmp / "case/constant/fvModels",
+              "#includeModel gradP(volumeMode=absolute)\n#includeModel porousZone(cellZone=porous)\n");
+    {
+        ParseOptions pm = po;
+        pm.etcDirs = {tmp / "etc"};
+        const Dictionary fm = readDictionary(tmp / "case/constant/fvModels", pm);
+        CHECK(fm.subDict("gradP(volumeMode=absolute)").get<std::string>("type") == "semiImplicitSource");
+        CHECK(fm.subDict("gradP(volumeMode=absolute)").get<std::string>("volumeMode") == "absolute");
+        CHECK(fm.subDict("porousZone(cellZone=porous)").get<std::string>("cellZone") == "porous");
+        writeText(tmp / "case/constant/badModels", "#includeModel nothingHere\n");
+        CHECK(throwsParseError([&] { readDictionary(tmp / "case/constant/badModels", pm); }, "includeModel"));
+    }
+
     writeText(tmp / "case/system/calc", "a 1;\nb #calc \"$a*2\";\n");
     CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");

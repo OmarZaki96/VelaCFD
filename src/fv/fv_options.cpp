@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -551,14 +552,25 @@ public:
                 }
                 T su{};
                 double sp = 0;
+                SuFn_.emplace_back();
+                SpFn_.emplace_back();
                 const auto constantValue = [&](const char* key, auto& v) {
                     const io::Entry* x = fd.findEntry(key);
                     if (!x) return;
                     x->markUsed();
-                    if (x->isDict())
+                    if (x->isDict()) {
+                        // OpenFOAM 13: a Function1 of time (coded, table, ...).
+                        if constexpr (!std::is_same_v<T, SymmTensor>) {
+                            if (std::string(key) == "explicit")
+                                SuFn_.back() = Function1<T>::New(key, fd);
+                            else
+                                SpFn_.back() = Function1<scalar>::New(key, fd);
+                            return;
+                        }
                         io::refuse("fvOptions", fd.path() + "/" + key +
                                                     ": only constant source values are supported (not a Function1 "
                                                     "dictionary)");
+                    }
                     io::TokenStream vs(x->stream(), fd.path() + "/" + key);
                     if (vs.peek().isWord("constant")) vs.next();
                     if (!vs.peek().isNumber() && !vs.peek().isPunct('('))
@@ -585,13 +597,23 @@ public:
             ts.expectEnd();
             Su_.push_back(su);
             Sp_.push_back(static_cast<scalar>(sp));
+            SuFn_.emplace_back();
+            SpFn_.emplace_back();
         }
         setFieldNames(std::move(names));
     }
 
     void apply(FvMatrix<T>& eqn, label fi) {
-        addExplicitKernel(eqn, sel_, Su_[fi] / VDash_);
-        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_, foundation_);
+        const std::size_t i = static_cast<std::size_t>(fi);
+        const double t = host_.time ? host_.time() : 0.0;
+        T su = Su_[i];
+        scalar sp = Sp_[i];
+        if constexpr (!std::is_same_v<T, SymmTensor>) {
+            if (SuFn_[i]) su = SuFn_[i]->value(t);
+            if (SpFn_[i]) sp = SpFn_[i]->value(t);
+        }
+        addExplicitKernel(eqn, sel_, su / VDash_);
+        if (sp != 0) addSuSpKernel(eqn, sel_, sp / VDash_, foundation_);
     }
     void addSup(fvScalarMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
@@ -617,6 +639,10 @@ private:
     bool foundation_ = false;
     std::vector<T> Su_;
     std::vector<scalar> Sp_;
+    // Function1 sources (OpenFOAM 13), evaluated at the current time.
+    using Fn = std::conditional_t<std::is_same_v<T, SymmTensor>, Function1<scalar>, Function1<T>>;
+    std::vector<std::shared_ptr<Fn>> SuFn_;
+    std::vector<std::shared_ptr<Function1<scalar>>> SpFn_;
 };
 
 // scalarFixedValueConstraint / vectorFixedValueConstraint.
