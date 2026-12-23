@@ -1,1 +1,0 @@
-- coalChemistryFoam runs decomposed (`-parallel`), matching OpenFOAM v1912's own decomposed run (gate case `coalSiwek`).

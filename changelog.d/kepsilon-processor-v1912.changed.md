@@ -1,1 +1,0 @@
-- Decomposed k-epsilon runs with an `epsilonWallFunction` now keep epsilon's processor values from its last solve during the epsilon equation, as OpenFOAM v1912 does, so they follow OpenFOAM's `-parallel` runs instead of its serial run (pitzDaily: 1e-3 → 2e-9); `VELA_PROCESSOR_V1912=0` keeps the fresh values.

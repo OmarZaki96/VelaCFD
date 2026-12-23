@@ -1,1 +1,0 @@
-- Lagrangian clouds run the `particleCollector` cloud function (polygon, polygonWithNormal and concentricCircle modes) with OpenFOAM v1912's log, `.dat`, `.vtp` and output-properties results, restarts included.

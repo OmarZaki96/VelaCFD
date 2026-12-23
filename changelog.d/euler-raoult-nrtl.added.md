@@ -1,1 +1,0 @@
-- `Raoult` and `nonRandomTwoLiquid` interface compositions in the reacting Euler solvers (interfaceCompositionPhaseChange systems), validated against OpenFOAM v1912.

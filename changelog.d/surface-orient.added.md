@@ -1,1 +1,0 @@
-- `vela surfaceOrient`: orient surface triangles consistently with a point outside or inside (`-inside`, `-scale`), matching OpenFOAM v1912 (`-usePierceTest` refused).
