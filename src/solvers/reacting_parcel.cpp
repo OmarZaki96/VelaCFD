@@ -77,14 +77,14 @@ bool& ReactingParcelSolver::heterogeneous() {
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
                                            bool coal, bool coalModels, bool movingMesh, bool engineMesh)
     : ReactingSolver(caseDir, log, !coal && (!spray || simple), false,
-                     !spray && !simple && !coal && !foundationClouds(caseDir, spray), simple, coal, movingMesh,
-                     engineMesh),
+                     !spray && !simple && !coal && !foundationClouds(caseDir, spray), simple,
+                     coal || foundationClouds(caseDir, spray), movingMesh, engineMesh),
       spray_(spray),
       simple_(simple),
       coal_(coal),
       simpleCoal_(simple && coalModels),
       engine_(engineMesh),
-      foundation_(!simple && !coal && !movingMesh && !engineMesh && foundationClouds(caseDir, spray)) {
+      foundation_(!coal && !movingMesh && !engineMesh && foundationClouds(caseDir, spray)) {
     const fv::FvContext& ctx = *ctx_;
     const std::string app = spray && simple       ? "simpleSprayFoam"
                             : engineMesh          ? "engineFoam"
@@ -151,7 +151,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                                      : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
-        : simple ? std::string("reactingCloud1")
+        : simple && !foundation_ ? std::string("reactingCloud1")
         : coal   ? std::string("coalCloud1")
                  : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
@@ -548,7 +548,7 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
 void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
     // == parcels.SU(U) (sprayFoam, simpleReactingParcelFoam:
     // == rho()*g + parcels.SU(U))
-    const bool grav = spray_ || simple_ || coal_;
+    const bool grav = (spray_ || simple_ || coal_) && !foundation_;
     const bool coupled = cloud_->coupled();
     const lagrangian::KinematicCloud* ls = limestone_ && limestone_->coupled() ? limestone_.get() : nullptr;
     const Vec3* ut2 = ls ? ls->UTrans().data() : nullptr;
@@ -743,6 +743,10 @@ void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const 
 }
 
 void ReactingParcelSolver::step() {
+    if (simple_ && foundation_) {
+        foundationSimpleStep();
+        return;
+    }
     if (simple_) {
         simpleStep();
         return;
@@ -1046,6 +1050,38 @@ void ReactingParcelSolver::logTMinMax(bool equals) const {
     const scalar mn = -parallel::max(parallel_max<scalar>(
         nc + nb, VELA_LAMBDA(label i) { return i < nc ? -tc[i] : (act[i - nc] != 0 ? -tb[i - nc] : -big); }, -big));
     log_ << (equals ? "T gas min/max   = " : "T gas min/max   ") << num(mn) << ", " << num(mx) << "\n";
+}
+
+void ReactingParcelSolver::foundationSimpleStep() {
+    // OpenFOAM 13 multicomponentFluid with steadyState ddt: fvModels.correct()
+    // evolves the (steady) clouds, then one PIMPLE iteration without
+    // correctDensity: momentum, species, energy, the steady pressure
+    // corrector and the turbulence.
+    clearSolverRecords();
+    evolveCloud();
+    const io::Dictionary& d = algorithmDict();
+    updateMassSources();
+    storePrevIterRho();
+    if (alphatAtPredict_ && alphat_) updateAlphat();
+    auto UEqn = assembleMomentumRho(true);
+    if (d.getOrDefault<bool>("momentumPredictor", true)) {
+        solveMomentum(*UEqn, true);
+        updateK();
+    }
+    storeCp13();
+    solveSpecies(true, true);
+    solveEnergy(true);
+    heConvectionWeights_ = nullptr;
+    heConvectionScheme_ = nullptr;
+    PressureCorrectorOptions o;
+    o.foundationSteady = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    o.SrhoSemi13 = cloud_->coupled() && cloud_->semiImplicitRho();
+    correctPressureRho(*UEqn, o);
+    profileMark("pressure correction");
+    correctTurbulence(true);
+    profileMark("turbulence");
 }
 
 void ReactingParcelSolver::simpleStep() {

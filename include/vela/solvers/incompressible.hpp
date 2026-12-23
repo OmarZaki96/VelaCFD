@@ -218,6 +218,9 @@ struct PressureCorrectorOptions {
     // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
     // "p min/max" log line.
     bool simpleParcel = false;
+    // OpenFOAM 13 isothermalFluid::correctPressure with steadyState ddt:
+    // the steady corrector starting from the relaxed thermodynamic density.
+    bool foundationSteady = false;
     // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
     // psi*p before and += psi*p after the solution instead of correctRho.
     bool simpleCoal = false;

@@ -1653,7 +1653,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
     const bool foundationCorrector = transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_;
-    if (foundationCorrector) {
+    if (foundationCorrector || (!transient_ && o.foundationSteady)) {
         rhoFromThermo();
         relaxRho();
     } else if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) {

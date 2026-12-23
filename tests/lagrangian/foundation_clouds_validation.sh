@@ -70,6 +70,12 @@
 # cloud's generator and standard normal, and multicomponentFluid's time
 # scale (no heat release scale with alphaTemp 1). The gas fields and k,
 # epsilon are compared (a steady cloud keeps no parcels).
+# Case steadyState: the steady case with steadyState time derivatives
+# (bounded upwind, equations relaxed by 0.7, p by 0.3): OpenFOAM 13's
+# steady PIMPLE iteration (no density equation, the pressure corrector from
+# the relaxed thermodynamic density, adjustPhi, p limited after the
+# velocity correction, then rho = thermo.rho relaxed), gravity only through
+# the buoyancyForce fvModel, an open outlet and no dispersion.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -94,6 +100,8 @@ TOL=${VELA_FCLOUD_TOL:-1e-9}
 # when only the ddtCorr SMALL changes (1e-15 vs OpenFOAM 13's DBL_EPSILON).
 U_TOL=${VELA_FCLOUD_U_TOL:-3e-8}
 CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
+SS_TOL=${VELA_FCLOUD_SS_TOL:-2e-7}
+SS_U_TOL=${VELA_FCLOUD_SS_U_TOL:-1e-6}
 END=0.02
 STEADY_END=8
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -169,6 +177,7 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
     local steady=0 two=0
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
+    if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
@@ -351,7 +360,8 @@ EOF
         sources "$c/0/H2O" 'type uniformInletOutlet; uniformInletValue 0.05;' 'type uniformFixedValue; uniformValue 0.01;'
         sources "$c/0/air" 'type uniformInletOutlet; uniformInletValue 0.95;' 'type uniformFixedValue; uniformValue 0.99;'
     fi
-    [ "$steady" = 1 ] && steadyCase "$c"
+    [ "$steady" != 0 ] && steadyCase "$c"
+    [ "$steady" = 2 ] && steadyStateCase "$c"
     [ "$two" = 1 ] && twoCase "$c"
     return 0
 }
@@ -374,6 +384,21 @@ steadyCase() {  # dir: local time stepping, kEpsilon and a steady cloud
     field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
     field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 0 'type calculated; value uniform 0;'
     sed -i 's/"(inlet|outlet)" { type zeroGradient; }/"(inlet|outlet)" { type calculated; value $internalField; }/' "$c/0/nut" "$c/0/alphat"
+}
+
+steadyStateCase() {  # dir (after steadyCase): steadyState time derivatives
+    local c=$1
+    sed -i 's/default localEuler;/default steadyState;/; s/div(phi,\(U\|K\|k\|epsilon\)) Gauss/div(phi,\1) bounded Gauss/' \
+        "$c/system/fvSchemes"
+    sed -i 's/^PIMPLE .*/PIMPLE { nCorrectors 1; nNonOrthogonalCorrectors 0; momentumPredictor yes; }\nrelaxationFactors { fields { p 0.3; rho 1; } equations { ".*" 0.7; } }/' \
+        "$c/system/fvSolution"
+    # An open outlet (a steady closed volume has no pressure level).
+    sed -i 's/"(inlet|outlet)" { type zeroGradient; }/inlet { type zeroGradient; } outlet { type fixedValue; value $internalField; }/' "$c/0/p"
+    grep -q 'outlet { type fixedValue' "$c/0/p" || { echo "steadyState: no outlet pressure"; exit 1; }
+    # No dispersion: its eddy-lifetime tests flip on round-off (the steady
+    # pressure level of 1e5 Pa leaves 1e-10 in U), which reorders the
+    # random draws of every later parcel (the steady case covers it).
+    sed -i 's/dispersionModel stochasticDispersionRAS;/dispersionModel none;/' "$c/constant/cloudProperties"
 }
 
 twoCase() {  # dir: 2-D, kEpsilon with stochastic dispersion, a second (thermo) cloud
@@ -456,7 +481,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady two}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -466,7 +491,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setUp "$WORK/$k" 350 "$k"
         (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $k"; exit 1; }
-        if [ "$k" = steady ]; then
+        if [ "$k" = steady ] || [ "$k" = steadyState ]; then
             rmdir "$REF/$k/lagrangian/cloud" "$REF/$k/lagrangian"
             for f in $GAS k epsilon; do gzip -9 -c "$WORK/$k/$STEADY_END/$f" > "$REF/$k/$f.gz"; done
             continue
@@ -519,12 +544,16 @@ reference() {  # case -> unpacked reference time directory
 }
 
 compare() {  # reference-case vela-time-dir
-    local ref ok=0
+    local ref ok=0 tol=$TOL utol=$U_TOL
     ref=$(reference "$1")
-    python3 "$FIELDS" "$2" "$ref" "$TOL" T p H2O rho || ok=1
-    python3 "$FIELDS" "$2" "$ref" "$U_TOL" U || ok=1
-    if [ "$1" = steady ]; then
-        python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
+    # steadyState: the 1e-10 of U that the 1e5 Pa pressure level leaves
+    # (solver round-off) grows through the parcels' evaporation (some reach
+    # TMin) to ~1e-7 in 8 iterations.
+    if [ "$1" = steadyState ]; then tol=$SS_TOL; utol=$SS_U_TOL; fi
+    python3 "$FIELDS" "$2" "$ref" "$tol" T p H2O rho || ok=1
+    python3 "$FIELDS" "$2" "$ref" "$utol" U || ok=1
+    if [ "$1" = steady ] || [ "$1" = steadyState ]; then
+        python3 "$FIELDS" "$2" "$ref" "$tol" k epsilon || ok=1
     else
         python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
     fi
@@ -545,7 +574,7 @@ fail=0
 for k in $CASES; do
     setUp "$WORK/$k" 350 "$k"
     runVela "$WORK/$k"
-    t=$END; [ "$k" = steady ] && t=$STEADY_END
+    t=$END; { [ "$k" = steady ] || [ "$k" = steadyState ]; } && t=$STEADY_END
     if compare "$k" "$WORK/$k/$t" > "$WORK/$k/compare.log" 2>&1; then
         cat "$WORK/$k/compare.log"; echo "PASS $k"
     else

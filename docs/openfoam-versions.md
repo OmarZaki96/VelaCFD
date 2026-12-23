@@ -129,7 +129,7 @@ prints the mapping:
 | `incompressibleMultiphaseVoF` | `multiphaseInterFoam` |
 | `compressibleMultiphaseVoF` | `compressibleMultiphaseInterFoam` |
 | `incompressibleDriftFlux` | `driftFluxFoam` |
-| `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam` |
+| `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam`; with the `clouds` fvModel (heRhoThermo, no `p_rgh`) `reactingParcelFoam`, or `simpleReactingParcelFoam` in OpenFOAM 13's steady form for `steadyState` time derivatives |
 | `XiFluid` | `XiFoam` |
 | `shockFluid` | `rhoCentralFoam` (`rhoCentralDyMFoam` with a dynamicMeshDict `mover`) |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
