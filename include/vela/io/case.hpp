@@ -86,6 +86,11 @@ int esiBannerVersion(const std::string& caseDir);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);
+// OptimisationSwitches of the case's controlDict that change v2412 results:
+// useCombinedWallPatch (cellDistFuncs, default 1). Read when a command
+// starts.
+void readOptimisationSwitches(const std::string& caseDir);
+bool useCombinedWallPatch();
 int esiVersion();
 // v2412's rules apply where v2412 computes something differently from
 // v1912: for a case whose banner names v2412 or later (esiVersion(), not a
@@ -123,6 +128,9 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
+    // corrects the radiation model while it assembles the energy equation.
+    bool radiation = false;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -198,6 +206,9 @@ struct TurbulenceProperties {
     bool turbulence = true;
     bool printCoeffs = false;
     Dictionary coeffs;  // <model>Coeffs if present
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
+    // number (0: unity Lewis number).
+    double Sct = 0;
     std::string file;
     Dictionary dict;
 };

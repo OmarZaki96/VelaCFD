@@ -44,6 +44,17 @@ namespace vela::solvers {
 
 namespace {
 
+// A searchable triangulated surface: triSurfaceMesh (v1912), triSurface
+// (OpenFOAM 13).
+bool isTriSurfaceType(const std::string& t) { return t == "triSurfaceMesh" || t == "triSurface"; }
+
+// A surface file: constant/geometry (OpenFOAM 13) when it is there, else
+// constant/triSurface.
+std::string surfaceFilePath(const std::string& caseDir, const std::string& file) {
+    const std::string g = caseDir + "/constant/geometry/" + file;
+    return io::fileExists(g) ? g : caseDir + "/constant/triSurface/" + file;
+}
+
 // surfaceDisplacement (fixedNormal): the triangles of a triSurfaceMesh
 // binned on a grid in the plane normal to the projection direction, and
 // the signed distance along the direction to the nearest one hit by the
@@ -307,9 +318,11 @@ struct Diffusivity {
 // faces first use them), it alternates points -> edges (judged at the edge
 // centre) and edges -> points, an origin only taken over when it is more
 // than 1% nearer. Like OpenFOAM's, the result is not always the exact
-// nearest patch point.
+// nearest patch point. A positive maxDist stops the wave at points and
+// edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
-                                          const std::vector<Vec3>* points) {
+                                          const std::vector<Vec3>* points, double maxDist) {
+    const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -339,7 +352,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         Vec3 origin{0, 0, 0};
         scalar distSqr = -1;
         bool valid() const { return distSqr > -0.5; }
-        bool update(const Vec3& x, const Info& w) {
+        bool update(const Vec3& x, const Info& w, double maxD2) {
             const scalar d2 = magSqr(x - w.origin);
             if (valid()) {
                 const scalar diff = distSqr - d2;
@@ -347,7 +360,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             }
             distSqr = d2;
             origin = w.origin;
-            return true;
+            return double(distSqr) <= maxD2;
         }
         bool sameOrigin(const Info& o) const {
             return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
@@ -376,7 +389,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
                 const label e = pe[k];
                 if (eInfo[e].sameOrigin(pInfo[p])) continue;
                 const Vec3 mid = (X[edges[e].first] + X[edges[e].second]) * scalar(0.5);
-                if (eInfo[e].update(mid, pInfo[p]) && !eChanged[e]) {
+                if (eInfo[e].update(mid, pInfo[p], maxDistSqr) && !eChanged[e]) {
                     eChanged[e] = 1;
                     changedEdges.push_back(e);
                 }
@@ -387,7 +400,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         for (label e : changedEdges) {
             for (label p : {edges[e].first, edges[e].second}) {
                 if (pInfo[p].sameOrigin(eInfo[e])) continue;
-                if (pInfo[p].update(X[p], eInfo[e]) && !pChanged[p]) {
+                if (pInfo[p].update(X[p], eInfo[e], maxDistSqr) && !pChanged[p]) {
                     pChanged[p] = 1;
                     changedPoints.push_back(p);
                 }
@@ -1068,10 +1081,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             if (keys.size() != 1)
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement with one geometry entry only is supported");
             const io::Dictionary& gd = geo.subDict(keys[0]);
-            if (gd.get<std::string>("type") != "triSurfaceMesh")
+            if (!isTriSurfaceType(gd.get<std::string>("type")))
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement geometry must be a triSurfaceMesh");
             const std::string file = gd.getOrDefault<std::string>("file", keys[0]);
-            const std::string sp = c.dir() + "/constant/triSurface/" + file;
+            const std::string sp = surfaceFilePath(c.dir(), file);
             if (file.size() < 4 || file.substr(file.size() - 4) != ".stl")
                 io::refuse("dynamicMesh", where + ": surfaceDisplacement reads STL surfaces only so far");
             const utilities::TriSurfaceData surf =
@@ -1117,10 +1130,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             const io::Dictionary& geo = pd.dict.subDict("geometry");
             for (const std::string& key : geo.keys()) {
                 const io::Dictionary& gd = geo.subDict(key);
-                if (gd.get<std::string>("type") != "triSurfaceMesh")
+                if (!isTriSurfaceType(gd.get<std::string>("type")))
                     io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement geometry must be triSurfaceMesh");
                 const std::string file = gd.getOrDefault<std::string>("file", key);
-                const std::string sp = c.dir() + "/constant/triSurface/" + file;
+                const std::string sp = surfaceFilePath(c.dir(), file);
                 if (file.size() < 4 || file.substr(file.size() - 4) != ".stl")
                     io::refuse("dynamicMesh", where + ": surfaceSlipDisplacement reads STL surfaces only so far");
                 const utilities::TriSurfaceData surf =
@@ -1839,9 +1852,14 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
             else if (p.type == "wall")
                 p.type = "patch";
         }
-        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true, cp.empty() ? nullptr : &cp);
+        // OpenFOAM 13 (fvPatchDistWave::calculate) takes the wave's cell
+        // distances without the near-wall correction, and the boundary faces
+        // their owner cell's (zeroGradient y).
+        const bool of13 = io::foundationDialect();
+        const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
         std::vector<scalar> yf(nF);
-        for (label f = 0; f < mesh.nFaces(); ++f) yf[f] = f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn];
+        for (label f = 0; f < mesh.nFaces(); ++f)
+            yf[f] = f < nIn ? interpolate(y.cells, f) : of13 ? y.cells[mesh.owner[f]] : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {
@@ -2272,6 +2290,27 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
                 Vec3 est = mesh.points[v[0]];
                 for (label j = 1; j < n; ++j) est += mesh.points[v[j]];
                 est /= scalar(n);
+                if (foundationGeometry()) {
+                    // OpenFOAM 13 face::average: the triangles' areas
+                    // projected on the face's mean normal (signed).
+                    Vec3 sumA{};
+                    for (label j = 0; j < n; ++j) {
+                        const Vec3& a = mesh.points[v[j]];
+                        sumA += cross(mesh.points[v[(j + 1) % n]] - a, est - a);
+                    }
+                    const scalar magA = mag(sumA);
+                    const Vec3 hat = magA > 0 ? sumA / magA : Vec3{};
+                    scalar sumAn = 0;
+                    T sumAnf{};
+                    for (label j = 0; j < n; ++j) {
+                        const label a = v[j], b = v[(j + 1) % n];
+                        const scalar an = dot(cross(mesh.points[b] - mesh.points[a], est - mesh.points[a]), hat);
+                        sumAn += an;
+                        sumAnf = sumAnf + an * (pointValues_[a] + pointValues_[b] + avg);
+                    }
+                    fv[k] = sumAn > scalar(1e-300) ? (scalar(1) / scalar(3)) * (sumAnf / sumAn) : avg;
+                    continue;
+                }
                 T sumAv{};
                 scalar sumA = 0;
                 for (label j = 0; j < n; ++j) {

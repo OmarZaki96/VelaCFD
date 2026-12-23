@@ -481,6 +481,8 @@ protected:
     std::string name_;
     io::Dictionary dict_;
     bool log_ = true;
+    // writeToFile (OpenFOAM writeFile): false keeps the tables unwritten.
+    bool toFile_ = true;
     bool nested_ = false;
     std::vector<std::pair<std::string, std::vector<double>>> results_;
     std::map<std::string, std::vector<double>> namedResults_;

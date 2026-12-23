@@ -9,6 +9,7 @@
 #include <cmath>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -383,6 +384,14 @@ protected:
 private:
     void advance();
     void syncTc();
+    void solveOde(const std::function<void(const std::vector<double>&, std::vector<double>&)>& f, double xStart,
+                  double xEnd, double dxTry, std::vector<double>& y) const;
+    struct OdeSettings {
+        std::string solver;
+        double absTol = 1e-15, relTol = 1e-4;
+        int maxSteps = 10000;
+        double safeScale = 0.9, alphaInc = 0.2, alphaDec = 0.25, minScale = 0.2, maxScale = 10;
+    } ode_;
     double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
     std::string radiationField_;
     std::vector<double> Tc_;
@@ -414,6 +423,7 @@ private:
 
     bool disabled_ = false;
     label patch_ = -1;              // -1: faceZone or sampledSurface
+    std::vector<label> patches_;    // v2412 `names`: every selected patch, patch_ the first
     bool sampled_ = false;          // sampledSurface (cuttingPlane)
     bool of13_ = false;             // OpenFOAM 13 form (`patch <name>`): its log and file header
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
@@ -761,6 +771,7 @@ private:
         std::string name, type, axis;
         Vec3 start{};
         bool cumulative = false;   // distance along the points (cloud)
+        bool keyDistance = false;  // distance = the sample key (cellCentre: global cell index)
         std::vector<double> keys;  // order along the set
         std::vector<Vec3> points;
         std::vector<label> cells;
@@ -1274,6 +1285,17 @@ private:
     long long one_ = 0, zero_ = 0, blended_ = 0;
 };
 
+// adjustTimeStepToChemistry (OpenFOAM 13): nothing to run; the solver
+// limits its time step to the chemistry's smallest deltaTChem when the
+// case lists it (CompressibleSolver::adjustDeltaT).
+class AdjustTimeStepToChemistry : public FunctionObject {
+public:
+    AdjustTimeStepToChemistry(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "adjustTimeStepToChemistry"; }
+    void execute() override {}
+    bool supportsMeshChange() const override { return true; }
+};
+
 // systemCall: shell commands run at each execute, each write and at the
 // end, as OpenFOAM v1912 (which refuses to run them for root).
 class SystemCall : public FunctionObject {
@@ -1397,6 +1419,23 @@ public:
 private:
     std::string operation_;
     std::unique_ptr<FunctionObject> regions_[2];
+    bool headerWritten_ = false;
+};
+
+// multiFieldValue (OpenFOAM v2412): runs its `functions` (scalar or vector
+// results) and combines their result entries entry by entry with
+// `operation` (sum/add, subtract, divide, cmptDivide, min, max, average).
+class MultiFieldValue : public FunctionObject {
+public:
+    MultiFieldValue(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "multiFieldValue"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string operation_;
+    std::vector<std::unique_ptr<FunctionObject>> functions_;
+    std::vector<std::vector<std::string>> resultFields_;
     bool headerWritten_ = false;
 };
 

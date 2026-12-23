@@ -185,6 +185,10 @@ void DatFile::endRow() { os_ << std::endl; }
 FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionary& dict)
     : host_(host), name_(std::move(name)), dict_(dict) {
     log_ = dict.getOrDefault<bool>("log", true);
+    if (const io::Entry* e = dict.findEntry("writeToFile")) {
+        (void)e;
+        toFile_ = dict.get<bool>("writeToFile");
+    }
     // Entries named _<name> are templates for ${_<name>} substitutions (as
     // in the v1912 tutorials): OpenFOAM never reads them, so neither do we.
     const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
@@ -279,9 +283,9 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
     if (!extension.empty()) readWriteFileOptions();
-    auto f = extension.empty() ? std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir)
+    auto f = extension.empty() ? std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, -1, toFile_)
                                : std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir,
-                                                           writePrecision_, writeToFile_);
+                                                           writePrecision_, writeToFile_ && toFile_);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
@@ -292,7 +296,7 @@ DatFile& FunctionObject::fileAtTime(const std::string& fileName, const std::stri
     auto it = files_.find(key);
     if (it != files_.end()) return *it->second;
     readWriteFileOptions();
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, ".dat", timeDir, writePrecision_, writeToFile_);
+    auto f = std::make_unique<DatFile>(host_, name_, fileName, ".dat", timeDir, writePrecision_, writeToFile_ && toFile_);
     auto& ref = *f;
     files_.emplace(key, std::move(f));
     return ref;
@@ -673,6 +677,7 @@ std::vector<std::string> availableTypes() {
                                   "XiReactionRate",
                                   "abort",
                                   "add",
+                                  "adjustTimeStepToChemistry",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
@@ -714,6 +719,7 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "cylindrical",
                                   "momentum",
+                                  "multiFieldValue",
                                   "nearWallFields",
                                   "particleDistribution",
                                   "pointHistory",
@@ -778,6 +784,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "adjustTimeStepToChemistry") return std::make_unique<AdjustTimeStepToChemistry>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
     if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
     if (type == "energySpectrum") return std::make_unique<EnergySpectrum>(host, name, dict);
@@ -884,6 +891,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "writeCellVolumes") return std::make_unique<FieldOperation>(host, name, dict, FO::cellVolumes);
     if (type == "turbulenceFields") return std::make_unique<TurbulenceFields>(host, name, dict);
     if (type == "volFieldValue") return std::make_unique<VolFieldValue>(host, name, dict);
+    if (type == "multiFieldValue") return std::make_unique<MultiFieldValue>(host, name, dict);
     if (type == "CourantNo") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::CourantNo);
     if (type == "enstrophy") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::enstrophy);
     if (type == "pressure") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::pressure);

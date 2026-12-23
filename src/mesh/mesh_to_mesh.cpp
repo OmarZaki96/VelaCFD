@@ -287,7 +287,11 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
                 continue;
             }
             P m;
-            const double v = overlap(a, b, 1e-12 * tol / 1e-9, m);
+            // Points within 1e-10 of the cell size count as on a plane: faces
+            // of two cells that coincide up to round-off of the moved points
+            // (1e-12 of the size) must not be cut into slivers, which leave
+            // the clipped polyhedron open.
+            const double v = overlap(a, b, 1e-10 * tol / 1e-9, m);
             // OpenFOAM's meshToMesh keeps an overlap only above 1e-6 of the
             // source cell's volume (meshToMeshMethod::tolerance_).
             if (v > 0 && v / double(gs.cellVolumes[c]) > 1e-6) rows[c].push_back({d, {v, m.x / v, m.y / v, m.z / v}});
@@ -306,7 +310,7 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
 }
 
 MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, const Patch& ps, const PolyMesh& tgt,
-                               const MeshGeometry& gt, const Patch& pt) {
+                               const MeshGeometry& gt, const Patch& pt, bool normalReach) {
     auto facePoints = [](const PolyMesh& m, label f) {
         std::vector<Vec3> p;
         for (label k = 0; k < m.faceSize(f); ++k) p.push_back(m.points[m.face(f)[k]]);
@@ -346,6 +350,15 @@ MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, cons
         const double tol = 1e-6 * std::sqrt(magSf);
         alo = alo - P{tol, tol, tol};
         ahi = ahi + P{tol, tol, tol};
+        if (normalReach) {
+            // OpenFOAM 13 patchToPatch intersection: the source box reaches
+            // half the face size along the normal, so a patch that moved a
+            // little off the other one still couples.
+            const P r = toP(gs.faceAreas[f] * scalar(0.5 / std::sqrt(magSf)));
+            const P ra{std::abs(r.x), std::abs(r.y), std::abs(r.z)};
+            alo = alo - ra;
+            ahi = ahi + ra;
+        }
         cand.clear();
         grid.forRange(alo, ahi, [&](long long k) {
             const auto it = grid.bins.find(k);
