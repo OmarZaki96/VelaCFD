@@ -2215,6 +2215,13 @@ script = "tests/functionObjects/graph_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "floatingObjectV2412"
+title = "OpenFOAM v2412 floatingObject (interFoam, rigidBodyMotion relaxation table, once-per-step Crank-Nicolson, open atmosphere) against stored v2412 references"
+shard = "multiphase-b"
+script = "tests/multiphase/floating_object_v2412_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"

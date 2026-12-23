@@ -1242,9 +1242,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * o[f] : scalar(0); });
             }
         } else {
-            const auto a1f = fv::fvc::interpolate(phiCN, alphaI, alphaScheme.interp, gradA1);
+            // OpenFOAM v2412's VoF alphaEqn.H takes flux(phi, alpha1) here
+            // (v1912 and v2412's MPPICInterFoam: the Crank-Nicolson phiCN
+            // and alpha blend).
+            const bool plain = oc > 0 && io::v2412Dialect() && !driftPhir_ && !mulesRho_;
+            const fv::surfaceScalarField& phiH = plain ? phi : phiCN;
+            const auto a1f = fv::fvc::interpolate(phiH, plain ? alpha1 : alphaI, alphaScheme.interp, gradA1);
             scalar* o = alphaPhiUn.values().data();
-            const scalar* ph = phiCN.values().data();
+            const scalar* ph = phiH.values().data();
             const scalar* af = a1f.values().data();
             const scalar* m2 = mflux2.values().data();
             const scalar* ar = a1r ? a1r->values().data() : nullptr;
@@ -1685,7 +1690,10 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 rhoUCnSteps_ = 1;
             }
             const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-            if (ti != rhoUCnIndex_ && dt0 > 0) {
+            // OpenFOAM v2412 advances it at the first assembly of a step only.
+            const bool reuse = io::v2412Dialect() && rhoUCnEvaluated_ == ti;
+            rhoUCnEvaluated_ = ti;
+            if (ti != rhoUCnIndex_ && dt0 > 0 && !reuse) {
                 // OpenFOAM 13: once per step (the assignment updates ddt0's
                 // time index); v1912: at every assembly.
                 if (io::foundationDialect()) rhoUCnIndex_ = ti;

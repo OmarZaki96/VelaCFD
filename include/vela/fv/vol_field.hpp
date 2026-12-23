@@ -177,6 +177,7 @@ public:
         // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
         // so it advances once per time step (at its first use).
         long long evaluated = -1;
+        bool evaluatedOnce = false;  // a call has evaluated ddt0 (v2412 reuse)
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).

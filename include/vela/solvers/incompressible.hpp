@@ -966,6 +966,7 @@ protected:
     // the time index in which it is not advanced (its creation step; the
     // start step when read on a restart, with meshPhiCNStart_ two before)
     long long meshPhiCNHold_ = -1;
+    long long meshPhiCNEvaluated_ = -1;  // v2412: the step whose first call advanced
     bool meshPhiCNExists_ = false;
     // OpenFOAM 13: meshPhi's old level exists (asked for once).
     bool meshPhiOldSeen_ = false;
