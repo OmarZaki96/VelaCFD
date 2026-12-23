@@ -2639,8 +2639,9 @@ void KinematicCloud::readProperties() {
                 throw std::runtime_error(rel + ": kinematicSurfaceFilm: unknown interactionType " + it +
                                          " (absorb, bounce, splashBai)");
         } else if (fm != "none") {
-            refuse("surfaceFilmModel", rel + ": surfaceFilmModel " + fm + " is not supported yet (none, " +
-                                           (foundation_ ? "cloudFilmTransfer)" : "thermoSurfaceFilm, kinematicSurfaceFilm)"));
+            refuse("surfaceFilmModel",
+                   rel + ": surfaceFilmModel " + fm + " is not supported yet (none, " +
+                       (foundation_ ? "cloudFilmTransfer)" : "thermoSurfaceFilm, kinematicSurfaceFilm)"));
         }
     }
     noneModel("stochasticCollisionModel");
