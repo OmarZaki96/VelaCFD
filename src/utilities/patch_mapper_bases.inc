@@ -27,7 +27,7 @@
     {"convectiveHeatTransfer", "fixedValue"}, {"copiedFixedValue", "fixedValue"},
     {"cylindricalInletVelocity", "fixedValue"}, {"directionMixed", "directionMixed"},
     {"dynamicAlphaContactAngle", "fixedGradient"}, {"energyJump", ""}, {"energyJumpAMI", ""},
-    {"epsilonWallFunction", "fixedValue"}, {"exprFixedValue", "fixedValue"}, {"exprMixed", "mixed"},
+    {"epsilonWallFunction", "fixedValue"}, {"exprFixedValue", "fixedValue"}, {"exprMixed", "mixed"}, {"uniformMixed", "mixed"},
     {"externalCoupled", "mixed"}, {"externalCoupledTemperature", "mixed"}, {"externalWallHeatFluxTemperature", "mixed"},
     {"extrapolatedCalculated", ""}, {"fWallFunction", "fixedValue"}, {"fan", ""}, {"fanPressure", "fixedValue"},
     {"filmHeightInletVelocity", "fixedValue"}, {"filmPyrolysisRadiativeCoupledMixed", "mixed"},

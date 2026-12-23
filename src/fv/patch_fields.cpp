@@ -746,6 +746,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "syringePressure",
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
+            "uniformMixed (scalars and vectors; OpenFOAM v2412)",
             "mapped",
             "mappedMixedField (OpenFOAM v2412, between worlds: -world)",
             "mappedValue (OpenFOAM Foundation)",
@@ -920,6 +921,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             // Fields built in code may give just a value.
             if (!spec.dict || !spec.dict->found("uniformValue"))
                 return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                // v2412: the uniformValue is a PatchFunction1; `expression`
+                // is a patch expression (fields, other patches).
+                const io::Entry* uv = spec.dict->findEntry("uniformValue");
+                if (uv && uv->isDict() && uv->dict().getOrDefault<std::string>("type", "") == "expression") {
+                    uv->markUsed();
+                    return std::make_unique<ExprPatchField<T>>(ctx, patchi, spec, uv->dict());
+                }
+            }
             return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
@@ -1002,6 +1012,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         } else {
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, false,
                                                          t == "mappedValue" ? "mappedValue" : nullptr);
+        }
+    }
+    if (t == "uniformMixed") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<UniformMixedPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
         }
     }
     if (t == "exprFixedValue" || t == "exprMixed") {

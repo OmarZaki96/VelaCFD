@@ -1345,7 +1345,13 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
-        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh") {
+        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh" || type == "meshedSurface" ||
+            type == "sampledMeshedSurface") {
+            // v2412 renamed it meshedSurface (sampledMeshedSurface) and
+            // added maxDistance/defaultValue and boundary patches.
+            for (const char* k : {"maxDistance", "defaultValue", "patches"})
+                if (d.found(k)) io::refuse("functionObjects", d.path() + "/" + k + ": " + type + " " + k);
+            d.findEntry("keepIds");  // face ids kept or not: the sampled values are the same
             buildTriSurface(e->keyword(), d);
             continue;
         }

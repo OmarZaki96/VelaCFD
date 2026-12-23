@@ -254,6 +254,12 @@ OpenFOAM v1912 unless noted:
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `uniformMixed` (OpenFOAM v2412; scalars and vectors): `refValue` =
+  `uniformValue`, `refGradient` = `uniformGradient`, value fraction
+  `uniformValueFraction` when both are given (1 with a value only, 0 with
+  a gradient only). Each is a Function1 of time or a patch `expression`
+  (below); so is the `uniformValue` of `uniformFixedValue` in v2412 cases
+  (`type expression; expression "..."; variables (...);`).
 - `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
   the language of `setExprBoundaryFields`, evaluated at every update:
   `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`
