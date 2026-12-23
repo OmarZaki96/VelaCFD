@@ -1,2 +1,4 @@
 - `polyHexcoreMesh`: a closed zone surface (an AMI cylinder) keeps its rims: no tiny faces off the surface there, so rotatingFanInRoom runs without `lowWeightCorrection`; cubes whose only sheet points were snapped onto the sheet are now split along it (a rotating zone leaked through them on finer meshes).
 - `polyHexcoreMesh`: walls next to the end of a zone surface (annularThermalMixer's rotating tube on its inlet and outlet discs) take the solid surface's patch, not the zone's, so the zone's faces all pair up.
+- `polyHexcoreMesh`: an open surface whose free edges end inside the fluid (a plate, a pipe end inside another pipe) is meshed as a baffle with fluid on both sides, as snappyHexMesh does; before, only part of one side was meshed (opposite_walls' plates came out at 50-60% of their area).
+- `polyHexcoreMesh`: the patch-area warning leaves out surface parts on the domain's sides, which nothing wets.

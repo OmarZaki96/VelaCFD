@@ -67,7 +67,8 @@ snappyHexMesh,
 (a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
 cubes of level min up to max are split until a gap between facing walls
 holds n cubes, measured from the surface across to the facing one as
-snappyHexMesh's small-gap refinement; a max above 12 means 12),
+snappyHexMesh's small-gap refinement; a max above 12 means 12;
+`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -176,12 +177,63 @@ Solver checks (2026-12-23), against snappyHexMesh:
   against snappyHexMesh's -0.592 (the thin blades come out 15% short of the
   STL's area, snappyHexMesh 10%); the tutorial's suggested level 3,
   -0.667 against -0.656 (+1.7%; blade area 5% short, snappyHexMesh 10%).
-  Poly-hexcore needs the finer level on the blades.
+  Poly-hexcore needs the finer level on the blades. (13.5% of the STL's
+  blade area is inside the hub, see Overlapping parts below; leaving it out,
+  the tutorial-level blades are 11% short. The level 3 torque did not
+  change with that fix: -0.667.)
 
 Analytic cylinders are sampled only where they can reach the domain box
 (their caps cut to two cells beyond it), along their axis at the cell
 size there, so a 20 m cylinder through a 0.1 m thick 2-D domain is not
 sampled along its whole length (3.6M triangles before, 64k now).
+
+Overlapping parts: a surface made of closed parts pushed into each other
+(rotatingFanInRoom's four box blades sunk into the hub) has regions
+inside two parts. Flipping inside/outside on every crossing would make
+those fluid, so crossings of a closed part (every edge used twice) count
+in and out instead, oriented by the part's signed volume: a lattice point
+is fluid only when it is inside no part and has crossed open surfaces an
+even number of times. Open parts, sheets and zones still flip the parity.
+The area check leaves out triangles whose centre is inside another closed
+part (13.5% of the fan's STL area is inside the hub); a part around
+locationInMesh (the room) holds the fluid and does not count. Fan, level
+3: blade walls 1.056 m2 before (about 0.07 m2 of them around fluid cells
+inside the hub), 0.981 m2 now, against about 0.96 m2 of wetted STL area.
+
+Thin-part refinement: a part thinner than its cubes (gap_detection's 20 mm
+plates in 25 mm cubes), or a slot narrower than them, can lose a whole
+side in the cut: no lattice point falls inside it, so nothing marks it as
+solid or fluid. After the cut, the surface is sampled about half a cube
+apart; a sample next to the fluid (an uncut kept cube beside its cube)
+with no wall within half a cube counts as lost. A patch that lost more
+than `minLostFraction` (0.1) of its area this way gets a warning, and
+with `refinement { thinRefinement { levels 2; } }` the cubes of its lost
+samples are split that many times (only the 2:1 balance around them, not
+nCellsBetweenLevels) and the cut is redone once. Zero-thickness sheets are
+left out (their free edges are extended instead). It is off by default:
+on, it meshes gap_detection's plates (6.7k cells with 32% of the surface
+lost and a third of the solid counted as fluid; 15.9k cells with the
+volume right to 0.04%). Turned on for every lost cube (minLostFraction
+0) across the tutorial survey, it made meshing 2-3 times slower and, on
+motorBike-type surfaces, raised the skewed faces (motorBike 2 to 16, at a
+drag Cd of 0.415 against 0.426 and snappyHexMesh's 0.414); with the 10%
+threshold motorBike is left alone, but leakDetection's bike with holes
+still went from 2 skewed faces to about 400. The check alone
+costs little (LES motorBike, 3.6M cells: 242 s against 249 s).
+
+Open surfaces: a connected part of a surface with free edges (edges of one
+triangle) that lie inside the domain and on no other surface, and whose
+free edges are long against its size (free length at least the square root
+of its area), cannot bound the fluid: fluid reaches both of its sides
+around those edges. It is meshed as a baffle, a thin sheet whose reversed
+copy keeps the same patch, as snappyHexMesh does (opposite_walls' plates,
+the end of injectorPipe's air pipe inside the main pipe). A part whose free
+edges all lie on the domain's sides or on other surfaces (terrain, an inlet
+disc meeting a pipe wall) still bounds the fluid, and so does a nearly
+closed body with a small gap in its triangulation (motorBike's parts). The
+area check counts a baffle's area once, as it may be wetted on one side
+only, and leaves out triangles lying on the domain's sides (a car's bottom
+on the ground is wetted by nothing).
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
 copy (coincident triangles with opposite normals, as motorBike's fairing,
@@ -249,7 +301,22 @@ Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M
 snappyHexMesh 3.24M cells in 1372 s with 4.6 GB. `VELA_PHC_TIMING=1` prints the time of
 each cut-cell stage.
 
-Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell; `cutCells
+Zone faces near the surface: where a zone meets a wall (propeller's
+caps), the cut leaves some faces a little off the zone surface, on the
+wall's crossings of the next lattice plane. A face whose points all lie
+within a tenth of its size of the zone, between cells on the zone's two
+sides, joins the zone too; before, the zone's two sides met there
+(propeller: 328 zone faces off the surface, now none). At a closed zone's
+sharp rims the two sides can still meet (mixerVesselAMI's rotating
+cylinder); the zone then falls back to the cell-centre test, which gives
+the right cells but faceZone faces that step round the rims.
+
+Skewed faces on the box's sides: a baffle ending on a side of the domain
+box cuts small faces there; they join a neighbouring face of their own
+patch like any skewed wall face (opposite_walls now passes checkMesh).
+
+Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell
+(mixerVesselAMI: 2 faces at skewness 4.35 where the vessel's top rim meets the outlet); `cutCells
 false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of

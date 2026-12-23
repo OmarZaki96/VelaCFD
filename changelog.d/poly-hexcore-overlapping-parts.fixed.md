@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: closed parts pushed into each other (a fan's blades sunk into its hub) no longer leave fluid cells inside the overlap: crossings of closed parts count in and out instead of flipping inside/outside. The patch-area check leaves out surface inside another closed part, so the fan no longer warns that its blades are 15% short.
