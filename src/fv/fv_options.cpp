@@ -1010,8 +1010,19 @@ bool FvOptions::addMassSource(scalar* S) {
 bool FvOptions::hasMassSources() const {
     for (const auto& o : options_)
         if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource" ||
-            o->type() == "foundationVolumeBlockage")
+            o->type() == "foundationVolumeBlockage" || o->type() == "foundationZeroDimensionalFixedPressure")
             return true;
+    return false;
+}
+bool FvOptions::constrainPressure(fvScalarMatrix& pEqn) {
+    bool any = false;
+    for (auto& o : options_)
+        if (o->isActive()) any = o->constrainPressure(pEqn) || any;
+    return any;
+}
+bool FvOptions::hasPressureConstraints() const {
+    for (const auto& o : options_)
+        if (o->type() == "foundationZeroDimensionalFixedPressure") return true;
     return false;
 }
 

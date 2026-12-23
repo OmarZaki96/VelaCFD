@@ -30,6 +30,6 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
 // of patch `pt` of `tgt`, both projected onto the plane of the src face.
 // Overlaps below 1e-6 of the src face area are dropped.
 MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, const Patch& ps, const PolyMesh& tgt,
-                               const MeshGeometry& gt, const Patch& pt);
+                               const MeshGeometry& gt, const Patch& pt, bool normalReach = false);
 
 }  // namespace vela

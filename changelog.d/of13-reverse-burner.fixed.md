@@ -1,0 +1,3 @@
+- OpenFOAM 13 foamMultiRun cases of fluid and solid regions ran in v1912's step order (15 % off in U after two steps with kEpsilon), solved G with the wall temperatures from before the coupled update, took the gas walls' kappaEff at the current wall temperature instead of the stored thermo fields, ignored solid relaxation factors named `e` and, with chemistry, left out the first step's pressure time derivative.
+- Foundation values in `mol` units were read as kmol (OpenFOAM's unit table counts moles in kmol): a `[(mol/cm^3)^-0.5/s]` rate constant came out 31.6 times too small.
+- The `fixedTemperature` fvConstraint's `fraction` was ignored, so the zone was fixed from the start.

@@ -191,6 +191,7 @@
 #include "vela/utilities/write_mesh_obj.hpp"
 #include "vela/utilities/zero_dimensional_mesh.hpp"
 #include "vela/utilities/zip_up_mesh.hpp"
+#include "vela/core/platform.hpp"
 
 namespace {
 
@@ -773,6 +774,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
+    if (module == "movingMesh") return "moveDynamicMesh";
     io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
                                         " has no Vela equivalent yet; pass -solver <application>");
 }
@@ -782,15 +784,15 @@ std::string applicationOf(const std::string& caseDir) {
     // application, which controlDicts use ("${_${FOAM_EXECUTABLE}};"). The
     // application is not known yet here: read with a name no entry uses.
     const bool unset = std::getenv("FOAM_EXECUTABLE") == nullptr;
-    if (unset) setenv("FOAM_EXECUTABLE", "vela", 1);
+    if (unset) platform::setEnv("FOAM_EXECUTABLE", "vela", true);
     io::ControlDict c;
     try {
         c = io::readControlDict(caseDir);
     } catch (...) {
-        if (unset) unsetenv("FOAM_EXECUTABLE");
+        if (unset) platform::unsetEnv("FOAM_EXECUTABLE");
         throw;
     }
-    if (unset) unsetenv("FOAM_EXECUTABLE");
+    if (unset) platform::unsetEnv("FOAM_EXECUTABLE");
     std::string module;
     c.dict.readIfPresent("solver", module);
     // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
@@ -851,7 +853,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
         if (app.empty()) app = applicationOf(o.caseDir);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
-        setenv("FOAM_EXECUTABLE", app.c_str(), 0);
+        platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
@@ -1132,7 +1134,7 @@ int main(int argc, char** argv) {
     }
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
-    if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);
+    if (argc > 1 && argv[1][0] != '-') platform::setEnv("FOAM_EXECUTABLE", argv[1], false);
     // Utilities on an OpenFOAM Foundation case use OpenFOAM 13's dialect.
     if (argc > 1 && argv[1][0] != '-' && std::string(argv[1]) != "ensemble") {
         std::string caseDir = ".";
