@@ -1,1 +1,0 @@
-- dsmcFoam now runs on meshes with `cyclic` patches: molecules cross to the matching face of the neighbour patch, as in OpenFOAM v1912, and a rotational cyclic turns their velocity. The freeSpacePeriodic tutorial (with a restart) and a rotational-sector case match v1912 exactly, and both are now part of the `dsmc` gate.

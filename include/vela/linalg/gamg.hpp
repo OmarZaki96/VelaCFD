@@ -87,6 +87,11 @@ private:
     void finishLevels();
     // The shared coarse levels this hierarchy uses (keeps them alive).
     std::shared_ptr<const std::vector<std::shared_ptr<const LevelMaps>>> sharedLevels_;
+    // The levels of the last agglomeration, with the inputs and results of
+    // their pairing: a level whose finer structure and aggregates come out
+    // the same again (a moving mesh, move after move) is reused whole.
+    struct ReuseLevel;
+    std::vector<ReuseLevel> reuse_;
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).

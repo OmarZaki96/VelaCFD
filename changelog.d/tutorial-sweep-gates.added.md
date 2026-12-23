@@ -1,1 +1,0 @@
-- Gate cases for tutorials that a three-step sweep against v1912 found matching but no gate covered: rhoCentralFoam biconic25-55Run35 (its datToFoam/collapseEdges wedge mesh), sonicFoam RAS nacaAirfoil (star4ToFoam mesh, LaunderSharmaKE), the rhoSimpleFoam and rhoPimpleFoam aerofoilNACA0012 tutorials, and reactingFoam chokedNozzle.

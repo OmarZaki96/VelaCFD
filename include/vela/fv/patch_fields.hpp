@@ -412,6 +412,12 @@ inline const char* radCoupledTemperatureType() { return "compressible::turbulent
 inline const char* humidityCoupledTemperatureType() { return "humidityTemperatureCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
+// OpenFOAM 13's externalTemperature: the same wall with OpenFOAM 13's
+// coefficients (heat fluxes and a heat transfer coefficient together).
+inline const char* foundationExternalTemperatureType() { return "externalTemperature"; }
+inline bool isExternalWallTemperatureType(const std::string& t) {
+    return t == externalWallTemperatureType() || t == foundationExternalTemperatureType();
+}
 // lumpedMassWallTemperature (multi-region cases update its wall temperature).
 inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
 // The two-phase form of chtMultiRegionTwoPhaseEulerFoam (a solid against

@@ -1,1 +1,0 @@
-- `vela transformPoints -rotate` and `vela surfaceTransformPoints -rotate` build the rotation tensor operation by operation as OpenFOAM does, so rotated binary output is bit-identical.

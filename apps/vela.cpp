@@ -22,7 +22,6 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
-#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -44,8 +43,10 @@
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/md.hpp"
+#include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/pdr.hpp"
@@ -66,6 +67,7 @@
 #include "vela/utilities/auto_patch.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/box_turb.hpp"
+#include "vela/utilities/cfmesh_tools.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
@@ -80,6 +82,7 @@
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
+#include "vela/utilities/delaunay_mesh.hpp"
 #include "vela/utilities/engine_comp_ratio.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_2d_mesh.hpp"
@@ -103,6 +106,8 @@
 #include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
+#include "vela/utilities/foamy_hex_mesh.hpp"
+#include "vela/utilities/foamy_quad_mesh.hpp"
 #include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/ideas_unv_to_foam.hpp"
@@ -166,17 +171,18 @@
 #include "vela/utilities/surface_split_non_manifolds.hpp"
 #include "vela/utilities/surface_to_patch.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
+#include "vela/utilities/surface_wrap.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/thermo_tools.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
-#include "vela/solvers/mppic_inter.hpp"
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
 #include "vela/utilities/zip_up_mesh.hpp"
+#include "vela/core/platform.hpp"
 
 namespace {
 
@@ -523,8 +529,9 @@ void printHelp() {
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
-              << "  lumpedPointZones / lumpedPointForces / lumpedPointMovement\n"
-              << "                   lumped point motion: zones, forces, response files or slave\n"
+              << "  lumpedPointZones  lumped point motion: the zones of each point (constant/lumpedPointMovement)\n"
+              << "  lumpedPointForces lumped point motion: the forces on each point\n"
+              << "  lumpedPointMovement lumped point motion: the response file or slave mode\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
@@ -553,8 +560,8 @@ void printHelp() {
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
               << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
-              << "  surfaceMeshImport OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
-              << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
+              << "  surfaceMeshImport  OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
+              << "  surfaceMeshExport  surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
               << "  splitCells        split cells whose faces meet at more than a feature angle\n"
@@ -592,6 +599,8 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+              << "  foamyHexMesh     3-D conformal Voronoi mesher (system/foamyHexMeshDict), Vela's own algorithm\n"
+              << "  foamyQuadMesh    2-D conformal Voronoi mesher (system/foamyQuadMeshDict), Vela's own algorithm\n"
               << "  stitchMesh       couple patch pairs into internal faces (perfect, integral, partial)\n"
               << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
               << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
@@ -641,6 +650,11 @@ void printHelp() {
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
               << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
+              << "  surfaceWrap         wrap messy CAD surfaces into one closed surface (VelaCFD)\n"
+              << "  delaunayMesh        tetrahedral mesh inside closed surfaces (VelaCFD)\n"
+              << "  surfaceToFMS        convert an STL surface to cfMesh's FMS format (v2412)\n"
+              << "  FMSToSurface        convert a cfMesh FMS surface to OBJ, STL or VTK (v2412)\n"
+              << "  cartesian2DMesh     2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -660,7 +674,12 @@ void printHelp() {
               << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
               << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
               << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n"
-              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n\n";
+              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n"
+              << "  makeFaMesh       finite-area mesh (constant/faMesh) from system/faMeshDefinition\n"
+              << "  checkFaMesh      check the finite-area mesh and report its quality\n"
+              << "  writeMorpherCPs  write the control points of volumetric B-spline boxes\n"
+              << "  writeActiveDesignVariables  write the active design variables of the boxes\n"
+              << "  computeSensitivities  adjoint sensitivities from existing primal and adjoint fields\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -739,6 +758,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
+    if (module == "solidDisplacement") return "solidDisplacementFoam";
+    if (module == "movingMesh") return "moveDynamicMesh";
     io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
                                         " has no Vela equivalent yet; pass -solver <application>");
 }
@@ -748,15 +769,15 @@ std::string applicationOf(const std::string& caseDir) {
     // application, which controlDicts use ("${_${FOAM_EXECUTABLE}};"). The
     // application is not known yet here: read with a name no entry uses.
     const bool unset = std::getenv("FOAM_EXECUTABLE") == nullptr;
-    if (unset) setenv("FOAM_EXECUTABLE", "vela", 1);
+    if (unset) platform::setEnv("FOAM_EXECUTABLE", "vela", true);
     io::ControlDict c;
     try {
         c = io::readControlDict(caseDir);
     } catch (...) {
-        if (unset) unsetenv("FOAM_EXECUTABLE");
+        if (unset) platform::unsetEnv("FOAM_EXECUTABLE");
         throw;
     }
-    if (unset) unsetenv("FOAM_EXECUTABLE");
+    if (unset) platform::unsetEnv("FOAM_EXECUTABLE");
     std::string module;
     c.dict.readIfPresent("solver", module);
     // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
@@ -817,7 +838,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
         if (app.empty()) app = applicationOf(o.caseDir);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
-        setenv("FOAM_EXECUTABLE", app.c_str(), 0);
+        platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
@@ -1100,7 +1121,7 @@ int main(int argc, char** argv) {
     }
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
-    if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);
+    if (argc > 1 && argv[1][0] != '-') platform::setEnv("FOAM_EXECUTABLE", argv[1], false);
     if (argc > 1 && std::string(argv[1]) == "ensemble")
         return apps::runEnsemble(std::vector<std::string>(argv + 2, argv + argc), runCase);
     if (argc > 1 && std::string(argv[1]) == "setFields")
@@ -1398,6 +1419,16 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceToFMS")
+        return utilities::runSurfaceToFMS(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "FMSToSurface")
+        return utilities::runFMSToSurface(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "delaunayMesh")
+        return utilities::runDelaunayMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceWrap")
+        return utilities::runSurfaceWrap(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cartesian2DMesh")
+        return utilities::runCartesian2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
         return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
@@ -1416,6 +1447,10 @@ int main(int argc, char** argv) {
         return utilities::runSplitMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "particleTracks")
         return utilities::runParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamyHexMesh")
+        return utilities::runFoamyHexMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamyQuadMesh")
+        return utilities::runFoamyQuadMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrude2DMesh")
         return utilities::runExtrude2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")

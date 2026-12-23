@@ -126,7 +126,9 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     // only, as in v1912), and with twoPhaseTransport the phase-limit
     // stabilisation of a Maxwell phase (checked there).
     for (const auto& o : fvOptions_->options()) {
-        if (o->type() == "VoFSolidificationMeltingSource") {
+        if (o->type() == "foundationVoFTurbulenceDamping" && io::foundationDialect()) {
+            vofDamping_ = true;
+        } else if (o->type() == "VoFSolidificationMeltingSource") {
             if (!filmApp)
                 io::refuse("compressibleInterFoamFvOptions",
                            o->name() +
@@ -163,8 +165,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         io::refuse("compressibleVoF",
                    "OpenFOAM Foundation compressibleVoF cases are supported on static meshes, without surface films, "
                    "melting sources or a model per phase");
-    if (foundation_ && !fvOptions_->options().empty())
-        io::refuse("compressibleVoF", "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet");
+    if (foundation_ && !vofDamping_ && !fvOptions_->options().empty())
+        io::refuse("compressibleVoF",
+                   "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
+                   "(except VoFTurbulenceDamping)");
     readGravity();
     foundationVoF_ = foundation_;
     // OpenFOAM Foundation compressibleVoF keeps its static-mesh forms on a
@@ -213,6 +217,21 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                     for (const io::Entry* x : e->dict().entries()) x->markUsed();
         if (film_ && !film_->transfersMass() && film_->phaseChange())
             io::refuse("compressibleInterFilmFoam", "surface film phase change is not supported");
+    }
+    if (vofDamping_) {
+        // OpenFOAM 13 compressible::VoFTurbulenceDamping: the density-weighted
+        // turbulence equations take alpha_i rho_i nu_i^2 of the phases.
+        fvOptions_->setDensity(rho_.get(), mu_.get());
+        fvOptions_->setVoFMixture([this] {
+            fv::OptionsHost::VoFMixture m;
+            m.alpha1 = alpha1_.get();
+            m.alpha2 = alpha2_.get();
+            m.rho1 = thermo1_->rhoField();
+            m.rho2 = thermo2_->rhoField();
+            m.mu1 = &thermo1_->mu();
+            m.mu2 = &thermo2_->mu();
+            return m;
+        });
     }
     if (vofMelting_) {
         // fvOptions(rho, U) and fvOptions(rho, T): the mixture density.

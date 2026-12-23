@@ -1,1 +1,0 @@
-- `VELA_EMULATE_V1912_ALIASING` (validation only) now also repeats the Debian v1912 build's defective product in the `wallShearStress` function object.

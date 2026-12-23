@@ -1,0 +1,1 @@
+- On moving meshes, GAMG reuses a coarse level whole when its finer structure and aggregates come out the same as at the last agglomeration, and no longer copies the matrix coefficients to the host when the agglomeration weights are face areas. Results are unchanged.

@@ -345,6 +345,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -621,7 +622,10 @@ private:
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
     label parcelTypeId_ = -1;
     // forces
-    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
+                         // 5 TomiyamaDrag
+    scalar tomiyamaSigma_ = 0;
+    int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
     // InterfaceForce: C and the phase fraction alpha; the cell (and, for
     // cellPoint, point) values of grad(alpha (1 - alpha)).
@@ -920,6 +924,7 @@ private:
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
     bool voidFraction_ = false, thetaValid_ = false;
+    bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;
     Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
@@ -960,6 +965,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

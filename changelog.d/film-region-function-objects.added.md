@@ -1,1 +1,0 @@
-- `fieldExtents` and `fieldMinMax` function objects with `region <film region>` in reactingParcelFoam: they read the surface film's mesh and fields and write to `postProcessing/<region>/<name>`, as OpenFOAM v1912 (the rivuletPanel tutorial, now gated against v1912 in the film cloud gate).

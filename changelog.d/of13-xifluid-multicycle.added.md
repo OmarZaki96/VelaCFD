@@ -1,0 +1,1 @@
+- OpenFOAM 13 XiFluid: `inhomogeneousEGRMixture` (exhaust gas fraction `egr`) and the `multiCycleConstantbXiIgnition` fvModel with its per-cycle reset, on static meshes.
