@@ -200,7 +200,8 @@ public:
         // for in constant/ (e.g. shallowWaterFoam's h0) and written back there.
         std::string where = time_;
         if (!case_.hasField(fv.name, where) && case_.hasField(fv.name, "constant")) where = "constant";
-        const std::string path = case_.dataDir() + "/" + where + "/" + fv.name;
+        const std::string path =
+            case_.dataDir() + "/" + where + "/" + (case_.region().empty() ? "" : case_.region() + "/") + fv.name;
         io::FieldData f;
         bool found = case_.hasField(fv.name, where);
         if (found) {
@@ -328,7 +329,7 @@ private:
 };
 
 void printUsage() {
-    std::cout << "Usage: vela setFields [-case <dir>] [-dict <file>]\n"
+    std::cout << "Usage: vela setFields [-case <dir>] [-region <name>] [-dict <file>]\n"
                  "Set field values from system/setFieldsDict (defaultFieldValues, then each region's\n"
                  "fieldValues), as OpenFOAM's setFields does. Supported region sources:\n   ";
     for (const auto& s : supportedTopoSources()) std::cout << " " << s;
@@ -410,11 +411,11 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
 }
 
 int runSetFields(const std::vector<std::string>& args) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, region;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
-        if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
-            (a == "-case" ? caseDir : dictPath) = args[++i];
+        if ((a == "-case" || a == "-dict" || a == "-region") && i + 1 < args.size()) {
+            (a == "-case" ? caseDir : a == "-dict" ? dictPath : region) = args[++i];
         } else if (a == "-help" || a == "--help" || a == "-h") {
             printUsage();
             return 0;
@@ -425,12 +426,14 @@ int runSetFields(const std::vector<std::string>& args) {
         }
     }
     try {
-        io::Case c(caseDir);
+        // -region: the mesh, fields and system/<region>/setFieldsDict of
+        // one region of a multi-region case.
+        io::Case c(caseDir, region);
         const io::TimeDir start = io::startTimeDir(caseDir, c.control());
         std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
         const MeshGeometry geo = computeGeometry(mesh);
-        if (dictPath.empty()) dictPath = c.dir() + "/system/setFieldsDict";
+        if (dictPath.empty()) dictPath = c.dir() + "/system/" + (region.empty() ? "" : region + "/") + "setFieldsDict";
         std::cout << "Reading setFieldsDict\n\n";
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
 
@@ -449,8 +452,8 @@ int runSetFields(const std::vector<std::string>& args) {
         ctx.mesh = &mesh;
         ctx.extras = &c.meshExtras();
         ctx.geometry = &geo;
-        ctx.polyMeshDir = io::polyMeshDir(c.dataDir());
-        ctx.timeDir = c.dataDir() + "/" + start.name;
+        ctx.polyMeshDir = io::polyMeshDir(c.dataDir(), region);
+        ctx.timeDir = c.dataDir() + "/" + start.name + (region.empty() ? "" : "/" + region);
         // regions ( <source> { ... } <source> { ... } ): a list, not a
         // dictionary (the same source may appear twice), kept as tokens.
         const io::TokenList& regions = dict.lookupStream("regions");

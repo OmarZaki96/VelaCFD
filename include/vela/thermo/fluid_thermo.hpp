@@ -159,6 +159,8 @@ struct ThermoProperties {
     // hs = ha = h(T) without the h(Tstd) offset (Hf 0) and es = hs - p/rho;
     // OpenFOAM Foundation (0) has es = hs.
     int liquidEsPv = 0;
+    // OpenFOAM 13's equation-of-state enthalpy departures (eosH).
+    int foundationEosH = 0;
 
     // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
     // multiplication (OpenFOAM's Polynomial::value).
@@ -221,7 +223,16 @@ struct ThermoProperties {
     }
     // Departure of H [J/kg] (0 for the other equations of state).
     VELA_HD scalar eosH(scalar p, scalar T) const {
-        if (eos != PengRobinsonGas) return scalar(0);
+        if (eos != PengRobinsonGas) {
+            // OpenFOAM 13: the incompressible equations of state carry the
+            // flow work p/rho in h (so es = hs - p/rho has none); v1912's H
+            // is 0.
+            if (!foundationEosH) return scalar(0);
+            if (eos == rhoConst || eos == icoPolynomial || eos == Boussinesq) return p / rho(p, T);
+            if (eos == incompressiblePerfectGas) return (p - pRef) / rho(p, T);
+            if (eos == perfectFluid) return p / rho(p, T) - scalar(1e5) / rho(scalar(1e5), T);
+            return scalar(0);
+        }
         const scalar Pr_ = p / Pc;
         const scalar Tr_ = T / Tc;
         const scalar B = scalar(0.07780) * Pr_ / Tr_;
