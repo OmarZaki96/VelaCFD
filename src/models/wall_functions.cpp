@@ -134,10 +134,11 @@ scalar WallFunctionCoeffs::yPlusLam() const {
 std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
-    // OpenFOAM v2412 (cellDistFuncs::useCombinedWallPatch, on by default)
+    // OpenFOAM v2412 (cellDistFuncs::useCombinedWallPatch, on unless the
+    // controlDict's OptimisationSwitches turn it off)
     // takes all wall patches as one: a face's neighbours may lie on another
     // wall patch. v1912 looks within each patch.
-    const bool combined = io::v2412Dialect();
+    const bool combined = io::v2412Dialect() && io::useCombinedWallPatch();
     std::vector<std::vector<const Patch*>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
