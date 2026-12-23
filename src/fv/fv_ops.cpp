@@ -18,6 +18,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -1938,7 +1939,11 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // one unless the restart's <field>_0 was read. (A registry without a time
     // index, 0: backward once two levels exist.)
     const long long ti = psi.context().registry().timeIndex();
-    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
+    // OpenFOAM 13: Euler only for the field's first ddt of the first step
+    // (see VolField::markBackwardDdt).
+    const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
+    if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

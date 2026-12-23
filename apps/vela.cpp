@@ -832,12 +832,33 @@ std::string applicationOf(const std::string& caseDir) {
     return c.application;
 }
 
+// An OpenFOAM Foundation legacy-solver case (OpenFOAM 13 tutorials/legacy,
+// run by the solver's own executable): no `application`, `solver` or
+// `regionSolvers` entry in the controlDict, and a turbulence model in
+// constant/momentumTransport (not turbulenceProperties). Those solvers use
+// OpenFOAM 13's own models.
+bool legacyFoundationCase(const std::string& caseDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(fs::path(caseDir) / "constant" / "momentumTransport", ec) ||
+        fs::exists(fs::path(caseDir) / "constant" / "turbulenceProperties", ec))
+        return false;
+    try {
+        const io::Dictionary d = io::readDictionary(caseDir + "/system/controlDict");
+        return !d.findEntry("application") && !d.findEntry("solver") && !d.findDict("regionSolvers");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
         if (app.empty()) app = applicationOf(o.caseDir);
+        else if (legacyFoundationCase(o.caseDir))
+            io::setFoundationDialect(true);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         setenv("FOAM_EXECUTABLE", app.c_str(), 0);

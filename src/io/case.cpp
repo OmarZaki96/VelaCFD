@@ -764,8 +764,13 @@ void Case::reloadSystem() {
             // The SIMPLE copy's residualControl is the one read (and reported).
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
+            // The steady fluid modules (buoyantSimpleFoam) run nCorrectors
+            // pressure correctors as OpenFOAM 13 does.
+            const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+            const bool runsCorrectors =
+                (module == "fluid" || module == "isothermalFluid") && fileExists(dir_ + "/constant/g");
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
-                n && n->isStream() && toString(n->stream()) != "1")
+                n && n->isStream() && toString(n->stream()) != "1" && !runsCorrectors)
                 notices().approximated(solution, "PIMPLE/nCorrectors",
                                        "a steady run corrects the pressure once per iteration (v1912 SIMPLE); "
                                        "the converged solution is the same");

@@ -1595,7 +1595,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
         // Euler weights on the first time step only (see fvm::ddt): after a
         // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
+        // OpenFOAM 13: backward once U's first ddt of the step has run (the
+        // momentum equation; see VolField::markBackwardDdt).
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
+                              (time_->timeIndex() >= 2 || (io::foundationDialect() && U.backwardDdtSeen()));
+        if (ddtU.kind == fv::DdtScheme::Kind::backward) U.markBackwardDdt();
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1810,7 +1814,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             const scalar* h1 = H1.data();
             const scalar* r = rAU.internal().data();
             scalar* rt = rAtUField->internal().data();
-            const bool limit = o.transient;
+            // OpenFOAM 13 incompressibleFluid clips it in steady runs too.
+            const bool limit = o.transient || (io::foundationDialect() && !o.porous);
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     scalar d = scalar(1) / r[c] - h1[c];

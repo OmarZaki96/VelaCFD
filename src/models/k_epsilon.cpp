@@ -320,6 +320,21 @@ void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
     svc_.constrain(eqn);
 }
 
+void EddyViscosity::relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f) const {
+    if (wall_.nMaskedCells == 0) {
+        relax(eqn, finalIter);
+        return;
+    }
+    if (!foundation_) {
+        relax(eqn, finalIter);
+        eqn.setValues(wall_.wallCellMask, f.internal());
+        return;
+    }
+    const Array<scalar> wallValues = f.internal().clone();
+    relax(eqn, finalIter);
+    eqn.setValues(wall_.wallCellMask, wallValues);
+}
+
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     eqn.psi().thawGhosts();  // see KEpsilon::epsilonWallFunction
     const std::string& n = eqn.psi().name();
@@ -1854,8 +1869,7 @@ void KEpsilon::correct(bool finalIter) {
             const Array<scalar> b = buoyancyCoeff(true);
             if (b.size() > 0) eqn.addSuSp(b);
         }
-        relax(eqn, finalIter);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        relaxWallCells(eqn, finalIter, epsilon_);
         solve(eqn, finalIter);
         if (foundation_)
             boundEpsilon13();

@@ -201,6 +201,10 @@ public:
     fv::volScalarField divU() const;
     // Equation relaxation and solution with the "<name>[Final]" settings.
     void relax(fv::fvScalarMatrix& eqn, bool finalIter) const;
+    // relax() then the wall-function cells' values. OpenFOAM 13 sets the
+    // wall functions' own stored cell values (a constraint applied first
+    // does not change them); v1912 the field's values after the constraints.
+    void relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f) const;
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
@@ -1142,6 +1146,7 @@ public:
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
     void correctNut();
+    void boundEpsilon13();
     // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
     void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
     // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).

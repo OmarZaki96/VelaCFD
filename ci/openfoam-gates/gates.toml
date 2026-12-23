@@ -129,7 +129,7 @@ name = "porous"
 title = "Porous-media solver validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/compressible/porous_validation.sh"
-estimate = 20
+estimate = 120
 
 [[gate]]
 name = "reacting"
@@ -178,7 +178,7 @@ name = "isat"
 title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/isat_validation.sh"
-estimate = 600
+estimate = 120
 
 [[gate]]
 name = "chem"
@@ -868,7 +868,7 @@ name = "filter"
 title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/filter_validation.sh"
-estimate = 20
+estimate = 120
 
 [[gate]]
 name = "heterogeneous"
@@ -980,14 +980,14 @@ name = "turbulentFlatPlate"
 title = "simpleFoam turbulentFlatPlate (kOmegaSST, kEpsilon, yPlus, wallShearStress) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/turbulent_flat_plate_validation.sh"
-estimate = 20
+estimate = 120
 
 [[gate]]
 name = "bump2D"
 title = "simpleFoam bump2D (kEpsilonPhitF, epsilonWallFunction lowReCorrection, pressure coefficient) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/bump2d_validation.sh"
-estimate = 20
+estimate = 120
 
 [[gate]]
 name = "cavitating"
@@ -1064,7 +1064,7 @@ name = "movingSampling"
 title = "probes and surfaces on a moving mesh validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/functionObjects/moving_sampling_openfoam_validation.sh"
-estimate = 20
+estimate = 120
 
 [[gate]]
 name = "vofFunctionObjects"
@@ -1162,7 +1162,7 @@ name = "adjointMultiPoint"
 title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
-estimate = 600
+estimate = 120
 
 [[gate]]
 name = "adjointParallel"
@@ -1198,3 +1198,10 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "of13TutorialGaps"
+title = "OpenFOAM 13 tutorial rules (backward ddt start-up, steady buoyant PIMPLE with relaxed netForce, CHT fluid alphat) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/io/of13_tutorial_gaps_validation.sh"
+estimate = 120

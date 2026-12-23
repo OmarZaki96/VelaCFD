@@ -14,6 +14,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
@@ -21,6 +22,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::kSmall;
 using detail::maxS;
@@ -123,7 +125,8 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
       R_(solvers::makeVolField<SymmTensor>(mc.U.context(), RData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated") {
     mc.U.context().registry().add(k_);
-    couplingFactor_ = coeff(coeffs, "couplingFactor", 0);
+    // OpenFOAM 13 defaults couplingFactor to 1 (v1912: 0).
+    couplingFactor_ = coeff(coeffs, "couplingFactor", io::foundationDialect() ? 1 : 0);
     if (couplingFactor_ < 0 || couplingFactor_ > 1)
         throw std::runtime_error(model + ": couplingFactor = " + std::to_string(couplingFactor_) +
                                  " is not in range 0 - 1");
@@ -137,10 +140,22 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
                                                  : "div(" + R_.name() + ")";
     const std::string divTau =
         comp ? std::string("div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))") : "div((nu*dev2(T(grad(U)))))";
-    for (const std::string& k : {divR, divTau}) {
-        const std::string e = schemes_.entry("divSchemes", k);
-        if (e != "Gauss linear")
-            io::refuse("divSchemes", model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (ReynoldsStress::DivDevTau): div of the face flux
+        // Sf & interpolate(R) (+ coupling and laminar terms), so no
+        // divSchemes entries; the same as Gauss linear when the faces
+        // interpolate linearly.
+        const std::string e = schemes_.entry("interpolationSchemes", "interpolate(" + R_.name() + ")");
+        if (e != "linear")
+            io::refuse("interpolationSchemes", model + ": interpolationSchemes interpolate(" + R_.name() + ") '" + e +
+                                                   "' is not implemented (linear)");
+    } else {
+        for (const std::string& k : {divR, divTau}) {
+            const std::string e = schemes_.entry("divSchemes", k);
+            if (e != "Gauss linear")
+                io::refuse("divSchemes",
+                           model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
+        }
     }
     const auto& patches = mc.U.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -341,7 +356,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_));
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_), foundation_);
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
 
     // Wall faces per cell (the production limiter runs once per wall face).
@@ -359,10 +374,16 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
         nWall_.assign(wd.normals);
     }
 
-    // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2.
+    // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2
+    // (OpenFOAM 13: boundEpsilon from k = tr(R)/2 of the bounded R).
     boundNormalStress();
     patchInternalStart(epsilon_, epsWallPatches_);
-    bound(epsilon_, epsilonMin_);
+    if (foundation_) {
+        updateK();
+        boundEpsilon13();
+    } else {
+        bound(epsilon_, epsilonMin_);
+    }
     updateK();
 }
 
@@ -379,7 +400,37 @@ void LRR::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
+// OpenFOAM 13 LRR/SSG boundEpsilon: epsilon = max(epsilon, Cmu k^2/(nutMaxCoeff nu)),
+// in the cells and on the patches that take an assignment (no epsilonMin).
+void LRR::boundEpsilon13() {
+    const label nc = k_.context().nCells();
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* nuc = nuCells();
+    scalar* ei = epsilon_.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
+            if (ei[c] < b) ei[c] = b;
+        });
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* eb = epsilon_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = (Cmu * (kb[f] * kb[f])) / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = eb[f] < b ? b : eb[f];
+        });
+    assignBoundaryValues(epsilon_, o);
+}
+
 void LRR::correctNut() {
+    if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
@@ -578,7 +629,10 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
-    epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    if (foundation_)
+        foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    else
+        epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 
     // Dissipation equation.
     {
@@ -591,7 +645,10 @@ void LRR::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     limitWallProduction(P, G);
