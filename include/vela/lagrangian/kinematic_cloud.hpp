@@ -113,6 +113,10 @@ struct PatchPostProcessingFn {
     std::string header;                                // set by the first hit of any patch
     std::vector<std::vector<double>> times;
     std::vector<std::vector<std::string>> data;
+    // v2412 particlePostProcessing: the same records (with UCorrect) in
+    // <patch>.dat, the header written by writeFile, time and record
+    // separated by a tab.
+    bool v2412 = false;
 };
 
 // particleTracks: a copy of the parcel at every trackInterval-th face it
@@ -622,7 +626,10 @@ private:
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
     label parcelTypeId_ = -1;
     // forces
-    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
+                         // 5 TomiyamaDrag
+    scalar tomiyamaSigma_ = 0;
+    int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
     // InterfaceForce: C and the phase fraction alpha; the cell (and, for
     // cellPoint, point) values of grad(alpha (1 - alpha)).
@@ -929,7 +936,20 @@ private:
     // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
+    // v2412 ReynoldsNumber / WeberNumber (kinematic clouds): every parcel's
+    // Re or We from the carrier values its evolve's trackingData holds at
+    // the end, those of the last parcel moved (setCellValues of its last
+    // sub-step); written as <time>/lagrangian/<cloud>/Re|We.
+    bool reOn_ = false, weOn_ = false;
+    double weSigma_ = 0;
+    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, set flag
+    scalar tdRhoc_ = 0, tdMuc_ = 0;
+    Vec3 tdUc_{0, 0, 0};
+    std::vector<scalar> reField_, weField_;
+    void captureLastCarrier(label n);
+    void dimensionlessNumbers();
     bool voidFraction_ = false, thetaValid_ = false;
+    bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;
     Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;

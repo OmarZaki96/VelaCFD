@@ -1,0 +1,11 @@
+# Group0            
+#   - pRatio:inlet:areaAverage(inlet,p)
+#   - pRatio:outlet:areaAverage(outlet,p)
+# Operation         : divide
+# Time              	Group0              
+1                   	7.094156517889e+17
+2                   	3.713226453514e+16
+3                   	3.622623545550e+15
+4                   	-7.587384699922e+13
+5                   	5.515443695353e+15
+6                   	9.301120387773e+15
