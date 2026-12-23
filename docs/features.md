@@ -502,6 +502,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `variableHeightFlowRate` |  |
 | `variableHeightFlowRateInletVelocity` |  |
 | `velocityFilmShell` | OpenFOAM v2412 kinematicThinFilm |
+| `vibrationShell` | OpenFOAM v2412 KirchhoffShell plate (acousticFoam), externalFileSource |
 | `wallHeatTransfer` |  |
 | `waveAlpha` | interFoam family; constant/waveProperties |
 | `waveSurfacePressure` | potentialFreeSurfaceFoam |
