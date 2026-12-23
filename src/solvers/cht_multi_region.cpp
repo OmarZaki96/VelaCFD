@@ -1596,7 +1596,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             else if (rp->moved)
                 m = rp->moved.get();
             else if (rp->cs && rp->mesh)
-                m = &rp->cs->polyMesh();
+                m = &rp->cs->polyMesh();  // a static solid: as read at the start
             if (m) return std::shared_ptr<const PolyMesh>(std::shared_ptr<const PolyMesh>{}, m);
         }
         return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
@@ -3700,6 +3700,7 @@ void ChtMultiRegionSolver::moveRegions(bool finalIter) {
     for (std::size_t i = 0; i < regions_.size(); ++i) {
         Region& r = *regions_[i];
         if (!r.solid || !r.restitch || !r.mesh) continue;
+        // (a static solid: the mesh it read at the start, not read again)
         const PolyMesh& m = r.moved ? *r.moved : r.cs->polyMesh();
         const NonConformalStitchLayout before = nonConformalStitchLayout(*r.mesh);
         r.mesh->movePoints(m, r.moved ? r.stepStart : m.points, true);

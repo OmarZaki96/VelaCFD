@@ -73,14 +73,16 @@ void remapMappedPatchField(const fv::FvContext& ctx, fv::VolField<T>& f, const N
         parallel_for(p.size, VELA_LAMBDA(label i) { o[i] = in[v.m.owner[s0 + i]]; });
     }
     const std::vector<T> cell = nextTo.toHost();
+    // (only this patch's part of the boundary values moves to the host)
     const auto b0 = static_cast<std::size_t>(p.start - ctx.nInternalFaces());
-    std::vector<T> b = f.boundary().toHost();
-    const std::vector<T> old(b.begin() + static_cast<std::ptrdiff_t>(b0),
-                             b.begin() + static_cast<std::ptrdiff_t>(b0) + p.size);
+    const std::size_t bytes = sizeof(T) * static_cast<std::size_t>(p.size);
+    std::vector<T> old(static_cast<std::size_t>(p.size));
+    mem::copyBackendToHost(old.data(), f.boundary().data() + b0, bytes);
+    std::vector<T> b(old);
     const bool zero = pf.type() == "movingMappedWallVelocity" || pf.type() == "noSlip";
     const auto fallback = [&](label k) { return zero ? T{} : cell[static_cast<std::size_t>(k)]; };
-    for (label k = 0; k < m.nFaces; ++k) b[b0 + static_cast<std::size_t>(k)] = m(old.data(), k, fallback(k));
-    f.boundary().assign(b);
+    for (label k = 0; k < m.nFaces; ++k) b[static_cast<std::size_t>(k)] = m(old.data(), k, fallback(k));
+    mem::copyHostToBackend(f.boundary().data() + b0, b.data(), bytes);
     if (auto* mx = dynamic_cast<fv::MixedPatchField<T>*>(&pf)) {
         const auto remap = [&](auto& a, auto orElse) {
             if (a.size() != p.size) return;
