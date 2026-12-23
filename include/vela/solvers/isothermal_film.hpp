@@ -150,6 +150,8 @@ private:
     // 1 on the faces of filmWall and filmSurface patches (boundary faces).
     Array<scalar> filmFace_;
     std::vector<label> wallPatches_;
+    // Face owners/neighbours in the FvMesh numbering (host copies).
+    std::vector<label> hostOwner_, hostNeighbour_;
     label surfacePatch_ = -1;
     Array<scalar> contErr_, alpha0_, rho0_, he0_;
     Array<Vec3> U0_;

@@ -6779,14 +6779,22 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
             e.YLiquid = field();
             e.YSolid = field();
         }
-        // updateMesh: findCellAtPosition (fatal outside the mesh).
-        e.cell = findCellAtPosition(e.x);
-        if (e.cell < 0) throw std::runtime_error(rel + ": " + in.name + ": cannot find the parcel injection cell");
-        // OpenFOAM 13 locates each injector with a particle (an id each).
-        if (foundation_) ++(*origCounter_);
         in.lookup.push_back(std::move(e));
     }
     need(")");
+    {
+        // updateMesh: findCellAtPosition (fatal outside the mesh); in a
+        // decomposed run the processor holding the position injects there.
+        std::vector<Vec3> ps;
+        for (const Injector::LookupEntry& e : in.lookup) ps.push_back(e.x);
+        const std::vector<label> cells = findOwnedCells(ps);
+        for (std::size_t k = 0; k < cells.size(); ++k) {
+            if (cells[k] == -2)
+                throw std::runtime_error(rel + ": " + in.name + ": cannot find the parcel injection cell");
+            in.lookup[k].x = ps[k];
+            in.lookup[k].cell = cells[k];
+        }
+    }
     // OpenFOAM 13 locates each entry's position with a particle constructed
     // for it, which takes a particle id: the injected parcels' origIds start
     // after them.
@@ -7476,6 +7484,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     lookupEntry = static_cast<std::size_t>(k * nInj / newParcels);
                     p = in.lookup[static_cast<std::size_t>(posI)].x;
                     cell = in.lookup[static_cast<std::size_t>(posI)].cell;
+                    if (cell < 0) continue;  // another processor's
                 } else if (in.type == 3) {
                     // ConeInjection::setPositionAndCell.
                     if (in.injectionMethod == 0) {
