@@ -988,6 +988,7 @@ struct RefRegion {
     GapInfo gap{0, 0, 0};     // extendedGapLevel
     int gapMode = GAP_MIXED;  // extendedGapMode
     label blockLevel = std::numeric_limits<label>::max();
+    bool addBufferLayers = true;  // v2412 castellatedBufferLayer meshes
 };
 
 // volumeType("gapMode", dict, MIXED).
@@ -4616,8 +4617,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     "level",          "patchInfo",   "regions",           "faceZone", "cellZone",
                     "cellZoneInside", "insidePoint", "zoneInside",        "faceType", "gapLevel",
                     "gapMode",        "blockLevel",  "gapLevelIncrement", "inGroups"};  // inGroups: not read by v1912
+                const bool esiBuffer = !of13 && io::esiVersion() >= 2412;
                 for (const io::Entry* k : d.entries())
-                    if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode"))
+                    if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
+                        !(esiBuffer && k->keyword() == "addBufferLayers"))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -4654,6 +4657,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 readPatchInfo(d, base);
                 readGap(d, rs.name, base);
                 if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
+                if (esiBuffer) base.addBufferLayers = d.getOrDefault<bool>("addBufferLayers", true);
                 // surfaceZonesInfo(surface, dict)
                 if (d.found("faceZone")) {
                     rs.faceZone = d.get<std::string>("faceZone");
@@ -4718,11 +4722,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (const io::Entry* k : rd.entries())
                             if (k->keyword() != "level" && k->keyword() != "patchInfo" && k->keyword() != "gapLevel" &&
                                 k->keyword() != "gapMode" && k->keyword() != "blockLevel" &&
-                                k->keyword() != "gapLevelIncrement" && k->keyword() != "status")  // not read by v1912
+                                k->keyword() != "gapLevelIncrement" && k->keyword() != "status" &&  // not read by v1912
+                                !(esiBuffer && k->keyword() == "addBufferLayers"))
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
                         readGap(rd, rs.name + " " + rname, rr);
+                        if (esiBuffer && rd.found("addBufferLayers"))
+                            rr.addBufferLayers = rd.get<bool>("addBufferLayers");
                         if (rd.found("blockLevel")) rr.blockLevel = rd.get<label>("blockLevel");
                     }
                     rs.regions.push_back(rr);
@@ -5559,11 +5566,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // v2412 meshRefinement::MeshType: castellatedBufferLayer(2) adds a
         // buffer layer on the faceZone (and addBufferLayers) patches before
         // snapping.
+        bool bufferMesh = false;
         if (!of13 && io::esiVersion() >= 2412 && dict.found("type")) {
             const std::string meshType = dict.get<std::string>("type");
-            if (meshType == "castellatedBufferLayer" || meshType == "castellatedBufferLayer2")
-                io::refuse(kTool, "type " + meshType + " (v2412 snapping with buffer layers)");
-            if (meshType != "castellated") fatal("Unknown meshType " + meshType);
+            bufferMesh = meshType == "castellatedBufferLayer" || meshType == "castellatedBufferLayer2";
+            if (!bufferMesh && meshType != "castellated") fatal("Unknown meshType " + meshType);
         }
         const bool wantRefine = dict.get<bool>("castellatedMesh");
         if (hasLevels && (!of13 || wantRefine))
@@ -10211,7 +10218,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label f : {f0, f1}) forEdges(f, [&](const auto& e) { perEdge[e] += baffleValue; });
             std::vector<std::pair<label, label> > filtered;
             for (const auto& c : couples) {
-                if (mesh.whichPatch(c.first) != mesh.whichPatch(c.second)) continue;
+                // v2412 buffer-layer meshes merge baffles on different
+                // patches too (mergeSameOnly false).
+                if (!bufferMesh && mesh.whichPatch(c.first) != mesh.whichPatch(c.second)) continue;
                 bool edge = false;
                 forEdges(c.first, [&](const auto& e) { edge = edge || perEdge[e] == 2 * baffleValue + 2; });
                 if (edge) filtered.push_back(c);
@@ -11372,6 +11381,45 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "No straight edges simplified and no points removed ...\n";
             }
         };
+        // snappyRefineDriver::erodeNonManifoldZoneFaces (v2412 buffer-layer
+        // meshes with faceZones): zone faces with both an open edge and a
+        // non-manifold edge (counted over the zone faces) leave their zone,
+        // until none does.
+        if (wantRefine && handleSnapProblems && bufferMesh && !st.extras.faceZones.empty()) {
+            std::cout << "\nErode non-manifold zone faces\n-----------------------------\n\n";
+            label nChanged = 0;
+            while (true) {
+                std::vector<label> zoneFaces;
+                for (label f = 0; f < mesh.nFaces(); ++f)
+                    if (st.faceZone[static_cast<std::size_t>(f)] >= 0) zoneFaces.push_back(f);
+                std::map<std::pair<label, label>, label> edgeCount;
+                auto forEdges = [&](label f, const std::function<void(const std::pair<label, label>&)>& fn) {
+                    const label n = mesh.faceSize(f);
+                    const label* v = mesh.face(f);
+                    for (label k = 0; k < n; ++k) fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
+                };
+                for (label f : zoneFaces) forEdges(f, [&](const auto& e) { ++edgeCount[e]; });
+                std::vector<label> eroded;
+                for (label f : zoneFaces) {
+                    label nOpen = 0, nNonManif = 0;
+                    forEdges(f, [&](const auto& e) {
+                        const label c = edgeCount[e];
+                        if (c == 1)
+                            ++nOpen;
+                        else if (c > 2)
+                            ++nNonManif;
+                    });
+                    if (nNonManif > 0 && nOpen > 0) eroded.push_back(f);
+                }
+                if (eroded.empty()) break;
+                for (label f : eroded) {
+                    st.faceZone[static_cast<std::size_t>(f)] = -1;
+                    st.faceFlip[static_cast<std::size_t>(f)] = 0;
+                }
+                nChanged += static_cast<label>(eroded.size());
+            }
+            std::cout << "Eroded " << nChanged << " free-standing zone faces in = " << timer.increment() << " s.\n";
+        }
         // mergePatchFaces only when preparing for snapping.
         if (wantRefine && handleSnapProblems)
             mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
@@ -12328,6 +12376,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             correct();
             std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
+            if (bufferMesh) io::refuse(kTool, "type castellatedBufferLayer (v2412 snapping with buffer layers)");
 
             label nWarnFaceCentre = 0;  // static warning counters of calcNearestFace
             label nWarnFaceCentreZone = 0;
