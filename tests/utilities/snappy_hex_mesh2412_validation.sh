@@ -19,7 +19,11 @@
 # inflated by laplacian point smoothing, before one snap iteration) and
 # "shrink" (the layer shrinker displacementMotionSolver with
 # displacementPointSmoothing), "gap" (blockLevel between close
-# opposite surfaces) and "inpts" (a cellZone from a list of insidePoints).
+# opposite surfaces), "inpts" (a cellZone from a list of insidePoints) and
+# "leak" (a box surface with a hole between locationInMesh and
+# locationsOutsideMesh, closed by useLeakClosure: the closure faces, the
+# frozen points the snap keeps, the leak path in v2412's ensight layout and
+# the closure-face .vtp; case paths in the log masked).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
@@ -61,8 +65,21 @@ snap true;
 addLayers true;' grow='' free=true plate=''
     local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
-    expansionRatio 1.2; finalLayerThickness 0.4;' shrink=''
-    if [ "$zone" = inpts ]; then
+    expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra=''
+    if [ "$zone" = leak ]; then
+        # "leak": a box surface with a hole (side 0.1) in its +x face; the
+        # mesh is kept inside it, so the outside point leaks in through the
+        # hole and v2412 closes the leak (holeToFace) before snapping.
+        ball='ball { type triSurfaceMesh; file "leakbox.stl"; }'
+        mkdir -p "$d/constant/triSurface"
+        python3 "$HERE/make_snappy2412_leakbox.py" "$d/constant/triSurface/leakbox.stl"
+        surf='ball { level (2 2); patchInfo { type wall; } }'
+        steps='castellatedMesh true;
+snap true;
+addLayers false;'
+        loc=0.01 extra='locationsOutsideMesh ((0.61 0.63 0.57)); useLeakClosure true;'
+        nfs=3
+    elif [ "$zone" = inpts ]; then
         # "inpts": castellation only; the ball's cellZone found from a list
         # of insidePoints (one outside the ball, one inside: both regions).
         surf='ball { level (2 2); faceZone ballFaces; cellZone ballCells; cellZoneInside insidePoint;
@@ -166,7 +183,7 @@ addLayers false;'
           'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
           '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
           "    refinementSurfaces { $surf }" \
-          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh (0.61 0.63 $loc); $grow" \
+          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh ($( [ "$zone" = leak ] && echo '0.03 0.02' || echo '0.61 0.63') $loc); $grow $extra" \
           "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
           "    nFeatureSnapIter $nfs;" \
@@ -179,24 +196,29 @@ addLayers false;'
           'meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;' \
           '    minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001;' \
           '    minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }' \
-          'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;'
+          'writeFlags (scalarLevels);' 'mergeTolerance 1e-6;' "$( [ "$zone" = leak ] && echo 'setFormat ensight;')"
     } > "$d/system/snappyHexMeshDict"
     (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
 }
 
-logpart() {  # log -> from "Create time", timings masked
-    sed -n '/^Create time/,$p' "$1" |
+logpart() {  # log -> from "Create time", timings and the case path masked
+    local dir
+    dir=$(cd "$(dirname "$1")" && pwd)
+    sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" |
         sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
         sed -E 's/residual -?[0-9.]+e-(1[3-9]|[2-9][0-9])$/residual ~0/'
 }
 outputs() {  # case dir -> the files snappyHexMesh wrote (relative)
-    (cd "$1" && find constant/polyMesh 0 -type f ! -name blockMeshDict 2>/dev/null | sort)
+    (cd "$1" && for t in constant/polyMesh 0 postProcessing; do if [ -d "$t" ]; then find "$t" -type f ! -name blockMeshDict; fi; done | sort)
+}
+body() {  # file -> from the FoamFile line (postProcessing files whole)
+    case "$1" in */postProcessing/*) cat "$1" ;; *) sed -n '/^FoamFile/,$p' "$1" 2>/dev/null ;; esac
 }
 run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -206,14 +228,15 @@ make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
+make_case "$WORK/leak" 0.42 leak
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap | inpts) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | buf | shrink | gap | inpts | leak) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil buf shrink gap inpts; do
+    for c in case zone feat foil buf shrink gap inpts leak; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -222,7 +245,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         outputs "$d" > "$R/files"
         while read -r f; do
             mkdir -p "$R/$(dirname "$f")"
-            sed -n '/^FoamFile/,$p' "$d/$f" | gzip -9n > "$R/$f.gz"
+            body "$d/$f" | gzip -9n > "$R/$f.gz"
         done < "$R/files"
     done
     echo "reference written to $REF"
@@ -236,14 +259,14 @@ compare() {  # case dir
         { echo "  log differs:"; diff <(gunzip -c "$R/log.gz") <(logpart "$1/log.snappyHexMesh") | head -6; r=1; }
     cmp -s "$R/files" <(outputs "$1") || { echo "  written files differ"; r=1; }
     while read -r f; do
-        cmp -s <(gunzip -c "$R/$f.gz") <(sed -n '/^FoamFile/,$p' "$1/$f" 2>/dev/null) ||
+        cmp -s <(gunzip -c "$R/$f.gz") <(body "$1/$f") ||
             { echo "  $f differs"; r=1; }
     done < "$R/files"
     return $r
 }
 
 fail=0
-for c in case zone feat foil buf shrink gap inpts; do
+for c in case zone feat foil buf shrink gap inpts leak; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

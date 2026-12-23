@@ -54,6 +54,7 @@
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
 #endif
+#include "../functionObjects/vtk_xml.hpp"
 #include "hex_refinement_faces.hpp"
 #include "mesh_cutter.hpp"
 #include "mesh_quality.hpp"
@@ -2194,6 +2195,273 @@ void laplacianPointSmoothing(const PolyMesh& mesh, const std::vector<Vec3>& p0, 
     for (label q = 0; q < nPt; ++q)
         disp[static_cast<std::size_t>(q)] = relaxed[static_cast<std::size_t>(q)] - p0[static_cast<std::size_t>(q)];
     bc(disp);
+}
+
+// v2412 surfaceWriters::vtkWriter (legacy-free XML PolyData, binary) of
+// some mesh faces: <name>.vtp with local points in order of first use.
+void writeFacesVtp(const fs::path& name, const PolyMesh& mesh, const std::vector<label>& faces) {
+    std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1);
+    std::vector<float> pts;
+    std::vector<std::int32_t> conn, offs;
+    for (label f : faces) {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label k = 0; k < n; ++k) {
+            label& m = map[static_cast<std::size_t>(v[k])];
+            if (m < 0) {
+                m = static_cast<label>(pts.size() / 3);
+                const Vec3& x = mesh.points[static_cast<std::size_t>(v[k])];
+                pts.push_back(static_cast<float>(x.x));
+                pts.push_back(static_cast<float>(x.y));
+                pts.push_back(static_cast<float>(x.z));
+            }
+            conn.push_back(static_cast<std::int32_t>(m));
+        }
+        offs.push_back(static_cast<std::int32_t>(conn.size()));
+    }
+    const fs::path file = name.string() + ".vtp";
+    fs::create_directories(file.parent_path());
+    std::ofstream os(file, std::ios::binary);
+    if (!os) fatal("cannot write " + file.string());
+    os << "<?xml version='1.0'?>\n<!-- " << name.filename().string() << " -->\n"
+       << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << faces.size()
+       << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
+          "format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, pts, false, 6);
+    // (OpenFOAM's connectivity byte count is four times too large.)
+    os << "        </DataArray>\n      </Points>\n      <Polys>\n"
+       << "        <DataArray type='Int32' Name='connectivity' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, conn, false, 6, 4);
+    os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, offs, false, 6);
+    os << "        </DataArray>\n      </Polys>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+// v2412 holeToFace::calcClosure (one domain, no coupled patches): the
+// faces that separate the location zones (zoneCells: per zone the cells of
+// its points, -1 for a point outside the mesh) when every other cell is a
+// candidate hole cell and blockedFaces (ascending) the walls, eroded; per
+// closure face the index into blockedFaces of the wall face it was reached
+// from by a PatchEdgeFaceWave over the closure faces (-1 if none).
+struct HoleClosure {
+    std::vector<label> faces;      // ascending
+    std::vector<label> toBlocked;  // per closure face
+};
+HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<label> >& cellsF,
+                        const std::vector<std::vector<label> >& zoneCells, const std::vector<label>& blockedFaces,
+                        bool erode) {
+    const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces(), nC = mesh.nCells;
+    if (zoneCells.size() < 2) fatal("single region only");
+    if (zoneCells.size() > 31) fatal("only support < 32 locations in mesh.");
+    std::vector<char> isSurfaceFace(static_cast<std::size_t>(nF), 0);
+    for (label f : blockedFaces) isSurfaceFace[static_cast<std::size_t>(f)] = 1;
+    auto owner = [&](label f) { return mesh.owner[static_cast<std::size_t>(f)]; };
+    auto nbr = [&](label f) { return mesh.neighbour[static_cast<std::size_t>(f)]; };
+    // calculateDistance: FaceCellWave<topoDistanceData> = a breadth-first
+    // walk (+1 per face crossed into a cell's other faces).
+    auto distance = [&](const std::vector<label>& seeds, const std::vector<char>& blockedCell,
+                        const std::vector<char>& blockedFace, std::vector<label>& cellDist,
+                        std::vector<label>& faceDist) {
+        std::vector<label> fd(static_cast<std::size_t>(nF), -1), cd(static_cast<std::size_t>(nC), -1);
+        for (label c = 0; c < nC; ++c)
+            if (blockedCell[static_cast<std::size_t>(c)]) cd[static_cast<std::size_t>(c)] = 0;
+        for (label f = 0; f < nF; ++f)
+            if (blockedFace[static_cast<std::size_t>(f)]) fd[static_cast<std::size_t>(f)] = 0;
+        std::vector<label> front;
+        for (label f : seeds) {
+            fd[static_cast<std::size_t>(f)] = 0;
+            front.push_back(f);
+        }
+        while (!front.empty()) {
+            std::vector<label> cells;
+            for (label f : front) {
+                const label d = fd[static_cast<std::size_t>(f)];
+                for (label c : {owner(f), f < nInt ? nbr(f) : label(-1)}) {
+                    if (c < 0 || cd[static_cast<std::size_t>(c)] != -1) continue;
+                    cd[static_cast<std::size_t>(c)] = d;
+                    cells.push_back(c);
+                }
+            }
+            front.clear();
+            for (label c : cells)
+                for (label f : cellsF[static_cast<std::size_t>(c)])
+                    if (fd[static_cast<std::size_t>(f)] == -1) {
+                        fd[static_cast<std::size_t>(f)] = cd[static_cast<std::size_t>(c)] + 1;
+                        front.push_back(f);
+                    }
+        }
+        for (label c = 0; c < nC; ++c)
+            if (!blockedCell[static_cast<std::size_t>(c)] && cd[static_cast<std::size_t>(c)] != -1)
+                cellDist[static_cast<std::size_t>(c)] = cd[static_cast<std::size_t>(c)];
+        for (label f = 0; f < nF; ++f)
+            if (!blockedFace[static_cast<std::size_t>(f)] && fd[static_cast<std::size_t>(f)] != -1)
+                faceDist[static_cast<std::size_t>(f)] = fd[static_cast<std::size_t>(f)];
+    };
+    // findClosure
+    std::vector<char> isHoleCell(static_cast<std::size_t>(nC), 1);
+    for (const auto& zc : zoneCells)
+        for (label c : zc)
+            if (c != -1) isHoleCell[static_cast<std::size_t>(c)] = 0;
+    std::vector<char> notHoleCell(static_cast<std::size_t>(nC));
+    for (label c = 0; c < nC; ++c) notHoleCell[static_cast<std::size_t>(c)] = !isHoleCell[static_cast<std::size_t>(c)];
+    std::vector<label> surfaceCellDist(static_cast<std::size_t>(nC), -1),
+        surfaceFaceDist(static_cast<std::size_t>(nF), -1);
+    distance(blockedFaces, notHoleCell, std::vector<char>(static_cast<std::size_t>(nF), 0), surfaceCellDist,
+             surfaceFaceDist);
+    std::vector<unsigned> locationFaces(static_cast<std::size_t>(nF), 0u);
+    for (std::size_t z = 0; z < zoneCells.size(); ++z) {
+        std::vector<label> cellDist(static_cast<std::size_t>(nC), -1), faceDist(static_cast<std::size_t>(nF), -1);
+        std::vector<char> isSeed(static_cast<std::size_t>(nF), 0);
+        for (label c : zoneCells[z]) {
+            if (c == -1) continue;
+            cellDist[static_cast<std::size_t>(c)] = 0;
+            for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                isSeed[static_cast<std::size_t>(f)] = 1;
+                faceDist[static_cast<std::size_t>(f)] = 0;
+            }
+        }
+        std::vector<label> seeds;
+        for (label f = 0; f < nF; ++f)
+            if (isSeed[static_cast<std::size_t>(f)]) seeds.push_back(f);
+        distance(seeds, isHoleCell, isSurfaceFace, cellDist, faceDist);
+        const unsigned mask = 1u << z;
+        for (label f = 0; f < nF; ++f)
+            if (faceDist[static_cast<std::size_t>(f)] >= 0) locationFaces[static_cast<std::size_t>(f)] |= mask;
+    }
+    auto frontFaces = [&]() {
+        std::vector<label> fr;
+        for (label f = 0; f < nInt; ++f) {
+            if (isSurfaceFace[static_cast<std::size_t>(f)]) continue;
+            if (isHoleCell[static_cast<std::size_t>(owner(f))] == isHoleCell[static_cast<std::size_t>(nbr(f))])
+                continue;
+            const unsigned m = locationFaces[static_cast<std::size_t>(f)];
+            if (m == 0u) fatal("holeToFace: face " + std::to_string(f) + " not any front");
+            if (__builtin_popcount(m) == 1) fr.push_back(f);
+        }
+        return fr;  // uncoupled boundary faces see their own cell: never a front
+    };
+    std::vector<label> isFront = frontFaces();
+    label surfaceDist = -1;
+    for (label d : surfaceCellDist) surfaceDist = std::max(surfaceDist, d);
+    while (surfaceDist >= 0) {
+        label nChanged = 0;
+        for (label f : isFront) {
+            const label own = owner(f);
+            auto take = [&](label c) {
+                isHoleCell[static_cast<std::size_t>(c)] = 0;
+                ++nChanged;
+                const unsigned m = locationFaces[static_cast<std::size_t>(f)];
+                for (label fi : cellsF[static_cast<std::size_t>(c)]) locationFaces[static_cast<std::size_t>(fi)] |= m;
+            };
+            if (isHoleCell[static_cast<std::size_t>(own)]) {
+                if (surfaceCellDist[static_cast<std::size_t>(own)] >= surfaceDist) take(own);
+            } else if (f < nInt) {
+                const label nei = nbr(f);
+                if (isHoleCell[static_cast<std::size_t>(nei)] &&
+                    surfaceCellDist[static_cast<std::size_t>(nei)] >= surfaceDist)
+                    take(nei);
+            }
+        }
+        if (nChanged == 0)
+            --surfaceDist;
+        else
+            isFront = frontFaces();
+    }
+    std::vector<char> isClosing(static_cast<std::size_t>(nF), 0);
+    for (label f = 0; f < nF; ++f)
+        if (__builtin_popcount(locationFaces[static_cast<std::size_t>(f)]) >= 2 &&
+            surfaceFaceDist[static_cast<std::size_t>(f)] != 0)
+            isClosing[static_cast<std::size_t>(f)] = 1;
+    if (erode) {
+        // erodeSet
+        std::vector<char> isSetCell(static_cast<std::size_t>(nC), 0);
+        for (label f = 0; f < nF; ++f)
+            if (isClosing[static_cast<std::size_t>(f)]) {
+                isSetCell[static_cast<std::size_t>(owner(f))] = 1;
+                if (f < nInt) isSetCell[static_cast<std::size_t>(nbr(f))] = 1;
+            }
+        std::vector<char> eroded = isClosing;
+        for (label c = 0; c < nC; ++c) {
+            if (!isSetCell[static_cast<std::size_t>(c)]) continue;
+            const auto& cf = cellsF[static_cast<std::size_t>(c)];
+            label nBlocked = 0, nSurf = 0;
+            for (label f : cf) {
+                if (eroded[static_cast<std::size_t>(f)])
+                    ++nBlocked;
+                else if (isSurfaceFace[static_cast<std::size_t>(f)])
+                    ++nSurf;
+            }
+            if (nSurf + nBlocked == static_cast<label>(cf.size()))
+                for (label f : cf) eroded[static_cast<std::size_t>(f)] = 0;
+        }
+        for (label c = 0; c < nC; ++c) {
+            if (!isSetCell[static_cast<std::size_t>(c)]) continue;
+            const auto& cf = cellsF[static_cast<std::size_t>(c)];
+            label nBlocked = 0;
+            for (label f : cf)
+                if (eroded[static_cast<std::size_t>(f)]) ++nBlocked;
+            if (nBlocked >= static_cast<label>(cf.size()) - 2)
+                for (label f : cf) eroded[static_cast<std::size_t>(f)] = !eroded[static_cast<std::size_t>(f)];
+        }
+        isClosing = std::move(eroded);
+    }
+    HoleClosure hc;
+    for (label f = 0; f < nF; ++f)
+        if (isClosing[static_cast<std::size_t>(f)]) hc.faces.push_back(f);
+    if (hc.faces.empty()) return hc;
+    // calcClosure: per closure face the nearest wall face over the closure
+    // patch (PatchEdgeFaceWave<edgeTopoDistanceData>, seeded on the edges
+    // shared with wall faces by their first wall face).
+    std::vector<std::vector<label> > fl(hc.faces.size());
+    for (std::size_t i = 0; i < hc.faces.size(); ++i)
+        fl[i].assign(mesh.face(hc.faces[i]), mesh.face(hc.faces[i]) + mesh.faceSize(hc.faces[i]));
+    const PrimitivePatch pp(fl);
+    std::map<std::pair<label, label>, label> edgeMap;
+    for (std::size_t i = 0; i < blockedFaces.size(); ++i) {
+        const label f = blockedFaces[i];
+        const label n = mesh.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+            if (a > b) std::swap(a, b);
+            edgeMap.emplace(std::make_pair(a, b), static_cast<label>(i));
+        }
+    }
+    std::vector<label> edgeData(pp.edges.size(), -1), faceData(hc.faces.size(), -1);
+    std::vector<char> edgeValid(pp.edges.size(), 0), faceValid(hc.faces.size(), 0);
+    std::vector<label> changedEdges, changedFaces;
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+        label a = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+              b = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])];
+        if (a > b) std::swap(a, b);
+        const auto it = edgeMap.find({a, b});
+        if (it == edgeMap.end()) continue;
+        edgeData[e] = it->second;
+        edgeValid[e] = 1;
+        changedEdges.push_back(static_cast<label>(e));
+    }
+    while (!changedEdges.empty()) {
+        // edgeToFace
+        for (label e : changedEdges)
+            for (label fi : pp.edgeFaces[static_cast<std::size_t>(e)])
+                if (!faceValid[static_cast<std::size_t>(fi)]) {
+                    faceValid[static_cast<std::size_t>(fi)] = 1;
+                    faceData[static_cast<std::size_t>(fi)] = edgeData[static_cast<std::size_t>(e)];
+                    changedFaces.push_back(fi);
+                }
+        changedEdges.clear();
+        // faceToEdge
+        for (label fi : changedFaces)
+            for (label e : pp.faceEdges[static_cast<std::size_t>(fi)])
+                if (!edgeValid[static_cast<std::size_t>(e)]) {
+                    edgeValid[static_cast<std::size_t>(e)] = 1;
+                    edgeData[static_cast<std::size_t>(e)] = faceData[static_cast<std::size_t>(fi)];
+                    changedEdges.push_back(e);
+                }
+        changedFaces.clear();
+    }
+    hc.toBlocked = faceData;
+    return hc;
 }
 
 // Edge, face and point addressing of a triangulated surface for the side
@@ -5663,6 +5931,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // locationsOutsideMesh (List<point>): a leak (one in a kept region)
         // is fatal in OpenFOAM after it writes the leak path; refused here.
         std::vector<Vec3> outsideLocations;
+        const bool useLeakClosure = refineDict.getOrDefault<bool>("useLeakClosure", false);
         if (refineDict.found("locationsOutsideMesh")) {
             std::vector<double> nums;
             for (const auto& t : refineDict.lookupStream("locationsOutsideMesh"))
@@ -6454,8 +6723,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Returns the file name.
         const std::string setFormat = dict.getOrDefault<std::string>("setFormat", "vtk");
         auto writeLeakPath = [&](const std::vector<char>& blocked) -> std::string {
+            // v2412 shortestPathSet: a face touches the wall only through an
+            // edge of two leak points; once a walk closes no new wall face the
+            // next walk avoids the cells (and the faces between them) of the
+            // paths found so far (markLeakPath mode); the unreachable warning
+            // only on the first walk; coordSetWriter ensight output.
+            const bool v2412Leak = io::esiVersion() >= 2412 && !io::foundationDialect();
             if (setFormat != "ensight" && setFormat != "vtk")
                 io::refuse(kTool, "leak path output in setFormat " + setFormat);
+            if (v2412Leak && setFormat != "ensight")
+                io::refuse(kTool, "v2412 leak path output in setFormat " + setFormat + " (coordSet vtk writer)");
+            if (v2412Leak && dict.found("formatOptions"))
+                io::refuse(kTool, "v2412 leak path output with formatOptions");
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
@@ -6531,8 +6810,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // shortestPathSet::touchesWall
             auto touchesWall = [&](label f) {
-                for (label k = 0; k < mesh.faceSize(f); ++k)
+                const label n = mesh.faceSize(f);
+                for (label k = 0; k < n; ++k)
                     if (isLeakPoint[static_cast<std::size_t>(mesh.face(f)[k])] &&
+                        (!v2412Leak || isLeakPoint[static_cast<std::size_t>(mesh.face(f)[(k + 1) % n])]) &&
                         !isLeakFace[static_cast<std::size_t>(f)]) {
                         isLeakFace[static_cast<std::size_t>(f)] = 1;
                         return true;
@@ -6588,8 +6869,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const Vec3& outsidePt : outsideLocations) {
                     const std::size_t nOld = sampleSeg.size();
                     const label outsideCell = cellOf(outsidePt);
-                    label trackLength = 0;
-                    for (label iter = 0; iter < 50; ++iter) {
+                    double trackLength = 0;
+                    bool markLeakPath = false;
+                    label iter = 0;
+                    for (; iter < 50; ++iter) {
+                        const auto nOldLeakFaces = std::count(isLeakFace.begin(), isLeakFace.end(), 1);
                         // topoDistanceData FaceCellWave from the inside cell's
                         // faces: a cell takes its face's distance, a face its
                         // cell's plus one; blocked and leak faces are walls.
@@ -6598,6 +6882,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label f = 0; f < nF; ++f)
                             if (isBlocked(f) || isLeakFace[static_cast<std::size_t>(f)])
                                 faceDist[static_cast<std::size_t>(f)] = kMax;
+                        if (markLeakPath) {
+                            // v2412: cells on earlier paths and the faces
+                            // between two of them (the end cells excluded).
+                            auto pathCell = [&](label c) {
+                                return c != insideCell && c != outsideCell && isLeakCell[static_cast<std::size_t>(c)];
+                            };
+                            for (label c = 0; c < mesh.nCells; ++c)
+                                if (pathCell(c)) cellDist[static_cast<std::size_t>(c)] = kMax;
+                            for (label f = 0; f < nInt; ++f)
+                                if (pathCell(mesh.owner[static_cast<std::size_t>(f)]) &&
+                                    pathCell(mesh.neighbour[static_cast<std::size_t>(f)]))
+                                    faceDist[static_cast<std::size_t>(f)] = kMax;
+                        }
                         std::vector<label> changedFaces;
                         if (insideCell != -1)
                             for (label f : cells[static_cast<std::size_t>(insideCell)])
@@ -6624,12 +6921,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         changedFaces.push_back(f);
                                     }
                         }
-                        if (outsideCell == -1) break;
-                        if (cellDist[static_cast<std::size_t>(outsideCell)] == -1) {
+                        bool foundPath = outsideCell != -1 && cellDist[static_cast<std::size_t>(outsideCell)] != -1;
+                        if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0)) {
                             std::cerr << "--> FOAM Warning : \n";
                             std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
                                       << out.vec(insidePt)
                                       << ". Probably mesh has island/regions. Skipped route detection.\n\n";
+                        }
+                        if (!v2412Leak && !foundPath) break;
+                        if (v2412Leak && !foundPath) {
+                            trackLength = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            if (!markLeakPath) break;
+                            if (std::count(isLeakFace.begin(), isLeakFace.end(), 1) > nOldLeakFaces) {
+                                markLeakPath = false;
+                                continue;
+                            }
                             break;
                         }
                         // Walk back from the outside cell through the faces
@@ -6651,7 +6957,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             if (faceDist[static_cast<std::size_t>(frontFace)] <= cd) {
                                 samplePts.push_back(g.cellCentres[static_cast<std::size_t>(frontCell)]);
                                 sampleSeg.push_back(iter);
-                                sampleDist.push_back(static_cast<double>(trackLength) + static_cast<double>(cd));
+                                sampleDist.push_back(trackLength + static_cast<double>(cd));
                                 isLeakCell[static_cast<std::size_t>(frontCell)] = 1;
                                 if (touchesWall(frontFace)) {
                                     setFacePoints(newLeakPoint, frontFace);
@@ -6661,7 +6967,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                         isLeakPoint = std::move(newLeakPoint);
-                        trackLength = sampleDist.empty() ? 0 : static_cast<label>(sampleDist.back());
+                        if (v2412Leak) {
+                            trackLength = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            if (std::count(isLeakFace.begin(), isLeakFace.end(), 1) > nOldLeakFaces)
+                                markLeakPath = false;
+                            else
+                                markLeakPath = true;
+                        } else {
+                            trackLength =
+                                sampleDist.empty() ? 0 : static_cast<double>(static_cast<label>(sampleDist.back()));
+                        }
+                    }
+                    if (v2412Leak && iter == 50) {
+                        std::cerr << "--> FOAM Warning : \n";
+                        std::cout << "    Did not manage to close gap using " << iter
+                                  << " leak paths\nThis can cause problems when using the paths to close leaks\n\n";
                     }
                     label maxSegment = 0;
                     double maxDistance = 0;
@@ -6724,6 +7044,98 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     os << '\n';
                 }
                 return (dir / (baseName + ".vtk")).string();
+            }
+            if (v2412Leak) {
+                // v2412 coordSetWriters::ensightWriter (collated, binary):
+                // <dir>/leakPath/leakPath.case, fieldsDict and
+                // data/00000000/{geometry,leakPath,time}; one part per track
+                // (bar2 lines, a single point as "point"), values = track
+                // index. An existing geometry file is kept (as v2412).
+                for (const auto& t : tracks)
+                    if (t.empty()) io::refuse(kTool, "v2412 leak path with an empty track");
+                const fs::path base = dir / "leakPath";
+                const fs::path data = base / "data" / "00000000";
+                fs::create_directories(data);
+                const std::string caseText =
+                    "FORMAT\ntype: ensight gold\n\nGEOMETRY\nmodel:  data/00000000/geometry\n\nVARIABLE\n"
+                    "scalar per node:    1  leakPath        data/********/leakPath\n\nTIME\ntime set:               "
+                    "1\nnumber of steps:        1\nfilename start number:  0\nfilename increment:     1\ntime "
+                    "values:\n  0.00000e+00\n\n# end\n";
+                const std::string fieldsText =
+                    "// State file for writer output\n\ntimes           1 ( 0 );\n\ngeometry        1 ( 0 );\n\n"
+                    "fields\n{\n    leakPath\n    {\n        type            \"scalar\";\n    }\n}\n\n// End\n";
+                if (fs::exists(base / "fieldsDict")) {
+                    std::ifstream is(base / "fieldsDict", std::ios::binary);
+                    std::ostringstream old;
+                    old << is.rdbuf();
+                    if (old.str() != fieldsText)
+                        io::refuse(kTool, "an existing v2412 leak path fieldsDict with other times or fields");
+                }
+                auto str80 = [](std::ofstream& os, const std::string& t) {
+                    char buf[80] = {};
+                    std::memcpy(buf, t.data(), std::min<std::size_t>(t.size(), 79));
+                    os.write(buf, 80);
+                };
+                auto int4 = [](std::ofstream& os, long v) {
+                    const std::int32_t i = static_cast<std::int32_t>(v);
+                    os.write(reinterpret_cast<const char*>(&i), 4);
+                };
+                auto flt4 = [](std::ofstream& os, double v) {
+                    const float x = static_cast<float>(v);
+                    os.write(reinterpret_cast<const char*>(&x), 4);
+                };
+                if (!fs::exists(data / "geometry")) {
+                    std::ofstream os(data / "geometry", std::ios::binary);
+                    for (const char* h : {"C Binary", "Ensight Geometry File", "Written by OpenFOAM 2412",
+                                          "node id assign", "element id assign"})
+                        str80(os, h);
+                    for (std::size_t k = 0; k < tracks.size(); ++k) {
+                        const auto& t = tracks[k];
+                        const long n = static_cast<long>(t.size());
+                        str80(os, "part");
+                        int4(os, static_cast<long>(k + 1));
+                        str80(os, "track" + std::to_string(k));
+                        str80(os, "coordinates");
+                        int4(os, n);
+                        for (int c = 0; c < 3; ++c)
+                            for (const Vec3& pt : t) flt4(os, c == 0 ? pt.x : c == 1 ? pt.y : pt.z);
+                        if (n == 1) {
+                            str80(os, "point");
+                            int4(os, 1);
+                            int4(os, 1);
+                        } else {
+                            str80(os, "bar2");
+                            int4(os, n - 1);
+                            for (long i = 0; i + 1 < n; ++i) {
+                                int4(os, i + 1);
+                                int4(os, i + 2);
+                            }
+                        }
+                    }
+                }
+                {
+                    std::ofstream os(data / "leakPath", std::ios::binary);
+                    str80(os, "scalar");
+                    for (std::size_t k = 0; k < tracks.size(); ++k) {
+                        str80(os, "part");
+                        int4(os, static_cast<long>(k + 1));
+                        str80(os, "coordinates");
+                        for (std::size_t i = 0; i < tracks[k].size(); ++i) flt4(os, static_cast<double>(k));
+                    }
+                }
+                {
+                    std::ofstream os(base / "fieldsDict", std::ios::binary);
+                    os << fieldsText;
+                }
+                {
+                    std::ofstream os(base / "leakPath.case", std::ios::binary);
+                    os << caseText;
+                }
+                {
+                    std::ofstream os(data / "time", std::ios::binary);
+                    os << "#   timestep time\n00000000 0\n";
+                }
+                return (base / "leakPath.case").string();
             }
             auto e5 = [](double v) {
                 char buf[64];
@@ -8078,9 +8490,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // v2412 adds the hole-closure points (only found with
             // locationsOutsideMesh) to a "frozenPoints" pointZone, created
             // empty otherwise.
-            if (io::esiVersion() >= 2412 && !io::foundationDialect()) {
-                if (!outsideLocations.empty())
-                    io::refuse(kTool, "locationsOutsideMesh with zoning on v2412 (hole-closure frozenPoints)");
+            const bool v2412Zoning = io::esiVersion() >= 2412 && !io::foundationDialect();
+            if (v2412Zoning) {
                 if (findZone(st.extras.pointZones, "frozenPoints") < 0) {
                     io::Zone nz;
                     nz.name = "frozenPoints";
@@ -8152,6 +8563,85 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             // OpenFOAM 13 getBafflePatches: only these per-face regions.
             if (intersectionsOnly) return;
+            // v2412 hole closure: with locationsOutsideMesh the faces that
+            // separate the locations (holeToFace::calcClosure, eroded) take
+            // the unnamed regions of the wall faces they were reached from.
+            std::vector<label> unnamedClosureFaces;
+            if (v2412Zoning && !outsideLocations.empty()) {
+                for (label f = 0; f < nF; ++f)
+                    if (partner[static_cast<std::size_t>(f)] >= 0)
+                        io::refuse(kTool, "locationsOutsideMesh hole closure with coupled patches");
+                std::vector<label> unnamedFaces;
+                for (label f = 0; f < nF; ++f)
+                    if (region1[static_cast<std::size_t>(f)] != -1) unnamedFaces.push_back(f);
+                const auto cellsF = quality::cellFaces(mesh);
+                const auto base = quality::faceBasePoints(mesh, g);
+                std::vector<std::string> zoneNames;
+                std::vector<std::vector<Vec3> > zonePts;
+                for (std::size_t li = 0; li < locations.size(); ++li) {
+                    const std::string nm = zonesInMesh[li].empty() ? "none" : zonesInMesh[li];
+                    const auto it = std::find(zoneNames.begin(), zoneNames.end(), nm);
+                    if (it == zoneNames.end()) {
+                        zoneNames.push_back(nm);
+                        zonePts.push_back({locations[li]});
+                    } else {
+                        zonePts[static_cast<std::size_t>(it - zoneNames.begin())].push_back(locations[li]);
+                    }
+                }
+                zonePts.push_back(outsideLocations);
+                std::vector<char> isUnnamed(static_cast<std::size_t>(nF), 0);
+                for (label f : unnamedFaces) isUnnamed[static_cast<std::size_t>(f)] = 1;
+                std::vector<std::vector<label> > zoneCells(zonePts.size());
+                for (std::size_t z = 0; z < zonePts.size(); ++z)
+                    for (const Vec3& pt : zonePts[z]) {
+                        const label c = quality::findCell(mesh, g, cellsF, base, pt);
+                        zoneCells[z].push_back(c);
+                        if (c == -1) continue;
+                        bool open = false;
+                        for (label f : cellsF[static_cast<std::size_t>(c)])
+                            open = open || !isUnnamed[static_cast<std::size_t>(f)];
+                        if (!open)
+                            fatal("problem : location:" + out.vec(pt) + " in zone:" + std::to_string(z) +
+                                  " is found in cell at:" + std::to_string(c) +
+                                  out.vec(g.cellCentres[static_cast<std::size_t>(c)]) +
+                                  " which is completely surrounded by blocked faces");
+                    }
+                const HoleClosure hc = holeClosure(mesh, cellsF, zoneCells, unnamedFaces, true);
+                if (!hc.faces.empty()) {
+                    std::vector<char> blockedFace(static_cast<std::size_t>(nF), 0);
+                    for (label f : unnamedFaces) blockedFace[static_cast<std::size_t>(f)] = 1;
+                    const std::string fName = writeLeakPath(blockedFace);
+                    std::cout << "Dumped leak path to \"" << fName << "\"\n";
+                    std::string ins = std::to_string(locations.size()) + "(",
+                                outs = std::to_string(outsideLocations.size()) + "(";
+                    for (std::size_t i = 0; i < locations.size(); ++i) ins += (i ? " " : "") + out.vec(locations[i]);
+                    for (std::size_t i = 0; i < outsideLocations.size(); ++i)
+                        outs += (i ? " " : "") + out.vec(outsideLocations[i]);
+                    const std::string msg =
+                        "Locations in mesh " + ins + ") connect to one of the locations outside mesh " + outs + ")";
+                    const std::string from =
+                        "void Foam::meshRefinement::zonify(bool, Foam::label, Foam::label, const Foam::pointField&, "
+                        "const Foam::wordList&, const Foam::pointField&, bool, const "
+                        "Foam::refPtr<Foam::coordSetWriter>&, Foam::refPtr<Foam::surfaceWriter>&, Foam::labelList&, "
+                        "Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::bitSet&) const";
+                    if (!useLeakClosure)
+                        fatal(msg + "\n\n\n    From " + from +
+                              "\n    in file meshRefinement/meshRefinementBaffles.C at line 3044.");
+                    std::cout << "--> FOAM Warning : \n    From " << from
+                              << "\n    in file meshRefinement/meshRefinementBaffles.C at line 3045\n    " << msg
+                              << "\n";
+                    const std::vector<label> r1 = region1, r2 = region2;
+                    for (std::size_t i = 0; i < hc.faces.size(); ++i) {
+                        const label slot = hc.toBlocked[i];
+                        if (slot == -1) continue;
+                        const std::size_t f = static_cast<std::size_t>(hc.faces[i]);
+                        const std::size_t sf = static_cast<std::size_t>(unnamedFaces[static_cast<std::size_t>(slot)]);
+                        region1[f] = r1[sf];
+                        region2[f] = r2[sf];
+                    }
+                    unnamedClosureFaces = hc.faces;
+                }
+            }
             if (!namedSurfaces.empty()) {
                 namedSurfaceIndex.assign(static_cast<std::size_t>(nF), -1);
                 posOrientation.assign(static_cast<std::size_t>(nF), 0);
@@ -8175,6 +8665,31 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         useHit(h2);
                 }
                 syncCoupledFaceMax(mesh, namedSurfaceIndex);
+            }
+            // v2412: the points on the inner edges of the closure faces go
+            // into the "frozenPoints" pointZone (not moved by the snap).
+            if (v2412Zoning && !unnamedClosureFaces.empty()) {
+                std::vector<std::vector<label> > fl(unnamedClosureFaces.size());
+                for (std::size_t i = 0; i < unnamedClosureFaces.size(); ++i)
+                    fl[i].assign(mesh.face(unnamedClosureFaces[i]),
+                                 mesh.face(unnamedClosureFaces[i]) + mesh.faceSize(unnamedClosureFaces[i]));
+                const PrimitivePatch cp(fl);
+                const label fz = findZone(st.extras.pointZones, "frozenPoints");
+                for (std::size_t e = 0; e < cp.edges.size(); ++e) {
+                    if (cp.edgeFaces[e].size() == 1) continue;
+                    for (label k : cp.edges[e]) {
+                        label& z = st.pointZone[static_cast<std::size_t>(cp.meshPoints[static_cast<std::size_t>(k)])];
+                        if (z != -1 && z != fz) io::refuse(kTool, "hole-closure points already in a pointZone");
+                        z = fz;
+                    }
+                }
+                const std::string inst =
+                    overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
+                const fs::path name =
+                    (fs::absolute(root) / "postProcessing" / inst / "unnamedClosureFaces").lexically_normal();
+                std::cout << "Writing " << unnamedClosureFaces.size() << " unnamedClosureFaces to \"" << name.string()
+                          << "\"\n";
+                writeFacesVtp(name, mesh, unnamedClosureFaces);
             }
             // 2. Walk from locationInMesh through the unnamed surfaces.
             std::cout << "Setting cellZones according to locationsInMesh:\n";
@@ -14659,6 +15174,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             break;
                         }
                     }
+                }
+                // v2412 freezeExposedPoints: no motion of the "frozenPoints"
+                // pointZone (hole-closure points).
+                if (io::esiVersion() >= 2412 && !io::foundationDialect()) {
+                    if (findZone(st.extras.faceZones, "frozenFaces") >= 0)
+                        io::refuse(kTool, "a faceZone frozenFaces (v2412 frozen snap points)");
+                    const label fz = findZone(st.extras.pointZones, "frozenPoints");
+                    if (fz >= 0)
+                        for (std::size_t i = 0; i < nPP; ++i)
+                            if (st.pointZone[static_cast<std::size_t>(pp.meshPoints[i])] == fz)
+                                patchDisp[i] = Vec3{0, 0, 0};
                 }
                 setDisplacement(patchDisp);
 
