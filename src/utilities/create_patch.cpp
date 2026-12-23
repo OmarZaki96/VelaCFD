@@ -806,8 +806,16 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             if (esi24) {
                 for (const io::Dictionary& e : entries) {
                     const io::Dictionary& info = e.subDict("patchInfo");
-                    if (info.found("patchFields"))
-                        io::refuse("createPatch", "patchFields in patchInfo (v2412 rewrites the fields)");
+                    // (Fields of the start time get the patchFields entries:
+                    // refused; with no field files there is nothing to do.)
+                    if (const io::Entry* pf = info.findEntry("patchFields")) {
+                        bool anyField = false;
+                        std::error_code ec;
+                        for (const auto& f : fs::directory_iterator(fs::path(caseDir) / start.name / regionPath, ec))
+                            anyField = anyField || f.is_regular_file();
+                        if (anyField) io::refuse("createPatch", "patchFields in patchInfo (v2412 rewrites the fields)");
+                        pf->markUsed();
+                    }
                     if (e.found("patches") && !isAuto(e)) patchSet24(readNames(e, "patches"));
                 }
                 std::cout << "\n\nAdding patches to mesh " << meshName << "\n\n";

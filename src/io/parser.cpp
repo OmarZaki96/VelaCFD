@@ -1226,10 +1226,17 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
     }
     const std::string& name = var.text;
     // OpenFOAM's "$<file>!<keyword>": an entry of another dictionary file
-    // (a relative path from the case directory).
+    // (a relative path from the directory of the dictionary being read;
+    // else, if there is no such file, from the case directory).
     if (const std::size_t bang = name.find('!'); bang != std::string::npos && bang > 0) {
         std::string file = name.substr(0, bang);
-        if (!file.empty() && file[0] != '/' && !opts_.caseDir.empty()) file = opts_.caseDir + "/" + file;
+        if (!file.empty() && file[0] != '/') {
+            const std::filesystem::path here = std::filesystem::path(lx.sourceName()).parent_path() / file;
+            if (std::filesystem::exists(here) || opts_.caseDir.empty())
+                file = here.string();
+            else
+                file = opts_.caseDir + "/" + file;
+        }
         ParseOptions o = opts_;
         const Dictionary other = readDictionary(file, o);
         const Entry* e = other.findScoped(name.substr(bang + 1), false);
