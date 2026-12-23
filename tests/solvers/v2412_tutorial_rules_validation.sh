@@ -12,6 +12,9 @@
 #     between touching wall patches;
 #   - freePiston: coldEngineFoam, kEpsilon, moving piston;
 #   - flamePropagationWithObstacles: PDRFoam, PDR kEpsilon, obstacles.
+#   - verticalChannel: simpleReactingParcelFoam (coarsened 5x, laminar,
+#     cloud off); its outlet inletOutlet H2O and T have no "value" entry,
+#     which v2412 starts from the cell values (v1912 from inletValue).
 # Each case is the v1912 tutorial (copied at run time from $FOAM_TUTORIALS,
 # its mesh made with the v1912 utilities CI installs) with a v2412 banner,
 # one time step, every linear solver converged to 1e-14 (PCG DIC for
@@ -64,7 +67,20 @@ cases=(
     "circuitBoardCooling|heatTransfer/buoyantSimpleFoam/circuitBoardCooling|buoyantSimpleFoam|blockMesh; rm -rf 0; cp -r 0.orig 0; createBaffles -overwrite|U epsilon nut p_rgh"
     "freePiston|combustion/coldEngineFoam/freePiston|coldEngineFoam|blockMesh|U epsilon nut"
     "flamePropagationWithObstacles|combustion/PDRFoam/flamePropagationWithObstacles|PDRFoam|rm -rf 0; cp -r 0.orig 0; blockMesh; changeDictionary; topoSet; PDRMesh -overwrite|U epsilon b"
+    "verticalChannel|lagrangian/simpleReactingParcelFoam/verticalChannel|simpleReactingParcelFoam|small_vertical_channel|U T p H2O"
 )
+
+# verticalChannel made small: every block's cell count over 5, potentialFoam
+# as in its Allrun, laminar, the cloud switched off (the inletOutlet rule is a gas-side one).
+small_vertical_channel() {
+    rm -rf 0
+    cp -r 0.orig 0
+    perl -pi -e 's/^(\s*)\((\d+) (\d+) (\d+)\)\s*$/sprintf("%s(%d %d %d)\n",$1,($2>9?int($2\/5):2),($3>9?int($3\/5):2),($4>9?int($4\/5):2))/e' system/blockMeshDict
+    blockMesh
+    potentialFoam
+    sed -i 's/^\( *simulationType *\).*/\1laminar;/' constant/turbulenceProperties
+    sed -i '0,/^\( *active *\)yes;/s//\1no;/; s/^\( *dispersionModel *\).*/\1none;/' constant/reactingCloud1Properties
+}
 
 # The case's controlDict: one step written in ASCII with 17 digits, no
 # function objects, the banner of release $2; fvSolution: converged solvers.
