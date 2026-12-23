@@ -303,6 +303,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
     ParseOptions po;
     po.caseDir = caseDir;
     const std::initializer_list<const char*> sel = {"type", "libs", "selectionMode", "cellZone", "cellSet", "points"};
+    bool zeroDimModel = false, zeroDimConstraint = false;
     for (const char* f : {"fvModels", "fvConstraints"}) {
         for (const char* top : {"constant", "system"}) {
             fs::path p = fs::path(caseDir) / top;
@@ -359,6 +360,18 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const char* k : {"type", "libs"})
                         if (o.found(k)) o.lookupStream(k);
                     r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
+                } else if (type == "zeroDimensionalFixedPressure") {
+                    // OpenFOAM 13: the fvModel (mass sources) and the
+                    // fvConstraint (pressure, p, rho) act as one option.
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    if (std::string(f) == "fvModels") {
+                        zeroDimModel = true;
+                    } else {
+                        zeroDimConstraint = true;
+                        r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
+                                  foundationCopy(o, {"type", "libs"}) + "}\n";
+                    }
                 } else if (type == "compressible::VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
@@ -373,6 +386,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
             }
         }
     }
+    if (zeroDimModel != zeroDimConstraint)
+        r.untranslated.push_back(std::string("zeroDimensionalFixedPressure (needs both its fvModel and its ") +
+                                 "fvConstraint)");
     if (!r.text.empty()) r.text = "options\n{\n" + r.text + "}\n";
     return r;
 }

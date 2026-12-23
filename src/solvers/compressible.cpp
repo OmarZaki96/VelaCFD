@@ -1810,8 +1810,12 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         pressureDdtTerms(ddtRho, corrDiag, corrSource);
     }
 
+    const bool pConstrained = fvOptions_->hasPressureConstraints();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        // OpenFOAM 13 zeroDimensionalFixedPressure: each pressure equation
+        // takes the source as the last one left it.
+        if (pConstrained && nonOrth > 0 && o.Smass == flowMass_.data()) o.Smass = flowMassSource();
         // OpenFOAM's order: [transient part] + fvc::div(phiHbyA)
         // [+ fvm::div(phid, p)] - fvm::laplacian(rho*rAU, p).
         std::unique_ptr<fv::fvScalarMatrix> pEqn;
@@ -1895,6 +1899,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0)
             pEqn->setReference(pRefCell_, pRefValue_);
+        if (pConstrained) fvOptions_->constrainPressure(*pEqn);  // == fvConstraints().constrain(pEqn)
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = transient_ && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
@@ -3307,6 +3312,21 @@ void RhoPimpleSolver::refuseTransonicMotion() const {
 
 void RhoPimpleSolver::setDeltaT(bool initial, scalar co) { adjustDeltaT(initial, co); }
 
+double CompressibleSolver::chemistryMaxDeltaT() const {
+    // OpenFOAM 13's adjustTimeStepToChemistry function object: the
+    // smallest deltaTChem of the cells.
+    if (!chemistry_ || !chemistry_->on()) return 1e300;
+    const io::Dictionary* f = case_.control().dict.findDict("functions");
+    if (!f) return 1e300;
+    bool listed = false;
+    for (const io::Entry* e : f->entries())
+        if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "adjustTimeStepToChemistry" &&
+            e->dict().getOrDefault<bool>("enabled", true))
+            listed = true;
+    if (!listed) return 1e300;
+    return parallel::min(static_cast<double>(chemistry_->minDeltaTChem()));
+}
+
 void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
@@ -3316,6 +3336,25 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     // readEngineTimeControls.H).
     const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (foamRun setDeltaT/adjustDeltaT, fluidSolver::maxDeltaT):
+        // min(maxDeltaT, maxCo/Co dt, the function objects' maxDeltaT), at
+        // most deltaTFactor (1.2) times the last step; before the first
+        // step only lowered.
+        double lim = maxDeltaT;
+        const double maxCo13 = c.dict.found("maxCo") ? maxCo : 1e300;  // OpenFOAM 13: no default
+        if (maxCo13 < 1e300 && co > io::openfoamSmall()) lim = std::min(lim, maxCo13 / co * dt);
+        lim = std::min(lim, chemistryMaxDeltaT());
+        if (initial) {
+            if (time_->timeIndex() == 0 && lim < 1e150) time_->setDeltaT(std::min(dt, lim));
+            return;
+        }
+        if (lim < 1e150) {
+            time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+            log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        }
+        return;
+    }
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;

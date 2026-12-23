@@ -2004,13 +2004,20 @@ void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
 void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
 
 scalar Chemistry::deltaTMin() const {
-    scalar m = scalar(1e300);
+    scalar m = std::numeric_limits<scalar>::max();
     if (!settings_.on || dtMin_.size() == 0) return m;
     for (scalar v : dtMin_.toHost()) m = v < m ? v : m;
     return m;
 }
 
 scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[static_cast<std::size_t>(cell)]; }
+
+scalar Chemistry::minDeltaTChem() const {
+    const std::vector<scalar> d = deltaTChem_.toHost();
+    scalar m = std::numeric_limits<scalar>::max();
+    for (const scalar v : d) m = std::min(m, v);
+    return m;
+}
 
 namespace {
 bool chemHostEnabled();
