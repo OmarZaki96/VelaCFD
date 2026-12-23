@@ -285,6 +285,17 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     return ref;
 }
 
+DatFile& FunctionObject::fileAtTime(const std::string& fileName, const std::string& timeDir) {
+    const std::string key = fileName + ".dat@" + timeDir;
+    auto it = files_.find(key);
+    if (it != files_.end()) return *it->second;
+    readWriteFileOptions();
+    auto f = std::make_unique<DatFile>(host_, name_, fileName, ".dat", timeDir, writePrecision_, writeToFile_);
+    auto& ref = *f;
+    files_.emplace(key, std::move(f));
+    return ref;
+}
+
 std::vector<const fv::FvOption*> Host::porosityModels() const {
     std::vector<const fv::FvOption*> out;
     if (const fv::FvOptions* o = caseOptions()) {
@@ -647,6 +658,7 @@ std::vector<std::string> availableTypes() {
                                   "CourantNo",
                                   "Curle",
                                   "DESModelRegions",
+                                  "DMD",
                                   "Lambda2",
                                   "MachNo",
                                   "mapFields",
@@ -819,6 +831,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "propellerInfo") return newPropellerInfo(host, name, dict);
+    if (type == "DMD") return newDmd(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);

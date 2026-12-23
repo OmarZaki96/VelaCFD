@@ -2317,6 +2317,8 @@ private:
     std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
 
+// DMD (v2412 STDMD; dmd.cpp).
+std::unique_ptr<FunctionObject> newDmd(Host& host, std::string name, const io::Dictionary& dict);
 // propellerInfo (v2412; propeller_info.cpp).
 std::unique_ptr<FunctionObject> newPropellerInfo(Host& host, std::string name, const io::Dictionary& dict);
 

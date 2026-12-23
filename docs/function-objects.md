@@ -898,6 +898,20 @@ from its first step. Other condition types are refused.
   `DESModelRegions.dat` with the LES and RAS shares of the volume in per
   cent (time as a number), as v1912. Boundary values are 0 on walls and 1
   elsewhere, as v1912 writes them. The kOmegaSST DES models are refused.
+- `DMD` (OpenFOAM v2412, `DMDModel STDMD` only): streaming total dynamic
+  mode decomposition of one field (`field`, optionally on one `patch`),
+  with `maxRank`, `nGramSchmidt`, `fMin`/`fMax`, `nModes`, `modeSorter`
+  (`firstSnapshot`, `kiewat`, `kouZhang`) and `executeInterval`. It writes
+  `dynamics_<field>.dat` and `filtered_dynamics_<field>.dat` (frequencies,
+  magnitudes, amplitudes and eigenvalues, as v2412 pads them), the mode
+  fields `modeRe_<i>_<field>_<name>`/`modeIm_...` and the first snapshot
+  `snapshot0_<name>_<field>` in the start-time directory, with v2412's
+  linear algebra (Householder QR with pivoting, pseudo-inverse with
+  tolerance 1e-5, the EISPACK eigen solver) in the same operation order.
+  Results are identical to v2412 on the same input fields; DMD amplifies
+  round-off, so runs whose fields differ in the last digits can give other
+  amplitudes and mode order. Other DMD models, decomposed runs, moving
+  meshes, `region` and constraint patches are refused.
 
 ## fluxSummary, surfaceDistance, blendingFactor, nearWallFields, streamFunction
 

@@ -1632,3 +1632,10 @@ title = "collapseEdges, mergeOrSplitBaffles and extrudeToRegionMesh on OpenFOAM 
 shard = "utilities"
 script = "tests/utilities/mesh_tidy2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "dmd2412"
+title = "OpenFOAM v2412 DMD function object (STDMD: tables, modes, snapshot0) on stored v2412 fields against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/dmd2412_validation.sh"
+estimate = 1

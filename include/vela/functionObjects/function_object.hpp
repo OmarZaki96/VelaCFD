@@ -426,6 +426,9 @@ protected:
     void writeField(const io::FieldData& data) const;
     // Opens postProcessing/<name>/<startTime>/<file><extension> on first use.
     DatFile& file(const std::string& fileName, const std::string& extension = ".dat", const std::string& timeDir = "");
+    // postProcessing/<name>/<timeDir>/<file>.dat, one per time directory
+    // (OpenFOAM writeFile::newFileAtTime).
+    DatFile& fileAtTime(const std::string& fileName, const std::string& timeDir);
     // Makes a field this object computes (and keeps) visible to the function
     // objects that run after it. A solver field of the same name wins.
     void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
