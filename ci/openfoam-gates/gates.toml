@@ -1347,6 +1347,13 @@ script = "tests/film/film_validation.sh"
 estimate = 450
 
 [[gate]]
+name = "filmV2412"
+title = "Surface film under v2412 rules (rivuletPanel: normal contact angles, filmFlux and film-region function objects, RosinRammler lambda dripping) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/film/film_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"

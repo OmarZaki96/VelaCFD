@@ -717,6 +717,8 @@ protected:
     virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary, const std::string& region) {
         return regionHostHook ? regionHostHook(primary, region) : nullptr;
     }
+    // The surface film's region name (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
 
 public:
     // A multi-region solver's other regions (solid regions of
