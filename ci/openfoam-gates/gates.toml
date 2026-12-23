@@ -626,6 +626,13 @@ script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLES"
+title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_les_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFDamping"
 title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
 shard = "heat-b"
