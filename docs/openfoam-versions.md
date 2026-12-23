@@ -66,7 +66,8 @@ Other modules are refused; `-solver <application>` picks an application
 by hand.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
-solid; }` in controlDict) run as `chtMultiRegionFoam`, or
+solid; }` in controlDict; also `compressibleVoF`, `multicomponentFluid` and
+`film` regions, below) run as `chtMultiRegionFoam`, or
 `chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
 `steadyState`; regionSolvers stands in for `constant/regionProperties`.
 A transient `multicomponentFluid` region is a fluid region that also
@@ -284,6 +285,21 @@ Foundation files that are read:
   `foundationMultiphaseVoF`). `alphaContactAngle` with
   `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
   drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+- `div(phi,alpha) Gauss MPLIC` and `Gauss PLIC <scheme>` (incompressibleVoF,
+  compressibleVoF): in each
+  interface cell the point-interpolated phase fraction is cut by the
+  iso-surface whose submerged volume matches the cell's (a cubic fit over
+  the cell's point values; PLIC a single cut, MPLIC also multiple cuts and
+  a tetrahedral fallback), and the cell's outflow faces take the submerged
+  fraction of their area; the other faces keep upwind (MPLIC) or
+  `<scheme>`'s values. OpenFOAM 13's quirks are kept so the results agree to
+  round-off (gate `foundationPlic`, 1e-14). On moving meshes the cells are
+  cut in the moved geometry (rotating tank in the gate). Serial only, and
+  cyclic patches are refused; the
+  velocity-weighted `MPLICU`/`PLICU` are refused. The schemes branch on
+  round-off-level tests, so OpenFOAM 13 compared with itself drifts:
+  damBreak3D (refiner, 10 steps) differs by 1.7e-2 in U between pressure
+  tolerances 1e-14 and 1e-15; Vela matches its first 4 steps to 1e-12.
 - `compressibleMultiphaseVoF` reads `constant/phaseProperties` (`phases`,
   `sigmas`) with one `constant/physicalProperties.<phase>` thermophysical
   dictionary per phase (no `pMin`), and follows OpenFOAM 13 where it
@@ -370,6 +386,23 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 - `prghEntrainmentPressure` (the entrainment total pressure under
   `p_rgh`) and solid-body `rotatingMotion` with a `scale` omega whose scale
   or value is constant (OpenFOAM 13 integrates those; v1912 cannot).
+- With two incompressible phases (`rhoConst`, `incompressiblePerfectGas`,
+  `icoPolynomial`, `Boussinesq` or `liquid`) and no fvModel adding to a
+  phase density, the phase-fraction equation has no sources and no
+  divergence term, as OpenFOAM 13's `compressibleVoF::divergent()`.
+- In every Foundation case these equations of state carry the flow work in
+  the enthalpy as OpenFOAM 13 does (`h = ... + p/rho`; `(p - pRef)/rho` for
+  incompressiblePerfectGas, `p/rho - Pstd/rho(Pstd)` for perfectFluid), so
+  `e = h - p/rho` holds no pressure term (v1912's departure is 0).
+- `compressibleVoF` regions of `foamMultiRun` (multiRegion/CHT/
+  VoFcoolingCylinder2D): the region runs by the module's stages in
+  foamMultiRun's order (all regions' phase fractions, momentum, the
+  temperatures `nEnergyCorrectors` times, the pressure correctors), and
+  `coupledTemperature` walls see `kappaEff = sum alpha_i (kappa_i + rho_i
+  Cp_i nut)`. Static meshes, serial. VoFcoolingCylinder2D matches OpenFOAM
+  13 to 1e-8 over 5 ms (adjustable time step, tight tolerances); gate
+  foundationVoFRegion. Function objects of a multi-region case still run
+  only as before (scalarTransport, externalCoupled).
 - `simulationType twoPhaseTransport` (the compressibleVoF climbingRod
   tutorial): each phase reads `constant/momentumTransport.<phase>` and is
   laminar `Stokes` (OpenFOAM 13's interpolated `alpha rho nu`) or

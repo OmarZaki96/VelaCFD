@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationVoFRegion"
+title = "OpenFOAM 13 compressibleVoF region beside a solid (foamMultiRun)"
+shard = "heat-b"
+script = "tests/cht/foundation_vof_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFluid"
 title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
 shard = "heat-a"
@@ -406,6 +413,13 @@ name = "foundationCompressibleMultiphaseVoF"
 title = "OpenFOAM 13 compressibleMultiphaseVoF (phaseProperties layout, mixture density and continuity error) against stored OpenFOAM 13 results"
 shard = "multiphase-a"
 script = "tests/multiphase/foundation_compressible_multiphase_vof_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationPlic"
+title = "OpenFOAM 13 MPLIC and PLIC interface schemes (incompressibleVoF) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]

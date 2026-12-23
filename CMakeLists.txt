@@ -154,6 +154,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/iso_advection.cpp
+  src/fv/mplic.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
