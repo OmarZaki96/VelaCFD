@@ -1382,6 +1382,13 @@ script = "tests/io/foundation_vof_film_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "foundationVoFClouds"
+title = "OpenFOAM 13 VoFClouds (a thermoCloud in a compressibleVoF region) with filmCloudTransfer and filmVoFTransfer in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_clouds_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationBuoyantFluid"
 title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon; externalTemperature and externalCoupledTemperature walls) against stored OpenFOAM 13 results"
 shard = "heat-b"

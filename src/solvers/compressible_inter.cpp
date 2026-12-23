@@ -365,6 +365,7 @@ void CompressibleInterSolver::readThermo() {
         }
         readCavitation(fo.vofCavitation);
         readFilmTransfer(fo.vofFilmTransfer);
+        readVoFClouds(fo.vofClouds);
         const std::string pRefFile = case_.constantDir() + "/pRef";
         if (io::fileExists(pRefFile)) {
             static thread_local io::Dictionary pr;
@@ -615,7 +616,7 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
     // OpenFOAM 13 compressibleVoF::divergent(): without a compressible
     // phase (or an fvModel adding to a phase density) the phase-fraction
     // equation has no sources and no divergence term at all.
-    if (foundation_ && cavitation_.model < 0 && !filmTransfer_.active) {
+    if (foundation_ && cavitation_.model < 0 && !filmTransfer_.active && !vofCloud_) {
         const auto incompressible = [](const thermo::FluidThermo& t) {
             using P = thermo::ThermoProperties;
             const int e = t.properties().eos;

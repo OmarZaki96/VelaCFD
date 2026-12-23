@@ -199,8 +199,8 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
                                std::ostream& log, const std::string& phase, bool mppic, CloudKind kind, bool spray,
-                               const std::string& muName, bool colliding)
-    : name_(name), phase_(phase), muName_(muName), case_(c), mesh_(mesh), g_(g), log_(log) {
+                               const std::string& muName, bool colliding, const std::string& thermoPhase)
+    : name_(name), phase_(phase), muName_(muName), thermoPhase_(thermoPhase), case_(c), mesh_(mesh), g_(g), log_(log) {
     reacting_.kind = kind;
     reacting_.spray = spray;
     mppicCloud_ = mppic;
@@ -2564,11 +2564,17 @@ void KinematicCloud::readProperties() {
     }
     if (reacting_.kind != CloudKind::kinematic) {
         // OpenFOAM Foundation: constant/physicalProperties.
-        const std::string tf = std::filesystem::exists(case_.constantDir() + "/thermophysicalProperties")
+        const std::string tf = !thermoPhase_.empty() ? "/physicalProperties." + thermoPhase_
+                               : std::filesystem::exists(case_.constantDir() + "/thermophysicalProperties")
                                    ? "/thermophysicalProperties"
                                    : "/physicalProperties";
         const io::Dictionary thermoDict = io::readDictionary(case_.constantDir() + tf, po);
         reacting_ = readReactingSettings(reacting_.kind, dict, thermoDict, rel, reacting_.spray);
+        // OpenFOAM 13's ThermoCloud has the carrier's liquids too (its
+        // parcelThermo: CloudFilmTransfer's liquid).
+        if (foundation_ && reacting_.kind == CloudKind::thermo)
+            if (const io::Dictionary* lq = thermoDict.findDict("liquids"))
+                reacting_.liquids = thermo::readLiquidMixture(*lq);
     }
     // cloudSolution::read: transient tracking (default off) only in a
     // transient, non-LTS run; steady tracking evolves every calcFrequency
@@ -2595,18 +2601,24 @@ void KinematicCloud::readProperties() {
     {
         const io::Dictionary* is = sol.findDict("interpolationSchemes");
         const std::string sfx = phase_.empty() ? "" : "." + phase_;
-        interpRho_ = interpolationKind(is, "rho" + sfx, rel);
+        const std::string tsfx = thermoPhase_.empty() ? sfx : "." + thermoPhase_;
+        interpRho_ = interpolationKind(is, "rho" + tsfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         // The carrier viscosity's field name (thermo:mu for a thermo's mu;
         // OpenFOAM Foundation names it mu in every cloud).
-        const std::string mun = !muName_.empty()                                                           ? muName_
+        const std::string mun = !muName_.empty()        ? muName_
+                                : !thermoPhase_.empty() ? std::string("mu")
                                 : reacting_.kind != CloudKind::kinematic && !(is && is->found("mu" + sfx)) ? "thermo:mu"
                                                                                                            : "mu";
-        interpMu_ = interpolationKind(is, mun + sfx, rel);
+        interpMu_ = interpolationKind(is, mun + tsfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
             for (const char* f : {"T", "Cp", "kappa", "p", "G"})
-                if (interpolationKind(is, f, rel) != 0)
+                if (interpolationKind(
+                        is,
+                        std::string(f) +
+                            (thermoPhase_.empty() || std::string(f) == "p" || std::string(f) == "G" ? "" : tsfx),
+                        rel) != 0)
                     refuse("interpolationSchemes",
                            rel + ": thermo clouds support cell interpolation of " + std::string(f) + " only (for now)");
             if (interpRho_ != 0 || interpMu_ != 0)
@@ -2704,7 +2716,7 @@ void KinematicCloud::readProperties() {
         // region's filmCloudTransfer fvModel), the same interactions.
         const bool of13Film = foundation_ && fm == "cloudFilmTransfer";
         if (fm == "thermoSurfaceFilm" || of13Film) {
-            if (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo)
+            if (reacting_.kind == CloudKind::kinematic || (reacting_.kind == CloudKind::thermo && !of13Film))
                 refuse("surfaceFilmModel", rel + ": " + fm + " needs a reacting cloud");
             film_.of13 = of13Film;
             film_.model = fm;
@@ -6756,6 +6768,10 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
         in.lookup.push_back(std::move(e));
     }
     need(")");
+    // OpenFOAM 13 locates each entry's position with a particle constructed
+    // for it, which takes a particle id: the injected parcels' origIds start
+    // after them.
+    if (foundation_) (*origCounter_) += static_cast<label>(in.lookup.size());
     // volumeTotal = sum(mDot/rho)*duration
     double v = 0;
     for (const Injector::LookupEntry& e : in.lookup) v += e.mDot / e.rho;

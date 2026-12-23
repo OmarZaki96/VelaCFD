@@ -574,6 +574,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     // The VoF side of a film transfer (a foamMultiRun
                     // compressibleVoF region beside a film region).
                     r.vofFilmTransfer.emplace_back(n, p.string());
+                } else if (type == "VoFClouds" && !region.empty() &&
+                           regionSolverOf(caseDir, region, po) == "compressibleVoF") {
+                    // Lagrangian clouds in a foamMultiRun compressibleVoF
+                    // region (the region solver evolves them).
+                    r.vofClouds.emplace_back(n, p.string());
                 } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                     r.vofCavitationTypes.push_back(type);

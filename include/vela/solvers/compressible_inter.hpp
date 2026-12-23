@@ -64,7 +64,14 @@ public:
     // OpenFOAM 13 kappaEff(patchi) on all boundary faces: sum alpha_i
     // (kappa_i + rho_i Cp_i nut).
     void kappaEffBoundary(Array<scalar>& out) const;
-    void writeRegionFields() { writeFields(); }
+    void writeRegionFields();
+    // OpenFOAM 13 VoFClouds fvModel (a foamMultiRun compressibleVoF
+    // region): Lagrangian clouds on the carrier phase's thermo (its rho,
+    // mu, T, Cp and kappa) and the mixture velocity, evolved once per time
+    // step (fvModels.correct). Uncoupled clouds only for now.
+    lagrangian::KinematicCloud* foundationCloud();
+    void evolveFoundationCloud();
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
     // What a foamMultiRun region does not support yet (refused).
     void refuseInMultiRun(const std::string& region) const;
     using IncompressibleSolver::regionIncrementTime;
@@ -268,6 +275,9 @@ public:
     };
     FilmTransferVoF filmTransfer_;
     void readFilmTransfer(const std::vector<std::pair<std::string, std::string>>& models);
+    struct VoFCloud;
+    std::shared_ptr<VoFCloud> vofCloud_;
+    void readVoFClouds(const std::vector<std::pair<std::string, std::string>>& models);
     bool filmTransferActive() const { return filmTransfer_.active; }
     label filmTransferPatch() const { return filmTransfer_.patch; }
     // correct(): from the film's delta (boundary value) per film patch face.

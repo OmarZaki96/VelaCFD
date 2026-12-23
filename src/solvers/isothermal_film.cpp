@@ -250,8 +250,10 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
             }
         }
     }
-    if (vofTransfer_ && cloudTransfer_)
-        io::refuse("filmVoFTransfer", "a film with both filmVoFTransfer and filmCloudTransfer is not supported yet");
+    if (vofTransfer_ && ejection_)
+        io::refuse("filmVoFTransfer",
+                   "a film with filmVoFTransfer and a filmCloudTransfer ejection model is not "
+                   "supported yet");
     ctx_->registry().setMassFlux("alphaRhoPhi");
     log_ << "Selecting thermodynamics package \n";
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *p_);
@@ -1411,11 +1413,44 @@ void IsothermalFilmSolver::setCloudTransfer(const std::vector<scalar>& massByAre
         u[c] = momentumByArea[j] / vbya[c];
         e[c] = energyByArea[j] / vbya[c];
     }
+    correctEjection_ = true;
+    if (vofTransfer_) {
+        cloudPartA_ = std::move(a);
+        cloudPartE_ = std::move(e);
+        cloudPartU_ = std::move(u);
+        assignTransferSources();
+        return;
+    }
     cloudAlpha_.assign(a);
     cloudU_.assign(u);
     cloudHe_.assign(e);
     cloudTransferred_ = true;
-    correctEjection_ = true;
+}
+
+void IsothermalFilmSolver::assignTransferSources() {
+    // filmCloudTransfer's sources over deltaT plus filmVoFTransfer's rates.
+    const auto nc = static_cast<std::size_t>(ctx_->nCells());
+    std::vector<scalar> a(nc, scalar(0)), e(a);
+    std::vector<Vec3> u(nc, Vec3{});
+    const auto dt = static_cast<scalar>(time_->deltaT());
+    const bool c = cloudPartA_.size() == nc, v = vofPartA_.size() == nc;
+    for (std::size_t i = 0; i < nc; ++i) {
+        if (c) {
+            a[i] = cloudPartA_[i] / dt;
+            e[i] = cloudPartE_[i] / dt;
+            u[i] = cloudPartU_[i] / dt;
+        }
+        if (v) {
+            a[i] += vofPartA_[i];
+            e[i] += vofPartE_[i];
+            u[i] = u[i] + vofPartU_[i];
+        }
+    }
+    cloudAlpha_.assign(a);
+    cloudU_.assign(u);
+    cloudHe_.assign(e);
+    cloudTransferred_ = true;
+    if (ejRate_.size() == 0) ejRate_.assign(std::vector<scalar>(nc, scalar(0)));
 }
 
 void IsothermalFilmSolver::correctEjection() {
@@ -1489,11 +1524,10 @@ void IsothermalFilmSolver::setVoFTransferRates(const std::vector<scalar>& mass, 
         e[c] = energy[j] / V;
         u[c] = momentum[j] / V;
     }
-    cloudAlpha_.assign(a);
-    cloudU_.assign(u);
-    cloudHe_.assign(e);
-    cloudTransferred_ = true;
-    if (ejRate_.size() == 0) ejRate_.assign(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
+    vofPartA_ = std::move(a);
+    vofPartE_ = std::move(e);
+    vofPartU_ = std::move(u);
+    assignTransferSources();
 }
 
 void IsothermalFilmSolver::vofTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy,

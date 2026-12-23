@@ -196,9 +196,14 @@ private:
     Array<scalar> ejRate_;
     std::vector<double> ejDiameter_, magSfH_;
     // filmVoFTransfer: its coefficients. The VoF's rates use the cloud
-    // source arrays as rates per volume (not per time step).
+    // source arrays as rates per volume (not per time step); with a cloud
+    // too (filmCloudTransfer) the arrays hold the sum of the cloud's
+    // sources over deltaT and the VoF's rates, each kept here per cell.
     bool vofTransfer_ = false;
     double deltaFactorToVoF_ = 1, alphaToVoF_ = 0.5, vofRateCoeff_ = 0.1;
+    std::vector<scalar> cloudPartA_, cloudPartE_, vofPartA_, vofPartE_;
+    std::vector<Vec3> cloudPartU_, vofPartU_;
+    void assignTransferSources();
     // The divisor of the cloud source arrays: deltaT for a cloud's
     // per-step sources, 1 for the VoF transfer's rates.
     scalar cloudDt() const { return vofTransfer_ ? scalar(1) : static_cast<scalar>(time_->deltaT()); }

@@ -2508,8 +2508,8 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                 });
             }
             // filmCloudTransfer: the film patch of the fluid's cloud.
-            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch && s->pimple) {
-                lagrangian::KinematicCloud* c = s->pimple->foundationCloud();
+            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch && (s->pimple || s->vof)) {
+                lagrangian::KinematicCloud* c = s->pimple ? s->pimple->foundationCloud() : s->vof->foundationCloud();
                 if (c && c->surfaceFilmModel()) {
                     if (c->filmAttached())
                         io::refuse("filmCloudTransfer", where + ": a cloud next to more than one film patch");
@@ -2541,8 +2541,8 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                                               "(a compressibleVoF region and a film next to each other)");
     }
     for (auto& rp : regions_)
-        if (rp->pimple)
-            if (lagrangian::KinematicCloud* c = rp->pimple->foundationCloud())
+        if (rp->pimple || rp->vof)
+            if (lagrangian::KinematicCloud* c = rp->pimple ? rp->pimple->foundationCloud() : rp->vof->foundationCloud())
                 if (c->surfaceFilmModel() && !c->filmAttached())
                     io::refuse("filmCloudTransfer", "region " + rp->name +
                                                         ": the cloud's cloudFilmTransfer has no film region with a "
@@ -2622,7 +2622,7 @@ void ChtMultiRegionSolver::refreshVoFFilmTransfer(Region& r) {
 // velocity on the film patch), the cloud's evolve, then the parcels it put
 // on the film as the film's sources (filmCloudTransfer).
 void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
-    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : nullptr;
+    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : r.vof ? r.vof->foundationCloud() : nullptr;
     if (!c) return;
     FilmSurfaceLink* L = nullptr;
     for (auto& l : filmLinks_)
@@ -2638,7 +2638,7 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
             const label sf = L->toFilmH[static_cast<std::size_t>(k)];
             delta[static_cast<std::size_t>(k)] = dI[static_cast<std::size_t>(fOwner[static_cast<std::size_t>(sf)])];
         }
-        const std::vector<Vec3> Ub = r.fluid->U().boundary().toHost();
+        const std::vector<Vec3> Ub = filmNbrU(r).boundary().toHost();
         std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
         for (label k = 0; k < fp->size; ++k)
             Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
@@ -2657,7 +2657,10 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
             c->setFilmEjection(std::move(fe));
         }
     }
-    r.pimple->evolveFoundationCloud();
+    if (r.pimple)
+        r.pimple->evolveFoundationCloud();
+    else
+        r.vof->evolveFoundationCloud();
     if (!L) return;
     // parcelFromCloud sums per fluid patch face; the film takes them over
     // the faces' areas (fromNeighbour).
