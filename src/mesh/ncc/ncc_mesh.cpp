@@ -5,6 +5,7 @@
 // (stitcher.hpp) applied to its geometry.
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -105,6 +106,8 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     sm.nInternalFaces = static_cast<int>(mesh.nInternalFaces());
 
     std::vector<ncc::NccCoupleSpec> specs;
+    std::map<int, int> pairOrigSize;               // mapped patch (combined numbering) -> orig faces of both sides
+    std::map<int, std::pair<int, int>> mappedNbr;  // own mapped patch -> (combined nbr patch, nbr face start)
     for (std::size_t k = 0; k < meshes.size(); ++k) {
         const PolyMesh& m = *meshes[k];
         const int pk = patchStart[k];
@@ -143,6 +146,14 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
                 s.nbrPatch = patchStart[nk] + ni;
                 s.owner = p.coupling.nonConformalOwner ? 1 : 0;
                 specs.push_back(s);
+                if (k == 0) mappedNbr[s.patch] = {s.nbrPatch, faceStart[nk]};
+                pairOrigSize[s.patch] =
+                    static_cast<int>(m.patches[static_cast<std::size_t>(oi)].size) +
+                    static_cast<int>(
+                        meshes[nk]
+                            ->patches[static_cast<std::size_t>(findPatchIn(
+                                *meshes[nk], meshes[nk]->patches[static_cast<std::size_t>(ni)].coupling.originalPatch))]
+                            .size);
             }
         }
         for (label i = 0; i < np; ++i) {
@@ -162,6 +173,15 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     }
 
     auto res = std::make_shared<ncc::StitchResult>(ncc::stitch(sm, specs));
+    res->pairOrigSize.assign(mesh.patches.size(), -1);
+    res->nbrPolyFaces.assign(mesh.patches.size(), {});
+    for (const auto& [pi, nb] : mappedNbr) {
+        std::vector<int> f = res->polyFaces[static_cast<std::size_t>(nb.first)];
+        for (int& x : f) x -= nb.second;
+        res->nbrPolyFaces[static_cast<std::size_t>(pi)] = std::move(f);
+    }
+    for (const auto& [pi, n] : pairOrigSize)
+        if (pi < static_cast<int>(mesh.patches.size())) res->pairOrigSize[static_cast<std::size_t>(pi)] = n;
     if (meshes.size() > 1) {
         // This mesh's part: its patches and its faces.
         const std::size_t npOwn = mesh.patches.size();

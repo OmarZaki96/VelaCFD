@@ -134,6 +134,10 @@ struct AmiFaceStats {
 };
 AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
 
+// Faces kept for a non-conformal patch on a moving mesh (stitched again at
+// every move): the stitched ones, then placeholders.
+label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
+
 // Area of the overlap of two planar polygons projected onto the plane with
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
@@ -160,5 +164,10 @@ void allowOversetPatches(bool allow);
 // as cyclicAMI pairs.
 void allowMovingNonConformalStitch(bool allow);
 bool movingNonConformalStitchAllowed();
+// OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall)
+// stitched again at every move: set by the multi-region solver for a case
+// with a moving region.
+void allowMovingRegionCouples(bool allow);
+bool movingRegionCouplesAllowedNow();
 
 }  // namespace vela

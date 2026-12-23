@@ -103,6 +103,9 @@ public:
     // (with turbulence).
     // OpenFOAM 13 thermophysicalTransportPredictor (alphat from nut).
     void foundationTransportPredict(bool firstOuter);
+    // foamMultiRun moveMesh (first outer corrector): the region's mesh
+    // moves and its couples are stitched again, then correctPhi.
+    void foundationMoveMesh(bool final);
     void foundationMomentum(bool final);
     void foundationEnergy(bool final);
     void foundationPressure(bool final, bool turbulence);

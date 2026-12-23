@@ -309,6 +309,14 @@ struct CnStep {
     const scalar* V00 = nullptr;
 };
 
+// OpenFOAM 13 fvMeshStitcher: the volume fields' values and condition
+// state on the faces of moving couples between regions
+// (nonConformalMappedWall), mapped from the stitch `before` to `after`.
+// `more`: fields the context's registry does not hold.
+void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConformalStitchLayout& before,
+                                        const NonConformalStitchLayout& after,
+                                        const std::vector<fv::volScalarField*>& more = {});
+
 class IncompressibleSolver {
 public:
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
@@ -584,6 +592,15 @@ public:
         return any;
     }
     bool meshMoving() const { return motion_ != nullptr; }
+    // OpenFOAM 13 movingMappedWallVelocity: the velocities of the neighbour
+    // region's faces (its original faces, one per stitched face), or false
+    // when that region does not move (the values stay). Set by the
+    // multi-region solver.
+    using MappedWallVelocityFn = std::function<bool(const std::string& region, const std::vector<int>& nbrPolyFaces,
+                                                    double deltaT, std::vector<Vec3>& Up)>;
+    void setMappedWallVelocity(MappedWallVelocityFn fn) { mappedWallVelocity_ = std::move(fn); }
+    // The mesh at its current points (the moved mesh of a moving mesh).
+    const PolyMesh& currentPolyMesh() const { return movedMesh_ ? *movedMesh_ : *polyMesh_; }
     // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
     // and the pressure equation's flux correction uses its old time level.
     bool meshDynamic() const { return motion_ != nullptr || refinement_ != nullptr; }
@@ -841,6 +858,7 @@ protected:
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    MappedWallVelocityFn mappedWallVelocity_;
     std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.

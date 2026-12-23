@@ -858,6 +858,18 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
     profileMark("turbulence");
 }
 
+void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
+    if (!meshMoving()) return;
+    const io::Dictionary& d = algorithmDict();
+    if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
+        io::refuse("dynamicMesh", "moveMeshOuterCorrectors in a foamMultiRun region");
+    // fluid::preSolve: divrhoU = div(absolute(phi)) on the mesh before the
+    // move, for correctPhi.
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+    if (correctPhi) storeDivRhoU();
+    moveMesh(correctPhi, final);
+}
+
 void BuoyantPimpleSolver::foundationMomentum(bool final) {
     const io::Dictionary& d = algorithmDict();
     storePrevIterRho();

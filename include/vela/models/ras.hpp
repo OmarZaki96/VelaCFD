@@ -59,6 +59,9 @@ struct WallData {
     // fvMatrix::setValues. [nCells]
     Array<scalar> fractionMask;
     mutable Array<scalar> wallCellValue;
+    // The patches with wall functions (makeWallData), for the faces of
+    // couples between regions, which the poly mesh does not have.
+    std::vector<bool> wallFunctionPatches;
 };
 
 // Sets the fractions above when `fvMesh` is stitched (else leaves them

@@ -41,6 +41,13 @@ std::vector<T> toValues(const std::vector<double>& v) {
     return out;
 }
 
+// Faces of patch i as a volume field's values are written: the stitched
+// faces of a moving couple between regions (the rest are placeholders).
+label volWrittenSize(const fv::FvContext& ctx, std::size_t i) {
+    const Patch& p = ctx.patches()[i];
+    return p.type == "nonConformalMappedWall" ? ctx.mesh().writtenPatchSize(static_cast<label>(i)) : p.size;
+}
+
 template <class T>
 void appendDoubles(std::vector<double>& out, const T& v) {
     constexpr int nc = FieldTraits<T>::nComponents;
@@ -161,7 +168,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         pd.valueUniform = false;
         pd.value.clear();
         if (pd.hasValue) {
-            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+            for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+                appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
         // The plenum state of plenumPressure (v1912 writes it back).
         if constexpr (std::is_same_v<T, scalar>) {
@@ -238,7 +246,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         if (pd.hasValue) {
-            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+            for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+                appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
         out.patches.push_back(std::move(pd));
     }
@@ -408,7 +417,8 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
         if (!pd.hasValue) continue;
         pd.valueUniform = false;
         pd.value.clear();
-        for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+            appendDoubles(pd.value, b[patches[i].start - nInt + f]);
     }
     return out;
 }

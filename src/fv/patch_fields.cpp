@@ -651,6 +651,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedFilmPressure (OpenFOAM Foundation film regions)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
+            "movingMappedWallVelocity (OpenFOAM Foundation foamMultiRun)",
             "rotatingWallVelocity",
             "translatingWallVelocity",
             "fixedShearStress",
@@ -907,6 +908,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "fixedValue" || t == "movingWallVelocity") {
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+    }
+    // OpenFOAM 13 movingMappedWallVelocity: a fixed value the moving-mesh
+    // solver sets from the neighbour region's wall motion.
+    if (t == "movingMappedWallVelocity") {
+        if constexpr (FieldTraits<T>::nComponents != 3) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+        }
     }
     if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     if (t == "uniformFixedValue") {

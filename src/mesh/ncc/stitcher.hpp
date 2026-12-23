@@ -93,6 +93,13 @@ struct StitchResult {
     // Face k of a patch couples with face k of its neighbour patch.
     std::vector<std::vector<int>> polyFaces;
     std::vector<std::vector<D3>> Sf, Cf;
+    // nonConformalMappedWall patches (set by the caller): the faces of its
+    // original patch plus those of the neighbour region's (-1 elsewhere),
+    // which size the faces kept on a moving mesh, the same on both sides.
+    std::vector<int> pairOrigSize;
+    // And the neighbour region's original (poly) face of each stitched face,
+    // in that region's numbering.
+    std::vector<std::vector<int>> nbrPolyFaces;
     // The mesh faces whose area or centre the stitch changes (original
     // patch faces and faces at their edges), with the new geometry.
     std::vector<int> changedFaces;

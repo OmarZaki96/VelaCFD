@@ -163,7 +163,12 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     const label nG = cp.nGhosts, nPI = mesh.nPolyInternalFaces();
     std::vector<label> sideOfPatch(static_cast<std::size_t>(np), -1), origOfPatch(static_cast<std::size_t>(np), -1);
     bool any = false;
-    for (const Patch& p : patches) any = any || (p.type == "nonConformalCyclic" && p.coupling.stitchMoving);
+    // Couples between regions (nonConformalMappedWall): their stitched faces
+    // are boundary faces of the patch; the other side is in another region.
+    auto movingSide = [](const Patch& p) {
+        return (p.type == "nonConformalCyclic" || p.type == "nonConformalMappedWall") && p.coupling.stitchMoving;
+    };
+    for (const Patch& p : patches) any = any || movingSide(p);
     if (!any) return L;
     const MeshGeometry& g = mesh.hostGeometry();
     if (!g.stitch) throw std::logic_error("non-conformal couples: the mesh was not stitched");
@@ -172,9 +177,10 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = patches[static_cast<std::size_t>(pi)];
-        if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;
+        if (!movingSide(p)) continue;
+        const bool mapped = p.type == "nonConformalMappedWall";
         const label oi = findPatch(patches, p.coupling.originalPatch);
-        if (oi < 0) throw std::runtime_error("nonConformalCyclic patch " + p.name + ": no original patch");
+        if (oi < 0) throw std::runtime_error(p.type + " patch " + p.name + ": no original patch");
         const Patch& op = patches[static_cast<std::size_t>(oi)];
         const label origPolyStart = op.start - nG;
         if (origOfPatch[static_cast<std::size_t>(oi)] < 0) {
@@ -206,13 +212,23 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
             L.origs.push_back(std::move(o));
         }
         NonConformalStitchLayout::Side s;
-        const label gs = cp.patchGhostStart[static_cast<std::size_t>(pi)];
-        s.ghost0 = nPI + gs;
+        s.patch = pi;
+        s.mapped = mapped;
         s.nActive = cp.stitchedPatchSize[static_cast<std::size_t>(pi)];
         s.orig = origOfPatch[static_cast<std::size_t>(oi)];
-        for (label k = 0; k < s.nActive; ++k) {
-            s.origFace.push_back(cp.ghostFace[static_cast<std::size_t>(gs + k)] - origPolyStart);
-            s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(s.ghost0 + k)]));
+        if (mapped) {
+            s.ghost0 = p.start;
+            for (label k = 0; k < s.nActive; ++k) {
+                s.origFace.push_back(mesh.polyFaces()[static_cast<std::size_t>(p.start + k)] - origPolyStart);
+                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(p.start + k)]));
+            }
+        } else {
+            const label gs = cp.patchGhostStart[static_cast<std::size_t>(pi)];
+            s.ghost0 = nPI + gs;
+            for (label k = 0; k < s.nActive; ++k) {
+                s.origFace.push_back(cp.ghostFace[static_cast<std::size_t>(gs + k)] - origPolyStart);
+                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(s.ghost0 + k)]));
+            }
         }
         sideOfPatch[static_cast<std::size_t>(pi)] = static_cast<label>(L.sides.size());
         L.sides.push_back(std::move(s));
@@ -220,6 +236,7 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     for (label pi = 0; pi < np; ++pi) {
         const label si = sideOfPatch[static_cast<std::size_t>(pi)];
         if (si < 0) continue;
+        if (patches[static_cast<std::size_t>(pi)].type == "nonConformalMappedWall") continue;  // other region
         const label ni = findPatch(patches, patches[static_cast<std::size_t>(pi)].coupling.neighbourPatch);
         L.sides[static_cast<std::size_t>(si)].nbr = ni < 0 ? -1 : sideOfPatch[static_cast<std::size_t>(ni)];
     }
@@ -230,6 +247,40 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     const Lists nc = sumIntoOrig(L, magSfs, errMagSfs, false);
     for (std::size_t j = 0; j < L.origs.size(); ++j) L.origs[j].ncMagSf = nc[j];
     return L;
+}
+
+std::vector<NonConformalPatchFaceMap> nonConformalMappedPatchMaps(const NonConformalStitchLayout& before,
+                                                                  const NonConformalStitchLayout& after) {
+    std::vector<NonConformalPatchFaceMap> maps;
+    if (after.empty()) return maps;
+    checkSameOrigs(before, after);
+    for (std::size_t i = 0; i < after.sides.size(); ++i) {
+        const auto& s = after.sides[i];
+        if (!s.mapped) continue;
+        const auto& s0 = before.sides.at(i);
+        if (s0.patch != s.patch) throw std::logic_error("non-conformal couples: the stitch layouts do not match");
+        // The faces before on each original face, and their area.
+        std::unordered_map<label, std::vector<label>> onOrig;
+        for (label k = 0; k < s0.nActive; ++k) onOrig[s0.origFace[static_cast<std::size_t>(k)]].push_back(k);
+        NonConformalPatchFaceMap m;
+        m.patch = s.patch;
+        m.nFaces = s.nActive;
+        m.offsets.push_back(0);
+        for (label k = 0; k < s.nActive; ++k) {
+            const auto it = onOrig.find(s.origFace[static_cast<std::size_t>(k)]);
+            if (it != onOrig.end()) {
+                scalar total = 0;
+                for (const label j : it->second) total += s0.magSf[static_cast<std::size_t>(j)];
+                for (const label j : it->second) {
+                    m.from.push_back(j);
+                    m.weight.push_back(s0.magSf[static_cast<std::size_t>(j)] / std::max(total, std::sqrt(kVSmall)));
+                }
+            }
+            m.offsets.push_back(static_cast<label>(m.from.size()));
+        }
+        maps.push_back(std::move(m));
+    }
+    return maps;
 }
 
 template <class T>
@@ -346,10 +397,15 @@ std::vector<std::pair<label, Vec3>> nonConformalErrorAreas(const NonConformalSti
     checkSameOrigs(before, after);
     // The mesh velocity of each stitched face: the larger of its two
     // original faces' centre speeds, then the area-weighted mean per
-    // original face (the error faces count with no speed).
+    // original face (the error faces count with no speed, and so do the
+    // faces of couples between regions, which are not coupled patches).
     Lists speed;
     for (const auto& s : after.sides) {
-        std::vector<scalar> v(static_cast<std::size_t>(s.nActive));
+        std::vector<scalar> v(static_cast<std::size_t>(s.nActive), scalar(0));
+        if (s.mapped) {
+            speed.push_back(std::move(v));
+            continue;
+        }
         const auto& o = after.origs[static_cast<std::size_t>(s.orig)];
         const auto& o0 = before.origs[static_cast<std::size_t>(s.orig)];
         for (std::size_t k = 0; k < v.size(); ++k) {

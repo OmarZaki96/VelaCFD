@@ -748,8 +748,25 @@ cuts, each region gets the coupled faces in the same order on both sides
 face stays on the original patch and its `nonConformalError` patch. The
 coupled faces are wall faces (patch-normal delta). The multiRegion/CHT
 misalignedDuct tutorial matches OpenFOAM 13 to round-off over 5 steps
-(gate `foundationRegionNcc`). Refused: these couples on moving meshes,
-in decomposed cases, with a transform, and outside the multi-region
+(gate `foundationRegionNcc`).
+
+When a region of the case moves, all regions move first and then every
+region with such couples is stitched again with all the moved points, as
+OpenFOAM 13 does. The coupled faces keep fixed storage (unused slots are
+placeholders), and the boundary values and condition state of the
+coupled faces are carried across each restitch: area-weighted over the
+old faces on the same original face, and a face over a part that had no
+coupled faces before takes OpenFOAM 13's per-condition value (zero for
+`movingMappedWallVelocity` and `noSlip`, the cell value for the others,
+a zero gradient for `fixedFluxPressure`). `movingMappedWallVelocity`
+takes the neighbour wall's motion; wall functions and the near-wall
+distance include the coupled faces, and the wall distance wave crosses
+sliding `nonConformalCyclic` faces one side at a time as OpenFOAM 13
+does. The multiRegion/CHT notchedRoller tutorial (rotating fluid zone,
+rotating roller, static block) matches OpenFOAM 13 to about 1e-7 over 3
+steps with its own schemes and to 1e-8 with upwind turbulence (gate
+`foundationRegionNcc` case "moving"). Refused: these couples in
+decomposed cases, with a transform, and outside the multi-region
 solvers.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's

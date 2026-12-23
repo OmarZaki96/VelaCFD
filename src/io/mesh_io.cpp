@@ -332,8 +332,11 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     }
     bool stitchMoving = false;
     // Couples between regions (nonConformalMappedWall) are stitched with
-    // the neighbour region's mesh, on static meshes only.
-    if (hasMappedCouple && nonConformalMeshMoves(dir))
+    // the neighbour region's mesh. When any region of the case moves (the
+    // multi-region solver allows the moving stitch), every region with such
+    // couples is stitched again at each move, its own mesh moving or not.
+    const bool mappedMoving = hasMappedCouple && movingRegionCouplesAllowedNow();
+    if (hasMappedCouple && !mappedMoving && nonConformalMeshMoves(dir))
         refuse("dynamicMesh",
                (fs::path(dir) / "boundary").string() +
                    ": non-conformal couples between regions (nonConformalMappedWall) on moving meshes are "
@@ -342,6 +345,10 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         stitchMoving = movingNonConformalStitchAllowed();
         stitchable = stitchMoving;
     }
+    if (mappedMoving && !stitchable)
+        refuse("dynamicMesh", (fs::path(dir) / "boundary").string() +
+                                  ": moving non-conformal couples between regions in decomposed cases are not "
+                                  "supported yet");
     if (!nonConformal.empty() && !stitchable)
         notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
                                "OpenFOAM 13 non-conformal couples on moving meshes (other than in "
@@ -397,6 +404,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
                 p.coupling.neighbourPatch = d.get<std::string>("neighbourPatch");
                 p.coupling.neighbourRegion = d.get<std::string>("neighbourRegion");
                 p.coupling.nonConformalOwner = d.getOrDefault<bool>("owner", false);
+                p.coupling.stitchMoving = mappedMoving;
                 const std::string tt = d.getOrDefault<std::string>("transformType", "none");
                 if (tt != "none")
                     refuse("nonConformalMappedWall", "patch " + name + ": transformType " + tt +
@@ -411,7 +419,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             }
             // A moving couple's nonConformalError patches: two faces per
             // face of their original patch (FvMesh).
-            if (info.type == "nonConformalError" && stitchMoving) {
+            if (info.type == "nonConformalError" && (stitchMoving || mappedMoving)) {
                 readCoupling(d, p.coupling);
                 p.coupling.stitchMoving = true;
             }

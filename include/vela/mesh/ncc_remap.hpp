@@ -54,6 +54,8 @@ struct NonConformalStitchLayout {
         label nActive = 0;            // its stitched faces (the rest are placeholders)
         label orig = -1;              // index into origs
         label nbr = -1;               // index into sides
+        label patch = -1;             // its patch
+        bool mapped = false;          // a couple between regions (nonConformalMappedWall)
         std::vector<label> origFace;  // per stitched face: its original face (patch-local)
         std::vector<scalar> magSf;
     };
@@ -69,6 +71,30 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh);
 template <class T>
 void remapNonConformalValues(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                              Array<T>& field);
+
+// The patch fields of a couple between regions across a new stitch
+// (conformedFvPatchField conform then unconform): each stitched face of
+// `after` takes the area-weighted mean of the faces of `before` on the same
+// patch and original face; a face whose original face that patch did not
+// cover before has none (unmapped: the condition's fallback).
+struct NonConformalPatchFaceMap {
+    label patch = -1;
+    label nFaces = 0;            // stitched faces after (the rest are placeholders)
+    std::vector<label> offsets;  // nFaces + 1, into from and weight
+    std::vector<label> from;     // patch-local faces before
+    std::vector<scalar> weight;
+    template <class T>
+    T operator()(const T* old, label k, const T& unmapped) const {
+        const label a = offsets[static_cast<std::size_t>(k)], b = offsets[static_cast<std::size_t>(k) + 1];
+        if (a == b) return unmapped;
+        T v = old[from[static_cast<std::size_t>(a)]] * weight[static_cast<std::size_t>(a)];
+        for (label i = a + 1; i < b; ++i)
+            v += old[from[static_cast<std::size_t>(i)]] * weight[static_cast<std::size_t>(i)];
+        return v;
+    }
+};
+std::vector<NonConformalPatchFaceMap> nonConformalMappedPatchMaps(const NonConformalStitchLayout& before,
+                                                                  const NonConformalStitchLayout& after);
 
 // A volumetric flux (phi).
 void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,

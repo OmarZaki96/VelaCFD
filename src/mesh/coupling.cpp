@@ -1281,8 +1281,6 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
     return overlapArea(a, b, o, n);
 }
 
-namespace {
-
 // The number of ghosts kept for a nonConformalCyclic patch on a moving mesh
 // (stitched again at every move, with a changing number of faces): the
 // face fields keep their size, the faces beyond the stitched ones are
@@ -1293,6 +1291,8 @@ label nonConformalGhostCapacity(label nOrig, label nNbrOrig) {
     if (const char* e = std::getenv("VELA_NCC_GHOST_FACTOR"); e && *e) factor = std::max(1, std::atoi(e));
     return factor * (nOrig + nNbrOrig) + 64;
 }
+
+namespace {
 
 label patchIndex(const PolyMesh& mesh, const std::string& name) {
     for (std::size_t i = 0; i < mesh.patches.size(); ++i)
@@ -1425,6 +1425,13 @@ thread_local bool movingStitchAllowed = false;
 
 void allowMovingNonConformalStitch(bool allow) { movingStitchAllowed = allow; }
 bool movingNonConformalStitchAllowed() { return movingStitchAllowed; }
+
+namespace {
+bool movingRegionCouplesAllowed = false;
+}
+
+void allowMovingRegionCouples(bool allow) { movingRegionCouplesAllowed = allow; }
+bool movingRegionCouplesAllowedNow() { return movingRegionCouplesAllowed; }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;

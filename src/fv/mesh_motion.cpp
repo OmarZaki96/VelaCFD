@@ -481,9 +481,10 @@ bool& MeshMotion::motionSolverOnly() {
 }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
-                                            const io::MeshExtras& extras) {
+                                            const io::MeshExtras& extras, const std::string& region) {
     namespace fs = std::filesystem;
-    const fs::path file = fs::path(caseDir) / "constant" / "dynamicMeshDict";
+    const fs::path file = region.empty() ? fs::path(caseDir) / "constant" / "dynamicMeshDict"
+                                         : fs::path(caseDir) / "constant" / region / "dynamicMeshDict";
     if (!fs::exists(file)) return nullptr;
     io::ParseOptions po;
     po.caseDir = caseDir;
