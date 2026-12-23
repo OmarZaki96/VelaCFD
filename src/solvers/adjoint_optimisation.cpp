@@ -996,15 +996,11 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 io::refuse("adjointOptimisation turbulence",
                            "adjointLaminar with a turbulent primal flow (frozen turbulence)");
         } else if (model == "adjointSpalartAllmaras") {
-            // One adjoint model per adjoint solver, on its primal solver's
-            // model. Several adjoint solvers on one primal solver are not
-            // validated yet.
-            std::vector<label> perPrimal(static_cast<std::size_t>(nPrimalSolvers()), 0);
+            // One adjoint model per (non-null) adjoint solver, on its primal
+            // solver's model; several adjoint solvers may share one primal.
             for (label k = 0; k < nAdjointSolvers(); ++k) {
                 activateAdjoint(k);
-                if (++perPrimal[static_cast<std::size_t>(adjointPrimal_)] > 1)
-                    io::refuse("adjointSpalartAllmaras",
-                               "adjointSpalartAllmaras with several adjoint solvers on one primal solver");
+                if (isNullAdjoint_) continue;  // no adjoint fields, no adjoint model
                 saRead(ar);
             }
             activateAdjoint(0);
@@ -3534,12 +3530,20 @@ int AdjointOptimisationSolver::runOptimisation() {
             if (!isNullAdjoint_)
                 subCycledSolve(true);
             else if (time_->writeTime())
-                writeAll();  // (adjointNull::solve does nothing)
+                // adjointNull::solve does nothing and writes no fields (a
+                // field write here would show the sensitivities' da of the
+                // solvers before it): only its uniform/solvers entry.
+                v2412Layout_ ? writeUniformV2412() : writeAll();
+            // v2412 adjointSolverManager::solveAdjointEquations: each
+            // solver's sensitivities right after its solution, so a later
+            // solver's write time sees this one's solved da.
+            if (v2412Layout_) computeSensitivities();
         }
-        for (label k = 0; k < nAdjointSolvers(); ++k) {
-            activateAdjoint(k);
-            computeSensitivities();
-        }
+        if (!v2412Layout_)
+            for (label k = 0; k < nAdjointSolvers(); ++k) {
+                activateAdjoint(k);
+                computeSensitivities();
+            }
         activateAdjoint(0);
         // The topology sensitivities of this cycle go with its time.
         if (topO_ && time_->writeTime()) writeUniformV2412();

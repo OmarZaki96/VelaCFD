@@ -1208,7 +1208,7 @@ estimate = 300
 
 [[gate]]
 name = "adjointTopologyV2412"
-title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces, ISQP, Spalart-Allmaras) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120

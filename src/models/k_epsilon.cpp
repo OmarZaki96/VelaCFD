@@ -1196,10 +1196,16 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         eqn -= lap;
         eqn = std::move(eqn) == ones;
+        // v2412: + fvOptions(scaleDims, y) (scaleDims 1), constrain, correct
+        // (topOSource adds its porosity term to yWall).
+        const bool opts = io::v2412Dialect();
+        if (opts) mc.services.addSources(eqn);
         const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+        if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
         mc.services.logSolve(perf);
+        if (opts) mc.services.correctField(y);
         initialResidual = perf.empty() ? 0 : perf[0].initialResidual;
         if (pinned) {
             ctx.unpinGhosts(y.internal().data());

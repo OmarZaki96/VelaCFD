@@ -164,6 +164,25 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
     topO_ = std::make_unique<TopO>();
     TopO& t = *topO_;
     log_ << "designVariables type : topO\n";
+    // sensitivityTopO: includeDistance defaults to the adjoint turbulence
+    // model's (true for adjointSpalartAllmaras); adjointEikonalSolver's
+    // epsilon defaults to the wall distance's advectionDiffusion one.
+    t.includeDistance = dv.getOrDefault<bool>("includeDistance", sa_ != nullptr);
+    if (t.includeDistance && !sa_)
+        io::refuse("includeDistance", "distance sensitivities without an adjoint turbulence model that uses them");
+    includeDistance_ = includeDistance_ || t.includeDistance;
+    {
+        scalar eps = 0.1;
+        if (const io::Dictionary* wd = case_.fvSchemes().findDict("wallDist"))
+            if (const io::Dictionary* ad = wd->findDict("advectionDiffusionCoeffs"))
+                eps = ad->getOrDefault<scalar>("epsilon", scalar(0.1));
+        if (const io::Dictionary* ed = dv.findDict("adjointEikonalSolver")) {
+            t.eikonalIters = ed->getOrDefault<label>("iters", 1000);
+            t.eikonalTolerance = ed->getOrDefault<scalar>("tolerance", scalar(1e-6));
+            eps = ed->getOrDefault<scalar>("epsilon", eps);
+        }
+        t.eikonalEpsilon = eps;
+    }
 
     // topOZones.
     const auto zoneCells = [&](const std::string& key) {
@@ -339,13 +358,13 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
         for (const auto& p : patches)
             if (isWallPatchType(p.type))
                 for (label i = 0; i < p.size; ++i) t.alpha[m.owner[p.start + i]] = 1;
-    topOUpdate(std::vector<scalar>(static_cast<std::size_t>(nc), 0));
-
-    // The Brinkman sinks read beta.
+    // The Brinkman sinks read beta (bound first: the wall distance
+    // recomputed by the update below carries them, as in v2412).
     fv::TopOBinding b;
     b.beta = [this]() { return static_cast<const scalar*>(topO_->beta->internal().data()); };
     b.betaMax = t.betaMax;
     for (const auto& o : fvOptions_->options()) fv::bindTopOSource(*o, b);
+    topOUpdate(std::vector<scalar>(static_cast<std::size_t>(nc), 0));
 }
 
 void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction) {
@@ -383,6 +402,14 @@ void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction
         for (label c = 0; c < nc; ++c) beta[c] = arg[c];
     }
     t.beta->correctBoundaryConditions();
+    // wallDist::try_movePoints: the wall distance is recomputed, as its
+    // equation may carry the topOSource term (v2412 advectionDiffusion).
+    const label active = activePrimal_;
+    for (label k = 0; k < nPrimalSolvers(); ++k) {
+        activatePrimal(k);
+        turbulence_->meshMoved();
+    }
+    activatePrimal(active);
     writeTopOIsoSurface();
 }
 
@@ -493,10 +520,42 @@ void AdjointOptimisationSolver::topOSensitivities() {
             applied = fv::topOSourceSensitivities(*o, primalName(U_->name()), beta, nc, mom.data()) || applied;
         if (applied)
             for (label c = 0; c < nc; ++c) sens[c] += mom[c];
+        // adjointSpalartAllmaras::topologySensitivities: nuTilda nuaTilda
+        // through the options on nuTilda.
+        if (sa_) {
+            const std::vector<scalar> nt = saNuTilda();
+            const scalar* nua = nuaTilda_->internal().data();
+            std::vector<scalar> tm(static_cast<std::size_t>(nc));
+            for (label c = 0; c < nc; ++c) tm[c] = nt[c] * nua[c];
+            bool turb = false;
+            for (const auto& o : fvOptions_->options())
+                turb = fv::topOSourceSensitivities(*o, primalName("nuTilda"), beta, nc, tm.data()) || turb;
+            if (turb)
+                for (label c = 0; c < nc; ++c) sens[c] += tm[c];
+        }
     }
     for (const Objective& o : objectives_)
         if (o.percentage)
             for (label c = 0; c < nc; ++c) sens[c] += o.weight * o.dJdb;
+    // assembleSensitivities: the adjoint eikonal equation, then d da through
+    // the options on the wall distance (yWall).
+    if (!isNullAdjoint_ && sa_ && t.includeDistance) {
+        eikonalIters_ = t.eikonalIters;
+        eikonalTolerance_ = t.eikonalTolerance;
+        eikonalEpsilon_ = t.eikonalEpsilon;
+        solveAdjointEikonal(saDistanceSensitivities());
+        daWritten_ = true;
+        const std::vector<scalar> d = saY();
+        mem::synchronize();
+        const scalar* da = da_->internal().data();
+        std::vector<scalar> ds(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) ds[c] = d[c] * da[c];
+        bool dist = false;
+        for (const auto& o : fvOptions_->options())
+            dist = fv::topOSourceSensitivities(*o, "yWall", beta, nc, ds.data()) || dist;
+        if (dist)
+            for (label c = 0; c < nc; ++c) sens[c] += ds[c];
+    }
     // zeroSensInFixedPorousZones.
     if (t.adjointPorous.empty()) {
         for (const auto& z : t.fixedPorous)
