@@ -1704,6 +1704,13 @@ script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "cellDecomposer2412"
+title = "postProcess cellDecomposer (v2412 tet decomposition into a mesh region) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/cell_decomposer2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reconstructPointMesh2412"
 title = "reconstructPar with v2412 meshPoint point patches (pointMesh/boundary) against stored v2412 output"
 shard = "utilities"

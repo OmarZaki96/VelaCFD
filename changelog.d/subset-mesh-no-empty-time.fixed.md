@@ -1,0 +1,1 @@
+- `vela subsetMesh -overwrite` no longer leaves an empty start-time directory when there are no fields to subset (OpenFOAM makes the directory only to write into it).

@@ -428,6 +428,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_feature_convert.cpp
   src/utilities/refinement_level.cpp
   src/utilities/post_process.cpp
+  src/utilities/cell_decomposer.cpp
   src/utilities/time_selector.cpp
   src/utilities/foam_restore_fields.cpp
   src/utilities/surface_inertia.cpp

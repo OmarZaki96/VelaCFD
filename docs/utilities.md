@@ -2333,6 +2333,16 @@ aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
 
+v2412's `cellDecomposer` (`system/<name>` with `type cellDecomposer`) runs
+on a case without time directories, where v2412 warns and falls back to
+`constant`: every cell is split into tetrahedra around its cell centre and
+face centres (`decomposeType faceCentre`), and the result goes to
+`constant/<mapRegion>/polyMesh` with dummy `system/<mapRegion>/fvSchemes`
+and `fvSolution` files, as in `mesh/polyDualMesh/missingCorner`. Refused:
+`fields` to map, `selectionMode` other than `all`, other decomposition
+types, meshes with zones or coupled patches, and time directories. Validated
+by the `cellDecomposer2412` gate.
+
 ## foamPostProcess
 
 ```bash

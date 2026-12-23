@@ -31,9 +31,9 @@
 #include <string>
 #include <vector>
 
+#include "cell_decomposer.hpp"
 #include "field_files.hpp"
 #include "time_selector.hpp"
-#include "vela/utilities/foam_hash.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_dicts.hpp"
@@ -43,6 +43,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -591,7 +592,18 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         }
         std::cout << "Create time\n\n";
         const std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
-        if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
+        if (times.empty()) {
+            // v2412's cellDecomposer works on the mesh alone ('constant').
+            std::vector<std::string> names;
+            bool plain = !foundation;
+            for (const std::string& spec : funcSpecs) {
+                const FuncCall call = parseFunc(spec);
+                plain = plain && call.args.empty() && call.named.empty();
+                names.push_back(call.name);
+            }
+            if (plain && isCellDecomposerOnly(caseDir, names)) return runCellDecomposer(caseDir, names);
+            io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
+        }
         for (const io::TimeDir& td : io::listTimes(caseDir)) {
             std::error_code ec;
             if (fs::exists(fs::path(caseDir) / td.name / "polyMesh", ec))

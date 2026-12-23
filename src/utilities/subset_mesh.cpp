@@ -593,7 +593,8 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             }
         }
         std::cout << "Writing subsetted mesh and fields to time " << outTime << "\n";
-        fs::create_directories(root / outTime, ec);
+        // (OpenFOAM makes the time directory only to write a file there.)
+        if (!fields.empty()) fs::create_directories(root / outTime, ec);
         for (const auto& [name, f] : fields) io::writeField((root / outTime / name).string(), f, outTime, wo);
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
