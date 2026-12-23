@@ -35,8 +35,10 @@ public:
 
     // Sets the mixed coefficients of every baffle patch (and its face
     // temperatures) from the current fields. `alphat`: the turbulent
-    // thermal diffusivity, null for laminar flow.
-    void update(const fv::volScalarField* alphat);
+    // thermal diffusivity, null for laminar flow. `storedCpB`: the
+    // thermo's stored boundary Cp (OpenFOAM 13: kappaEff from the stored
+    // kappa/Cp and Cp of the last thermo correct), null for kappa(p, Tw).
+    void update(const fv::volScalarField* alphat, const Array<scalar>* storedCpB = nullptr);
 
     // Type name of the condition.
     static bool isBaffleType(const std::string& type);

@@ -248,6 +248,15 @@ void setFoundationDialect(bool on) {
     setFoundationGeometry(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+
+namespace {
+bool& steadyCorrectorsFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
+bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
 bool& v2412Flag() {
     static bool on = false;
@@ -375,7 +384,8 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                     r.vofCavitationTypes.push_back(type);
-                } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
+                } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
+                           type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
@@ -793,7 +803,7 @@ void Case::reloadSystem() {
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
-                n && n->isStream() && toString(n->stream()) != "1")
+                n && n->isStream() && toString(n->stream()) != "1" && !foundationSteadyCorrectors())
                 notices().approximated(solution, "PIMPLE/nCorrectors",
                                        "a steady run corrects the pressure once per iteration (v1912 SIMPLE); "
                                        "the converged solution is the same");
@@ -859,7 +869,9 @@ void Case::reloadSystem() {
                 steady = !d->stream().empty() && d->stream()[0].isWord("steadyState");
         }
         Dictionary* div = fvSchemes_.findDict("divSchemes");
-        if (div && steady && !div->found("div(phi,Ekp)")) {
+        // OpenFOAM 13's forms (foundationCompressibleForms) keep the two terms
+        // apart in steady runs too.
+        if (div && steady && !div->found("div(phi,Ekp)") && !foundationCompressibleForms()) {
             const Entry* k = div->findEntry("div(phi,K)");
             const Entry* pr = div->findEntry("div(phi,(p|rho))");
             if (k && pr && k->isStream() && pr->isStream()) {

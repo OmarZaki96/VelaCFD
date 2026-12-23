@@ -94,7 +94,7 @@ std::string Notices::relative(const std::string& file) const {
     if (fs::path(file).is_relative() && file.rfind(caseDir_, 0) != 0) return file;
     std::error_code ec;
     const fs::path rel = fs::relative(fs::absolute(fs::path(file), ec), fs::absolute(fs::path(caseDir_), ec), ec);
-    if (ec || rel.empty() || rel.native().rfind("..", 0) == 0) return file;
+    if (ec || rel.empty() || rel.generic_string().rfind("..", 0) == 0) return file;
     return rel.generic_string();
 }
 

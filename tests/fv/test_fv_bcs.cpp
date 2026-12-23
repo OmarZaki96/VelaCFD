@@ -93,6 +93,28 @@ void testFunction1() {
         CHECK(throws([&] { Function1<scalar>::New("x", dict("x tableFile; xCoeffs { file \"/nonexistent/t\"; }")); }));
     }
     CHECK(throws([&] { Function1<scalar>::New("x", dict("x table ((1 0) (0 1));")); }));
+
+    // OpenFOAM v2412 step (1 on the closed interval) and expression.
+    const io::Dictionary st = dict(
+        "s { type step; start 2; duration 3; }"
+        "e { type expression; expression #{ (arg() < 60) ? 273 : 308 #}; }"
+        "f { type expression; expression \"time() >= 1 && !(time() > 2) ? 2*time() : -1\"; }"
+        "v { type expression; expression #{ vector(arg(), 2, 3) #}; }");
+    auto sf = Function1<scalar>::New("s", st);
+    CHECK_NEAR(sf->value(1.9), 0, 0);
+    CHECK_NEAR(sf->value(2), 1, 0);
+    CHECK_NEAR(sf->value(5), 1, 0);
+    CHECK_NEAR(sf->value(5.1), 0, 0);
+    auto ef = Function1<scalar>::New("e", st);
+    CHECK_NEAR(ef->value(59.9), 273, 0);
+    CHECK_NEAR(ef->value(60), 308, 0);
+    auto ff = Function1<scalar>::New("f", st);
+    CHECK_NEAR(ff->value(0.5), -1, 0);
+    CHECK_NEAR(ff->value(1.5), 3, 0);
+    CHECK_NEAR(ff->value(2.5), -1, 0);
+    const Vec3 ev = Function1<Vec3>::New("v", st)->value(4);
+    CHECK(ev.x == 4 && ev.y == 2 && ev.z == 3);
+    CHECK(throws([&] { Function1<scalar>::New("v", st)->value(0); }));
 }
 
 // Box [0,1]^3, 4x3x2 cells: xMin is the inlet (outward normal -x), xMax

@@ -29,6 +29,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/core/platform.hpp"
 
 namespace vela::functionObjects {
 
@@ -976,7 +977,7 @@ SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
     dict.readIfPresent("executeCalls", executeCalls_);
     dict.readIfPresent("writeCalls", writeCalls_);
     dict.readIfPresent("endCalls", endCalls_);
-    if (::geteuid() == 0) {
+    if (platform::runningAsRoot()) {
         host.log() << "--> FOAM Warning : \nSystem calls should not be executed by someone with administrator rights "
                       "for security reasons.\n\n\n\n\n";
         executeCalls_.clear();

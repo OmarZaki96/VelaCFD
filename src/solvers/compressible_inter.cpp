@@ -128,6 +128,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     for (const auto& o : fvOptions_->options()) {
         if (o->type() == "foundationVoFTurbulenceDamping" && io::foundationDialect()) {
             vofDamping_ = true;
+        } else if (o->type() == "explicitPorositySource" && io::foundationDialect()) {
+            // OpenFOAM 13 porosityForce (fvModels.source(rho, U)): the
+            // mixture rho and rho nu = alpha1 mu1 + alpha2 mu2.
+            porosity_ = true;
         } else if (o->type() == "VoFSolidificationMeltingSource") {
             if (!filmApp)
                 io::refuse("compressibleInterFoamFvOptions",
@@ -170,10 +174,14 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                    "on a moving mesh is not implemented yet");
     // With twoPhaseTransport readPhaseTransport takes the phase-limit
     // stabilisation and refuses any other fvModel.
-    if (foundation_ && !twoPhaseTransport && !vofDamping_ && !fvOptions_->options().empty())
+    bool otherModels = false;
+    for (const auto& o : fvOptions_->options())
+        otherModels = otherModels ||
+                      (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping");
+    if (foundation_ && !twoPhaseTransport && otherModels)
         io::refuse("compressibleVoF",
                    "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
-                   "(except VoFTurbulenceDamping)");
+                   "(except VoFTurbulenceDamping and porosityForce)");
     readGravity();
     foundationVoF_ = foundation_;
     // OpenFOAM Foundation compressibleVoF keeps its static-mesh forms on a
@@ -223,6 +231,7 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         if (film_ && !film_->transfersMass() && film_->phaseChange())
             io::refuse("compressibleInterFilmFoam", "surface film phase change is not supported");
     }
+    if (porosity_) fvOptions_->setDensity(rho_.get(), mu_.get());
     if (vofDamping_) {
         // OpenFOAM 13 compressible::VoFTurbulenceDamping: the density-weighted
         // turbulence equations take alpha_i rho_i nu_i^2 of the phases.
@@ -1860,11 +1869,28 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
             const scalar* k0 = KEold_.data();
             const scalar* c1 = contErr1_.data();
             const scalar* c2 = contErr2_.data();
+            // - (U & (fvModels.source(rho, U) & U)): the work of the
+            // momentum sources (porosityForce). The porosity adds its
+            // resistance P to the left-hand side, so the source is -P.
+            Array<scalar> sourceWork;
+            if (porosity_) {
+                fv::fvVectorMatrix P(*U_);
+                fvOptions_->addSup(P);
+                const Array<Vec3> PU = P.applyToPsi();
+                sourceWork = Array<scalar>(nc);
+                const Vec3* pu = PU.data();
+                const Vec3* u = U_->internal().data();
+                scalar* w = sourceWork.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { w[c] = -dot(u[c], pu[c]); });
+            }
+            const scalar* sw = porosity_ ? sourceWork.data() : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])
                                                : rDt * (r[c] * k[c] - r0[c] * k0[c]);
-                    const scalar x = (du[c] + (ddtK + dk[c])) - (c1[c] + c2[c]) * k[c];
+                    scalar x = du[c] + (ddtK + dk[c]);
+                    if (sw) x -= sw[c];
+                    x -= (c1[c] + c2[c]) * k[c];
                     S[c] -= v.m.V[c] * x;
                 });
         } else {
