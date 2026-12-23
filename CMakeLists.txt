@@ -370,6 +370,7 @@ set(VELA_CUDA_SOURCES
   src/fa/kirchhoff_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
+  src/solvers/savage_hutter.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -440,6 +441,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_gmv.cpp
   src/utilities/foam_data_to_fluent.cpp
   src/utilities/single_cell_mesh.cpp
+  src/utilities/slope_mesh.cpp
+  src/utilities/release_area_mapping.cpp
   src/utilities/surface_mesh_import.cpp
   src/utilities/post_channel.cpp
   src/utilities/refine_wall_layer.cpp

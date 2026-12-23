@@ -57,6 +57,8 @@ seed h(lesser name))`, v1912 `h(a) + h(b)`), which sets the order its
 drag models and their coefficients are visited in, and so which
 coefficient goes with which phase pair in the pressure equation; and the
 wall-distance and wall-function details listed with the adjoint and
+the volumetric B-spline product order of adjoint shape optimisation; and
+the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
 ## OpenFOAM v2412 (ESI) syntax

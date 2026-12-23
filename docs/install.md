@@ -84,6 +84,10 @@ with OpenMP threads. Compared with the Linux build it leaves out:
 - MPI, so decomposed cases run with `vela -parallel` only under WSL 2,
 - `#codeStream` and `coded` entries, which compile a library at run time.
 
+The 0.8.0 zip is attached to its release a little after the other files.
+If a release doesn't list the zip yet, run the Linux package or image
+under WSL 2 meanwhile.
+
 Results are the same as the Linux build's: the binary is cross-compiled with
 MinGW-w64 and CI checks the icoFoam cavity against the Linux result.
 
