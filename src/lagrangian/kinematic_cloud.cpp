@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -6118,6 +6119,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             refuse("injectionModels",
                    rel + ": " + key + ": lookup-table injection in a steady cloud is not supported yet");
         readLookupTable(in, rel, d);
+        // OpenFOAM 13 reads parcelsPerSecond as a Function1 of time.
+        if (foundation_) in.pps13 = readTimeFunction(d, "parcelsPerSecond", rel);
         injectors_.push_back(std::move(in));
         return;
     }
@@ -6466,6 +6469,8 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
         // updateMesh: findCellAtPosition (fatal outside the mesh).
         e.cell = findCellAtPosition(e.x);
         if (e.cell < 0) throw std::runtime_error(rel + ": " + in.name + ": cannot find the parcel injection cell");
+        // OpenFOAM 13 locates each injector with a particle (an id each).
+        if (foundation_) ++(*origCounter_);
         in.lookup.push_back(std::move(e));
     }
     need(")");
@@ -6934,11 +6939,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                     mInj = in.mScale13 * in.massFlowRate13f.integrate13(a, b);
                 }
             } else if (in.type == 6) {
-                // LookupTableInjection: parcelsPerSecond per injector, the
-                // injectors' mass flow rates.
+                // LookupTableInjection: the injectors times the integral of
+                // parcelsPerSecond; the injectors' mDot over the time.
                 if (t1 >= 0 && t0 < in.duration) {
                     const double a = std::max(t0, 0.0), b = std::min(t1, in.duration);
-                    nInj = double(in.lookup.size()) * (in.parcelsPerSecond * (b - a));
+                    nInj = double(in.lookup.size()) * in.pps13.integrate13(a, b);
                     for (const Injector::LookupEntry& e : in.lookup) mInj += e.mDot * (b - a);
                 }
             } else if (t1 >= 0 && t0 < in.duration) {
@@ -7057,7 +7062,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     const label nInj = static_cast<label>(in.lookup.size());
                     label posI = k * nInj / newParcels;
                     if (in.randomise && foundation_) {
-                        // randomGenerator::sampleAB<label>(0, n)
+                        // OpenFOAM 13 randomGenerator::sampleAB<label>(0, n)
                         posI = static_cast<label>(rnd13_.sample() % static_cast<std::uint64_t>(nInj));
                     } else if (in.randomise) {
                         // Random::position<label>(0, n - 1)
@@ -9083,7 +9088,8 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const auto oid = P.origId.toHost();
     const auto tid = P.typeId.toHost();
     const auto oproc = P.origProc.toHost();
-    const std::string me = std::to_string(parallel::myRank());
+    // OpenFOAM 13 separates the processor and the record with a blank.
+    const std::string me = std::to_string(parallel::myRank()) + (foundation_ ? " " : "");
     const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
     for (label i = 0; i < n; ++i) {
         const label c = cnt[static_cast<std::size_t>(i)];
@@ -9146,6 +9152,9 @@ void KinematicCloud::writePostFns(double time) {
         const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" +
                                 io::timeName(time, case_.control());
         std::filesystem::create_directories(dir);
+        // OpenFOAM 13 writes the parcel type's property list as the header
+        // even when no parcel has hit (v1912 only once one has).
+        if (foundation_ && f.header.empty()) f.header = postRecord(f, PostHit{}, nullptr, -1, 0, 0, 0);
         for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
             const std::string& pn = mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name;
             std::ofstream os(dir + "/" + pn + (f.v2412 ? ".dat" : ".post"));
@@ -9200,6 +9209,9 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
             f.precision = v->getOrDefault<int>("precision", prec);
         }
+    // OpenFOAM 13's surfaceWriter: writeFormat in the function's dictionary,
+    // ASCII by default.
+    if (foundation_) f.ascii = fd.getOrDefault<std::string>("writeFormat", "ascii") != "binary";
     const double t0 = userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value);
     f.timeOld = t0;
     io::MeshExtras extras;
@@ -9342,6 +9354,73 @@ void writeSurfaceVtp(const std::string& path, const std::string& comment, const 
         os << "        </DataArray>\n";
     }
     os << "      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+// The same surface as OpenFOAM 13's vtk surfaceWriter writes it: legacy VTK
+// (vtkWritePolyData, title sampleSurface), float points and cell fields.
+// ASCII values at the default stream precision (6), separated by blanks
+// with a line break after value 0 + 10k (OpenFOAM's (i > 0 && i % 10 == 0));
+// binary data as big-endian 32-bit words, then a newline.
+void writeSurfaceVtk13(const std::string& path, const std::vector<Vec3>& points, const std::vector<label>& conn,
+                       const std::vector<label>& offsets,
+                       const std::vector<std::pair<const char*, const std::vector<double>*>>& fields, bool ascii) {
+    std::ofstream os(path, std::ios::binary);
+    os << "# vtk DataFile Version 2.0\nsampleSurface\n" << (ascii ? "ASCII" : "BINARY") << "\n";
+    const auto put = [&](const auto& vals) {
+        if (!ascii) {
+            for (const auto v : vals) {
+                std::uint32_t w;
+                if constexpr (std::is_floating_point_v<std::decay_t<decltype(v)>>) {
+                    const float f = static_cast<float>(v);
+                    std::memcpy(&w, &f, 4);
+                } else {
+                    const std::int32_t i = static_cast<std::int32_t>(v);
+                    std::memcpy(&w, &i, 4);
+                }
+                const char b[4] = {char(w >> 24), char(w >> 16), char(w >> 8), char(w)};
+                os.write(b, 4);
+            }
+            os << "\n";
+            return;
+        }
+        std::size_t i = 0;
+        for (const auto v : vals) {
+            if constexpr (std::is_floating_point_v<std::decay_t<decltype(v)>>)
+                os << static_cast<float>(v);
+            else
+                os << v;
+            os << ((i > 0 && i % 10 == 0) ? '\n' : ' ');
+            ++i;
+        }
+        os << "\n";
+    };
+    os << "DATASET POLYDATA\nPOINTS " << points.size() << " float\n";
+    std::vector<double> xyz;
+    xyz.reserve(3 * points.size());
+    for (const Vec3& p : points) {
+        xyz.push_back(p.x);
+        xyz.push_back(p.y);
+        xyz.push_back(p.z);
+    }
+    put(xyz);
+    if (!offsets.empty()) {
+        std::vector<long long> data;
+        label b = 0;
+        for (label e : offsets) {
+            data.push_back(e - b);
+            for (label k = b; k < e; ++k) data.push_back(conn[static_cast<std::size_t>(k)]);
+            b = e;
+        }
+        os << "POLYGONS " << offsets.size() << ' ' << data.size() << "\n";
+        put(data);
+    }
+    if (!fields.empty()) {
+        os << "CELL_DATA " << offsets.size() << "\nFIELD attributes " << fields.size() << "\n";
+        for (const auto& [name, v] : fields) {
+            os << name << " 1 " << v->size() << " float\n";
+            put(*v);
+        }
+    }
 }
 
 // FacePostProcessing::write in a decomposed run: the zone surface merged on
@@ -9515,6 +9594,9 @@ void KinematicCloud::readParticleCollector(const std::string& name, const io::Di
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
             f.precision = v->getOrDefault<int>("precision", prec);
         }
+    // OpenFOAM 13's surfaceWriter: writeFormat in the function's dictionary,
+    // ASCII by default.
+    if (foundation_) f.ascii = fd.getOrDefault<std::string>("writeFormat", "ascii") != "binary";
     const double t0 = userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value);
     f.timeOld = t0;
     const std::string mode = fd.get<std::string>("mode");
@@ -9800,8 +9882,12 @@ void KinematicCloud::writeCollectors(double time) {
                 conn.insert(conn.end(), face.begin(), face.end());
                 offsets.push_back(static_cast<label>(conn.size()));
             }
-            writeSurfaceVtp(dir + "/collector.vtp", "collector", f.points, conn, offsets,
-                            {{"massFlowRate", &rate}, {"massTotal", &tot}}, f.ascii, f.precision);
+            if (foundation_)
+                writeSurfaceVtk13(dir + "/collector.vtk", f.points, conn, offsets,
+                                  {{"massFlowRate", &rate}, {"massTotal", &tot}}, f.ascii);
+            else
+                writeSurfaceVtp(dir + "/collector.vtp", "collector", f.points, conn, offsets,
+                                {{"massFlowRate", &rate}, {"massTotal", &tot}}, f.ascii, f.precision);
         }
         // setModelProperty: the dictionary keeps the values as text.
         f.hasProps = true;
@@ -9859,17 +9945,22 @@ void KinematicCloud::writeFaceFns(double time) {
             const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
             std::filesystem::create_directories(dir);
             for (auto& z : f.zones) {
+                const auto write = [&](const std::vector<Vec3>& pts, const std::vector<label>& conn,
+                                       const std::vector<label>& offsets, const std::vector<double>& mt,
+                                       const std::vector<double>& mr) {
+                    if (foundation_)
+                        writeSurfaceVtk13(dir + "/" + z.name + ".vtk", pts, conn, offsets,
+                                          {{"massTotal", &mt}, {"massFlowRate", &mr}}, f.ascii);
+                    else
+                        writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, pts, conn, offsets,
+                                        {{"massTotal", &mt}, {"massFlowRate", &mr}}, f.ascii, f.precision);
+                };
                 if (!parallel::active()) {
-                    writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, z.points, z.conn, z.offsets,
-                                    {{"massTotal", &z.massTotal}, {"massFlowRate", &z.massFlowRate}}, f.ascii,
-                                    f.precision);
+                    write(z.points, z.conn, z.offsets, z.massTotal, z.massFlowRate);
                     continue;
                 }
                 MergedZone m = mergeZoneAcrossProcessors(z);
-                if (parallel::master())
-                    writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, m.points, m.conn, m.offsets,
-                                    {{"massTotal", &m.massTotal}, {"massFlowRate", &m.massFlowRate}}, f.ascii,
-                                    f.precision);
+                if (parallel::master()) write(m.points, m.conn, m.offsets, m.massTotal, m.massFlowRate);
             }
         }
         if (f.resetOnWrite) {

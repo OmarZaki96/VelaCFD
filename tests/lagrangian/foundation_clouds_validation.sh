@@ -76,6 +76,16 @@
 # the relaxed thermodynamic density, adjustPhi, p limited after the
 # velocity correction, then rho = thermo.rho relaxed), gravity only through
 # the buoyancyForce fvModel, an open outlet and no dispersion.
+# Case lookup: the patch channel with reactingLookupTableInjection (three
+# injectors near the outlet from 2 ms, 600 parcels/s each, randomise):
+# OpenFOAM 13's parcel count (injectors times the parcelsPerSecond integral,
+# the remainder deferred) and mass (the injectors' mDot), the injector of
+# each position drawn by sampleAB<label> from the cloud's generator while
+# the properties take parcelI*n/nParcels; patchPostProcessing on the
+# outlet (parcels leave) and the inlet (none: OpenFOAM 13 still writes the
+# parcel property header), facePostProcessing on a createZones zone of the
+# outlet faces (OpenFOAM 13's legacy VTK surface, ASCII by default). Its
+# postProcessing files must be identical.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -146,6 +156,14 @@ injection() {  # kind
             sizeDistribution { type fixedValue; value 6e-05; }
         }
 EOF
+    elif [ "$1" = lookup ]; then
+        cat <<'EOF'
+        model1
+        {
+            type reactingLookupTableInjection; SOI 0.002; uniformParcelSize volume;
+            inputFile "parcelInjectionProperties"; duration 1; parcelsPerSecond 600; randomise true;
+        }
+EOF
     elif [ "$1" = patch ]; then
         cat <<'EOF'
         model1
@@ -179,6 +197,8 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
+    local lookup=0
+    if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -311,7 +331,7 @@ subModels
     particleForces { sphereDrag; gravity; }
     injectionModels
     {
-$(injection "${kind/mass/patch}")
+$(injection "$([ "$lookup" = 1 ] && echo lookup || echo "${kind/mass/patch}")")
     }
     dispersionModel none;
     patchInteractionModel standardWallInteraction;
@@ -363,7 +383,34 @@ EOF
     [ "$steady" != 0 ] && steadyCase "$c"
     [ "$steady" = 2 ] && steadyStateCase "$c"
     [ "$two" = 1 ] && twoCase "$c"
+    [ "$lookup" = 1 ] && lookupCase "$c"
     return 0
+}
+
+lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
+    local c=$1
+    { header scalarListList parcelInjectionProperties
+      cat <<'EOF'
+(
+    (0.185 0.012 0.02) (6.0 0.1 0) 6e-05 1000 2e-6 350 4100 (1)
+    (0.18 0.025 0.025) (7.0 0 0.05) 8e-05 1000 3e-6 340 4100 (1)
+    (0.175 0.038 0.03) (5.0 -0.1 0) 5e-05 1000 1e-6 360 4100 (1)
+);
+EOF
+    } > "$c/constant/parcelInjectionProperties"
+    { header dictionary createZonesDict
+      echo 'outletZone { type patch; patch outlet; }'
+    } > "$c/system/createZonesDict"
+    python3 - "$c/constant/cloudProperties" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("cloudFunctions {}", """cloudFunctions
+{
+    patchPostProcessing1 { type patchPostProcessing; maxStoredParcels 100; patches (outlet inlet); }
+    facePostProcessing1 { type facePostProcessing; surfaceFormat vtk; resetOnWrite no; log yes; faceZones (outletZone); }
+}""")
+open(p, "w").write(s)
+PY
 }
 
 steadyCase() {  # dir: local time stepping, kEpsilon and a steady cloud
@@ -481,7 +528,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -489,7 +536,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         rm -rf "${REF:?}/$k"
         mkdir -p "$REF/$k/lagrangian/cloud"
         setUp "$WORK/$k" 350 "$k"
-        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 &&
+            { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
+            foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $k"; exit 1; }
         if [ "$k" = steady ] || [ "$k" = steadyState ]; then
             rmdir "$REF/$k/lagrangian/cloud" "$REF/$k/lagrangian"
@@ -500,6 +549,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
             gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
         done
+        if [ -d "$WORK/$k/postProcessing" ]; then
+            (cd "$WORK/$k" && tar -cf - --sort=name --owner=0 --group=0 --mtime=@0 postProcessing) | gzip -9 -n > "$REF/$k/postProcessing.tar.gz"
+        fi
         if [ "$k" = two ]; then
             mkdir -p "$REF/$k/lagrangian/dust"
             for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
@@ -534,7 +586,10 @@ fi
 reference() {  # case -> unpacked reference time directory
     local r=$WORK/reference/$1/$END
     rm -rf "${WORK:?}/reference/$1"; mkdir -p "$r/lagrangian/cloud"
-    for f in "$REF/$1"/*.gz; do gunzip -c "$f" > "$r/$(basename "$f" .gz)"; done
+    for f in "$REF/$1"/*.gz; do
+        case $f in *.tar.gz) continue ;; esac
+        gunzip -c "$f" > "$r/$(basename "$f" .gz)"
+    done
     for cl in cloud dust; do
         [ -d "$REF/$1/lagrangian/$cl" ] || continue
         mkdir -p "$r/lagrangian/$cl"
@@ -557,6 +612,36 @@ compare() {  # reference-case vela-time-dir
     else
         python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
     fi
+    if [ -f "$REF/$1/postProcessing.tar.gz" ]; then
+        # The cloud functions' files (patchPostProcessing records and the
+        # header OpenFOAM 13 writes without hits, the legacy VTK surface
+        # and .dat of facePostProcessing): the same text, numbers equal to
+        # the cloud tolerance (relative to each file's largest magnitude).
+        local pp=$WORK/reference/$1/pp
+        rm -rf "${pp:?}"; mkdir -p "$pp"
+        tar -xzf "$REF/$1/postProcessing.tar.gz" -C "$pp"
+        local f
+        for f in $(cd "$pp" && find postProcessing -type f | sort); do
+            if python3 - "$pp/$f" "$2/../$f" "$CLOUD_TOL" <<'PY'
+import re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+try:
+    a, b = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+except OSError:
+    sys.exit(1)
+if num.sub("#", a) != num.sub("#", b):
+    sys.exit(1)
+x = [float(v) for v in num.findall(a)]
+y = [float(v) for v in num.findall(b)]
+m = max([abs(v) for v in x] + [1e-300])
+d = max([abs(p - q) for p, q in zip(x, y)] + [0])
+print("  max |diff| / max |value| = %.3g" % (d / m), end="")
+sys.exit(0 if d <= float(sys.argv[3]) * m else 1)
+PY
+            then echo "  $f matches OpenFOAM 13"
+            else echo "  $f differs from OpenFOAM 13"; ok=1; fi
+        done
+    fi
     if [ "$1" = two ]; then
         python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
         echo "-- dust"
@@ -566,7 +651,9 @@ compare() {  # reference-case vela-time-dir
 }
 
 runVela() {  # dir
-    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/createZonesDict ] || "$BUILD/vela" createZones > log.createZones 2>&1; } &&
+        "$BUILD/vela" -strict > log.vela 2>&1) ||
         { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
 
