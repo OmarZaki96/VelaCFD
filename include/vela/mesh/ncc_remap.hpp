@@ -22,6 +22,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -53,9 +54,14 @@ struct NonConformalStitchLayout {
         label ghost0 = 0;             // FvMesh face of its first stitched face
         label nActive = 0;            // its stitched faces (the rest are placeholders)
         label orig = -1;              // index into origs
-        label nbr = -1;               // index into sides
+        label nbr = -1;               // index into sides (-1: on another processor, or none)
         label patch = -1;             // its patch
         bool mapped = false;          // a couple between regions (nonConformalMappedWall)
+        // A nonConformalProcessorCyclic patch (decomposed run): its other
+        // side is on processor nbrProc, matched by the couple's two
+        // original-side couple patch names.
+        int nbrProc = -1;
+        std::string key;
         std::vector<label> origFace;  // per stitched face: its original face (patch-local)
         std::vector<scalar> magSf;
     };

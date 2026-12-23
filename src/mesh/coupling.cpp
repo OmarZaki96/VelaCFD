@@ -1699,6 +1699,11 @@ thread_local bool movingStitchAllowed = false;
 
 void allowMovingNonConformalStitch(bool allow) { movingStitchAllowed = allow; }
 bool movingNonConformalStitchAllowed() { return movingStitchAllowed; }
+namespace {
+thread_local bool decomposedStitchAllowed = false;
+}
+void allowDecomposedNonConformalStitch(bool allow) { decomposedStitchAllowed = allow; }
+bool decomposedNonConformalStitchAllowed() { return decomposedStitchAllowed; }
 
 namespace {
 bool movingRegionCouplesAllowed = false;

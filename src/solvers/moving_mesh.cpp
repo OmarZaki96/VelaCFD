@@ -36,6 +36,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -645,8 +646,13 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     if (decomposedCouplings_) {
         std::shared_ptr<const parallel::AmiHalo> amiHalo;
         label haloOffset = 0;
+        // Decomposed non-conformal couples: the whole mesh takes every
+        // processor's moved points and is stitched again.
+        if (nccDecomposed_) parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
         const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
+        stitchMeshPhi = nonConformalStitchLayout(*mesh_);
+        if (!stitchMeshPhi.empty()) remapStitchedFaceFields(stitchBefore, stitchMeshPhi, dt);
         ctx_->meshMoved(amiHalo);
     } else {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
@@ -915,7 +921,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { d[c] = d[c] - du[c]; });
         }
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
-        if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
+        // OpenFOAM 13 pins pcorr at the pressure reference cell (on one
+        // processor of a decomposed run); v1912 at cell 0 of every processor.
+        if (pcorr.needReference()) {
+            const label refCell = io::foundationDialect() ? pRefCell_ : 0;
+            if (refCell >= 0) pcorrEqn.setReference(refCell, 0);
+        }
         logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
         if (nonOrth == nNonOrth) {
             const auto fl = pcorrEqn.flux();
@@ -1059,6 +1070,8 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
     };
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false)) refuse("moveMeshOuterCorrectors");
+        if (parallel::nRanks() > 1 && d->getOrDefault<bool>("correctMeshPhi", false))
+            refuse("correctMeshPhi in a decomposed run");
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
         refuse("a ddt(U) scheme other than Euler");

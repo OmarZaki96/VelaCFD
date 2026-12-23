@@ -1,0 +1,376 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/parallel/split_ncc.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
+#include "../mesh/ncc/stitcher.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
+
+namespace vela::parallel {
+
+namespace {
+
+std::shared_ptr<DecomposedNcc>& activeContext() {
+    static std::shared_ptr<DecomposedNcc> ctx;
+    return ctx;
+}
+
+label findPatch(const PolyMesh& mesh, const std::string& name) {
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+        if (mesh.patches[i].name == name) return static_cast<label>(i);
+    return -1;
+}
+
+Vec3 v3(const ncc::D3& a) { return Vec3(scalar(a.x), scalar(a.y), scalar(a.z)); }
+
+// This processor's nonConformalProcessorCyclic patch of couple patch
+// `refer` (a nonConformalCyclic patch name) towards processor `rank`.
+label processorCouplePatch(const PolyMesh& local, const std::string& refer, int rank) {
+    for (std::size_t i = 0; i < local.patches.size(); ++i) {
+        const Patch& p = local.patches[i];
+        if (p.type == "nonConformalProcessorCyclic" && p.coupling.referPatch == refer &&
+            p.coupling.neighbProcNo == rank)
+            return static_cast<label>(i);
+    }
+    return -1;
+}
+
+void ensureGlobalGeometry(DecomposedNcc& ctx) {
+    if (ctx.geometryValid) return;
+    ctx.globalGeometry = computeGeometry(ctx.global);
+    if (!ctx.globalGeometry.stitch)
+        throw std::runtime_error("non-conformal couples in a decomposed run: the undecomposed mesh has none");
+    ctx.geometryValid = true;
+}
+
+}  // namespace
+
+bool hasNonConformalCouples(const PolyMesh& mesh) {
+    for (const Patch& p : mesh.patches)
+        if (p.type == "nonConformalCyclic" || p.type == "nonConformalProcessorCyclic") return true;
+    return false;
+}
+
+std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const std::string& globalPolyMeshDir,
+                                                 const std::string& localPolyMeshDir) {
+    auto ctx = std::make_shared<DecomposedNcc>();
+    for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
+        if (!io::fileExists(localPolyMeshDir + "/" + f))
+            throw std::runtime_error("non-conformal couples in a decomposed run need " + localPolyMeshDir + "/" + f +
+                                     " (written by decomposePar)");
+    if (!io::fileExists(globalPolyMeshDir + "/faces"))
+        throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
+                                 globalPolyMeshDir);
+    ctx->global = io::readPolyMesh(globalPolyMeshDir);
+    ctx->cellAddr = io::readSetLabels(localPolyMeshDir + "/cellProcAddressing");
+    ctx->pointAddr = io::readSetLabels(localPolyMeshDir + "/pointProcAddressing");
+    for (label v : io::readSetLabels(localPolyMeshDir + "/faceProcAddressing")) {
+        // 1-based, negative where this processor sees the face from its
+        // neighbour side.
+        ctx->faceAddr.push_back((v < 0 ? -v : v) - 1);
+        ctx->faceFlip.push_back(v < 0 ? 1 : 0);
+    }
+    const PolyMesh& G = ctx->global;
+    if (static_cast<label>(ctx->cellAddr.size()) != local.nCells ||
+        static_cast<label>(ctx->faceAddr.size()) != local.nFaces() || ctx->pointAddr.size() != local.points.size())
+        throw std::runtime_error("non-conformal couples in a decomposed run: " + localPolyMeshDir +
+                                 " addressing does not match the processor mesh");
+    for (label c : ctx->cellAddr)
+        if (c < 0 || c >= G.nCells) throw std::runtime_error("cellProcAddressing out of range");
+    for (label f : ctx->faceAddr)
+        if (f < 0 || f >= G.nFaces()) throw std::runtime_error("faceProcAddressing out of range");
+    ctx->localFace.assign(static_cast<std::size_t>(G.nFaces()), -1);
+    for (std::size_t f = 0; f < ctx->faceAddr.size(); ++f)
+        ctx->localFace[static_cast<std::size_t>(ctx->faceAddr[f])] = static_cast<label>(f);
+    // Every processor's cells.
+    std::vector<int> counts;
+    const std::vector<label> all = allGathervOf(ctx->cellAddr, &counts);
+    ctx->cellRank.assign(static_cast<std::size_t>(G.nCells), -1);
+    ctx->cellLocal.assign(static_cast<std::size_t>(G.nCells), -1);
+    std::size_t k = 0;
+    for (int r = 0; r < static_cast<int>(counts.size()); ++r)
+        for (int i = 0; i < counts[static_cast<std::size_t>(r)]; ++i, ++k) {
+            const label c = all[k];
+            ctx->cellRank[static_cast<std::size_t>(c)] = r;
+            ctx->cellLocal[static_cast<std::size_t>(c)] = i;
+        }
+    for (int r : ctx->cellRank)
+        if (r < 0) throw std::runtime_error("non-conformal couples in a decomposed run: a cell on no processor");
+    return ctx;
+}
+
+void setActiveDecomposedNcc(std::shared_ptr<DecomposedNcc> ctx) { activeContext() = std::move(ctx); }
+std::shared_ptr<DecomposedNcc> activeDecomposedNcc() { return activeContext(); }
+
+void updateDecomposedNccPoints(DecomposedNcc& ctx, const PolyMesh& local) {
+    std::vector<int> counts;
+    const std::vector<label> addr = allGathervOf(ctx.pointAddr, &counts);
+    const std::vector<Vec3> pts = allGathervOf(local.points);
+    for (std::size_t i = 0; i < addr.size(); ++i) ctx.global.points[static_cast<std::size_t>(addr[i])] = pts[i];
+    ctx.geometryValid = false;
+}
+
+void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g) {
+    g.stitch.reset();
+    ensureGlobalGeometry(ctx);
+    const PolyMesh& G = ctx.global;
+    const ncc::StitchResult& S = *ctx.globalGeometry.stitch;
+    const int me = myRank();
+    const std::size_t np = mesh.patches.size();
+    auto R = std::make_shared<ncc::StitchResult>();
+    R->polyFaces.resize(np);
+    R->Sf.resize(np);
+    R->Cf.resize(np);
+    auto rankOf = [&](label gf) {
+        return ctx.cellRank[static_cast<std::size_t>(G.owner[static_cast<std::size_t>(gf)])];
+    };
+    for (std::size_t P = 0; P < G.patches.size(); ++P) {
+        const Patch& gp = G.patches[P];
+        if (gp.type != "nonConformalCyclic") continue;
+        const label Q = findPatch(G, gp.coupling.neighbourPatch);
+        const label lp = findPatch(mesh, gp.name);
+        if (Q < 0 || lp < 0 || mesh.patches[static_cast<std::size_t>(lp)].type != "nonConformalCyclic")
+            throw std::runtime_error("nonConformalCyclic patch " + gp.name +
+                                     ": not on this processor's mesh (decompose with OpenFOAM 13's decomposePar)");
+        const auto& faces = S.polyFaces[P];
+        const auto& nbrFaces = S.polyFaces[static_cast<std::size_t>(Q)];
+        for (std::size_t k = 0; k < faces.size(); ++k) {
+            const label f = faces[k];
+            if (rankOf(f) != me) continue;
+            const label lf = ctx.localFace[static_cast<std::size_t>(f)];
+            if (lf < 0) throw std::logic_error("stitchDecomposed: original face not on its owner's processor");
+            const int rn = rankOf(nbrFaces[k]);
+            label target = lp;
+            if (rn != me) {
+                target = processorCouplePatch(mesh, gp.name, rn);
+                if (target < 0)
+                    throw std::runtime_error("nonConformalCyclic patch " + gp.name + ": processor " +
+                                             std::to_string(me) + " has no nonConformalProcessorCyclic patch to " +
+                                             std::to_string(rn) + " for it (decompose the stitched case again)");
+            }
+            R->polyFaces[static_cast<std::size_t>(target)].push_back(static_cast<int>(lf));
+            R->Sf[static_cast<std::size_t>(target)].push_back(S.Sf[P][k]);
+            R->Cf[static_cast<std::size_t>(target)].push_back(S.Cf[P][k]);
+        }
+    }
+    for (std::size_t i = 0; i < S.changedFaces.size(); ++i) {
+        const label lf = ctx.localFace[static_cast<std::size_t>(S.changedFaces[i])];
+        if (lf < 0) continue;
+        const double s = ctx.faceFlip[static_cast<std::size_t>(lf)] ? -1.0 : 1.0;
+        R->changedFaces.push_back(static_cast<int>(lf));
+        R->changedSf.push_back(S.changedSf[i] * s);
+        R->changedCf.push_back(S.changedCf[i]);
+    }
+    const std::size_t nc = R->changedFaces.size();
+    R->changedPolyMagArea.resize(nc);
+    R->changedPolySf.resize(nc);
+    R->changedPolyCf.resize(nc);
+    for (std::size_t i = 0; i < nc; ++i) {
+        const std::size_t f = static_cast<std::size_t>(R->changedFaces[i]);
+        const Vec3 pa = g.faceAreas[f], pc = g.faceCentres[f];
+        R->changedPolyMagArea[i] = double(mag(pa));
+        R->changedPolySf[i] = {double(pa.x), double(pa.y), double(pa.z)};
+        R->changedPolyCf[i] = {double(pc.x), double(pc.y), double(pc.z)};
+        g.faceAreas[f] = v3(R->changedSf[i]);
+        g.faceCentres[f] = v3(R->changedCf[i]);
+    }
+    g.stitch = std::move(R);
+}
+
+AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, const MeshGeometry& g) {
+    AmiHaloPlan plan;
+    const std::shared_ptr<DecomposedNcc> ctxp = activeDecomposedNcc();
+    if (!ctxp) return plan;
+    DecomposedNcc& ctx = *ctxp;
+    ensureGlobalGeometry(ctx);
+    (void)g;
+    const PolyMesh& G = ctx.global;
+    const MeshGeometry& GG = ctx.globalGeometry;
+    const ncc::StitchResult& S = *GG.stitch;
+    const int me = myRank(), nr = nRanks();
+    const std::size_t np = local.patches.size();
+    if (cp.patchGhostStart.empty()) cp.patchGhostStart.assign(np, -1);
+    if (cp.donorOffsets.empty()) cp.donorOffsets.push_back(0);
+    if (cp.stitchedPatchSize.empty()) cp.stitchedPatchSize.assign(np, -1);
+    auto ownerOf = [&](label gf) { return G.owner[static_cast<std::size_t>(gf)]; };
+    auto rankOf = [&](label gf) { return ctx.cellRank[static_cast<std::size_t>(ownerOf(gf))]; };
+
+    // Receive and send lists in the whole mesh's couple order, which every
+    // processor walks the same way.
+    std::vector<std::vector<label>> sendTo(static_cast<std::size_t>(nr)), recvFrom(static_cast<std::size_t>(nr));
+    std::vector<std::map<label, label>> sendSeen(static_cast<std::size_t>(nr)), recvSeen(static_cast<std::size_t>(nr));
+    for (std::size_t P = 0; P < G.patches.size(); ++P) {
+        const Patch& gp = G.patches[P];
+        if (gp.type != "nonConformalCyclic") continue;
+        const label Q = findPatch(G, gp.coupling.neighbourPatch);
+        const auto& faces = S.polyFaces[P];
+        const auto& nbrFaces = S.polyFaces[static_cast<std::size_t>(Q)];
+        for (std::size_t k = 0; k < faces.size(); ++k) {
+            const int ro = rankOf(faces[k]), rn = rankOf(nbrFaces[k]);
+            if (ro == rn || (ro != me && rn != me)) continue;
+            const label cell = ctx.cellLocal[static_cast<std::size_t>(ownerOf(nbrFaces[k]))];
+            if (ro == me) {
+                auto [it, added] =
+                    recvSeen[static_cast<std::size_t>(rn)].emplace(cell, static_cast<label>(recvFrom[rn].size()));
+                if (added) recvFrom[static_cast<std::size_t>(rn)].push_back(cell);
+            } else {
+                auto [it, added] =
+                    sendSeen[static_cast<std::size_t>(ro)].emplace(cell, static_cast<label>(sendTo[ro].size()));
+                if (added) sendTo[static_cast<std::size_t>(ro)].push_back(cell);
+            }
+        }
+    }
+
+    // The ghosts, patch by patch.
+    struct Slot {
+        int rank;
+        label cell;
+    };
+    std::vector<Slot> slotDonor;
+    std::vector<std::pair<label, std::pair<Vec3, Vec3>>> ownGeometry;
+    std::map<std::size_t, label> transformIndex;
+    const scalar vs = scalar(ncc::kVSmall), rootVs = scalar(std::sqrt(ncc::kVSmall));
+    for (std::size_t lp = 0; lp < np; ++lp) {
+        const Patch& p = local.patches[lp];
+        if (p.type != "nonConformalProcessorCyclic") continue;
+        const label P = findPatch(G, p.coupling.referPatch);
+        if (P < 0 || G.patches[static_cast<std::size_t>(P)].type != "nonConformalCyclic")
+            throw std::runtime_error("patch " + p.name + ": referPatch '" + p.coupling.referPatch +
+                                     "' is not a nonConformalCyclic patch of the undecomposed mesh");
+        const Patch& gp = G.patches[static_cast<std::size_t>(P)];
+        const label Q = findPatch(G, gp.coupling.neighbourPatch);
+        const int rn = p.coupling.neighbProcNo;
+        const ncc::NccTransform tr = nonConformalTransform(gp);
+        label tIndex = -1;
+        if (tr.rotates) {
+            auto it = transformIndex.find(static_cast<std::size_t>(P));
+            if (it == transformIndex.end()) {
+                it =
+                    transformIndex.emplace(static_cast<std::size_t>(P), static_cast<label>(cp.transforms.size())).first;
+                cp.transforms.push_back(Tensor(scalar(tr.T.x.x), scalar(tr.T.x.y), scalar(tr.T.x.z), scalar(tr.T.y.x),
+                                               scalar(tr.T.y.y), scalar(tr.T.y.z), scalar(tr.T.z.x), scalar(tr.T.z.y),
+                                               scalar(tr.T.z.z)));
+            }
+            tIndex = it->second;
+        }
+        cp.patchGhostStart[lp] = cp.nGhosts;
+        label count = 0;
+        const auto& faces = S.polyFaces[static_cast<std::size_t>(P)];
+        const auto& nbrFaces = S.polyFaces[static_cast<std::size_t>(Q)];
+        for (std::size_t k = 0; k < faces.size(); ++k) {
+            const label f = faces[k], fn = nbrFaces[k];
+            if (rankOf(f) != me || rankOf(fn) != rn) continue;
+            const label o = ownerOf(f), on = ownerOf(fn);
+            const Vec3 Sf = v3(S.Sf[static_cast<std::size_t>(P)][k]), Cf = v3(S.Cf[static_cast<std::size_t>(P)][k]);
+            const Vec3 nSf = v3(S.Sf[static_cast<std::size_t>(Q)][k]), nCf = v3(S.Cf[static_cast<std::size_t>(Q)][k]);
+            // As addNonConformalGhosts (OpenFOAM 13's cyclicFvPatch::delta and
+            // nonConformalCoupledFvPatch::makeWeights), from the whole mesh.
+            const Vec3 d = Cf - GG.cellCentres[static_cast<std::size_t>(o)];
+            const Vec3 dn = nCf - GG.cellCentres[static_cast<std::size_t>(on)];
+            const scalar magSf = std::max(mag(Sf), rootVs);
+            const scalar ndo = dot(Sf / magSf, d);
+            const scalar ndn = dot(nSf / (mag(nSf) + vs), dn);
+            scalar w;
+            if (ndo > vs && ndn > vs) {
+                w = ndn / (ndo + ndn);
+            } else {
+                const scalar mo = mag(d), mn = mag(dn);
+                w = mn / (mo + mn);
+            }
+            ownGeometry.push_back({cp.nGhosts, {Sf, Cf}});
+            cp.weight.push_back(w);
+            if (tr.rotates) {
+                const ncc::D3 rdn = tr.transform({double(dn.x), double(dn.y), double(dn.z)});
+                cp.delta.push_back(d - v3(rdn));
+            } else {
+                cp.delta.push_back(d - dn);
+            }
+            cp.ghostFace.push_back(ctx.localFace[static_cast<std::size_t>(f)]);
+            cp.ghostTransform.push_back(tIndex);
+            cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+            plan.slots.push_back(cp.nGhosts);
+            slotDonor.push_back({rn, ctx.cellLocal[static_cast<std::size_t>(on)]});
+            ++cp.nGhosts;
+            ++count;
+        }
+        cp.stitchedPatchSize[lp] = count;
+        // A moving mesh: placeholders up to a fixed capacity, so that the
+        // face fields keep their size as the stitch changes (as
+        // addMovingNonConformalGhosts), on this side's own cell.
+        if (p.coupling.stitchMoving) {
+            const label oi = findPatch(local, p.coupling.originalPatch);
+            const label gq = findPatch(G, G.patches[static_cast<std::size_t>(Q)].coupling.originalPatch);
+            if (oi < 0 || gq < 0) throw std::runtime_error("patch " + p.name + ": original patches not found");
+            const Patch& op = local.patches[static_cast<std::size_t>(oi)];
+            const label capacity = nonConformalGhostCapacity(op.size, G.patches[static_cast<std::size_t>(gq)].size);
+            if (count > capacity)
+                throw std::runtime_error("nonConformalProcessorCyclic patch " + p.name + ": " + std::to_string(count) +
+                                         " stitched faces, more than the " + std::to_string(capacity) +
+                                         " kept for a moving mesh; raise VELA_NCC_GHOST_FACTOR");
+            if (op.size > 0) {
+                cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+                const label f = op.start;
+                const label o = local.owner[static_cast<std::size_t>(f)];
+                const Vec3 Cf = g.faceCentres[static_cast<std::size_t>(f)];
+                const Vec3 d = Cf - g.cellCentres[static_cast<std::size_t>(o)];
+                const Vec3 Sf = d * (rootVs / std::max(mag(d), rootVs));
+                for (label k = count; k < capacity; ++k) {
+                    ownGeometry.push_back({cp.nGhosts, {Sf, Cf}});
+                    cp.weight.push_back(scalar(0.5));
+                    cp.delta.push_back(scalar(2) * d);
+                    cp.ghostFace.push_back(f);
+                    cp.ghostTransform.push_back(-1);
+                    cp.donorCells.push_back(o);
+                    cp.donorWeights.push_back(1);
+                    cp.donorFaces.push_back(f);
+                    cp.ghostPlaceholder.push_back(1);
+                    cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+                    ++cp.nGhosts;
+                }
+            }
+        }
+    }
+    if (!cp.ghostPlaceholder.empty()) cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+    if (!ownGeometry.empty()) {
+        cp.ghostOwnGeometry.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+        cp.ghostSf.resize(static_cast<std::size_t>(cp.nGhosts), Vec3{});
+        cp.ghostCf.resize(static_cast<std::size_t>(cp.nGhosts), Vec3{});
+        for (const auto& [gi, sc] : ownGeometry) {
+            cp.ghostOwnGeometry[static_cast<std::size_t>(gi)] = 1;
+            cp.ghostSf[static_cast<std::size_t>(gi)] = sc.first;
+            cp.ghostCf[static_cast<std::size_t>(gi)] = sc.second;
+        }
+    }
+
+    for (int r = 0; r < nr; ++r) {
+        if (sendTo[static_cast<std::size_t>(r)].empty()) continue;
+        plan.sendProcs.push_back(r);
+        for (label c : sendTo[static_cast<std::size_t>(r)]) plan.sendCells.push_back(c);
+        plan.sendOffsets.push_back(static_cast<label>(plan.sendCells.size()));
+    }
+    std::vector<label> recvBase(static_cast<std::size_t>(nr), 0);
+    label nRecv = 0;
+    for (int r = 0; r < nr; ++r) {
+        if (recvFrom[static_cast<std::size_t>(r)].empty()) continue;
+        plan.recvProcs.push_back(r);
+        recvBase[static_cast<std::size_t>(r)] = nRecv;
+        nRecv += static_cast<label>(recvFrom[static_cast<std::size_t>(r)].size());
+        plan.recvOffsets.push_back(nRecv);
+    }
+    for (const Slot& s : slotDonor) {
+        plan.donors.push_back(recvBase[static_cast<std::size_t>(s.rank)] +
+                              recvSeen[static_cast<std::size_t>(s.rank)].at(s.cell));
+        plan.weights.push_back(scalar(1));
+        plan.slotOffsets.push_back(static_cast<label>(plan.donors.size()));
+    }
+    return plan;
+}
+
+}  // namespace vela::parallel

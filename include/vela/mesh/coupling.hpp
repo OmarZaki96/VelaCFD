@@ -200,5 +200,15 @@ bool movingNonConformalStitchAllowed();
 // with a moving region.
 void allowMovingRegionCouples(bool allow);
 bool movingRegionCouplesAllowedNow();
+// Decomposed runs whose solver stitches non-conformal couples across
+// processors (parallel/split_ncc): the nonConformalProcessorCyclic patches
+// are read as such instead of turning the couples into cyclicAMI pairs.
+// The number of ghosts kept for a moving nonConformalCyclic (or
+// nonConformalProcessorCyclic) patch whose original patches have nOrig and
+// nNbrOrig faces: the stitched faces, then placeholders.
+label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
+
+void allowDecomposedNonConformalStitch(bool allow);
+bool decomposedNonConformalStitchAllowed();
 
 }  // namespace vela

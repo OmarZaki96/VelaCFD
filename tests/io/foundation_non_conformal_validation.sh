@@ -1,3 +1,34 @@
+# Decomposed runs.
+runVelaParallel() {  # dir nProcs "(nx ny nz)"
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    addCouplePatches "$1"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        "numberOfSubdomains $2;" 'method simple;' "simpleCoeffs { n $3; }" > "$1/system/decomposeParDict"
+    (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "decomposed vela run failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    setUp "$WORK/parallel" 1.02
+    runVelaParallel "$WORK/parallel" 2 "(1 2 1)"
+    if python3 "$FIELDS" "$WORK/parallel/$END" "$r" "$TOL" U p phi; then
+        echo "PASS non-conformal couple on 2 processors"
+    else
+        echo "FAIL non-conformal couple on 2 processors"; fail=1
+    fi
+    rotorCase "$WORK/rotorparallel" 1
+    runVelaParallel "$WORK/rotorparallel" 3 "(3 1 1)"
+    if python3 "$FIELDS" "$WORK/rotorparallel/$ROTEND" "$rr" "$ROTTOL" U phi Uf meshPhi; then
+        echo "PASS rotating non-conformal couple on 3 processors"
+    else
+        echo "FAIL rotating non-conformal couple on 3 processors"; fail=1
+    fi
+else
+    echo "SKIP decomposed non-conformal couples: no mpirun"
+fi
 #!/usr/bin/env bash
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
