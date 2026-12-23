@@ -44,6 +44,14 @@ public:
     // cells and patches (with OpenFOAM's assignment semantics), and the
     // same for phi.
     void blendFlow(bool average);
+    // v2412 porosity (constant/porosityProperties, JensenEtAl2014): the
+    // Darcy-Forchheimer and added-mass terms, then the equation over the
+    // pore volume (UEqnAddPorosity.H).
+    void finishMomentumEquation(fv::fvVectorMatrix& UEqn) override;
+    // rhoPhi /= interpolate(porosity), as alphaEqn.H after the advection.
+    void porousRhoPhi();
+    // porousCourantNo.H: the pore volume (alpha Courant in InterSolver).
+    void courantNumber(scalar& mean, scalar& max) const override;
 
 protected:
     void readAlphaControls() override;
@@ -58,6 +66,12 @@ private:
     // Cell volumes at the start of the time step (moving mesh: V0).
     std::vector<scalar> isoV0_;
     bool writeIsoFields_ = false;  // v2412 writeFields
+    // v2412 porosity: the porosity field (0/porosity, written with the
+    // results) and the JensenEtAl2014 coefficients.
+    void readPorosity();
+    std::unique_ptr<fv::volScalarField> porosity_;
+    io::FieldData porosityData_;
+    scalar porAlpha_ = 0, porBeta_ = 0, porD50_ = 0, porKC_ = 0, porGammaP_ = 0;
 };
 
 // v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>

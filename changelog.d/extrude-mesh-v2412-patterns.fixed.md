@@ -1,0 +1,1 @@
+- `vela extrudeMesh`: v2412 `sourcePatches` patterns and patch groups, face normals with OpenFOAM's round-off (tiny point components now identical), v2412 addedCells hash order for large sets, and `sourceFaceZones` refused instead of failing.

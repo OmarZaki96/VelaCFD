@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/config.hpp"
+
 namespace vela {
 struct PolyMesh;
 namespace io {
@@ -30,6 +32,29 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
 // `mesh` (the moved mesh) differ from the ones in `extras`.
 std::vector<std::string> changedMoveUpdateZones(const PolyMesh& mesh, const io::MeshExtras& extras,
                                                 const io::Dictionary& dict, const std::string& caseDir);
+
+// OpenFOAM 13's zoneGenerator::New(name, zoneTypes::face, ...): runs the
+// generator `dict` with zoneType face and returns its faces (generator
+// order) and its type name.
+std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                                    const std::string& caseDir, std::string& type);
+
+// zoneGenerator::New(name, mesh, dict), with zoneType `defaultZoneType`
+// added when not null: the generated cell and face zones and the type.
+struct GeneratedZone {
+    bool hasCells = false, hasFaces = false;
+    std::vector<label> cells, faces;
+    std::string type;
+};
+// `defaultsName`: when not empty, the "Default: name/moveUpdate" lines
+// OpenFOAM 13 prints with InfoSwitches/writeOptionalEntries, naming the
+// dictionary so.
+GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const std::string& name,
+                           const io::Dictionary& dict, const std::string& caseDir, const char* defaultZoneType,
+                           const std::string& defaultsName = "");
+
+// controlDict InfoSwitches/writeOptionalEntries set.
+bool writeOptionalEntries(const std::string& caseDir);
 
 // Arguments after "createZones". Returns the process exit code.
 int runCreateZones(const std::vector<std::string>& args);

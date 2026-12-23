@@ -1,0 +1,15 @@
+Create time
+
+Set centre of rotation to (0.1 0.2 0)
+Rotating points by
+    roll  10
+    pitch 20
+    yaw   30
+Rotating points by (0.81379768 -0.46984631 0.34202014 0.54383814 0.82317294 -0.16317591 -0.20487413 0.31879578 0.92541658)
+Unset centre of rotation from (0.1 0.2 0)
+Scaling points uniformly by 0.001
+Writing points into directory "constant/polyMesh"
+
+
+End
+

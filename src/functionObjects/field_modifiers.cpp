@@ -21,6 +21,7 @@
 
 #include "point_interpolation.hpp"
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -1495,7 +1496,10 @@ void StreamFunction::execute() {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
     const std::size_t nPoints = mesh.points.size();
     std::ostream& log = host_.log();
-    if (log_) log << "    functionObjects::streamFunction " << name_ << " calculating stream-function\n";
+    // (OpenFOAM 13 misspells it.)
+    if (log_)
+        log << "    functionObjects::streamFunction " << name_ << " calculating "
+            << (io::foundationDialect() ? "steam" : "stream") << "-function\n";
     const label nInt = mesh.nInternalFaces();
     const label nFaces = mesh.nFaces();
     std::vector<label> patchOf(sz(nFaces - nInt), -1);

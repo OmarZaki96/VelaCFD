@@ -43,6 +43,9 @@ struct ParseOptions {
     // Keep $variables inside entry values as written, unexpanded (OpenFOAM
     // tools that read with function entries disabled, e.g. changeDictionary).
     bool keepVariables = false;
+    // OpenFOAM Foundation (13) case: #includeEtc takes the built-in
+    // Foundation defaults (caseDicts/mesh/generation/...) first.
+    bool foundation = false;
 };
 
 // Contents of a FoamFile { ... } header.
@@ -96,6 +99,6 @@ TokenList tokenize(std::string_view text, const std::string& sourceName = "<stri
 
 // Built-in replacement for $WM_PROJECT_DIR/etc/<name> (currently
 // "caseDicts/setConstraintTypes"). Returns nullptr if unknown.
-const char* builtinEtcFile(std::string_view name);
+const char* builtinEtcFile(std::string_view name, bool foundation = false);
 
 }  // namespace vela::io

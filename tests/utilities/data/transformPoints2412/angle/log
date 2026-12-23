@@ -1,0 +1,16 @@
+Create time
+
+Adjust centre (1.1 0.5 0.55) -> (0 0 0)
+Translating points by (1 2 3)
+Set centre of rotation to (1 2 3)
+Rotating points 
+    about (1 1 0)
+    angle 33
+Rotating points by (0.91933528 0.080664716 0.38511795 0.080664716 0.91933528 -0.38511795 -0.38511795 0.38511795 0.83867057)
+Unset centre of rotation from (1 2 3)
+Scaling points by (2 1 0.5)
+Writing points into directory "constant/polyMesh"
+
+
+End
+

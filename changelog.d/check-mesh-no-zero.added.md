@@ -1,0 +1,1 @@
+- `vela checkMesh -noZero`, and OpenFOAM's "No time specified or available, selecting 'constant'" warning when no time is selected.

@@ -10,8 +10,10 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
+#include "foam_constants.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/lagrangian/random.hpp"
 
@@ -117,7 +119,7 @@ struct Box {
                 ptOnFaces = faceBits(pt);
                 return false;
             }
-            constexpr double vSmall = 1e-300;
+            const double vSmall = fk::vSmall();
             if (ptBits & 1) {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (min.x - oStart.x) / oVec.x;
@@ -166,7 +168,7 @@ struct Box {
     }
     // indexedOctree::pushPoint(bb, pt, pushInside)
     Vec3 pushPoint(const Vec3& pt, bool inside, double tol) const {
-        const double rootVSmall = 1e-150;
+        const double rootVSmall = fk::rootVSmall();
         const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
         const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
         double p[3] = {pt.x, pt.y, pt.z};
@@ -181,7 +183,7 @@ struct Box {
     }
     // indexedOctree::pushPoint(bb, faceID, pt, pushInside)
     Vec3 pushPointFace(int faceID, const Vec3& pt, bool inside, double tol) const {
-        const double rootVSmall = 1e-150;
+        const double rootVSmall = fk::rootVSmall();
         const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
         const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
         double p[3] = {pt.x, pt.y, pt.z};
@@ -332,6 +334,26 @@ inline Box searchDomain(const std::vector<Vec3>& pts, std::uint32_t seed = 65431
     return bb;
 }
 
+// OpenFOAM 13: treeBoundBox(points).extend(1e-4), the asymmetric growth by
+// s*|span| (no random numbers).
+inline Box searchDomain13(const std::vector<Vec3>& pts) {
+    const scalar big = std::numeric_limits<scalar>::max();
+    Box bb{{big, big, big}, {-big, -big, -big}};
+    for (const Vec3& p : pts) {
+        bb.min = Vec3{std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z)};
+        bb.max = Vec3{std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z)};
+    }
+    const double a[3] = {(std::sqrt(5.0) + 1) / 2, std::sqrt(2.0), (std::sqrt(13.0) - 1) / 2};
+    const double b[3] = {a[1], a[2], a[0]};
+    const Vec3 sp = bb.max - bb.min;
+    const double delta = 1e-4 * std::sqrt(double(sp.x) * sp.x + double(sp.y) * sp.y + double(sp.z) * sp.z);
+    const double rvs = fk::rootVSmall();
+    const auto grow = [&](double x, double k, double s) { return static_cast<scalar>(x + s * std::max(delta * k, rvs)); };
+    bb.min = Vec3{grow(bb.min.x, a[0], -1), grow(bb.min.y, a[1], -1), grow(bb.min.z, a[2], -1)};
+    bb.max = Vec3{grow(bb.max.x, b[0], 1), grow(bb.max.y, b[1], 1), grow(bb.max.z, b[2], 1)};
+    return bb;
+}
+
 class Tree {
 public:
     // overlaps(shape, box): does the shape go into the box.
@@ -367,6 +389,21 @@ public:
         }
     }
     bool empty() const { return nodes_.empty(); }
+
+    // indexedOctree::findInside: the first shape of the leaf holding p (in
+    // content order) that contains it; -1 if none.
+    template <class Contains>
+    label findInside(const Vec3& p, Contains contains) const {
+        if (nodes_.empty()) return -1;
+        label nodeI = 0;
+        int octant = 0;
+        findNode(0, p, nodeI, octant);
+        const Sub s = nodes_[static_cast<std::size_t>(nodeI)].sub[static_cast<std::size_t>(octant)];
+        if (s.kind != kContent) return -1;
+        for (label shapeI : contents_[static_cast<std::size_t>(s.index)])
+            if (contains(shapeI)) return shapeI;
+        return -1;
+    }
 
     // findNearest(sample, startDistSqr): op(indices, sample, distSqr&,
     // index&) tests the shapes of a leaf in order (strictly nearer wins).

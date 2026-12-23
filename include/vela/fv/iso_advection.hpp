@@ -120,6 +120,10 @@ public:
     // decomposed runs.
     void setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad);
     const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
+    // v2412 porosity (constant/porosityProperties): the cells' pore fraction.
+    // The isoface speed is divided by it, and the advection and the bounding
+    // use the pore volume porosity*V. Empty: no porosity.
+    void setPorosity(std::vector<scalar> porosity) { porosity_ = std::move(porosity); }
     // v2412: the interface of the last reconstruction (the start of the
     // last advect), per cell: the isoface (or PLIC face) area vector and
     // centre of each cut surface cell, zero elsewhere (OpenFOAM's
@@ -146,6 +150,11 @@ public:
     std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
 
 private:
+    std::vector<scalar> porosity_;
+    scalar poreVolume(label c) const {
+        const scalar V = geo_.cellVolumes[static_cast<std::size_t>(c)];
+        return porosity_.empty() ? V : V * porosity_[static_cast<std::size_t>(c)];
+    }
     struct Cutter;
     std::vector<Vec3> interfaceNormal_, interfaceCentre_;
 
