@@ -111,7 +111,24 @@ public:
     // The stress divergence of the momentum equation from a model per phase
     // (compressibleInterFoam twoPhaseTransport): added to UEqn in place of
     // the mixture's divDevRhoReff when this returns true.
-    virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
+    // (OpenFOAM 13 incompressibleVoF twoPhaseTransport: rho_i times each
+    // phase's stress.)
+    virtual bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU);
+    // OpenFOAM 13 incompressibleVoF simulationType twoPhaseTransport: a
+    // laminar model per phase (constant/momentumTransport.<phase>: Stokes or
+    // Maxwell) on the phase fraction and the phase's alpha flux. Public only
+    // because the functions hold extended __device__ lambdas.
+    struct PhaseTransport13;
+    std::vector<std::shared_ptr<PhaseTransport13>> phaseTransport13_;
+    void readPhaseTransport13();
+    // Old levels (phase fractions, sigma) at the start of a time step.
+    void phaseTransport13StepStart();
+    // alphaPhi1 and alphaPhi2 = phi - alphaPhi1, as the alpha predictor
+    // leaves them.
+    void phaseTransport13Fluxes();
+    // momentumTransport.correct(): the Maxwell phases' sigma equations.
+    void correctPhaseTransport13(bool finalIter);
+    void phaseTransport13WriteData(std::vector<io::FieldData>& data) const;
 
     // OpenFOAM 13 VoFCavitation fvModels (incompressibleVoF's VoFCavitation
     // and compressibleVoF's compressible::VoFCavitation): the cavitation

@@ -235,6 +235,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
   src/solvers/inter_vof_cavitation.cpp
+  src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp

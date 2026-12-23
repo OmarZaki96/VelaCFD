@@ -249,8 +249,14 @@ Foundation files that are read:
   The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
   nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
-  notice), and a Courant-number function of sub-cycles (`nSubCycles
-  polynomial (...)`) is refused. `alphaContactAngle` with
+  notice). In `incompressibleMultiphaseVoF` the sub-cycles may be a
+  Function1 of the interface Courant number (`nSubCycles polynomial
+  (0 2);`, ceil of its value each step, as OpenFOAM 13), every phase is
+  limited by OpenFOAM 13's MULES limiter with the controls of the alpha
+  solver, and the turbulence model is not validated at the start (the
+  first step uses `0/nut` as read): the damBreak4phase tutorial matches
+  OpenFOAM 13 to 1e-12 with tight solver tolerances (gate
+  `foundationMultiphaseVoF`). `alphaContactAngle` with
   `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
   drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
 - `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
@@ -321,6 +327,17 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 - `prghEntrainmentPressure` (the entrainment total pressure under
   `p_rgh`) and solid-body `rotatingMotion` with a `scale` omega whose scale
   or value is constant (OpenFOAM 13 integrates those; v1912 cannot).
+- `simulationType twoPhaseTransport` (the compressibleVoF climbingRod
+  tutorial): each phase reads `constant/momentumTransport.<phase>` and is
+  laminar `Stokes` (OpenFOAM 13's interpolated `alpha rho nu`) or
+  `Maxwell` (`sigma.<phase>` transported with `alphaRhoPhi.<phase>`), with
+  the `phaseLimitStabilisation` fvModel. Static meshes only. Matches
+  OpenFOAM 13 to ~1e-9 over 10 steps. On the tutorial's open top with no
+  flow, the sign of a ~1e-16 face flux picks the
+  `pressureInletOutletVelocity` condition, so the two codes part there
+  at the second step; with a closed lid they agree to 2e-8. The temperature
+  in cells with a nearly empty phase differs by up to ~1e-8 relative, with
+  or without this model.
 
 Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
@@ -487,6 +504,20 @@ static tank with sub-cycled alpha and an MRF annulus):
   after the alpha predictor (OpenFOAM 13 makes rho's old level only when
   the momentum equation asks for it), which matters whenever the initial
   velocity is not zero.
+- `simulationType twoPhaseTransport` (the climbingRod tutorial's form):
+  each phase reads `constant/momentumTransport.<phase>` and is laminar
+  `Stokes` or `Maxwell` (`nuM`, `lambda`, stress field `0/sigma.<phase>`);
+  the momentum stress is the sum of the phases' alpha-weighted stresses
+  times their densities (OpenFOAM 13's interpolated-viscosity forms), and a
+  Maxwell stress is transported with the phase flux the alpha predictor
+  leaves, after the pressure correctors. fvModels
+  `phaseLimitStabilisation` (`rate rLambda.<phase>`) holds the stress near
+  zero where the phase is absent. Static meshes, Euler time steps and
+  Gauss linear stress divergences only. Matches OpenFOAM 13 to ~1e-10 over
+  10 steps of a turning rod in a viscoelastic liquid (gate
+  `foundationTwoPhaseTransport`); the climbingRod tutorial matches to
+  ~2e-8 after 10 steps, well inside the ~2e-5 that OpenFOAM 13 itself moves
+  when its p_rgh tolerance changes from 1e-15 to 1e-14.
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.

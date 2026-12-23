@@ -160,11 +160,16 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         }
     }
     readThermo();
-    if (foundation_ && (filmApp || vofMelting_ || twoPhaseTransport))
+    if (foundation_ && (filmApp || vofMelting_))
         io::refuse("compressibleVoF",
-                   "OpenFOAM Foundation compressibleVoF cases are supported on static meshes, without surface films, "
-                   "melting sources or a model per phase");
-    if (foundation_ && !vofDamping_ && !fvOptions_->options().empty())
+                   "OpenFOAM Foundation compressibleVoF cases are supported without surface films or melting sources");
+    if (foundation_ && twoPhaseTransport && (dym_ || movingMesh))
+        io::refuse("compressibleVoF",
+                   "OpenFOAM Foundation compressibleVoF with simulationType twoPhaseTransport "
+                   "on a moving mesh is not implemented yet");
+    // With twoPhaseTransport readPhaseTransport takes the phase-limit
+    // stabilisation and refuses any other fvModel.
+    if (foundation_ && !twoPhaseTransport && !vofDamping_ && !fvOptions_->options().empty())
         io::refuse("compressibleVoF",
                    "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
                    "(except VoFTurbulenceDamping)");
