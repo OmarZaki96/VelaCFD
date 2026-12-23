@@ -11638,6 +11638,9 @@ PYEOF
         sed -i 's/^addLayers .*/addLayers false;/' "$S/igloo/system/snappyHexMeshDict"
         shm_pair snappyHexMesh_iglooWithFridges "$S/igloo" -overwrite
         shm_pair snappyHexMesh_iglooWithFridgesLayers "$S/igloolayers" -overwrite
+        # The same with the default solverSelection (auto): the shrinker's
+        # sequential PCG keeps its dictionary preconditioner (no GAMG swap).
+        VELA_SOLVER_SELECTION=auto shm_pair snappyHexMesh_iglooWithFridgesLayersAuto "$S/igloolayers" -overwrite
     fi
     # Surface zones: snappyMultiRegionHeater as its Allrun meshes it (5
     # closed multi-region named surfaces, faceZone + cellZone inside,
