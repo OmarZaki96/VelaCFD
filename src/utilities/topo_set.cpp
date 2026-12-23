@@ -124,10 +124,17 @@ private:
 
 void writeSetFile(const fs::path& dir, const std::string& location, const char* cls, const std::string& name,
                   const std::vector<label>& labels, io::WriteOptions o) {
-    o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
+    // OpenFOAM writes set labels as text in binary cases too (v2412's
+    // header still says binary).
+    const io::WriteOptions headerOpts = io::v2412Dialect() ? o : [&] {
+        io::WriteOptions a = o;
+        a.binary = false;
+        return a;
+    }();
+    o.binary = false;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    std::string s = io::fileHeader(cls, location, name, o);
+    std::string s = io::fileHeader(cls, location, name, headerOpts);
     const std::size_t at = s.size();
     io::appendLabelList(s, labels.data(), labels.size(), o);
     // UList::writeList: a long list after a blank line, a short one ended

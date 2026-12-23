@@ -37,6 +37,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/block_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -335,10 +336,109 @@ std::string vtkReaderLog2412(const std::string& text) {
     return os.str();
 }
 
+// OpenFOAM v2412's polyline extrudeModel: the surface carried along a chain
+// of block edges (line, arc, spline, polyLine), each layer at the arc-length
+// fraction sumThickness(layer), its offset from the chain's start rotated
+// from the start direction to the local one. Returns point(surfacePoint,
+// layer).
+std::function<Vd(const Vd&, label)> polylineModel2412(const io::Dictionary& coeffs,
+                                                      std::function<double(label)> sumThickness,
+                                                      std::function<std::string(double)> num) {
+    const std::vector<Vec3> vertices = coeffs.get<std::vector<Vec3>>("vertices");
+    auto segs = std::make_shared<std::vector<EdgeSegment2412>>(
+        edgeSegments2412(coeffs.lookupStream("edges"), vertices, "polylineCoeffs/edges"));
+    if (segs->empty()) throw std::runtime_error("polyline: no edges");
+    constexpr double kSmall = 1e-15, kDelta = 1e-6;
+    const double relTol = coeffs.getOrDefault<double>("toleranceCheck", kSmall);
+    auto toVd = [](const Vec3& v) { return Vd{double(v.x), double(v.y), double(v.z)}; };
+    auto magV = [](const Vd& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+    auto dotV = [](const Vd& a, const Vd& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto pos = [segs, toVd](std::size_t i, double s) { return toVd((*segs)[i].position(s)); };
+    for (std::size_t i = 1; i < segs->size(); ++i) {
+        if (magV(sub(pos(i, 0), pos(i - 1, 1))) > kSmall)
+            throw std::runtime_error("Supplied polyline is not continuous.");
+        const Vd v0 = normalised(sub(pos(i - 1, 1), pos(i - 1, 1 - kDelta)));
+        const Vd v1 = normalised(sub(pos(i, kDelta), pos(i, 0)));
+        if (dotV(v1, v0) < 1 - relTol) throw std::runtime_error("Supplied polyline is not smooth.");
+    }
+    // Cumulative length, normalised; y = segment index.
+    auto x = std::make_shared<std::vector<double>>(segs->size() + 1, 0.0);
+    double total = 0;
+    for (std::size_t i = 0; i < segs->size(); ++i) {
+        total += (*segs)[i].length;
+        (*x)[i + 1] = total;
+    }
+    for (double& v : *x) v /= total;
+    // interpolateXY(lambda, x, y) with y_i = i.
+    auto interp = [x](double lambda) {
+        const std::vector<double>& xo = *x;
+        const std::size_t n = xo.size();
+        std::size_t lo = 0;
+        while (lo < n && xo[lo] > lambda) ++lo;
+        if (lo < n)
+            for (std::size_t i = lo; i < n; ++i)
+                if (xo[i] > xo[lo] && xo[i] <= lambda) lo = i;
+        std::size_t hi = 0;
+        while (hi < n && xo[hi] < lambda) ++hi;
+        if (hi < n)
+            for (std::size_t i = hi; i < n; ++i)
+                if (xo[i] < xo[hi] && xo[i] >= lambda) hi = i;
+        if (lo < n && hi < n && lo != hi)
+            return double(lo) + ((lambda - xo[lo]) / (xo[hi] - xo[lo])) * (double(hi) - double(lo));
+        if (lo == hi) return double(lo);
+        if (lo == n) return double(hi);
+        return double(lo);
+    };
+    auto positionAndDirection = [segs, interp, pos](double lambda, Vd& p, Vd& n) {
+        const double y = interp(lambda);
+        long i = static_cast<long>(std::floor(y));
+        double s = y - double(i);
+        const long last = static_cast<long>(segs->size()) - 1;
+        if (i > last) {
+            i = last;
+            s = 1.0;
+        }
+        const std::size_t si = static_cast<std::size_t>(i);
+        p = pos(si, s);
+        n = normalised(sub(pos(si, std::min(s + kDelta, 1.0)), pos(si, std::max(s - kDelta, 0.0))));
+    };
+    Vd p0, n0;
+    positionAndDirection(0, p0, n0);
+    return [=](const Vd& surfacePoint, label layer) {
+        Vd dp = sub(surfacePoint, p0);
+        if (layer == 0) {
+            const double m = magV(dp);
+            if (std::abs(dotV(mul(1.0 / m, dp), n0)) > relTol)
+                std::cout << "--> FOAM Warning : \n    From virtual Foam::point "
+                             "Foam::extrudeModels::polyline::operator()(const Foam::point&, const Foam::vector&, "
+                             "Foam::label) const\n    in file polyline/polyline.C at line 147\n    The starting "
+                             "point of the polyline does not appear to lie of the supplied surface. Apparent "
+                             "absolute misalignment is "
+                          << num(dotV(dp, n0)) << "\n";
+        }
+        Vd p, n;
+        positionAndDirection(sumThickness(layer), p, n);
+        const double cosTheta = dotV(n, n0);
+        if (cosTheta < 1 - kSmall) {
+            const Vd axis = normalised(crossV(n0, n));
+            // quaternion(axis, cosTheta, true).transform(dp)
+            const double h = 0.5 * (cosTheta + 1);
+            const double w = std::sqrt(h);
+            const Vd v = mul(std::sqrt(1 - h), axis);
+            // a = mulq0v(dp) = (-(v & dp), w dp + v ^ dp); (a * conj(q)).v
+            const double aw = -dotV(v, dp);
+            const Vd av = add(mul(w, dp), crossV(v, dp));
+            const Vd cv{-v.x, -v.y, -v.z};
+            dp = add(add(mul(aw, cv), mul(w, av)), crossV(av, cv));
+        }
+        return add(p, dp);
+    };
+}
+
 int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::string& caseDir) {
     const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
     const std::string model = dict.get<std::string>("extrudeModel");
-    if (model != "linearNormal" && model != "linearDirection")
+    if (model != "linearNormal" && model != "linearDirection" && !(esi2412 && model == "polyline"))
         io::refuse(kTool, "constructFrom surface with extrudeModel " + model);
     const io::Dictionary* cp = dict.findDict(model + "Coeffs");
     const io::Dictionary& coeffs = cp ? *cp : dict;
@@ -353,11 +453,17 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         if (std::abs(1.0 - ratio) < 1e-15) return static_cast<double>(k) / static_cast<double>(nLayers);
         return (1.0 - std::pow(ratio, static_cast<double>(k))) / (1.0 - std::pow(ratio, static_cast<double>(nLayers)));
     };
-    const double thickness = coeffs.get<double>("thickness");
-    if (thickness <= 0) throw std::runtime_error("thickness should be positive : " + std::to_string(thickness));
+    const bool polyline = model == "polyline";
+    const double thickness = polyline ? 0.0 : coeffs.get<double>("thickness");
+    if (!polyline && thickness <= 0)
+        throw std::runtime_error("thickness should be positive : " + std::to_string(thickness));
     std::vector<double> layerPoints(static_cast<std::size_t>(nLayers));
     Vd direction;
-    if (model == "linearNormal") {
+    std::function<Vd(const Vd&, label)> polylinePoint;
+    std::function<std::string(double)> numFn;  // (set with the log precision)
+    if (polyline) {
+        polylinePoint = polylineModel2412(coeffs, sumThickness, [&numFn](double v) { return numFn(v); });
+    } else if (model == "linearNormal") {
         const double first = coeffs.getOrDefault<double>("firstCellThickness", 0.0);
         if (nLayers > 1 && first > 0) {
             if (thickness <= first) throw std::runtime_error("firstCellThickness leave no room for further layers");
@@ -406,6 +512,7 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         o << v;
         return o.str();
     };
+    numFn = num;
     auto vec = [&](const Vd& v) { return "(" + num(v.x) + " " + num(v.y) + " " + num(v.z) + ")"; };
     if (esi2412) {
         if (const io::Dictionary* ds =
@@ -558,7 +665,9 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     ePts.reserve((static_cast<std::size_t>(nLayers) + 1) * nP);
     for (label k = 0; k <= nLayers; ++k)
         for (std::size_t i = 0; i < nP; ++i) {
-            if (k == 0) {
+            if (polyline) {
+                ePts.push_back(polylinePoint(lp[i], k));
+            } else if (k == 0) {
                 ePts.push_back(lp[i]);
             } else if (model == "linearNormal") {
                 ePts.push_back(add(lp[i], mul(layerPoints[static_cast<std::size_t>(k - 1)], pointN[i])));

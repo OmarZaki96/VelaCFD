@@ -291,11 +291,21 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
                 const std::string name = c.token();
                 const long nComp = c.integer(), nTuples = c.integer();
                 const std::string ty = c.token();
-                if (name == "region" || name == "STLSolidLabeling")
-                    io::refuse(tool, file + ": VTK region field " + name);
                 if (wanted != -1 && nTuples != wanted)
                     throw std::runtime_error(file + ": Expected " + std::to_string(wanted) + " tuples but only have " +
                                              std::to_string(nTuples));
+                if (name == "region" || name == "STLSolidLabeling") {
+                    // Face zones by region id: one zone (all 0) is the
+                    // default zone0; anything else is refused.
+                    c.skipNumbers(0, ty);
+                    // (v2412 only: other versions' zone naming not checked.)
+                    bool allZero = nComp == 1 && !io::foundationDialect() && io::esiVersion() >= 2412;
+                    for (long k = 0; k < nTuples * nComp; ++k)
+                        if (c.number() != 0) allZero = false;
+                    if (!allZero || wanted != static_cast<long>(s.faces.size()) + nLines)
+                        io::refuse(tool, file + ": VTK region field " + name + " with more than one region");
+                    continue;
+                }
                 c.skipNumbers(nTuples * nComp, ty);
             }
         } else if (tag == "SCALARS" || tag == "VECTORS" || tag == "NORMALS") {

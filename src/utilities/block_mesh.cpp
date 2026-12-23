@@ -2088,6 +2088,88 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     extras.patches = std::move(keepEntries);
 }
 
+std::vector<EdgeSegment2412> edgeSegments2412(const io::TokenList& edges, const std::vector<Vec3>& vertices,
+                                              const std::string& where) {
+    std::vector<EdgeSegment2412> out;
+    Cursor c{edges, 0, where};
+    c.open();
+    auto vertex = [&] {
+        const long long v = c.label();
+        if (v < 0 || v >= static_cast<long long>(vertices.size()))
+            throw std::runtime_error(where + ": vertex " + std::to_string(v) + " out of range");
+        return vertices[static_cast<std::size_t>(v)];
+    };
+    while (!c.closeIf()) {
+        const std::string kind = c.word();
+        const Vec3 a = vertex(), b = vertex();
+        EdgeSegment2412 seg;
+        if (kind == "line") {
+            // blockEdge::linearPosition
+            seg.position = [a, b](double t) {
+                constexpr double kSmall = 1e-15;
+                if (t < kSmall) return a;
+                if (t >= 1 - kSmall) return b;
+                return a + t * (b - a);
+            };
+            seg.length = mag(b - a);
+        } else if (kind == "arc" || kind == "polyLine" || kind == "spline") {
+            auto cv = std::make_shared<Curve>();
+            if (kind == "arc" && c.peek().isWord("origin")) {
+                c.word();
+                double rMult = 1;
+                if (!c.peek().isPunct('(')) rMult = c.number();
+                const Vec3 o = c.vec();
+                *cv = makeArcOrigin(a, b, o, true, rMult, where);
+            } else if (kind == "arc") {
+                *cv = makeArcMid2412(a, b, c.vec(), where);
+            } else {
+                std::vector<Vec3> pts{a};
+                c.open();
+                while (!c.closeIf()) pts.push_back(c.vec());
+                pts.push_back(b);
+                *cv = makeLine(kind == "spline" ? Curve::Kind::spline : Curve::Kind::polyLine, std::move(pts));
+            }
+            seg.position = [cv](double t) { return cv->pos(t); };
+            if (cv->kind == Curve::Kind::arc) {
+                seg.length = cv->radius * cv->angle;
+            } else if (cv->kind == Curve::Kind::polyLine) {
+                double l = 0;
+                for (std::size_t i = 1; i < cv->pts.size(); ++i) l += mag(cv->pts[i] - cv->pts[i - 1]);
+                seg.length = l;
+            } else {
+                // CatmullRomSpline::length: 5-point Gauss quadrature of the
+                // derivative's magnitude on every segment.
+                static const double xi[5] = {-0.9061798459386639927976, -0.5384693101056830910363, 0,
+                                             0.5384693101056830910363, 0.9061798459386639927976};
+                static const double wi[5] = {0.2369268850561890875143, 0.4786286704993664680413,
+                                             0.5688888888888888888889, 0.4786286704993664680413,
+                                             0.2369268850561890875143};
+                const std::vector<Vec3>& P = cv->pts;
+                const std::size_t nSeg = P.size() - 1;
+                double sum = 0;
+                for (std::size_t s = 0; s < nSeg; ++s) {
+                    const Vec3& p0 = P[s];
+                    const Vec3& p1 = P[s + 1];
+                    const Vec3 e0 = s == 0 ? 2.0 * p0 - p1 : P[s - 1];
+                    const Vec3 e1 = s + 1 == nSeg ? 2.0 * p1 - p0 : P[s + 2];
+                    for (int i = 0; i < 5; ++i) {
+                        const double mu = (xi[i] + 1.0) / 2.0;
+                        const Vec3 d =
+                            0.5 * ((-1.0 * e0 + p1) + mu * (2.0 * (((2.0 * e0 - 5.0 * p0) + 4.0 * p1) - e1) +
+                                                            mu * 3.0 * (((-1.0 * e0 + 3.0 * p0) - 3.0 * p1) + e1)));
+                        sum += wi[i] * mag(d) / 2.0;
+                    }
+                }
+                seg.length = sum;
+            }
+        } else {
+            io::refuse("extrudeMesh", "polyline edge type '" + kind + "' (line, arc, spline, polyLine)");
+        }
+        out.push_back(std::move(seg));
+    }
+    return out;
+}
+
 Vec3 sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, const Vec3& sample) {
     Geometry G;
     G.kind = Geometry::Kind::sphere;
