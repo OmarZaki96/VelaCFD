@@ -966,6 +966,15 @@ void FvMatrix<T>::setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& 
     });
 }
 
+namespace {
+// Whether any |norm| < SMALL (x^2 < 1e-30), reduced on the backend.
+bool anyTinyNorm(label n, const scalar* nm) {
+    return parallel_max<scalar>(
+               n, VELA_LAMBDA(label c) { return nm[c] * nm[c] < scalar(1e-30) ? scalar(1) : scalar(0); }, scalar(0)) >
+           0;
+}
+}  // namespace
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                                  const Overset& ov) {
@@ -978,10 +987,10 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     Array<scalar> norm(n);
     oversetNorm(v, A_.diag().data(), internalCoeffs_.data(), norm.data());
     {
-        std::vector<scalar> h = norm.toHost();
-        bool zero = false;
-        for (scalar x : h) zero = zero || x * x < scalar(1e-30);
+        // Any |norm| < SMALL: checked on the device (one number back).
+        const bool zero = anyTinyNorm(n, norm.data());
         if (zero || ov.distributed()) {
+            std::vector<scalar> h = norm.toHost();
             ov.stabiliseNorm(h);
             norm.assign(h);
         }

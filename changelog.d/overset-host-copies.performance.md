@@ -1,0 +1,1 @@
+- Overset solvers: fewer host round trips per step (zeroed alpha sources and v2412 face masks set on the device, the v2412 overset-patch U values and kept p_rgh copied on the device, the solve normalisation checked by a device reduction, the Courant number reading only the cell volumes). Results are unchanged.

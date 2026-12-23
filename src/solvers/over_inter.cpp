@@ -24,6 +24,8 @@
 
 #include "overset_common.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/case.hpp"
@@ -334,7 +336,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         const Array<scalar> keep = v24_ ? p.internal().clone() : Array<scalar>();
         correctBoundaryKeepingFixedFluxValues(p);
         if (v24_) {
-            p.internal().assign(keep.toHost());
+            if (keep.size() > 0)
+                mem::copyBackendToBackend(p.internal().data(), keep.data(), sizeof(scalar) * keep.size());
             p.updateGhosts();
         }
     }
@@ -569,8 +572,10 @@ void OverInterSolver::step() {
 bool OverInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                    Array<scalar>& divU) {
     const label nc = ctx_->nCells();
-    Sp = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
-    Su = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
+    Sp = Array<scalar>(nc);
+    Su = Array<scalar>(nc);
+    fillArray(Sp, nc, scalar(0));
+    fillArray(Su, nc, scalar(0));
     // divU = fvc::div(phiCN + meshPhi): the absolute flux, its
     // surfaceIntegrate field interpolated at the acceptor cells.
     fv::surfaceScalarField phiAbs(*ctx_, "phi+meshPhi");

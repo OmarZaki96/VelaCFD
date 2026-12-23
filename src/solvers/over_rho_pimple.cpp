@@ -169,14 +169,15 @@ Array<scalar> OverRhoPimpleSolver::faceMask(const Array<scalar>& cellMask) const
     detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
     // v2412: localMin across the overset patches gives 0 there.
     if (io::v2412Dialect()) {
-        std::vector<scalar> h = fm.toHost();
+        // On the device (InterSolver::faceMask's form).
+        scalar* f = fm.data();
         const label ni = ctx_->nInternalFaces();
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
-            if (pf.type() != "overset") continue;
-            for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(ni + pf.boundaryStart() + k)] = 0;
+            if (pf.type() != "overset" || pf.size() == 0) continue;
+            const label f0 = ni + pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { f[f0 + k] = 0; });
         }
-        fm.assign(h);
     }
     return fm;
 }

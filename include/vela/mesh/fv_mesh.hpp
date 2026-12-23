@@ -151,6 +151,9 @@ public:
     // Changes whenever the face addressing (owners, neighbours, coupled
     // faces) is built again; a move that keeps the faces keeps it.
     std::uint64_t topologyVersion() const { return topologyVersion_; }
+    // The cell volumes (hostGeometry().cellVolumes), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<scalar> hostCellVolumes() const;
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;

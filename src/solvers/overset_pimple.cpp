@@ -440,14 +440,15 @@ Array<scalar> OversetPimpleSolver::faceMask(const Array<scalar>& cellMask) const
     // v2412: localMin across the overset patches gives 0 there (the
     // absolute flux through them is zero).
     if (io::v2412Dialect()) {
-        std::vector<scalar> h = fm.toHost();
+        // On the device (InterSolver::faceMask's form).
+        scalar* f = fm.data();
         const label ni = v.m.nInternalFaces;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
-            if (pf.type() != "overset") continue;
-            for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(ni + pf.boundaryStart() + k)] = 0;
+            if (pf.type() != "overset" || pf.size() == 0) continue;
+            const label f0 = ni + pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { f[f0 + k] = 0; });
         }
-        fm.assign(h);
     }
     return fm;
 }
@@ -711,7 +712,7 @@ void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     courantSumKernel(v, phi, fm, sumPhi.data());
     if (courantStencilLive_) overset_->interpolate(sumPhi.data());
     const std::vector<scalar> s = sumPhi.toHost();
-    const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
+    const std::vector<scalar> V = ctx_->mesh().hostCellVolumes();
     scalar sumS = 0, sumV = 0, mx = 0;
     for (label c = 0; c < nc; ++c) {
         sumS += s[c];

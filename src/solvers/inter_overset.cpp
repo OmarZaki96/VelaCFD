@@ -131,20 +131,14 @@ void InterSolver::updateOverset() {
         // cell values on the overset patches; interpolateFields() changes
         // the cells only (a fixedFluxPressure gradient on the zone sides
         // reads these patch values).
-        std::vector<Vec3> ub = U_->boundary().toHost();
-        const std::vector<Vec3> uih = U_->internal().toHost();
-        const std::vector<label>& owner = polyMesh_->owner;
-        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
-        bool any = false;
+        Vec3* ub = U_->boundary().data();
+        const Vec3* ui = U_->internal().data();
         for (label i = 0; i < U_->nPatches(); ++i) {
             const auto& pf = U_->patchField(i);
             if (pf.size() == 0 || pf.type() != "overset") continue;
-            for (label j = 0; j < pf.size(); ++j)
-                ub[static_cast<std::size_t>(pf.boundaryStart() + j)] =
-                    uih[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + j)]])];
-            any = true;
+            const label start = pf.start(), b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label j) { ub[b0 + j] = ui[v.m.owner[start + j]]; });
         }
-        if (any) U_->boundary().assign(ub);
     }
     interpolateOversetFields();
 
@@ -223,7 +217,7 @@ Array<scalar> InterSolver::maskedFluxSum(bool v24Courant) const {
 
 void InterSolver::oversetCourantNumber(scalar& meanCo, scalar& maxCo) const {
     const std::vector<scalar> s = maskedFluxSum(v24_).toHost();
-    const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
+    const std::vector<scalar> V = ctx_->mesh().hostCellVolumes();
     scalar sumS = 0, sumV = 0, mx = 0;
     for (std::size_t c = 0; c < s.size(); ++c) {
         sumS += s[c];
@@ -267,7 +261,7 @@ void InterSolver::oversetAlphaCourantNumber(scalar& meanCo, scalar& maxCo) const
         ov.interpolate(h);
         a = hi.toHost();
     }
-    const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
+    const std::vector<scalar> V = ctx_->mesh().hostCellVolumes();
     scalar sumS = 0, sumV = 0, mx = 0;
     for (std::size_t c = 0; c < s.size(); ++c) {
         const scalar near =

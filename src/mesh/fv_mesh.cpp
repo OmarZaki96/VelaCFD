@@ -381,6 +381,13 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     return true;
 }
 
+std::vector<scalar> FvMesh::hostCellVolumes() const {
+    if (!geometryStale_) return geometry_.cellVolumes;
+    std::vector<scalar> v = V_.toHost();
+    v.resize(static_cast<std::size_t>(nCells_));
+    return v;
+}
+
 void FvMesh::refreshHostGeometry() const {
     geometry_.faceAreas = Sf_.toHost();
     geometry_.faceCentres = Cf_.toHost();
