@@ -3,8 +3,10 @@
 //
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -830,10 +832,35 @@ std::string applicationOf(const std::string& caseDir) {
     return c.application;
 }
 
+// The OpenFOAM release that wrote the case's controlDict, from the banner
+// comment ("Version:  v2412"): 0 when there is none or it is not an ESI
+// vYYMM release.
+int esiBannerVersion(const std::string& caseDir) {
+    std::ifstream in(caseDir + "/system/controlDict");
+    std::string line;
+    for (int i = 0; i < 12 && std::getline(in, line); ++i) {
+        const auto at = line.find("Version:");
+        if (at == std::string::npos) continue;
+        std::size_t k = line.find_first_not_of(' ', at + 8);
+        if (k == std::string::npos || line[k] != 'v') return 0;
+        int v = 0, n = 0;
+        while (++k < line.size() && std::isdigit(static_cast<unsigned char>(line[k])) && n < 4) {
+            v = 10 * v + (line[k] - '0');
+            ++n;
+        }
+        return n == 4 ? v : 0;
+    }
+    return 0;
+}
+
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
+    // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
+    // where they differ from v1912's (wall distance across touching wall
+    // patches, ...).
+    if (esiBannerVersion(o.caseDir) >= 2306) io::setV2412Dialect(true);
     try {
         if (app.empty()) app = applicationOf(o.caseDir);
         // As OpenFOAM's argList (no-op when already set, e.g. under

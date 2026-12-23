@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: a wall lying exactly on a cube face could get the first surface patch instead of its own; domains more than 256 cubes across at the coarsest level are now accepted (the limit applies to the finest level used); `layerControls slidePatches` lets layers slide along box sides.

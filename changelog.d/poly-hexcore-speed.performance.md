@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh` is about 30% faster on large meshes (LES motorBike, 3.6M cells: 298 s to 206 s; motorBike 41 s to 29 s) with the same meshes: prism-layer checks only look at the cells the layers change, faces of plain cubes are built once, and the skew passes reuse geometry instead of recomputing the whole mesh.
