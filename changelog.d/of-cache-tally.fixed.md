@@ -1,0 +1,1 @@
+- CI: the OpenFOAM result cache line in each gate job now counts only that job's replays and runs; a restored cache no longer brings the counts of the run that recorded it.
