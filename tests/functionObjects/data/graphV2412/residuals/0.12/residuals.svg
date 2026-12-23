@@ -1,0 +1,58 @@
+<svg viewBox="0 0 800 600" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:bx="https://www.boxy-svg.com/bx">
+<rect x="80" y="60" width="640" height="480" style="fill:none;stroke:rgb(105,105,105);"></rect>
+<text x="400" y="590" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:24;">Time</text>
+<text x="0" y="0" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" alignment-baseline="middle" transform="translate(20,300) rotate(270)" style="font-size:24;">log10(Initial residual)</text>
+<line x1="171" y1="540" x2="171" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="263" y1="540" x2="263" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="354" y1="540" x2="354" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="446" y1="540" x2="446" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="537" y1="540" x2="537" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="629" y1="540" x2="629" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="471" x2="720" y2="471" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="403" x2="720" y2="403" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="334" x2="720" y2="334" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="266" x2="720" y2="266" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="197" x2="720" y2="197" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="129" x2="720" y2="129" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="540" x2="80" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="80" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0</text>
+<line x1="171" y1="540" x2="171" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="171" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.02</text>
+<line x1="263" y1="540" x2="263" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="263" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.04</text>
+<line x1="354" y1="540" x2="354" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="354" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.06</text>
+<line x1="446" y1="540" x2="446" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="446" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.08</text>
+<line x1="537" y1="540" x2="537" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="537" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.1</text>
+<line x1="629" y1="540" x2="629" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="629" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.12</text>
+<line x1="720" y1="540" x2="720" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="720" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.14</text>
+<line x1="80" y1="540" x2="76" y2="540" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="548" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-5</tspan></tspan></text>
+<line x1="80" y1="471" x2="76" y2="471" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="479" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-4</tspan></tspan></text>
+<line x1="80" y1="403" x2="76" y2="403" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="411" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-3</tspan></tspan></text>
+<line x1="80" y1="334" x2="76" y2="334" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="342" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-2</tspan></tspan></text>
+<line x1="80" y1="266" x2="76" y2="266" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="274" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-1</tspan></tspan></text>
+<line x1="80" y1="197" x2="76" y2="197" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="205" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">0</tspan></tspan></text>
+<line x1="80" y1="129" x2="76" y2="129" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="137" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">1</tspan></tspan></text>
+<line x1="80" y1="60" x2="76" y2="60" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="68" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">2</tspan></tspan></text>
+<text x="650" y="90" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">Ux</text>
+<line stroke-dasharray="0" x1="660" y1="80" x2="700" y2="80" style="stroke:#CC6677;stroke-width:2;"></line>
+<path d=" M 1.030000e+02 1.970000e+02 L 1.260000e+02 2.540000e+02 L 1.490000e+02 2.900000e+02 L 1.710000e+02 3.090000e+02 L 1.940000e+02 3.220000e+02 L 2.170000e+02 3.340000e+02 L 2.400000e+02 3.430000e+02 L 2.630000e+02 3.520000e+02 L 2.860000e+02 3.610000e+02 L 3.090000e+02 3.690000e+02 L 3.310000e+02 3.770000e+02 L 3.540000e+02 3.840000e+02 L 3.770000e+02 3.920000e+02 L 4.000000e+02 3.990000e+02 L 4.230000e+02 4.060000e+02 L 4.460000e+02 4.130000e+02 L 4.690000e+02 4.200000e+02 L 4.910000e+02 4.270000e+02 L 5.140000e+02 4.340000e+02 L 5.370000e+02 4.410000e+02 L 5.600000e+02 4.480000e+02 L 5.830000e+02 4.550000e+02 L 6.060000e+02 4.620000e+02 L 6.290000e+02 4.690000e+02" style="stroke:#CC6677; fill:none; stroke-width:2;" stroke-dasharray="0" />
+<text x="650" y="120" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">Uy</text>
+<line stroke-dasharray="0" x1="660" y1="110" x2="700" y2="110" style="stroke:#332288;stroke-width:2;"></line>
+<path d=" M 1.030000e+02 1.290000e+02 L 1.260000e+02 2.380000e+02 L 1.490000e+02 2.730000e+02 L 1.710000e+02 2.880000e+02 L 1.940000e+02 3.020000e+02 L 2.170000e+02 3.120000e+02 L 2.400000e+02 3.220000e+02 L 2.630000e+02 3.300000e+02 L 2.860000e+02 3.380000e+02 L 3.090000e+02 3.460000e+02 L 3.310000e+02 3.540000e+02 L 3.540000e+02 3.610000e+02 L 3.770000e+02 3.690000e+02 L 4.000000e+02 3.760000e+02 L 4.230000e+02 3.830000e+02 L 4.460000e+02 3.900000e+02 L 4.690000e+02 3.970000e+02 L 4.910000e+02 4.040000e+02 L 5.140000e+02 4.110000e+02 L 5.370000e+02 4.180000e+02 L 5.600000e+02 4.250000e+02 L 5.830000e+02 4.320000e+02 L 6.060000e+02 4.390000e+02 L 6.290000e+02 4.460000e+02" style="stroke:#332288; fill:none; stroke-width:2;" stroke-dasharray="0" />
+<text x="650" y="150" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">p</text>
+<line stroke-dasharray="0" x1="660" y1="140" x2="700" y2="140" style="stroke:#DDCC77;stroke-width:2;"></line>
+<path d=" M 1.030000e+02 1.970000e+02 L 1.260000e+02 2.260000e+02 L 1.490000e+02 2.630000e+02 L 1.710000e+02 2.850000e+02 L 1.940000e+02 2.970000e+02 L 2.170000e+02 3.090000e+02 L 2.400000e+02 3.180000e+02 L 2.630000e+02 3.270000e+02 L 2.860000e+02 3.350000e+02 L 3.090000e+02 3.440000e+02 L 3.310000e+02 3.520000e+02 L 3.540000e+02 3.590000e+02 L 3.770000e+02 3.670000e+02 L 4.000000e+02 3.740000e+02 L 4.230000e+02 3.820000e+02 L 4.460000e+02 3.890000e+02 L 4.690000e+02 3.960000e+02 L 4.910000e+02 4.030000e+02 L 5.140000e+02 4.100000e+02 L 5.370000e+02 4.180000e+02 L 5.600000e+02 4.250000e+02 L 5.830000e+02 4.320000e+02 L 6.060000e+02 4.390000e+02 L 6.290000e+02 4.460000e+02" style="stroke:#DDCC77; fill:none; stroke-width:2;" stroke-dasharray="0" />
+</svg>

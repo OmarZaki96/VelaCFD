@@ -135,6 +135,7 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/vibration_shell_patch_field.cpp
+  src/fv/electrostatic_deposition_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -310,6 +311,8 @@ set(VELA_CUDA_SOURCES
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
+  src/functionObjects/electric_potential.cpp
+  src/functionObjects/graph_function_object.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
