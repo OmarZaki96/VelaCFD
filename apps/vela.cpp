@@ -22,7 +22,6 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
-#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -44,8 +43,10 @@
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/md.hpp"
+#include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/pdr.hpp"
@@ -66,6 +67,7 @@
 #include "vela/utilities/auto_patch.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/box_turb.hpp"
+#include "vela/utilities/cfmesh_tools.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
@@ -80,11 +82,10 @@
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
+#include "vela/utilities/delaunay_mesh.hpp"
 #include "vela/utilities/engine_comp_ratio.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_2d_mesh.hpp"
-#include "vela/utilities/foamy_hex_mesh.hpp"
-#include "vela/utilities/foamy_quad_mesh.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/fa_mesh_tools.hpp"
@@ -105,6 +106,8 @@
 #include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
+#include "vela/utilities/foamy_hex_mesh.hpp"
+#include "vela/utilities/foamy_quad_mesh.hpp"
 #include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/ideas_unv_to_foam.hpp"
@@ -168,13 +171,13 @@
 #include "vela/utilities/surface_split_non_manifolds.hpp"
 #include "vela/utilities/surface_to_patch.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
+#include "vela/utilities/surface_wrap.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/thermo_tools.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
-#include "vela/solvers/mppic_inter.hpp"
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
@@ -645,6 +648,11 @@ void printHelp() {
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
               << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
+              << "  surfaceWrap         wrap messy CAD surfaces into one closed surface (VelaCFD)\n"
+              << "  delaunayMesh        tetrahedral mesh inside closed surfaces (VelaCFD)\n"
+              << "  surfaceToFMS        convert an STL surface to cfMesh's FMS format (v2412)\n"
+              << "  FMSToSurface        convert a cfMesh FMS surface to OBJ, STL or VTK (v2412)\n"
+              << "  cartesian2DMesh     2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -1427,6 +1435,16 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceToFMS")
+        return utilities::runSurfaceToFMS(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "FMSToSurface")
+        return utilities::runFMSToSurface(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "delaunayMesh")
+        return utilities::runDelaunayMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceWrap")
+        return utilities::runSurfaceWrap(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cartesian2DMesh")
+        return utilities::runCartesian2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
         return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")

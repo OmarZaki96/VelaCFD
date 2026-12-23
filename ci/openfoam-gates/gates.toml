@@ -346,6 +346,27 @@ script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "cfMeshTools"
+title = "cfMesh-compatible tools: surfaceToFMS/FMSToSurface vs v2412, cartesian2DMesh mesh checks"
+shard = "utilities"
+script = "tests/meshing/cfmesh_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "surfaceWrap"
+title = "surfaceWrap: closed, manifold wrap of a messy surface; leak and refusal controls"
+shard = "utilities"
+script = "tests/meshing/surface_wrap_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "delaunayMesh"
+title = "delaunayMesh: tetrahedra between a box and a sphere pass checkMesh with the exact volume; refusal controls"
+shard = "utilities"
+script = "tests/meshing/delaunay_mesh_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -1009,6 +1030,13 @@ title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilte
 shard = "solvers-2"
 script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 44
+
+[[gate]]
+name = "advectiveOutlet"
+title = "advective U outlet in pisoFoam (laminar and LES): the explicit stress gradient's boundary snGrad, against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/advective_outlet_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "mappedInlet"
