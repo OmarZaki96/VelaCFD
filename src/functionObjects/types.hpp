@@ -2291,6 +2291,37 @@ private:
 // one its predecessor was entered by), written at write times as a raw set
 // postProcessing/<name>/<time>/layerAverage.xy against the layer centres'
 // axis coordinate (symmetric: the two halves folded together).
+// OpenFOAM 13 power: the power fields of the stress, pressure and viscous
+// forces (stressUSf ... tauDDotGradU), written at write times and visible to
+// the function objects after it, and their domain integrals (scaled by
+// `factor`) in postProcessing/<name>/<time>/power.dat. Incompressible
+// single-phase solvers.
+class Power13 : public FunctionObject {
+public:
+    Power13(Host& host, std::string name, const io::Dictionary& dict);
+    ~Power13() override { unregister(); }
+    std::string type() const override { return "power"; }
+    void execute() override;
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+    void releaseMesh() override {
+        unregister();
+        vol_.clear();
+        surf_.clear();
+    }
+
+private:
+    // The face fields are registered for the function objects after this
+    // one (surfaceFieldValue of stressUSf on a patch).
+    void unregister();
+    double factor_ = 1e9;
+    // fields_ order: stressUSf, divStressU, divStressDotU, stressDDotGradU,
+    // then the same for p and tau; every 4th (0, 4, 8) a face field.
+    std::vector<std::unique_ptr<fv::volScalarField>> vol_;
+    std::vector<std::unique_ptr<fv::surfaceScalarField>> surf_;
+    std::unique_ptr<DatFile> file_;
+};
+
 class LayerAverage13 : public FunctionObject {
 public:
     LayerAverage13(Host& host, std::string name, const io::Dictionary& dict);

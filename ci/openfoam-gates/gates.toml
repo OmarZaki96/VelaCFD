@@ -1877,3 +1877,10 @@ title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force rel
 shard = "heat-b"
 script = "tests/io/foundation_comfort_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationPower"
+title = "OpenFOAM 13 power function object (face powers, divergences, domain integrals) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_power_validation.sh"
+estimate = 1

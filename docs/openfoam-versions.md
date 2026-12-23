@@ -970,6 +970,17 @@ OpenFOAM 13 after one step). Also read for these cases:
   z or distance; `symmetric`) function objects. A function object's result
   hides a model field OpenFOAM does not register (Smagorinsky's and WALE's
   `k`), as in OpenFOAM.
+- OpenFOAM 13's `power` (incompressible single-phase solvers): the face
+  powers `stressUSf`, `pUSf`, `tauUSf` of the face forces tauf =
+  interpolate(nuEff) (nf & interpolate(dev2(T(grad(U)))) + snGrad(U)) |Sf|,
+  pIf = interpolate(p) Sf and their difference, the divergences
+  `divStressU`, `divPU`, `divTauU` (extrapolated to the boundary),
+  `divStressDotU`, `divTauDotU` (div(force) & U), `gradPU` (-grad(p) & U)
+  and the differences `stressDDotGradU`, `pDivU`, `tauDDotGradU`, written at
+  the start and at write times and visible to the function objects after it
+  (the face ones in `surfaceFieldValue` too), with their domain integrals
+  times `factor` (default 1e9) in `postProcessing/<name>/<time>/power.dat`.
+  Gate `foundationPower` (laminar cavity, round-off).
 - `#includeFunc adjustTimeStepToChemistry` (or the function object of that
   type) limits the time step of a reacting case with `adjustTimeStep` to
   the chemistry's smallest time scale. Compressible Foundation cases with

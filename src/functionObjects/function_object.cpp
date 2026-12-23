@@ -703,6 +703,7 @@ std::vector<std::string> availableTypes() {
                                   "icoUncoupledKinematicCloud",
                                   "lambVector",
                                   "layerAverage (OpenFOAM 13)",
+                                  "power (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
                                   "mag",
@@ -814,6 +815,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
     if (type == "layerAverage") return std::make_unique<LayerAverage13>(host, name, dict);
+    if (type == "power") return std::make_unique<Power13>(host, name, dict);
     if (type == "uniform")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);
     if (type == "tr") return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::tr);
