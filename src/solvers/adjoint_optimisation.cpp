@@ -336,6 +336,11 @@ void AdjointOptimisationSolver::swapAdjointState(AdjointState& s) {
     std::swap(sa_, s.sa);
     std::swap(nuaData_, s.nuaData);
     std::swap(nuaTilda_, s.nuaTilda);
+    std::swap(sst_, s.sst);
+    std::swap(kaData_, s.kaData);
+    std::swap(waData_, s.waData);
+    std::swap(ka_, s.ka);
+    std::swap(wa_, s.wa);
     std::swap(adjMomentumBCSource_, s.adjMomentumBCSource);
     std::swap(da_, s.da);
     std::swap(daData_, s.daData);
@@ -383,6 +388,7 @@ void AdjointOptimisationSolver::activatePrimal(label i) {
     pp_ = p_.get();
     phip_ = phi_.get();
     primalSA_ = dynamic_cast<const models::SpalartAllmaras*>(turbulence_.get());
+    primalSST_ = dynamic_cast<models::KOmegaSST*>(turbulence_.get());
     ctx_->registry().add(models::kNuEffRegistryName, turbulence_->nuEff());
 }
 
@@ -1005,9 +1011,19 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 saRead(ar);
             }
             activateAdjoint(0);
+        } else if (model == "adjointkOmegaSST" && v2412Layout_) {
+            if (nPrimalSolvers() > 1) io::refuse("adjointkOmegaSST", "adjointkOmegaSST with several primal solvers");
+            for (label k = 0; k < nAdjointSolvers(); ++k) {
+                activateAdjoint(k);
+                if (isNullAdjoint_) continue;
+                sstRead(ar);
+            }
+            activateAdjoint(0);
         } else {
             io::refuse("adjointRASModel " + model,
-                       "adjointRASModel " + model + " (adjointLaminar and adjointSpalartAllmaras are supported)");
+                       "adjointRASModel " + model +
+                           " (adjointLaminar, adjointSpalartAllmaras and, in v2412 cases, adjointkOmegaSST are"
+                           " supported)");
         }
     }
 
@@ -1560,6 +1576,7 @@ void AdjointOptimisationSolver::readAdjointFields() {
     pap_ = pa_.get();
     phiap_ = phia_.get();
     if (sa_) saReadFields();
+    if (sst_) sstReadFields();
     if (includeDistance_) {
         // adjointEikonalSolver: da, read if present, else zero; fixedValue
         // except zeroGradient on the walls.
@@ -2238,7 +2255,7 @@ void AdjointOptimisationSolver::normaliseObjectives() {
         const scalar r = scalar(1.) / o.normFactor;
         for (auto* v : {&o.dJdp, &o.dJdv, &o.dJdvt, &o.dSdbMult, &o.dxdbDirectMult, &o.dJdvCell})
             for (Vec3& x : *v) x = x * r;
-        for (auto* v : {&o.dJdvn, &o.divDxDbMult, &o.dJdTMvar1Cell})
+        for (auto* v : {&o.dJdvn, &o.divDxDbMult, &o.dJdTMvar1Cell, &o.dJdnut})
             for (scalar& x : *v) x *= r;
         for (Tensor& x : o.gradDxDbMultCell) x = x * r;
         o.dJdb *= r;
@@ -2299,6 +2316,31 @@ void AdjointOptimisationSolver::forceObjective(Objective& o, const std::vector<T
             } else {
                 o.dJdp[b] = d / o.denom;
                 o.dSdbMult[b] = (dot(d, devReff[b]) + d * pb[b]) / o.denom;
+            }
+        }
+    }
+    // dJ/dnut = -((devTwoSymm(grad U) & d) & n)/denom (force),
+    // -rhoInf ((dx ^ (devTwoSymm(grad U) & n)) & d)/denom (moment).
+    o.dJdnut.clear();
+    if (sst_) {
+        o.dJdnut.assign(nb, 0);
+        const std::vector<Tensor> gU = sstPatchGradU();
+        for (label pi : o.patches) {
+            const auto& pt = ctx.patches()[pi];
+            for (label i = 0; i < pt.size; ++i) {
+                const label f = pt.start + i, b = f - m.nInternalFaces;
+                const Tensor& g = gU[b];
+                const Vec3 nf = unitNormal(m, f);
+                // devTwoSymm(g) = g + g^T - (2/3) tr(g) I.
+                const scalar tr3 = scalar(2) / 3 * (g.xx + g.yy + g.zz);
+                const SymmTensor D{2 * g.xx - tr3, g.xy + g.yx, g.xz + g.zx,
+                                   2 * g.yy - tr3, g.yz + g.zy, 2 * g.zz - tr3};
+                if (moment) {
+                    const Vec3 dx = m.Cf[f] - o.centre;
+                    o.dJdnut[b] = -o.rhoInf * dot(cross(dx, dot(nf, D)), d) * o.invDenom;
+                } else {
+                    o.dJdnut[b] = -dot(dot(d, D), nf) / o.denom;
+                }
             }
         }
     }
@@ -2535,6 +2577,7 @@ fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
     // adjointSpalartAllmaras::adjointMeanFlowSource (after the boundary
     // coefficients were updated with the previous boundary source).
     if (sa_) M.addSource(saMeanFlowSource(), -1);
+    if (sst_) M.addSource(sstMeanFlowSource(), -1);
     // == fvOptions(Ua) (the topology optimisation's Brinkman sink).
     if (topO_) fvOptions_->addSup(M);
     // adjointWallVelocity::manipulateMatrix (nutUSpaldingWallFunction walls).
@@ -2615,6 +2658,7 @@ void AdjointOptimisationSolver::adjointIterate() {
     // condition is updated again with the corrected Ua.
     pa_->correctBoundaryConditions();
     if (sa_) saCorrect();
+    if (sst_) sstCorrect();
 }
 
 // ---- primal averaging ------------------------------------------------------------------
@@ -3109,7 +3153,9 @@ int AdjointOptimisationSolver::run() {
         activatePrimal(pi);
         // simple::solve validates the model's fields first (the models of
         // renamed primal solvers are made unvalidated).
-        if (!primalStates_.empty()) turbulence_->validate();
+        // With adjointkOmegaSST this matters for every solver: the adjoint
+        // model resets omega in the wall cells, and the mesh moves.
+        if (!primalStates_.empty() || sst_) turbulence_->validate();
         t0 = time_->value();
         log_ << "Setting endTime to " << num(t0 + primalIters_) << "\n";
         time_->setEndTime(t0 + primalIters_);
@@ -3150,6 +3196,7 @@ int AdjointOptimisationSolver::run() {
 
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         activateAdjoint(k);
+        if (sst_) sst_->primalChanged = true;
         // Objectives and their boundary derivatives (the values from the
         // instantaneous fields, the derivatives from the mean ones).
         meanObjectives();
@@ -3227,7 +3274,7 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
     const double dts = dtc / static_cast<double>(n);
     double t = T - dtc;
     log_ << "Solving equations for solver " << name << "\n\n";
-    if (!adjoint && !primalStates_.empty()) turbulence_->validate();  // simple::solve
+    if (!adjoint && (!primalStates_.empty() || sst_)) turbulence_->validate();  // simple::solve
     if (!adjoint) resetMean();
     for (label k = 1;; ++k) {
         if (k > 1 && criteriaSatisfied(rc)) {
@@ -3523,6 +3570,7 @@ int AdjointOptimisationSolver::runOptimisation() {
         for (label k = 0; k < nAdjointSolvers(); ++k) {
             activateAdjoint(k);
             if (sa_) sa_->primalChanged = true;
+            if (sst_) sst_->primalChanged = true;
         }
         adjointPhase_ = true;
         for (label k = 0; k < nAdjointSolvers(); ++k) {
@@ -4504,6 +4552,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // Term 6 of the flow term: the adjoint turbulence model's.
     std::vector<Tensor> turbTerm;
     if (sa_) turbTerm = saFISensitivityTerm();
+    if (sst_) turbTerm = sstFISensitivityTerm();
     mem::synchronize();
     fv::volTensorField ft(ctx, "flowTerm.T()", Tensor{}, "calculated");
     mem::synchronize();
@@ -4511,7 +4560,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
         auto [t, t5] = flow(gUi[c], gUai[c], Ui[c], Uai[c], gpi[c], nui[c], pai[c], lim[c]);
         const Tensor term4 = -(nui[c] * innerTT(gUai[c], gUi[c] + transpose(gUi[c]))) + gW.internal().data()[c];
         Tensor total = t + term4 + t5;
-        if (sa_) total = total + transpose(turbTerm[c]);
+        if (!turbTerm.empty()) total = total + transpose(turbTerm[c]);
         ft.internal().data()[c] = transpose(total);
     }
     for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
@@ -4522,7 +4571,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
             const Tensor term4 = Uab[b].x * gSX.boundary().data()[b] + Uab[b].y * gSY.boundary().data()[b] +
                                  Uab[b].z * gSZ.boundary().data()[b];
             Tensor total = t + term4 + t5;
-            if (sa_) total = total + transpose(turbTerm[nc + b]);
+            if (!turbTerm.empty()) total = total + transpose(turbTerm[nc + b]);
             ft.boundary().data()[b] = transpose(total);
         }
     }
@@ -4549,7 +4598,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
             const Tensor stress = nui[c] * (gUi[c] + transpose(gUi[c]));
             const Tensor term4 = gW2.internal().data()[c] - innerTT(gUai[c], stress);
             Tensor total = t + term4 + t5;
-            if (sa_) total = total + transpose(turbTerm[c]);
+            if (!turbTerm.empty()) total = total + transpose(turbTerm[c]);
             // Term 7: the objectives' gradDxDbMultiplier.
             for (const Objective& o : objectives_)
                 if (!o.gradDxDbMultCell.empty()) total = total + o.weight * o.gradDxDbMultCell[c];
@@ -5662,6 +5711,8 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
         data.push_back(toFieldData(act ? *phia_ : *st.phia, dimensions(0, 3, -1)));
     }
     if (nuaTilda_) data.push_back(toFieldData(*nuaTilda_, nuaData_));
+    if (ka_) data.push_back(toFieldData(*ka_, kaData_));
+    if (wa_) data.push_back(toFieldData(*wa_, waData_));
     for (const io::FieldData& d : meanWriteData_) data.push_back(d);
     // shapeSensitivitiesBase::constructAndWriteSensitivityField: zero
     // dimensionless fields with the sensitivities on their patches.

@@ -1179,6 +1179,13 @@ script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "adjointKOmegaSSTV2412"
+title = "adjointOptimisationFoam v2412 adjoint k-omega SST (duct with wall functions, NACA0012 lift with far-field conditions) vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_v2412_ksst_validation.sh"
+estimate = 120
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
 shard = "solvers-2"

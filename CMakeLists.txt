@@ -203,6 +203,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_topology_iso.cpp
   src/solvers/adjoint_isqp.cpp
   src/solvers/adjoint_mma.cpp
+  src/solvers/adjoint_komega_sst.cpp
   src/solvers/adjoint_shape_isqp.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
