@@ -2,8 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of OpenFOAM v2412's default cuttingPlane and isoSurface
-# algorithm (isoMethod topo), which OpenFOAM v1912 (CI's) does not have: marching
+# Validation gate of OpenFOAM v2412's default cuttingPlane, isoSurface and
+# distanceSurface algorithm (isoMethod topo), which OpenFOAM v1912 (CI's) does not have: marching
 # tetrahedra over the face-triangle/cell-centre decomposition, cut points
 # snapped to an edge end within 1% of the edge, and each cell's triangles
 # merged into the polygons of their outer loops (regularise diagcell, the
@@ -17,7 +17,9 @@
 # icoFoam), 2 steps of 0.005 s. Six cuttingPlanes in the raw format (cell
 # values and, with interpolate, cellPoint point values; offsets; bounds;
 # regularise none and cell; snap false), four isoSurfaces of p (isoValues,
-# bounds, regularise none and cell, isoSurfaceTopo) and surfaceFieldValue
+# bounds, regularise none and cell, isoSurfaceTopo), four distanceSurfaces
+# (a closed polyhedron at distance 0 and unsigned 0.003, a tilted open
+# surface at 0.002 and -0.001) and surfaceFieldValue
 # (areaIntegrate(p), areaNormalIntegrate(U)) on two sampled cuttingPlanes,
 # within 1e-12 of the largest reference magnitude.
 # Must-fail control: plane a with regularise none (triangles) must FAIL.
@@ -101,6 +103,30 @@ functions
             i4 { type isoSurfaceTopo; isoField p; isoValue -0.02; interpolate true; regularise cell; }
         }
     }
+    dists
+    {
+        type surfaces; libs (sampling); writeControl timeStep; writeInterval 2;
+        surfaceFormat raw; fields (p U); interpolationScheme cellPoint;
+        surfaces
+        {
+            d1 { type distanceSurface; surfaceType triSurfaceMesh; surfaceName ball.obj; distance 0; interpolate false; }
+            d2
+            {
+                type distanceSurface; surfaceType triSurfaceMesh; surfaceName tilt.stl; distance 0.002; signed true;
+                interpolate true;
+            }
+            d3
+            {
+                type distanceSurface; surfaceType triSurfaceMesh; surfaceName tilt.stl; distance -0.001;
+                interpolate false; regularise cell;
+            }
+            d4
+            {
+                type distanceSurface; surfaceType triSurfaceMesh; surfaceName ball.obj; distance 0.003; signed false;
+                interpolate false;
+            }
+        }
+    }
     flowA
     {
         type surfaceFieldValue; libs (fieldFunctionObjects); writeControl timeStep; writeInterval 1;
@@ -138,6 +164,41 @@ PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
 X
     } > "$c/system/fvSolution"
     { hdr dictionary transportProperties; echo "nu 0.01;"; } > "$c/constant/transportProperties"
+    mkdir -p "$c/constant/triSurface"
+    cat > "$c/constant/triSurface/tilt.stl" <<'X'
+solid tilt
+facet normal 0 0 1
+outer loop
+vertex -0.1 -0.1 0.0
+vertex 0.2 -0.1 0.01
+vertex 0.2 0.2 0.003
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex -0.1 -0.1 0.0
+vertex 0.2 0.2 0.003
+vertex -0.1 0.2 0.008
+endloop
+endfacet
+endsolid tilt
+X
+    cat > "$c/constant/triSurface/ball.obj" <<'X'
+v 0.05 0.05 -0.05
+v 0.09 0.05 0.005
+v 0.05 0.09 0.005
+v 0.01 0.05 0.005
+v 0.05 0.01 0.005
+v 0.05 0.05 0.06
+f 1 2 3
+f 1 3 4
+f 1 4 5
+f 1 5 2
+f 6 3 2
+f 6 4 3
+f 6 5 4
+f 6 2 5
+X
     { hdr volScalarField p; cat <<'X'
 dimensions [0 2 -2 0 0 0 0];
 internalField uniform 0;
@@ -163,10 +224,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$of" && blockMesh > log.blockMesh 2>&1 && icoFoam > log.run 2>&1) ||
         { echo "OpenFOAM v2412 failed (see $of)"; exit 1; }
     rm -rf "${REF:?}"
-    mkdir -p "$REF/fields" "$REF/cuts" "$REF/isos" "$REF/flowA" "$REF/flowC"
+    mkdir -p "$REF/fields" "$REF/cuts" "$REF/isos" "$REF/dists" "$REF/flowA" "$REF/flowC"
     for f in U p phi; do cp "$of/$END/$f" "$REF/fields/"; done
     cp "$of/postProcessing/cuts/$END/"*.raw "$REF/cuts/"
     cp "$of/postProcessing/isos/$END/"*.raw "$REF/isos/"
+    cp "$of/postProcessing/dists/$END/"*.raw "$REF/dists/"
     cp "$of/postProcessing/flowA/0/surfaceFieldValue.dat" "$REF/flowA/"
     cp "$of/postProcessing/flowC/0/surfaceFieldValue.dat" "$REF/flowC/"
     echo "references written to $REF"
@@ -216,7 +278,7 @@ runCase() {  # <dir>
 
 compareAll() {  # <dir>
     local c=$1 bad=0 f
-    for f in "$REF/cuts/"*.raw "$REF/isos/"*.raw; do
+    for f in "$REF/cuts/"*.raw "$REF/isos/"*.raw "$REF/dists/"*.raw; do
         compareTables "$c/postProcessing/$(basename "$(dirname "$f")")/$END/$(basename "$f")" "$f" || bad=1
     done
     for f in flowA flowC; do
@@ -247,8 +309,8 @@ else
     fail=1
 fi
 if [ $fail = 0 ]; then
-    echo "v2412 topo cuttingPlane/isoSurface validation: PASS"
+    echo "v2412 topo cuttingPlane/isoSurface/distanceSurface validation: PASS"
 else
-    echo "v2412 topo cuttingPlane/isoSurface validation: FAIL"
+    echo "v2412 topo cuttingPlane/isoSurface/distanceSurface validation: FAIL"
     exit 1
 fi

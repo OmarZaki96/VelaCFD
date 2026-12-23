@@ -973,6 +973,7 @@ private:
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void buildTopoDistanceSurface(const std::string& name, const io::Dictionary& d);
     void fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate);
     void buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
                                const std::string& file, const std::string& key);

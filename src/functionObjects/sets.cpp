@@ -1987,6 +1987,108 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
     }
 }
 
+namespace {
+
+// The triangles of a distanceSurface's surface file, grouped by region as
+// OpenFOAM's triSurface keeps them.
+void readDistanceSurfaceFile(Host& host, const std::string& name, const io::Dictionary& d, std::vector<Vec3>& sp,
+                             std::vector<std::array<label, 3>>& st) {
+    const std::string surf = d.getOrDefault<std::string>("surfaceName", name);
+    const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
+    // OpenFOAM also reads the file compressed (<name>.gz).
+    if (!fs::exists(path) && !fs::exists(path.string() + ".gz"))
+        throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    const std::string raw = io::readFileContents(path.string());
+    const std::string ext = path.extension().string();
+    utilities::TriSurfaceData t;
+    if (ext == ".stl")
+        t = utilities::readStlSurface(raw, path.string(), "functionObjects");
+    else if (ext == ".obj")
+        t = utilities::readObjSurface(raw, path.string(), "functionObjects");
+    else
+        io::refuse("functionObjects", d.path() + ": surface format " + ext + " (stl and obj are supported)");
+    std::vector<std::size_t> order(t.faces.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (t.region.size() == t.faces.size())
+        std::stable_sort(order.begin(), order.end(),
+                         [&](std::size_t a, std::size_t b) { return t.region[a] < t.region[b]; });
+    for (const auto& q : t.points)
+        sp.push_back(Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])});
+    for (std::size_t k : order) st.push_back({t.faces[k][0], t.faces[k][1], t.faces[k][2]});
+}
+
+}  // namespace
+
+// v2412 distanceSurface (isoMethod topo): the distances of distanceFields
+// (signed by default; distance 0 blocks the cells whose grown bounding box
+// misses their nearest surface point) cut by the topological algorithm.
+void Surfaces::buildTopoDistanceSurface(const std::string& name, const io::Dictionary& d) {
+    Host& host = host_;
+    const std::string file = dict_.sourceName();
+    const std::string key = "functions/" + name_ + "/surfaces/" + name;
+    const std::string topology = d.getOrDefault<std::string>("topology", "none");
+    if (topology != "none") io::refuse("functionObjects", d.path() + "/topology: distanceSurface topology " + topology);
+    for (const char* k : {"maxDistance", "absProximity", "mergeTol"}) d.findEntry(k);
+    const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
+                                         d.found("regularise"), TopoFilter::diagcell);
+    const bool snap = d.getOrDefault<bool>("snap", true);
+    const double distance = d.getOrDefault<double>("distance", 0.0);
+    const bool signedDistance = d.getOrDefault<bool>("signed", true);
+    const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    std::vector<Vec3> sp;
+    std::vector<std::array<label, 3>> st;
+    readDistanceSurfaceFile(host, name, d, sp, st);
+    const PolyMesh& mesh = host.polyMesh();
+    const MeshGeometry geo = computeGeometry(mesh);
+    const DistanceFields f = distanceFields(mesh, geo, sp, st, distance, signedDistance);
+    std::vector<char> blocked = f.ignore;
+    if (const io::Entry* be = d.findEntry("bounds")) {
+        std::vector<double> v;
+        const std::string text = io::toString(be->stream());
+        const char* c = text.c_str();
+        while (*c) {
+            char* end = nullptr;
+            const double x = std::strtod(c, &end);
+            if (end != c) {
+                v.push_back(x);
+                c = end;
+            } else {
+                ++c;
+            }
+        }
+        if (v.size() != 6) throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
+        blocked.resize(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label k = 0; k < mesh.nCells; ++k) {
+            const Vec3& x = geo.cellCentres[static_cast<std::size_t>(k)];
+            if (!(x.x >= v[0] && x.y >= v[1] && x.z >= v[2] && x.x <= v[3] && x.y <= v[4] && x.z <= v[5]))
+                blocked[static_cast<std::size_t>(k)] = 1;
+        }
+    }
+    const TopoIsoSurface t = isoSurfaceTopo(mesh, geo.cellCentres, tetBasePointsOF13(mesh, geo), f.cells, f.points,
+                                            distance, filter, snap, blocked, {});
+    Surface s;
+    s.name = name;
+    s.onCells = true;
+    if (interpolate && scheme_ != "cellPoint") {
+        io::notices().approximated(file, key + "/interpolationScheme",
+                                   "surfaces: point values are interpolated with cellPoint, not " + scheme_);
+    }
+    fillTopo(s, t, interpolate);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
+        Host::StoredSurface stored;
+        stored.cells = t.cells;
+        for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+            std::vector<Vec3> fp;
+            for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+            stored.Sf.push_back(foamFaceAreaNormal(fp));
+        }
+        stored.nFaces = static_cast<long long>(t.cells.size());
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(stored);
+    }
+    surfaces_.push_back(std::move(s));
+}
+
 void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionary& d) {
     Host& host = host_;
     const std::string file = dict_.sourceName();
@@ -2011,6 +2113,18 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
             return;
         }
     }
+    // v2412: isoMethod (isoAlgorithm) topo by default.
+    bool topo = false;
+    if (io::v2412Dialect() && !d.found("cell")) {
+        std::string m = "topo";
+        for (const char* k : {"isoMethod", "isoAlgorithm"})
+            if (d.found(k)) m = d.get<std::string>(k);
+        topo = m == "topo" || m == "default";
+    }
+    if (topo) {
+        buildTopoDistanceSurface(name, d);
+        return;
+    }
     // v1912: isoAlgorithm cell (default), point or topo; before 1912 the
     // switch `cell`.
     std::string algo = "cell";
@@ -2021,7 +2135,6 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
         algo = d.get<bool>("cell") ? "cell" : "point";
     }
     if (io::v2412Dialect() && !d.found("isoAlgorithm") && !d.found("cell")) {
-        // v2412: isoMethod, default topo (a different cut of the cells).
         const std::string m = d.getOrDefault<std::string>("isoMethod", "topo");
         if (m != "cell")
             io::notices().approximated(d, "isoMethod",
