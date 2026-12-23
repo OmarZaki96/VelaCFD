@@ -404,8 +404,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                          (thermo == "hConst" || thermo == "hPolynomial") &&
                          (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
                           eos == "Boussinesq");
-    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep) &&
-        !icoForm)
+    if (multi && !gasForm && !(constForm && (mixture == "multiComponentMixture" || mixture == "reactingMixture")) &&
+        !(polyForm && !singleStep) && !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
                     "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "

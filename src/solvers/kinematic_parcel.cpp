@@ -11,7 +11,9 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fa/kinematic_thin_film.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/velocity_film_shell_patch_field.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -98,6 +100,18 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
                                          "volume fraction (" +
                                          cloud_->alphacName() + ") in kinematicParcelFoam");
     cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu_->internal(), &U_->boundary());
+    if (cloud_->surfaceFilmModel()) {
+        // KinematicSurfaceFilm::initFilmModels: the finite-area films.
+        for (label p = 0; p < static_cast<label>(ctx.patches().size()); ++p) {
+            if (!dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p))) continue;
+            if (filmPatch_ >= 0)
+                io::refuse("surfaceFilmModel", "kinematicSurfaceFilm with more than one velocityFilmShell film");
+            filmPatch_ = p;
+        }
+        if (filmPatch_ < 0)
+            io::refuse("surfaceFilmModel",
+                       "constant/" + cloudName() + "Properties: kinematicSurfaceFilm without a velocityFilmShell film");
+    }
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
@@ -127,9 +141,65 @@ void KinematicParcelSolver::step() {
     if (pointInterp_ && cloud_->needsPointValues("U")) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
     cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr, muP_.size() ? &muP_ : nullptr);
     log_ << "Evolving " << cloud_->name() << "\n";
+    if (filmPatch_ >= 0) filmBeforeEvolve();
     cloud_->evolve(time_->value(), time_->deltaT());
+    if (filmPatch_ >= 0) filmAfterEvolve();
     profileMark("cloud");
     PimpleSolver::step();
+}
+
+// SurfaceFilmModel::inject (cacheFilmFields of an area film): the film's
+// thickness, velocity Uf, density and separated mass and diameter as its
+// last step left them, and the carrier velocity on the patch for the
+// parcels' interactions; the ejected mass leaves the film (addSources).
+void KinematicParcelSolver::filmBeforeEvolve() {
+    auto& shell = dynamic_cast<fv::VelocityFilmShellPatchField&>(U_->patchField(filmPatch_));
+    fa::KinematicThinFilm& film = shell.film();
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(filmPatch_)];
+    const std::vector<label>& faces = shell.areaPatchFaces();
+    if (!filmAttached_) {
+        // The cloud numbers the film faces as the patch's.
+        bool same = faces.size() == static_cast<std::size_t>(p.size);
+        for (std::size_t i = 0; same && i < faces.size(); ++i) same = faces[i] == static_cast<label>(i);
+        if (!same)
+            io::refuse("surfaceFilmModel", "kinematicSurfaceFilm on a film that does not cover its patch " + p.name +
+                                               " face for face, in patch order");
+        cloud_->attachFilm({p.name});
+        filmAttached_ = true;
+    }
+    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    const label b0 = p.start - ctx_->nInternalFaces();
+    const std::size_t n = faces.size();
+    std::vector<scalar> delta(n);
+    std::vector<Vec3> Uw(n);
+    std::vector<lagrangian::KinematicCloud::FilmEject> fe(n);
+    const std::vector<double>& h = film.h();
+    const std::vector<fa::P3>& Uf = film.Uf();
+    const std::vector<double>& rho = film.rho();
+    const std::vector<double>& mass = film.cloudMassTrans();
+    const std::vector<double>& d = film.cloudDiameterTrans();
+    for (std::size_t i = 0; i < n; ++i) {
+        delta[i] = static_cast<scalar>(h[i]);
+        Uw[i] = Ub[static_cast<std::size_t>(b0) + i];
+        fe[i].mass = mass[i];
+        fe[i].d = d[i];
+        fe[i].rho = rho[i];
+        fe[i].U = Vec3{static_cast<scalar>(Uf[i][0]), static_cast<scalar>(Uf[i][1]), static_cast<scalar>(Uf[i][2])};
+    }
+    cloud_->setFilmState(delta, Uw);
+    cloud_->setFilmEjection(std::move(fe));
+    for (std::size_t i = 0; i < n; ++i)
+        if (d[i] > 0) film.addSources(i, -mass[i], fa::P3{0, 0, 0}, 0);
+}
+
+// KinematicSurfaceFilm::absorbInteraction: the absorbed parcels' mass,
+// tangential momentum and impingement pressure, in parcel order.
+void KinematicParcelSolver::filmAfterEvolve() {
+    auto& shell = dynamic_cast<fv::VelocityFilmShellPatchField&>(U_->patchField(filmPatch_));
+    fa::KinematicThinFilm& film = shell.film();
+    for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
+        film.addSources(static_cast<std::size_t>(h.patchFace), h.mass,
+                        fa::P3{double(h.momentum.x), double(h.momentum.y), double(h.momentum.z)}, h.pressure);
 }
 
 fv::fvVectorMatrix KinematicParcelSolver::momentumStress(fv::volVectorField& U) {

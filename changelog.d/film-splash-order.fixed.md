@@ -1,0 +1,1 @@
+- `thermoSurfaceFilm` with `splashBai`: parcels now splash one after another in cloud order, as in OpenFOAM, so the splash parcels' random sizes and directions no longer depend on thread timing when several parcels splash in one step.
