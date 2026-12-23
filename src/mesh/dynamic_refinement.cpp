@@ -122,6 +122,7 @@ bool DynamicRefinement::update(
     // averages over each processor's own cells.
     const PolyMesh& m0 = hex_.mesh();
     const label nCells = m0.nCells;
+    if (c.foundation) return updateFoundation(field, geometry, changed, log);
     // The cells' points of the current mesh (kept for the unrefinement
     // below while the mesh does not change).
     CellPoints cp = cellPointLists(m0);
@@ -212,6 +213,92 @@ bool DynamicRefinement::update(
         if (n > 0) {
             const label before = hex_.mesh().nCells;
             const HexRefinementMap map = hex_.unrefine(points);
+            log << "Unrefined from " << before << " to " << hex_.mesh().nCells << " cells.\n";
+            changed(map);
+            hasChanged = true;
+        }
+    }
+    return hasChanged;
+}
+
+// OpenFOAM.org's fvMeshTopoChangers::refiner::update.
+bool DynamicRefinement::updateFoundation(
+    const std::vector<scalar>& field,
+    const std::function<void(const PolyMesh&, std::vector<Vec3>&, std::vector<Vec3>&)>& geometry,
+    const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log) {
+    const DynamicRefinementControls& c = controls_;
+    bool hasChanged = false;
+    const label nCells = hex_.mesh().nCells;
+    // Candidates: cells whose own value lies in [lower, upper], grown by the
+    // buffer layers; they are also kept from unrefinement.
+    std::vector<char> refineCell(static_cast<std::size_t>(nCells), 0);
+    for (label ci = 0; ci < nCells; ++ci) {
+        const scalar v = field[static_cast<std::size_t>(ci)];
+        if (std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v) >= 0) refineCell[ci] = 1;
+    }
+    for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
+    if (nCells < c.maxCells) {
+        const auto& level = hex_.cellLevel();
+        std::vector<char> refinable = refineCell;
+        label nCandidates = 0;
+        for (label ci = 0; ci < nCells; ++ci) {
+            if (level[ci] >= c.maxRefinement) refinable[ci] = 0;
+            nCandidates += refinable[ci] ? 1 : 0;
+        }
+        const label nTotToRefine = (c.maxCells - nCells) / 7;
+        std::vector<char> toRefine(static_cast<std::size_t>(nCells), 0);
+        if (nCandidates < nTotToRefine) {
+            toRefine = refinable;
+        } else {
+            // Truncated whole levels at a time, lowest first.
+            label n = 0;
+            for (label lev = 0; lev < c.maxRefinement; ++lev) {
+                for (label ci = 0; ci < nCells; ++ci) {
+                    if (refinable[ci] && level[ci] == lev) {
+                        toRefine[ci] = 1;
+                        ++n;
+                    }
+                }
+                if (n > nTotToRefine) break;
+            }
+        }
+        hex_.consistentRefinement(toRefine);
+        std::vector<label> cells;
+        for (label ci = 0; ci < nCells; ++ci) {
+            if (toRefine[ci]) cells.push_back(ci);
+        }
+        log << "Selected " << cells.size() << " cells for refinement out of " << nCells << ".\n";
+        if (!cells.empty()) {
+            std::vector<Vec3> cc, fc;
+            geometry(hex_.mesh(), cc, fc);
+            const HexRefinementMap map = hex_.refine(cells, cc, fc);
+            log << "Refined from " << nCells << " to " << hex_.mesh().nCells << " cells.\n";
+            changed(map);
+            hasChanged = true;
+        }
+    }
+    {
+        // OpenFOAM keeps the marks of the cells before the refinement by
+        // label: a refined cell's child that kept its index keeps its mark,
+        // the others have none.
+        const std::vector<label> split = hex_.splitPoints();
+        const auto pc = hex_.pointCells();
+        std::vector<char> unrefine(pc.size(), 0);
+        for (label p : split) {
+            bool marked = false;
+            for (label ci : pc[p]) marked = marked || (ci < nCells && refineCell[ci]);
+            if (!marked) unrefine[p] = 1;
+        }
+        hex_.consistentUnrefinement(unrefine);
+        std::vector<label> points;
+        for (label p : split) {
+            if (unrefine[p]) points.push_back(p);
+        }
+        log << "Selected " << points.size() << " split points out of a possible " << split.size() << ".\n";
+        if (!points.empty()) {
+            const label before = hex_.mesh().nCells;
+            HexRefinementMap map = hex_.unrefine(points);
+            map.splitPoints = points;
             log << "Unrefined from " << before << " to " << hex_.mesh().nCells << " cells.\n";
             changed(map);
             hasChanged = true;

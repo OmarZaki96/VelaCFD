@@ -1,0 +1,1 @@
+- OpenFOAM 13 multi-region heat transfer forms of the multiRegion/CHT/reverseBurner tutorial: `nonUnityLewisEddyDiffusivity` (species diffusion with `Sct`, enthalpy flux of the species), `externalTemperature` walls, the `fixedTemperature` fvConstraint's `fraction`, Arrhenius `Ea` and the `hr`, `cSt` and `cP` units. Gate `foundationReverseBurner`.

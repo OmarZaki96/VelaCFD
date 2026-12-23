@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.6.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.7.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -88,7 +88,6 @@ set(VELA_HOST_SOURCES
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
   src/fv/schemes.cpp
-  src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
   src/models/wall_functions.cpp
   src/fv/coded_library.cpp
@@ -122,6 +121,7 @@ set(VELA_CUDA_SOURCES
   src/core/fill.cpp
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
+  src/mesh/device_geometry.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -129,7 +129,9 @@ set(VELA_CUDA_SOURCES
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
+  src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
+  src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
@@ -230,6 +232,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
+  src/solvers/mesh_to_mesh_change.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
@@ -266,6 +269,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/buoyant_cloud.cpp
   src/solvers/radiation.cpp
   src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
@@ -427,6 +431,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/delaunay_2d.cpp
+  src/utilities/foamy_quad_mesh.cpp
+  src/utilities/foamy_hex_mesh.cpp
+  src/utilities/delaunay_3d.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp
@@ -485,6 +493,9 @@ function(vela_cuda_sources)
   endif()
 endfunction()
 vela_cuda_sources(${VELA_CUDA_SOURCES})
+# The moving-mesh geometry on the device must match the host's bit for bit:
+# no fused multiply-adds there.
+set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

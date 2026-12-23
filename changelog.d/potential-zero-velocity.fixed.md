@@ -1,1 +1,0 @@
-- `potentialFoam` zeroes `inletOutlet` (and other mixed) velocity patches at start-up as OpenFOAM's assignment does; only fixed-value patches keep their values.

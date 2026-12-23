@@ -1,1 +1,0 @@
-- forces and forceCoeffs: `porosity` (forces of the porosity models), force bins (`binData`) and `writeFields`; runTimeControl: the `average` condition, `satisfiedAction setTrigger` and `controlMode` trigger for function objects. The simpleFoam simpleCar tutorial now runs; validated against OpenFOAM v1912 (gate `porosityForces`).

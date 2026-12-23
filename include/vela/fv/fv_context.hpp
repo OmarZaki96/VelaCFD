@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -440,6 +441,14 @@ private:
     void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
+    // Host copies of the internal owners and neighbours (buildAddressing),
+    // for FvMesh::topologyVersion hostAddressingVersion_.
+    std::vector<label> hostOwner_, hostNeighbour_;
+    std::uint64_t hostAddressingVersion_ = ~std::uint64_t(0);
+    // The internal faces' addressing without interface entries (moving
+    // meshes with coupled patches add their new entries to it).
+    std::unique_ptr<linalg::LduAddressing> faceAddressing_;
+    std::uint64_t faceAddressingVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;

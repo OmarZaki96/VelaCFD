@@ -324,7 +324,8 @@ namespace {
 // The entry text of an OpenFOAM Foundation #includeFunc / #includeConstraint
 // template call "name(arg, key=value, ...)", for the templates whose result
 // changes a run: fieldAverage (its <field>Mean fields may be read by other
-// function objects) and the limitPressure / limitLowPressure /
+// function objects), adjustTimeStepToChemistry (the time step) and the
+// limitPressure / limitLowPressure /
 // limitTemperature constraints. The defaults are those of OpenFOAM 13's
 // etc/caseDicts templates. Returns "" for other templates.
 std::string expandIncludeTemplate(const std::string& directive, const std::string& rest) {
@@ -380,6 +381,16 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         std::string text = key + "type fieldAverage;\nwriteControl writeTime;\nfields (";
         for (const auto& f : positional) text += " \"" + f + "\" { mean yes; prime2Mean no; }";
         return text + " );\n}\n";
+    }
+    if (directive == "includeFunc" && name == "adjustTimeStepToChemistry" && positional.empty()) {
+        // Changes the run's time steps (the chemistry's deltaTChem).
+        std::string text = key + "type adjustTimeStepToChemistry;\n";
+        for (const auto& [k, v] : named) text += k + " " + v + ";\n";
+        return text + "}\n";
+    }
+    if (directive == "includeModel" && name == "clouds" && open == std::string::npos) {
+        // OpenFOAM 13 etc/caseDicts/fvModels/clouds.
+        return "clouds\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n}\n";
     }
     if (directive != "includeConstraint" || !positional.empty()) return "";
     std::vector<std::pair<std::string, std::string>> entries;
@@ -492,11 +503,13 @@ private:
         if (b == pos_) throw std::runtime_error("unit");
         return unit(s_.substr(b, pos_ - b));
     }
+    // OpenFOAM's (Foundation) etc/controlDict UnitConversions, SI: the mole
+    // dimension is in kmol, so mol is 1e-3.
     static double unit(const std::string& u) {
         static const double pi = 3.14159265358979323846;
         static const std::pair<const char*, double> named[] = {
             {"m", 1},          {"s", 1},          {"kg", 1},
-            {"K", 1},          {"mol", 1},        {"A", 1},
+            {"K", 1},          {"mol", 1e-3},     {"A", 1},
             {"cd", 1},         {"rad", 1},        {"sr", 1},
             {"dimless", 1},    {"N", 1},          {"Pa", 1},
             {"J", 1},          {"W", 1},          {"Hz", 1},
@@ -504,7 +517,8 @@ private:
             {"l", 1e-3},       {"L", 1e-3},       {"bar", 1e5},
             {"atm", 101325.0}, {"min", 60},       {"h", 3600},
             {"day", 86400},    {"cal", 4.184},    {"rpm", 2 * pi / 60},
-            {"rps", 2 * pi},   {"deg", pi / 180}, {"%", 0.01}};
+            {"rps", 2 * pi},   {"deg", pi / 180}, {"%", 0.01},
+            {"hr", 3600},      {"cSt", 1e-6},     {"cP", 1e-3}};
         for (const auto& [n, f] : named)
             if (u == n) return f;
         static const std::pair<const char*, double> prefixes[] = {{"k", 1e3},  {"M", 1e6},  {"G", 1e9}, {"c", 1e-2},

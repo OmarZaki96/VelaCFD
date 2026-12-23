@@ -19,19 +19,19 @@
 #include <set>
 #include <stdexcept>
 
-#include "vela/utilities/cloud_files.hpp"
 #include "decomposition.hpp"
 #include "field_files.hpp"
 #include "par_hooks.hpp"
 #include "vela/io/case.hpp"
-#include "vela/io/file_handler.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/utilities/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
 
 namespace vela::utilities {
@@ -924,7 +924,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     const ProcMesh& pm = procs[p];
                     // global face -> processor face (the first holding it)
                     std::map<label, label> faceOf;
-                    for (std::size_t pf = 0; pf < pm.faces.size(); ++pf) faceOf.emplace(pm.faces[pf].orig, static_cast<label>(pf));
+                    for (std::size_t pf = 0; pf < pm.faces.size(); ++pf)
+                        faceOf.emplace(pm.faces[pf].orig, static_cast<label>(pf));
                     std::vector<std::size_t> order;
                     cloud::ListFile pc = cloud::emptyLike(coords);
                     for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell) {
@@ -934,7 +935,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             const label gf = static_cast<label>(coords.l[3 * k + 1]);
                             const label pt = static_cast<label>(coords.l[3 * k + 2]);
                             const auto it = faceOf.find(gf);
-                            if (it == faceOf.end()) throw std::runtime_error("cloud " + cloudName + ": face lookup failure");
+                            if (it == faceOf.end())
+                                throw std::runtime_error("cloud " + cloudName + ": face lookup failure");
                             const label pf = it->second;
                             const bool sameSide =
                                 (mesh.owner[gf] == gc) == (pm.mesh.owner[pf] == static_cast<label>(pcell));
@@ -1041,6 +1043,25 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         // The whole mesh's tets, for the reconstructed clouds' positions.
         std::unique_ptr<MeshGeometry> trackGeo;
         std::unique_ptr<lagrangian::TrackMesh> track;
+        // Processor meshes written to time directories (redistributePar
+        // between processor counts): the mesh each processor has at a time
+        // (its addressing into the undecomposed mesh).
+        std::map<std::string, std::unique_ptr<Proc>> instances;
+        auto procAtTime = [&](int p, const std::string& t) -> const Proc& {
+            const std::string inst = io::meshInstanceDir(procDir(p).string(), "", t);
+            if (fs::path(inst).parent_path().filename() == "constant") return procs[static_cast<std::size_t>(p)];
+            auto it = instances.find(inst);
+            if (it == instances.end()) {
+                auto pr = std::make_unique<Proc>();
+                pr->mesh = io::readPolyMesh(inst, &pr->extras, false);
+                pr->cellAddr = io::readSetLabels(inst + "/cellProcAddressing");
+                pr->faceAddr = io::readSetLabels(inst + "/faceProcAddressing");
+                pr->pointAddr = io::readSetLabels(inst + "/pointProcAddressing");
+                pr->patchAddr = io::readSetLabels(inst + "/boundaryProcAddressing");
+                it = instances.emplace(inst, std::move(pr)).first;
+            }
+            return *it->second;
+        };
         for (const std::string& t : times) {
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
             std::cout << "\nTime = " << t << "\n\n";
@@ -1072,10 +1093,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     pds[q].valueUniform = false;
                 }
                 for (int p = 0; p < nProcs; ++p) {
-                    const Proc& pr = procs[p];
+                    const Proc& pr = procAtTime(p, t);
                     std::vector<label> sizes;
                     for (const auto& patch : pr.mesh.patches) sizes.push_back(patch.size);
                     const std::string path = (procDir(p) / t / name).string();
+                    // A processor without cells (redistributed onto more
+                    // processors) may have no fields.
+                    if (pr.mesh.nCells == 0 && !io::fileExists(path)) continue;
                     if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                     const long long nv = kind == FieldKind::vol       ? pr.mesh.nCells
                                          : kind == FieldKind::surface ? pr.mesh.nInternalFaces()
@@ -1097,9 +1121,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         for (std::size_t i = 0; i < pr.pointAddr.size(); ++i)
                             for (int k = 0; k < nc; ++k) out.internal[pr.pointAddr[i] * nc + k] = in[i * nc + k];
                     } else {
+                        // A negative entry: the face flipped (renumberMesh);
+                        // the value changes sign (every surface field, as
+                        // v1912's reconstructFvSurfaceField does).
                         for (label i = 0; i < pr.mesh.nInternalFaces(); ++i) {
-                            const label g = pr.faceAddr[i] - 1;
-                            for (int k = 0; k < nc; ++k) out.internal[g * nc + k] = in[i * nc + k];
+                            const label fa = pr.faceAddr[i];
+                            const label g = std::abs(fa) - 1;
+                            const double sgn = fa < 0 ? -1.0 : 1.0;
+                            for (int k = 0; k < nc; ++k) out.internal[g * nc + k] = sgn * in[i * nc + k];
                         }
                     }
                     for (std::size_t q = 0; q < pr.mesh.patches.size(); ++q) {
@@ -1204,8 +1233,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end()) continue;
                 io::FieldData out;
                 for (int p = 0; p < nProcs; ++p) {
-                    const Proc& pr = procs[p];
+                    const Proc& pr = procAtTime(p, t);
                     const std::string path = (procDir(p) / t / name).string();
+                    if (pr.mesh.nCells == 0 && !io::fileExists(path)) continue;
                     if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                     const io::FieldData f = io::readField(path, nullptr, nullptr, pr.mesh.nCells);
                     const int nc = f.nComponents;
@@ -1252,7 +1282,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             coords = cloud::emptyLike(c);
                             haveCoords = true;
                         }
-                        const Proc& pr = procs[p];
+                        const Proc& pr = procAtTime(p, t);
                         for (std::size_t k = 0; k < c.size(); ++k) {
                             const label pc = static_cast<label>(c.l[3 * k]), pf = static_cast<label>(c.l[3 * k + 1]);
                             const label pt = static_cast<label>(c.l[3 * k + 2]);

@@ -1,1 +1,0 @@
-- `vela redistributePar` handles `writeCompression on` as v1912 does (every file but `boundary` gzipped) and no longer replaces compressed zone files with empty ones.

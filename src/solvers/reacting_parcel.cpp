@@ -5,8 +5,8 @@
 #include "vela/solvers/reacting_parcel.hpp"
 
 #include <algorithm>
-#include <functional>
 #include <filesystem>
+#include <functional>
 #include <ostream>
 #include <stdexcept>
 
@@ -14,8 +14,8 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
-#include "vela/models/ras.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/lagrangian.hpp"
@@ -82,8 +82,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (lts_ && ((!parcelFoam && !(coal && !simple)) || heterogeneous()))
         io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
-    if (parallel::active() && (simple || coal || movingMesh || engineMesh || heterogeneous()))
-        io::refuse("parallel", app + ": Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (movingMesh && refinement_)
         io::refuse("dynamicMeshDict",
                    app + ": mesh refinement (topology changes) with a spray cloud is not supported yet");
@@ -120,18 +118,17 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     log_ << (spray                   ? "\nConstructing spray cloud\n"
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                                      : "\nConstructing reacting cloud\n");
-    cloud_ = std::make_unique<lagrangian::KinematicCloud>(spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
-                                                          : simple ? std::string("reactingCloud1")
-                                                          : coal   ? std::string("coalCloud1")
-                                                                   : cloudName(),
-                                                          case_, *trackMesh_, g_, log_, "", false,
-                                                          spray ? lagrangian::CloudKind::reacting
-                                                          : parcelFoam && heterogeneous()
-                                                              ? lagrangian::CloudKind::heterogeneous
-                                                          : foundation_ ? foundationCloudKind(case_, cloudName())
-                                                                        : lagrangian::CloudKind::reactingMultiphase,
-                                                          spray || (foundation_ && foundationCloudType(case_, cloudName()) ==
-                                                                                       "sprayCloud"));
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(
+        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
+        : simple ? std::string("reactingCloud1")
+        : coal   ? std::string("coalCloud1")
+                 : cloudName(),
+        case_, *trackMesh_, g_, log_, "", false,
+        spray                           ? lagrangian::CloudKind::reacting
+        : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
+        : foundation_                   ? foundationCloudKind(case_, cloudName())
+                                        : lagrangian::CloudKind::reactingMultiphase,
+        spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));
     if (coal) {
         log_ << "\nConstructing limestone cloud\n";
         limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",
@@ -784,7 +781,7 @@ void ReactingParcelSolver::moveMeshAndCloudGeometry(bool correctPhi) {
         // volPointInterpolation's weights follow the mesh; its patch-edge
         // constraints stay those of the first interpolation (after the
         // first move).
-        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (!first) pi->keepEdgeConstraintsOf(*pointInterp_);
         pointInterp_ = std::move(pi);
     }
@@ -1032,7 +1029,7 @@ int ReactingParcelSolver::run() {
         startFunctionObjects();
         const auto write = [this] {
             writeFieldsRho();
-            cloud_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()),
+            cloud_->write(case_.dataDir() + "/" + io::timeName(time_->value(), case_.control()),
                           case_.control().writePrecision);
         };
         while (time_->running()) {

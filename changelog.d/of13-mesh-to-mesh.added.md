@@ -1,0 +1,1 @@
+- OpenFOAM 13's `meshToMesh` topology changer in `incompressibleFluid` (movingCone): the mesh is swapped for stored meshes at the listed times (with `repeat` or `cycle`), fields mapped by volume and face intersection as OpenFOAM 13 maps them, and the time step lands on the swaps; movingCone matches OpenFOAM 13 through its six swaps (gate `foundationMeshToMesh`).

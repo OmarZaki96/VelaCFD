@@ -1,1 +1,0 @@
-- interFoam runs the `forces` and `forceCoeffs` function objects as OpenFOAM v1912 does (pressure in Pa, viscous stress from the mixture density and effective viscosity, `rho rho` or `rho rhoInf`), so the DTCHull tutorials are no longer refused. Gated against v1912 on laminar and RAS damBreak.

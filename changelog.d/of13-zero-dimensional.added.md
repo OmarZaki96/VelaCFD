@@ -1,0 +1,1 @@
+- OpenFOAM 13 `zeroDimensionalFixedPressure` (fvModel and fvConstraint) in multicomponentFluid cases, and the `adjustTimeStepToChemistry` function object (`#includeFunc adjustTimeStepToChemistry`), matching OpenFOAM 13 to round-off (gate `foundationZeroDimensional`).

@@ -226,7 +226,8 @@ for (la, x), (lb, y) in zip(a, b):
         sys.exit("log lines differ: %s %s vs %s %s" % (la, x, lb, y))
     nCloud += la.startswith("Current number of parcels")
     for u, v in zip(x, y):
-        d = abs(u - v) / max(abs(u), abs(v), 1e-300)
+        # (an absolute floor: momentum components of 1e-35 are round-off)
+        d = abs(u - v) / max(abs(u), abs(v), 1e-30)
         if d > worst:
             worst, where = d, la
 print("log: %d lines (%d cloud summaries), max relative difference %.3e (%s)" % (len(a), nCloud, worst, where))
@@ -311,6 +312,41 @@ for m in "Mass transfer devolatilisation" "Mass transfer surface reaction"; do
         { echo "full case: $m is zero (the case does not test it)"; fail=1; }
 done
 compareCase full
+
+# Decomposed: full on two processors split across the channel (the
+# central inlet split between them), against OpenFOAM's own -parallel run
+# (random numbers are per processor). Must-fail control: C2 changed, run
+# decomposed.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+for c in parallel parallel_vela control_parallel; do
+    rm -rf "${WORK:?}/$c"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/full/0" "$WORK/full/constant" "$WORK/full/system" "$WORK/$c/"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$WORK/$c/system/decomposeParDict"
+    (cd "$WORK/$c" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $c"; exit 1; }
+done
+edit "$WORK/control_parallel/constant/${CLOUD}Properties" "re.sub(r'(\n\s*C2\s+)0\.002;', r'\g<1>0.0021;', s)"
+(cd "$WORK/parallel" && $MPIRUN -np 2 simpleCoalParcelFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/parallel/log.of"; exit 1; }
+for c in parallel_vela control_parallel; do
+    ($MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 < /dev/null &&
+        cd "$WORK/$c" && reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "vela -parallel failed in $c"; tail -20 "$WORK/$c/log.vela"; exit 1; }
+done
+grep -q "^nProcs : 2" "$WORK/parallel_vela/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+compareCase parallel
+echo "-- control_parallel (VelaCFD), must FAIL"
+if compareFields "$WORK/parallel/30" "$WORK/control_parallel/30" 1e-7 1e-4 1e-6 >/dev/null &&
+    compareLog "$WORK/parallel/log.of" "$WORK/control_parallel/log.vela" 1e-7 >/dev/null; then
+    echo "== control_parallel: the comparison did not detect the change"
+    fail=1
+else
+    echo "== control_parallel: detected (PASS)"
+fi
 
 # Restart from OpenFOAM's iteration 10.
 for c in restart restart_vela; do
