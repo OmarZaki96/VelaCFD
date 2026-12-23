@@ -660,6 +660,38 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             for (Token& o : calcDirective(lx, t, ctx)) out.push_back(std::move(o));
             continue;
         }
+        if (t.isDirective() && (t.text == "include" || t.text == "includeIfPresent" || t.text == "sinclude")) {
+            // Inside a value (a list read from a file, "times ( #include
+            // "$FOAM_CASE/constant/meshTimes" );"): OpenFOAM inserts the
+            // file's tokens there.
+            Token n;
+            if (!lx.next(n) || !(n.isStringOrWord() || n.isVariable())) lx.error("#" + t.text + " expects a file name");
+            const std::string raw = n.isVariable() ? "$" + n.text : n.text;
+            const std::string path = expandPath(lx, raw, fs::path(lx.sourceName()).parent_path().string());
+            if (!fileExists(path)) {
+                if (t.text != "include") continue;
+                lx.error("cannot find included file " + path);
+            }
+            std::string resolved;
+            Lexer sub(readFileContents(path, &resolved), resolved);
+            FileHeader h;
+            readHeader(sub, h);
+            for (Token o; sub.next(o);) {
+                if (o.isDirective())
+                    sub.error("unexpected directive #" + o.text + " in a file included inside an entry");
+                if (o.isVariable()) {
+                    if (opts_.keepVariables) {
+                        out.push_back(std::move(o));
+                        continue;
+                    }
+                    o.text = resolveName(sub, o.text, ctx);
+                    expandVariable(sub, o, ctx, out);
+                    continue;
+                }
+                out.push_back(std::move(o));
+            }
+            continue;
+        }
         if (t.isDirective()) {
             lx.error("unexpected directive #" + t.text + " inside an entry");
         }
