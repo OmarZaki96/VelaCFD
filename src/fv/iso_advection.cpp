@@ -1088,7 +1088,8 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
         n0 = n0 / mag(n0);
         // Isoface speed: the velocity interpolated to its centre, along n0.
         const auto w = interp_->weights(x0, c);
-        const scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+        scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+        if (!porosity_.empty()) Un0 /= porosity_[sz(c)];  // v2412 porosity
         for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
             const label f = cellFaces_[sz(i)];
             if (f < nInternal_) {
@@ -1668,7 +1669,7 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             if (!needBounding[sz(c)]) continue;
             const scalar a = alpha[sz(c)];
             if (!(a < -aTol || a > 1 + aTol)) continue;
-            const scalar Vi = geo_.cellVolumes[sz(c)];
+            const scalar Vi = poreVolume(c);
             scalar alphaOvershoot = pos0(a - 1) * (a - 1) + neg0(a) * a;
             scalar fluidToPassOn = alphaOvershoot * Vi;
             label nFacesToPass = 1;
@@ -1717,10 +1718,10 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             updated[sz(f)] = 1;
             const scalar cv = faceValue(corr, f);
             const label own = mesh_.owner[sz(f)];
-            alpha[sz(own)] -= cv / geo_.cellVolumes[sz(own)];
+            alpha[sz(own)] -= cv / poreVolume(own);
             if (f < nInternal_) {
                 const label nei = mesh_.neighbour[sz(f)];
-                alpha[sz(nei)] += cv / geo_.cellVolumes[sz(nei)];
+                alpha[sz(nei)] += cv / poreVolume(nei);
             }
             if (!emptyFace(f)) dVf[sz(f)] = faceValue(dVf, f) + cv;
         }
@@ -1750,8 +1751,11 @@ IsoAdvection::Stats IsoAdvection::advectV2412(std::vector<scalar>& alpha, const 
     // alpha = (alphaOld/dt + Su - div(dVf)/dt)/(1/dt - Sp).
     const scalar rDeltaT = scalar(1.0) / dt;
     const std::vector<scalar> div = surfaceIntegrate(dVf);
-    for (label c = 0; c < nCells; ++c)
-        alpha[sz(c)] = (alphaOld[sz(c)] * rDeltaT + Su[sz(c)] - div[sz(c)] * rDeltaT) / (rDeltaT - Sp[sz(c)]);
+    // With porosity: the divergence over the pore volume.
+    for (label c = 0; c < nCells; ++c) {
+        const scalar d = porosity_.empty() ? div[sz(c)] * rDeltaT : div[sz(c)] * rDeltaT / porosity_[sz(c)];
+        alpha[sz(c)] = (alphaOld[sz(c)] * rDeltaT + Su[sz(c)] - d) / (rDeltaT - Sp[sz(c)]);
+    }
 
     limitFluxesV2412(alpha, alphaOld, Sp, Su, phi, dt, dVf, surfCells);
 

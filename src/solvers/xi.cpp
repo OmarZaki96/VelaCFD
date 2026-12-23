@@ -54,12 +54,13 @@ scalar dimensioned(const io::Dictionary& d, const std::string& key) {
 }
 
 // Gulders: SuRef(phi) (Tu/300)^alpha (p/1.013e5)^beta (1 - f Yres) with
-// Yres = 0, SuRef = W phi^eta exp(-xi (phi - 1.075)^2) for phi > SMALL.
+// Yres = 0 (OpenFOAM 13 with egr: Yres = egr), SuRef = W phi^eta
+// exp(-xi (phi - 1.075)^2) for phi > SMALL.
 VELA_HD inline scalar guldersSu(scalar W, scalar eta, scalar xi, scalar f, scalar alpha, scalar beta, scalar p,
-                                scalar Tu, scalar phi, scalar small) {
+                                scalar Tu, scalar phi, scalar small, scalar Yres = 0) {
     const scalar d = phi - scalar(1.075);
     const scalar ref = phi > small ? W * std::pow(phi, eta) * std::exp(-xi * (d * d)) : scalar(0);
-    return ref * std::pow(Tu / scalar(300), alpha) * std::pow(p / scalar(1.013e5), beta) * (1 - f * scalar(0));
+    return ref * std::pow(Tu / scalar(300), alpha) * std::pow(p / scalar(1.013e5), beta) * (1 - f * Yres);
 }
 
 // RaviPetersen: polynomials in the equivalence ratio per (equivalence-ratio
@@ -139,6 +140,12 @@ VELA_HD inline scalar raviPetersenSu(const scalar* pp, label np, const scalar* e
 // Equivalence ratio from the mixture fraction: stoic ft/max(1 - ft, SMALL).
 VELA_HD inline scalar equivalenceRatioOf(scalar stoic, scalar ft, scalar small) {
     const scalar d = 1 - ft;
+    return stoic * ft / (d > small ? d : small);
+}
+
+// OpenFOAM 13 with exhaust gas: stoic ft/max(1 - ft - egr, small).
+VELA_HD inline scalar equivalenceRatioOf(scalar stoic, scalar ft, scalar egr, scalar small) {
+    const scalar d = 1 - ft - egr;
     return stoic * ft / (d > small ? d : small);
 }
 
@@ -255,6 +262,7 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         if (ts.species[i] == "b") bIndex_ = static_cast<label>(i);
         if (ts.species[i] == "ft") ftIndex_ = static_cast<label>(i);
         if (ts.species[i] == "fu") fuIndex_ = static_cast<label>(i);
+        if (ts.species[i] == "egr") egrIndex_ = static_cast<label>(i);
     }
     foundation13_ = io::foundationDialect();
     if (foundation13_) {
@@ -440,6 +448,7 @@ void XiSolver::computeMultivariateWeights() {
     std::vector<std::string> names;
     if (ftIndex_ >= 0) fields.push_back(&thermo_->Y(ftIndex_));
     if (fuIndex_ >= 0) fields.push_back(&thermo_->Y(fuIndex_));
+    if (egrIndex_ >= 0) fields.push_back(&thermo_->Y(egrIndex_));
     fields.push_back(&thermo_->Y(bIndex_));
     fields.push_back(&thermo_->he());
     fields.push_back(&thermo_->heu());
@@ -514,6 +523,23 @@ fv::volScalarField XiSolver::laminarFlameSpeed() const {
     const scalar phi0 = equivalenceRatio_;
     const scalar stoic = thermo_->settings().stoicRatio;
     const scalar small = foundation13_ ? kSmall13 : kSmall;
+    if (hasFt && egrIndex_ >= 0) {
+        // OpenFOAM 13 with ft and egr: phi = stoic ft/max(1 - ft - egr,
+        // small), Yres = egr.
+        const scalar* ec = thermo_->Y(egrIndex_).internal().data();
+        const scalar* eb = thermo_->Y(egrIndex_).boundary().data();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                const scalar phi = equivalenceRatioOf(stoic, fc[c], ec[c], small);
+                oc[c] = guldersSu(W, eta, xi, f, al, be, pc[c], Tc[c], phi, small, ec[c]);
+            });
+        parallel_for(
+            ctx.nBoundaryFaces(), VELA_LAMBDA(label b) {
+                const scalar phi = equivalenceRatioOf(stoic, fb[b], eb[b], small);
+                ob[b] = guldersSu(W, eta, xi, f, al, be, pb[b], Tb[b], phi, small, eb[b]);
+            });
+        return Su0;
+    }
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
             const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c], small) : phi0;
@@ -1323,9 +1349,6 @@ void XiSolver::readFoundation13() {
     const std::string file = case_.constantDir() + "/combustionProperties";
     combustionDict_ = io::readDictionary(file, case_.parseOptions());
     const io::Dictionary& cp = combustionDict_;
-    for (const std::string& sp : thermo_->settings().species)
-        if (sp == "egr")
-            io::refuse("physicalProperties", "XiFluid: the " + sp + " mixture fraction is not supported yet");
     // laminarFlameSpeed { model unstrained|linearEquilibrium|transport|uniformConstant; ... }
     {
         const io::Dictionary& sd = cp.subDict("laminarFlameSpeed");
@@ -1354,6 +1377,10 @@ void XiSolver::readFoundation13() {
                 gAlpha_ = static_cast<scalar>(uc.get<double>("alpha"));
                 gBeta_ = static_cast<scalar>(uc.get<double>("beta"));
             } else if (m == "RaviPetersen") {
+                // OpenFOAM 13's RaviPetersen stops on exhaust gas (egr).
+                if (egrIndex_ >= 0)
+                    io::refuse("combustionProperties",
+                               "unstrainedLaminarFlameSpeed RaviPetersen with egr (OpenFOAM 13 refuses it too)");
                 flameSpeedModel_ = "RaviPetersen";
                 readRaviPetersen(uc);
             } else {
@@ -1454,6 +1481,25 @@ void XiSolver::readFoundation13() {
                 const double k = time_->userTimeScale();
                 g.start = static_cast<scalar>(dimensioned(c, "start") / k);
                 g.duration = static_cast<scalar>(dimensioned(c, "duration") / k);
+                if (type == "multiCycleConstantbXiIgnition") {
+                    // Its reset needs the EGR mixture (OpenFOAM 13's other
+                    // mixtures do not implement reset) and resets the old
+                    // time level as well (Euler ddt here).
+                    if (egrIndex_ < 0)
+                        io::refuse("fvModels", name +
+                                                   ": multiCycleConstantbXiIgnition needs the "
+                                                   "inhomogeneousEGRMixture (OpenFOAM 13 cannot reset the others)");
+                    if (ddtCoeffs("ddt(rho,b)").backward)
+                        io::refuse("ddtSchemes", name +
+                                                     ": multiCycleConstantbXiIgnition with a ddt scheme other "
+                                                     "than Euler is not supported yet");
+                    g.multiCycle = true;
+                    g.period = dimensioned(c, "period") / k;
+                    g.combustionDuration = dimensioned(c, "combustionDuration") / k;
+                    // reset_(!ignited()) at construction.
+                    const double t = time_->value(), dt = time_->deltaT(), r = g.relTime(t);
+                    g.reset = !(r > -0.5 * dt && r < g.combustionDuration + 0.5 * dt);
+                }
                 g.strength = coeff13(c, "strength");
                 const io::Dictionary& xd = c.subDict("XiCorr");
                 g.corr = xd.get<std::string>("type");
@@ -1530,21 +1576,119 @@ void XiSolver::readFoundation13() {
     St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
 }
 
-bool XiSolver::igniting13() const {
+bool XiSolver::igniting13(const Ignition13& g) const {
+    if (g.always) return false;
     const double t = time_->value(), dt = time_->deltaT();
-    for (const Ignition13& g : ign13_) {
-        if (g.always) continue;
-        const double dur = std::max(double(g.duration), dt);
-        if (t > g.start - 0.5 * dt && t < g.start + dur) return true;
+    if (g.multiCycle) {
+        // Igniting in each period; it arms the cycle's reset.
+        const double r = g.relTime(t);
+        const bool on = r > -0.5 * dt && r < std::max(double(g.duration), 0.5 * dt);
+        if (on) g.reset = false;
+        return on;
     }
+    const double dur = std::max(double(g.duration), dt);
+    return t > g.start - 0.5 * dt && t < g.start + dur;
+}
+
+bool XiSolver::igniting13() const {
+    for (const Ignition13& g : ign13_)
+        if (igniting13(g)) return true;
     return false;
 }
 
 bool XiSolver::ignited13() const {
     const double t = time_->value(), dt = time_->deltaT();
-    for (const Ignition13& g : ign13_)
+    for (const Ignition13& g : ign13_) {
+        if (g.multiCycle) {
+            const double r = g.relTime(t);
+            if (r > -0.5 * dt && r < g.combustionDuration + 0.5 * dt) return true;
+            continue;
+        }
         if (g.always || t > g.start - 0.5 * dt) return true;
+    }
     return false;
+}
+
+bool XiSolver::cycleEnds13() const {
+    // multiCycleConstantbXiIgnition::ignited(): the first call of a time
+    // step (before any field of the step is solved) resets the solver once
+    // the cycle's combustion has lasted combustionDuration.
+    const double t = time_->value(), dt = time_->deltaT();
+    bool ends = false;
+    for (const Ignition13& g : ign13_) {
+        if (!g.multiCycle || g.reset || !(g.relTime(t) > g.combustionDuration - 0.5 * dt)) continue;
+        g.reset = true;
+        ends = true;
+    }
+    return ends;
+}
+
+namespace {
+// OpenFOAM's field assignment: cells, and the faces of the patches that
+// take an assignment (not fixedValue).
+void assignField(fv::volScalarField& f, const Array<scalar>& boundary) {
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = f.patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(boundary.data(), f.boundary().data());
+    }
+    f.updateGhosts();
+}
+
+// inhomogeneousEGRMixture::reset at one level: egr += (ft - fu)(1 + stoic),
+// ft = fu, b = 1.
+void resetEgrLevel(label n, scalar stoic, scalar* egr, scalar* ft, const scalar* fu, scalar* b) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            egr[i] += (ft[i] - fu[i]) * (1 + stoic);
+            ft[i] = fu[i];
+            b[i] = 1;
+        });
+}
+
+void fillOnes(label n, scalar* v) {
+    parallel_for(n, VELA_LAMBDA(label i) { v[i] = 1; });
+}
+}  // namespace
+
+void XiSolver::resetMixture13() {
+    // XiFluid::reset(): the mixture (inhomogeneousEGRMixture: the burnt gas
+    // becomes exhaust gas, egr += (ft - fu)(1 + stoic), ft = fu, b = 1) and
+    // Xi = 1, at the current and old time levels; the Su transport model's
+    // Su = Su0 (current level). Called before the old levels are stored, so
+    // they take the reset values.
+    log_ << "multiCycleConstantbXiIgnition: reset\n";
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const scalar stoic = thermo_->settings().stoicRatio;
+    fv::volScalarField& egr = thermo_->Y(egrIndex_);
+    fv::volScalarField& ft = thermo_->Y(ftIndex_);
+    const fv::volScalarField& fu = thermo_->Y(fuIndex_);
+    fv::volScalarField& b = thermo_->Y(bIndex_);
+    resetEgrLevel(nc, stoic, egr.internal().data(), ft.internal().data(), fu.internal().data(), b.internal().data());
+    Array<scalar> eb = egr.boundary().clone(), tb = ft.boundary().clone(), bb = b.boundary().clone();
+    resetEgrLevel(nb, stoic, eb.data(), tb.data(), fu.boundary().data(), bb.data());
+    assignField(egr, eb);
+    assignField(ft, tb);
+    assignField(b, bb);
+    fillOnes(nc, Xi_->internal().data());
+    Array<scalar> xb = Xi_->boundary().clone();
+    fillOnes(nb, xb.data());
+    assignField(*Xi_, xb);
+}
+
+void XiSolver::solveEgr13(bool finalIter, const fv::volScalarField& Db) {
+    fv::volScalarField& egr = thermo_->Y(egrIndex_);
+    // ddt(rho, egr) + mvConvection(phi, egr) - laplacian(Db, egr) == fvModels
+    fv::fvScalarMatrix eqn = fv::fvm::div(*phi_, egr, mvWeights_);
+    addRhoDdt(eqn, egr);
+    eqn -= fv::fvm::laplacian(Db, egr, schemes_.laplacian("laplacian(Db,egr)"), schemes_.grad("grad(egr)"));
+    fvOptions_->addSup(eqn);
+    const double a = fv::relaxFactor(case_.fvSolution(), "equations", "egr", finalIter);
+    if (a > 0) eqn.relax(static_cast<scalar>(a));
+    fvOptions_->constrain(eqn);
+    logSolve(eqn.solve(linearSolver(finalIter ? "egrFinal" : "egr")));
+    fvOptions_->correct(egr);
 }
 
 void XiSolver::turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const {
@@ -1666,10 +1810,7 @@ fv::volScalarField XiSolver::xiCorr13(const fv::volScalarField& b, const fv::sur
     const std::vector<scalar> bh = b.internal().toHost();
     const MeshGeometry& g = ctx.mesh().hostGeometry();
     for (const Ignition13& m : ign13_) {
-        if (m.always) continue;
-        const double t = time_->value(), dt = time_->deltaT();
-        const double dur = std::max(double(m.duration), dt);
-        if (!(t > m.start - 0.5 * dt && t < m.start + dur)) continue;
+        if (m.always || !igniting13(m)) continue;
         double bMin = std::numeric_limits<double>::max();
         for (label c : m.corrCells) bMin = std::min(bMin, double(bh[c]));
         bMin = parallel::min(bMin);
@@ -2056,20 +2197,24 @@ void XiSolver::solveFu13(bool finalIter, const fv::volScalarField& Db, const Arr
         const scalar* tb = ft.boundary().data();
         const scalar* uc = fu.internal().data();
         const scalar* ub = fu.boundary().data();
+        // inhomogeneousEGRMixture: fres = max(ft - (1 - ft - egr)/stoic, 0).
+        const bool hasEgr = egrIndex_ >= 0;
+        const scalar* ec = hasEgr ? thermo_->Y(egrIndex_).internal().data() : nullptr;
+        const scalar* eb = hasEgr ? thermo_->Y(egrIndex_).boundary().data() : nullptr;
         scalar* rc = fres.internal().data();
         scalar* rb = fres.boundary().data();
         scalar* fc = fuFres.internal().data();
         scalar* fb = fuFres.boundary().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                const scalar r = tc[c] - (scalar(1) - tc[c]) / stoic;
+                const scalar r = tc[c] - (ec ? scalar(1) - tc[c] - ec[c] : scalar(1) - tc[c]) / stoic;
                 rc[c] = r > 0 ? r : scalar(0);
                 const scalar d = uc[c] - rc[c];
                 fc[c] = d > 0 ? d : scalar(0);
             });
         parallel_for(
             nb, VELA_LAMBDA(label i) {
-                const scalar r = tb[i] - (scalar(1) - tb[i]) / stoic;
+                const scalar r = tb[i] - (eb ? scalar(1) - tb[i] - eb[i] : scalar(1) - tb[i]) / stoic;
                 rb[i] = r > 0 ? r : scalar(0);
                 const scalar d = ub[i] - rb[i];
                 fb[i] = d > 0 ? d : scalar(0);
@@ -2260,14 +2405,11 @@ void XiSolver::solveB13(bool finalIter, const fv::volScalarField& Db) {
         // constantbXiIgnition: the sink rhou strength/(duration (b + 0.001)) b
         // in the zone while igniting.
         if (igniting13()) {
-            const double t = time_->value(), dt = time_->deltaT();
             const std::vector<scalar> bh = b.internal().toHost();
             const std::vector<scalar> rh = rhou.internal().toHost();
             const MeshGeometry& g = ctx.mesh().hostGeometry();
             for (const Ignition13& s : ign13_) {
-                if (s.always || s.cells.empty()) continue;
-                const double dur = std::max(double(s.duration), dt);
-                if (!(t > s.start - 0.5 * dt && t < s.start + dur)) continue;
+                if (s.always || s.cells.empty() || !igniting13(s)) continue;
                 std::vector<scalar> inc(s.cells.size());
                 for (std::size_t i = 0; i < s.cells.size(); ++i) {
                     const label c = s.cells[i];
@@ -2323,19 +2465,32 @@ void XiSolver::thermophysicalPredictor13(bool finalIter) {
         linalg::copy(fu.boundary().span(), ft.boundary().cspan());
         fu.updateGhosts();
     }
+    if (egrIndex_ >= 0) solveEgr13(finalIter, Db);
     heConvectionWeights_ = &mvWeights_;
     solveEnergy(finalIter);
     heConvectionWeights_ = nullptr;
     heConvectionScheme_ = nullptr;
-    if (!ign) thermo_->setUnburntToEnergy();
+    // Not ignited: heu == he, then (OpenFOAM 13: before thermo.correct()) Tu.
+    if (!ign) {
+        thermo_->setUnburntToEnergy();
+        thermo_->correctUnburnt();
+    }
 }
 
 void XiSolver::step13() {
     clearSolverRecords();
+    const bool cycleEnds = cycleEnds13();
+    if (cycleEnds) resetMixture13();
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     Xi_->storeOldTime();
     Su_->storeOldTime();
+    if (cycleEnds && su13_ == "transport") {
+        const fv::volScalarField Su0 = laminarFlameSpeed();
+        assignField(*Su_, Su0.boundary());
+        mem::copyBackendToBackend(Su_->internal().data(), Su0.internal().data(), ctx_->nCells() * sizeof(scalar));
+        Su_->updateGhosts();
+    }
     thermo_->heu().storeOldTime();
     const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));

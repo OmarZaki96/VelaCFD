@@ -62,8 +62,9 @@ std::string surfaceExt(const std::string& path);
 // Write as triSurface::write does (OBJ and VTK grouped by region; STL in
 // face order with a solid per run of one region, or with sortStl one solid
 // per region; binary STL with the region as attribute), numbers at
-// `precision` significant digits (VTK points as floats).
-void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision);
+// `precision` significant digits (VTK points as floats, `vtkPerLine`
+// numbers a line: 6 in v1912, 9 in v2412).
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision, int vtkPerLine = 6);
 
 // triSurface::writeStats: triangles and regions used, used vertices and
 // their bounding box.

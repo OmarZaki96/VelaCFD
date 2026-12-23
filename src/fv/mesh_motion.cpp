@@ -608,6 +608,14 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         // The motion as dynamicMotionSolverFvMesh's; the mesh modifiers are
         // read by the solver.
         m->topoChanger_ = true;
+    } else if (type == "dynamicMotionSolverFvMesh" && io::foundationDialect() && dict.found("topoChanger")) {
+        // OpenFOAM Foundation's mover with the refiner or meshToMesh
+        // topology changer (io::readDynamicMeshDict keeps topoChanger): read
+        // by the solver.
+        std::string topo;
+        dict.findDict("topoChanger")->readIfPresent("type", topo);
+        io::markAllUsed(*dict.findEntry("topoChanger"));
+        (topo == "meshToMesh" ? m->meshToMesh_ : m->refiner_) = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
@@ -822,7 +830,8 @@ std::unique_ptr<MeshMotion> MeshMotion::Engine(const std::string& caseDir) {
 MeshMotion::~MeshMotion() = default;
 
 void MeshMotion::setPoints0(const std::vector<Vec3>& points0) {
-    if (!points0_.empty()) points0_ = points0;
+    // A list keeps its initial points in its parts.
+    if (!points0_.empty() || parts_.empty()) points0_ = points0;
     for (auto& part : parts_) part->setPoints0(points0);
 }
 

@@ -87,6 +87,12 @@ int esiBannerVersion(const std::string& caseDir);
 // starts; 0: v1912's).
 void setEsiVersion(int version);
 int esiVersion();
+// The steady OpenFOAM Foundation run maps to a solver that runs every
+// PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
+// SIMPLE mode does (buoyant fluids); otherwise one corrector is run, with
+// a notice.
+void setFoundationSteadyCorrectors(bool on);
+bool foundationSteadyCorrectors();
 // v2412's rules apply where v2412 computes something differently from
 // v1912: for a case whose banner names v2412 or later (esiVersion(), not a
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
@@ -123,6 +129,9 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
+    // corrects the radiation model while it assembles the energy equation.
+    bool radiation = false;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -198,6 +207,9 @@ struct TurbulenceProperties {
     bool turbulence = true;
     bool printCoeffs = false;
     Dictionary coeffs;  // <model>Coeffs if present
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
+    // number (0: unity Lewis number).
+    double Sct = 0;
     std::string file;
     Dictionary dict;
 };

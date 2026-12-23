@@ -70,8 +70,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
         return;
     }
-    if (t0 != 0) {
-        // A restart: the points written at the start time (as OpenFOAM
+    if (t0 != 0 && !io::caseOverlay()) {
+        // A restart (not a solver rebuilt after a refinement, which starts
+        // from the current points): the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {
@@ -156,12 +157,10 @@ void IncompressibleSolver::setupMeshMotion() {
         scalar* m = meshPhi_.data();
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { m[f] = 0; });
     }
-    meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
     // A restart: the mesh flux written at the start time.
     if (case_.hasField("meshPhi", startTimeName_)) {
         const fv::surfaceScalarField m = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
-        meshPhiHost_ = m.values().toHost();
-        meshPhi_.assign(meshPhiHost_);
+        meshPhi_.assign(m.values().toHost());
     }
     // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
     {
@@ -463,9 +462,6 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             const scalar* m0 = meshPhiPrev_.data();
             scalar* md = meshPhiDdt_.data();
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { md[f] = c * m[f] - c00 * m0[f]; });
-            meshPhiHost_ = meshPhiDdt_.toHost();
-        } else {
-            meshPhiHost_ = meshPhi_.toHost();
         }
     }
 
@@ -474,7 +470,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
-    if (walls && !correctPhi) U.correctFixedValueBoundaries();
+    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
@@ -545,8 +541,14 @@ void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bod
 
 std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
     if (!bodyMotion_) {
-        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_,
-                                      meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        // Rebuilt after a refinement: the run's start time (pointDisplacement
+        // conditions), then the body's state as it was.
+        bodyMotion_ =
+            BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_, case_,
+                            bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_, gravityRead_ ? &g_ : nullptr);
+        if (!carriedBodyWeights_.empty()) bodyMotion_->setWeights(carriedBodyWeights_);
+        if (!carriedBodyDisplacement_.empty()) bodyMotion_->setHeldDisplacement(carriedBodyDisplacement_);
+        if (!carriedBodyState_.empty()) bodyMotion_->setState(carriedBodyState_);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +

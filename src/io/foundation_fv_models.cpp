@@ -170,6 +170,19 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "cellZone " + toString(z->stream()) + ";\n" + copyExcept(c, {"cellZone", "libs"}) + "}\n}\n";
         return true;
     }
+    if (type == "interRegionHeatTransfer" || type == "interRegionPorosityForce") {
+        // OpenFOAM 13's inter-region models (cells of two regions that
+        // overlap in space): the multi-region solver's own implementations,
+        // with every coefficient in <vela type>Coeffs (the porosity model has
+        // its own `type`).
+        const std::string vt = type == "interRegionHeatTransfer" ? "foundationInterRegionHeatTransfer"
+                                                                 : "foundationInterRegionPorosityForce";
+        const Dictionary& c = coeffsOf(o, type);
+        std::string body = copyExcept(o, {"type", "libs", (type + "Coeffs").c_str()});
+        if (&c != &o) body += copyExcept(c, {"libs"});
+        r.text += n + "\n{\ntype " + vt + ";\n" + vt + "Coeffs\n{\n" + body + "}\n}\n";
+        return true;
+    }
     if (type == "actuationDisk") {
         const Dictionary& c = coeffsOf(o, type);
         if (c.found("phase")) return false;
@@ -277,9 +290,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
 
 // OpenFOAM Foundation (v10+) dynamicMeshDict: `mover { type motionSolver;
 // motionSolver <solver>; <coefficients> }` is v1912's dynamicMotionSolverFvMesh
-// with the same motion solver and coefficients. A topoChanger, any other
-// mover and the v1912 form are returned as read (the case check refuses
-// what has no v1912 form).
+// with the same motion solver and coefficients; a refiner or meshToMesh
+// topoChanger with such a mover stays (MeshMotion and the solver read it).
+// Any other topoChanger or mover and the v1912 form are returned as read
+// (the case check refuses what has no v1912 form).
 namespace {
 // The translated dictionary keeps the files that top-level sub-dictionaries
 // were #included from (unread ones there are variable sets).
@@ -302,7 +316,24 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
         // v1912's dynamicRefineFvMesh with the same coefficients.
         std::string type, inner = "none";
         topo->readIfPresent("mover", inner);
-        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none" || d.found("mover")) return d;
+        if (!topo->readIfPresent("type", type)) return d;
+        // `topoChanger { type meshToMesh; }` (swaps to prepared meshes) is
+        // kept with a motionSolver mover, as the refiner is.
+        if (type == "meshToMesh" && !d.findDict("mover")) return d;
+        if ((type != "refiner" || inner != "none") && type != "meshToMesh") return d;
+        if (const Dictionary* mover = d.findDict("mover")) {
+            // A mover too: its motion as below, the refiner's coefficients
+            // kept in topoChanger (read by the solver).
+            std::string mtype;
+            if (!mover->readIfPresent("type", mtype) || mtype != "motionSolver" || !mover->found("motionSolver"))
+                return d;
+            macroNames.clear();
+            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+            for (const Entry* e : d.entries()) {
+                if (e->keyword() != "mover") text += entryText(*e);
+            }
+            return keepIncludeSources(d, parseDictionary(text, file, po));
+        }
         macroNames.clear();
         std::string text = "dynamicFvMesh dynamicRefineFvMesh;\ndynamicRefineFvMeshCoeffs\n{\n" +
                            copyExcept(*topo, {"type", "libs", "mover"}) + "}\n";

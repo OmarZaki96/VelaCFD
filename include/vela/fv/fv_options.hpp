@@ -192,6 +192,10 @@ public:
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.
     virtual bool addMassSource(scalar* /*S*/) { return false; }
+    // Constraints of the pressure equation itself (OpenFOAM 13
+    // zeroDimensionalFixedPressure), after its sources; false when the
+    // option has none.
+    virtual bool constrainPressure(fvScalarMatrix& /*pEqn*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -308,6 +312,10 @@ public:
     // device array of the cells); false when no option has one.
     bool addMassSource(scalar* S);
     bool hasMassSources() const;
+    // The options' constraints of the pressure equation (pEqn of the
+    // compressible solvers); false when none applies.
+    bool constrainPressure(fvScalarMatrix& pEqn);
+    bool hasPressureConstraints() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);

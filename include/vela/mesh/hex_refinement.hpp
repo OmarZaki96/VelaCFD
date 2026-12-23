@@ -57,9 +57,15 @@ struct HexRefinementMap {
     std::vector<char> addedCell;
     // New point -> old point (-1 for a new point).
     std::vector<label> pointMap;
-    // Refinement: per new point, OpenFOAM's master point (an old point; -1
-    // for the old points). Empty for unrefinement, which adds none.
+    // A refinement's new points: the old point OpenFOAM's hexRef8 names as
+    // their master (whose point-field values they copy): an edge's lower
+    // point, a face's first point, the first point of a cell's first face.
     std::vector<label> pointMaster;
+    // An unrefinement: the split points removed (old labels).
+    std::vector<label> splitPoints;
+    // A refinement: the old internal faces OpenFOAM's hexRef8 names as the
+    // master of a new face inside a refined cell (sorted).
+    std::vector<label> masterFaces;
 };
 
 class HexRefinement {
@@ -82,8 +88,9 @@ public:
     HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
-    // Moves the points (a moving mesh refined at its current positions).
-    void setPoints(const std::vector<Vec3>& points);
+    // A moving mesh: the current positions of mesh().points (the next
+    // refinement places its new points from them).
+    void setPoints(std::vector<Vec3> points);
     // Moves the mesh out (the engine is unusable afterwards).
     PolyMesh takeMesh() { return std::move(mesh_); }
     // One-shot mode, for a single refinement that maps no fields and is
@@ -224,6 +231,18 @@ private:
     std::vector<std::array<label, 8>> anchors_;                 // per cell (unused for protected cells)
     std::vector<label> frozen_;                                 // per cell: index in frozenFaces_, -1 for a hex
     std::vector<std::vector<std::vector<label>>> frozenFaces_;  // protected cells: corners of each face, outward
+    // The first point OpenFOAM gives a new face inside a refined cell: per
+    // face, the cell, its parent edge (two anchors, or an existing middle
+    // and -1) and that point (an existing point, or -(old face + 2) for a
+    // face middle added now).
+    struct InternalFaceStart {
+        label cell;
+        std::pair<label, label> edge;
+        label start, other;  // the face middles: where the face starts, the other one
+    };
+    std::vector<label> internalFaceMasters(const std::vector<label>& cells,
+                                           std::vector<InternalFaceStart>* starts = nullptr) const;
+
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)

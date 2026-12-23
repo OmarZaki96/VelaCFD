@@ -2855,10 +2855,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     if (e.is_directory() &&
                         (fs::exists(e.path() / "coordinates", ec) || fs::exists(e.path() / "positions", ec)))
                         clouds.push_back(e.path().filename().string());
-                if (!clouds.empty() && !esi24 && !of13)
-                    io::refuse(tool, "lagrangian clouds (" + (tdir / "lagrangian").string() + ") are not decomposed");
-                // (v2412 takes them in readdir order.)
-                if (clouds.size() > 1) io::refuse(tool, "more than one lagrangian cloud");
+                // (v2412 takes them in readdir order; v1912 clouds are
+                // decomposed after the fields below.)
+                if (esi24 && clouds.size() > 1) io::refuse(tool, "more than one lagrangian cloud");
                 if (esi24)
                     for (const std::string& c : clouds) {
                         std::cout << "Identified lagrangian data set: \"" << c << "\"\n";
@@ -3113,9 +3112,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             io::refuse(tool, path + ": point field with per-point patch values");
                 }
                 // Surface values seen from the neighbour side are negated only
-                // for oriented fields (OpenFOAM 13: fluxes, m3/s or kg/s).
-                bool flipFlux = false;
-                if (kind == FieldKind::surface) {
+                // for oriented fields (OpenFOAM 13: fluxes, m3/s or kg/s); v1912
+                // negates every surface field.
+                bool flipFlux = kind == FieldKind::surface && !io::foundationDialect() && io::esiVersion() < 2412;
+                if (kind == FieldKind::surface && !flipFlux) {
                     if (io::foundationDialect()) {
                         const std::array<double, 7> vol{0, 3, -1, 0, 0, 0, 0}, mass{1, 0, -1, 0, 0, 0, 0};
                         flipFlux = nc == 1 && (f.dimensions.exponents == vol || f.dimensions.exponents == mass);
@@ -4054,6 +4054,25 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         // The whole mesh's tets, for the reconstructed clouds' positions.
         std::unique_ptr<MeshGeometry> trackGeo;
         std::unique_ptr<lagrangian::TrackMesh> track;
+        // Processor meshes written to time directories (redistributePar
+        // between processor counts): the mesh each processor has at a time
+        // (its addressing into the undecomposed mesh).
+        std::map<std::string, std::unique_ptr<Proc>> instances;
+        auto procAtTime = [&](int p, const std::string& t) -> const Proc& {
+            const std::string inst = io::meshInstanceDir(procDir(p).string(), "", t);
+            if (fs::path(inst).parent_path().filename() == "constant") return procs[static_cast<std::size_t>(p)];
+            auto it = instances.find(inst);
+            if (it == instances.end()) {
+                auto pr = std::make_unique<Proc>();
+                pr->mesh = io::readPolyMesh(inst, &pr->extras, false);
+                pr->cellAddr = io::readSetLabels(inst + "/cellProcAddressing");
+                pr->faceAddr = io::readSetLabels(inst + "/faceProcAddressing");
+                pr->pointAddr = io::readSetLabels(inst + "/pointProcAddressing");
+                pr->patchAddr = io::readSetLabels(inst + "/boundaryProcAddressing");
+                it = instances.emplace(inst, std::move(pr)).first;
+            }
+            return *it->second;
+        };
         for (const std::string& t : times) {
             if (a.newTimes && fs::is_directory(root / t, ec)) {
                 if (esi24r) std::cout << "Skipping time " << t << "\n\n";
@@ -4122,9 +4141,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             bool pointHeader = false;
             std::string lastClass;
             if (of13) {
-                if (!a.noLagrangian &&
-                    (fs::is_directory(pt / "lagrangian", ec) || fs::is_directory(pt / "Lagrangian", ec)))
-                    io::refuse(tool, "lagrangian fields in an OpenFOAM 13 case are not supported yet");
+                // (Clouds in the lagrangian layout are reconstructed below;
+                // OpenFOAM 13's Lagrangian layout is not.)
+                if (!a.noLagrangian && fs::is_directory(pt / "Lagrangian", ec))
+                    io::refuse(tool, "Lagrangian fields in an OpenFOAM 13 case are not supported yet");
                 ordered.clear();
                 if (!a.noFields) {
                     const std::vector<std::string> objects = foamHeadedFiles(pt);
@@ -4303,7 +4323,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     pds[q].valueUniform = false;
                 }
                 for (int p = 0; p < nProcs; ++p) {
-                    const Proc& pr = procs[p];
+                    const Proc& pr = procAtTime(p, t);
                     std::vector<label> sizes;
                     for (const auto& patch : pr.mesh.patches) sizes.push_back(patch.size);
                     // (Non-conformal patches: their finite volume faces.)
@@ -4312,6 +4332,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             if (pr.extras.patches[q].type.rfind("nonConformal", 0) == 0)
                                 sizes[q] = static_cast<label>(ncAddr[p][q].size());
                     const std::string path = (procDir(p) / t / rdir / name).string();
+                    // A processor without cells (redistributed onto more
+                    // processors) may have no fields.
+                    if (pr.mesh.nCells == 0 && !io::fileExists(path)) continue;
                     if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                     const long long nv = kind == FieldKind::vol       ? pr.mesh.nCells
                                          : kind == FieldKind::surface ? pr.mesh.nInternalFaces()
@@ -4334,9 +4357,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         for (std::size_t i = 0; i < pr.pointAddr.size(); ++i)
                             for (int k = 0; k < nc; ++k) out.internal[pr.pointAddr[i] * nc + k] = in[i * nc + k];
                     } else {
+                        // A negative entry: the face flipped (renumberMesh);
+                        // the value changes sign (every surface field, as
+                        // v1912's reconstructFvSurfaceField does).
                         for (label i = 0; i < pr.mesh.nInternalFaces(); ++i) {
-                            const label g = pr.faceAddr[i] - 1;
-                            for (int k = 0; k < nc; ++k) out.internal[g * nc + k] = in[i * nc + k];
+                            const label fa = pr.faceAddr[i];
+                            const label g = std::abs(fa) - 1;
+                            const double sgn = fa < 0 ? -1.0 : 1.0;
+                            for (int k = 0; k < nc; ++k) out.internal[g * nc + k] = sgn * in[i * nc + k];
                         }
                     }
                     for (std::size_t q = 0; q < pr.mesh.patches.size(); ++q) {
@@ -4562,53 +4590,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 fs::create_directories(tdir, ec);
                 io::writeField((tdir / name).string(), out, t + rsuf, opts);
             }
-            if (of13) {
-                if (!a.noFields && !pointHeader)
-                    std::cout << "\nReconstructing point fields\n\n    (no point fields)\n";
-                if (!a.noFields) std::cout << "\n";
-                if (fs::is_directory(pt / "uniform", ec) && !a.region.empty())
-                    io::refuse(tool, "uniform files of a region");
-                if (fs::is_directory(pt / "uniform", ec)) {
-                    std::cout << "Collecting uniform files\n";
-                    // reconstructUniform copies the directory into the time
-                    // directory, or as it when there is none yet.
-                    const fs::path to = fs::is_directory(tdir, ec) ? tdir / "uniform" : tdir;
-                    // (A processor's uniform directory linked to the case's
-                    // own is that directory: nothing to copy.)
-                    if (!(fs::exists(to, ec) && fs::equivalent(pt / "uniform", to, ec))) copyDir(pt / "uniform", to);
-                    std::cout << "\n";
-                }
-                if (a.rm && t != "constant") {
-                    std::cout << "Removing processors time directory\n";
-                    for (int p = 0; p < nProcs; ++p) fs::remove_all(procDir(p) / t, ec);
-                    std::cout << "\n";
-                }
-                continue;
-            }
-            if (!esi24r) {
-                // DimensionedFields (vol<Type>Field::Internal): the cell values.
-                for (const auto& [name, cls] : internalFieldsIn(p0 / t)) {
-                    if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end())
-                        continue;
-                    io::FieldData out;
-                    for (int p = 0; p < nProcs; ++p) {
-                        const Proc& pr = procs[p];
-                        const std::string path = (procDir(p) / t / name).string();
-                        if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
-                        const io::FieldData f = io::readField(path, nullptr, nullptr, pr.mesh.nCells);
-                        const int nc = f.nComponents;
-                        if (p == 0) {
-                            out = f;
-                            out.internal.assign(static_cast<std::size_t>(mesh.nCells) * nc, 0.0);
-                            out.internalUniform = false;
-                        }
-                        const auto in = f.internalValues(static_cast<std::size_t>(pr.mesh.nCells));
-                        for (std::size_t i = 0; i < pr.cellAddr.size(); ++i)
-                            for (int k = 0; k < nc; ++k) out.internal[pr.cellAddr[i] * nc + k] = in[i * nc + k];
-                    }
-                    std::cout << "    Reconstructing " << cls << " " << name << "\n";
-                    io::writeField((tdir / name).string(), out, t, opts);
-                }
+            // (Also for OpenFOAM 13 cases, whose clouds are in this layout.)
+            auto reconstructClouds = [&]() {
                 // Clouds (lagrangianReconstructor): the particles of processor
                 // 0, 1, ... in turn; cell and tet face mapped to the whole mesh,
                 // the tet point reversed where the face's orientation relative
@@ -4640,7 +4623,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                 coords = cloud::emptyLike(c);
                                 haveCoords = true;
                             }
-                            const Proc& pr = procs[p];
+                            const Proc& pr = procAtTime(p, t);
                             for (std::size_t k = 0; k < c.size(); ++k) {
                                 const label pc = static_cast<label>(c.l[3 * k]),
                                             pf = static_cast<label>(c.l[3 * k + 1]);
@@ -4708,6 +4691,57 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         cloud::writeList((outDir / n).string(), joined[n], loc, opts);
                     }
                 }
+            };
+            if (of13) {
+                if (!a.noFields && !pointHeader)
+                    std::cout << "\nReconstructing point fields\n\n    (no point fields)\n";
+                if (!a.noFields) std::cout << "\n";
+                if (!a.noLagrangian) reconstructClouds();
+                if (fs::is_directory(pt / "uniform", ec) && !a.region.empty())
+                    io::refuse(tool, "uniform files of a region");
+                if (fs::is_directory(pt / "uniform", ec)) {
+                    std::cout << "Collecting uniform files\n";
+                    // reconstructUniform copies the directory into the time
+                    // directory, or as it when there is none yet.
+                    const fs::path to = fs::is_directory(tdir, ec) ? tdir / "uniform" : tdir;
+                    // (A processor's uniform directory linked to the case's
+                    // own is that directory: nothing to copy.)
+                    if (!(fs::exists(to, ec) && fs::equivalent(pt / "uniform", to, ec))) copyDir(pt / "uniform", to);
+                    std::cout << "\n";
+                }
+                if (a.rm && t != "constant") {
+                    std::cout << "Removing processors time directory\n";
+                    for (int p = 0; p < nProcs; ++p) fs::remove_all(procDir(p) / t, ec);
+                    std::cout << "\n";
+                }
+                continue;
+            }
+            if (!esi24r) {
+                // DimensionedFields (vol<Type>Field::Internal): the cell values.
+                for (const auto& [name, cls] : internalFieldsIn(p0 / t)) {
+                    if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end())
+                        continue;
+                    io::FieldData out;
+                    for (int p = 0; p < nProcs; ++p) {
+                        const Proc& pr = procAtTime(p, t);
+                        const std::string path = (procDir(p) / t / name).string();
+                        if (pr.mesh.nCells == 0 && !io::fileExists(path)) continue;
+                        if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
+                        const io::FieldData f = io::readField(path, nullptr, nullptr, pr.mesh.nCells);
+                        const int nc = f.nComponents;
+                        if (p == 0) {
+                            out = f;
+                            out.internal.assign(static_cast<std::size_t>(mesh.nCells) * nc, 0.0);
+                            out.internalUniform = false;
+                        }
+                        const auto in = f.internalValues(static_cast<std::size_t>(pr.mesh.nCells));
+                        for (std::size_t i = 0; i < pr.cellAddr.size(); ++i)
+                            for (int k = 0; k < nc; ++k) out.internal[pr.cellAddr[i] * nc + k] = in[i * nc + k];
+                    }
+                    std::cout << "    Reconstructing " << cls << " " << name << "\n";
+                    io::writeField((tdir / name).string(), out, t, opts);
+                }
+                reconstructClouds();
             }
             if (esi24r) {
                 if (!lastClass.empty()) std::cout << "\n";

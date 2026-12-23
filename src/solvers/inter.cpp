@@ -125,9 +125,15 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           Setup s{"p_rgh", true};
           s.movingMesh = true;
           s.refiningMesh = !overset;
+          s.movingRefinement = !overset;  // InterSolver itself (not its derived solvers)
           s.overset = overset;
           return s;
       }()) {
+    // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and
+    // interface compression (interfaceCompressionNew), as compressibleVoF
+    // (not with VELA_V1912_FORMS, nor in the other VoF modules).
+    foundationVoF_ = io::foundationCompressibleForms() &&
+                     case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF";
     checkSupport();
     readProperties();
     initFields();
@@ -505,9 +511,11 @@ void InterSolver::initFields() {
             if (auto* tp = dynamic_cast<fv::TotalPressurePatchField*>(&p_->patchField(i))) tp->useDensity();
     }
 
-    // p = p_rgh + rho gh, with the reference level when p_rgh has none.
+    // p = p_rgh + rho gh, with the reference level when p_rgh has none
+    // (OpenFOAM 13 sets it once: not again on a solver rebuilt after a
+    // refinement, whose p_rgh is the mapped one).
     pStatic_ = std::make_unique<fv::volScalarField>(calcField(ctx, "p"));
-    updateStaticPressure(true);
+    updateStaticPressure(!(io::caseOverlay() && io::foundationDialect()));
     ctx_->registry().add(*pStatic_);
 
     // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
@@ -708,12 +716,15 @@ void InterSolver::logPhaseFraction() {
     // same values as separate reductions.
     const scalar big = std::numeric_limits<scalar>::max();
     // alpha1.weightedAverage(mesh.Vsc()): sub-cycle volumes on a moving mesh.
+    // With v2412 porosity: weighted by Vsc*porosity.
     const scalar* Vw = fv::mules::Vsc(*ctx_);
+    const scalar* por = poreFraction_.size() > 0 ? poreFraction_.data() : nullptr;
     const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
         nc, VELA_LAMBDA(label c) {
             SumsMaxes<2> e;
-            e.v[0] = a[c] * Vw[c];
-            e.v[1] = Vw[c];
+            const scalar w = por ? Vw[c] * por[c] : Vw[c];
+            e.v[0] = a[c] * w;
+            e.v[1] = w;
             e.v[2] = a[c];
             e.v[3] = -a[c];
             return e;
@@ -1393,6 +1404,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         }
     }
     fvOptions_->addSup(*M);  // == fvOptions(rho, U)
+    finishMomentumEquation(*M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(*M);
@@ -1445,6 +1457,7 @@ void InterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
     const scalar* a = alpha1_->internal().data();
+    const scalar* por = poreFraction_.size() > 0 ? poreFraction_.data() : nullptr;
     // One reduction for the two sums and the maximum (same values).
     const SumsMaxes<2> q = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -1458,8 +1471,9 @@ void InterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
             const scalar ns = near * s;
             SumsMaxes<2> e;
             e.v[0] = ns;
-            e.v[1] = v.m.V[c];
-            e.v[2] = ns / v.m.V[c];
+            // v2412 porousAlphaCourantNo: the pore volume.
+            e.v[1] = por ? v.m.V[c] * por[c] : v.m.V[c];
+            e.v[2] = por ? ns / v.m.V[c] / por[c] : ns / v.m.V[c];
             return e;
         });
     const scalar mx = parallel::max(q.v[2] > 0 ? q.v[2] : scalar(0));
