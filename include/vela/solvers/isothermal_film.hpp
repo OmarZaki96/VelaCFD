@@ -94,6 +94,8 @@ public:
     // the parcels a cloud of the neighbouring fluid region gives the film.
     bool cloudTransfer() const { return cloudTransfer_; }
     label surfacePatch() const { return surfacePatch_; }
+    // Face owners in FvMesh numbering (coupled faces before the boundary).
+    const std::vector<label>& hostOwner() const { return hostOwner_; }
     // resetFromCloudFields + parcelFromCloud after a cloud evolve: per face
     // of the surface patch, the mass, momentum and energy the cloud put on
     // its neighbour face, each divided by that face's area. The film's

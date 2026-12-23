@@ -1369,7 +1369,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationFilmClouds"
-title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun, serial and decomposed, against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_film_clouds_validation.sh"
 estimate = 2
