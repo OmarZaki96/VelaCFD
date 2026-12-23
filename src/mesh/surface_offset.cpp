@@ -160,6 +160,14 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         nbr[b].push_back(a);
         bool st = ts.size() != 2;
         if (!st) st = layered[ts[0]] != layered[ts[1]] || dot(triN[ts[0]], triN[ts[1]]) < cosFeature;
+        else if (ts.size() == 1 && s.domainLo[0] <= s.domainHi[0]) {
+            // Open edge outside the domain: the surface goes on beyond it.
+            const V3 m = mul(0.5, add(points[a], points[b]));
+            for (int k = 0; k < 3; ++k) {
+                const double tol = 1e-9 * (s.domainHi[k] - s.domainLo[k]);
+                if (m[k] < s.domainLo[k] - tol || m[k] > s.domainHi[k] + tol) st = false;
+            }
+        }
         if (st) stop[a] = stop[b] = 1;
     }
 

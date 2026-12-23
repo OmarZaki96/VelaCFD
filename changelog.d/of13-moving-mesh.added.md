@@ -1,0 +1,1 @@
+- OpenFOAM 13 `movingMesh` solver module cases (the SnakeRiverCanyon tutorial) run as moveDynamicMesh; surface geometry is read from `constant/geometry` with the `triSurface` type; gate foundationMovingMesh.

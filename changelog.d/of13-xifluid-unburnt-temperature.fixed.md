@@ -1,0 +1,1 @@
+- OpenFOAM 13 XiFluid cases: before ignition the unburnt temperature Tu is computed from the unburnt enthalpy after it is set to the enthalpy, as OpenFOAM 13 does (it lagged a step).

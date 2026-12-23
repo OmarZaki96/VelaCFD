@@ -1,0 +1,2 @@
+- OpenFOAM v2412 one-sided thermal baffles (`compressible::thermalBaffle` with `internal false`: a solid region extruded from an outside wall, its top an ordinary patch), as in v2412's roomWithThickCeiling tutorial.
+- OpenFOAM v2412 `step` and `expression` Function1 types; expressions (also `#eval`) now take comparisons, `&&`, `||`, `!` and `?:`, and `arg()`/`time()` in Function1 expressions.

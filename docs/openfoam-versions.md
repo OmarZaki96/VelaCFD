@@ -37,7 +37,21 @@ there).
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
 | `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
+| `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
+| `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
+
+### Which rules apply
+
+Most case files read the same in v1912 and v2412 but some quantities are
+computed differently. VelaCFD follows v2412 where the case says it was
+written for it: a `system/controlDict` banner naming v2306 or later
+(`Version:  v2412`), or a keyword only v2412 has (interIsoFoam's
+`reconstructionScheme`, ...). Then wall-function wall distances treat all
+wall patches as one (v2412's `useCombinedWallPatch`): a corner cell's
+distance to a wall face is measured to the nearest face of either wall,
+which changes epsilon and omega in corner cells (v2412 hotRadiationRoom and
+circuitBoardCooling match v2412 to about 1e-8 with it, 1e-1 without).
 
 ## OpenFOAM Foundation (v11+) cases
 
@@ -61,6 +75,7 @@ prints the mapping:
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 | `solidDisplacement` | `solidDisplacementFoam` (OpenFOAM 13 form, below) |
+| `movingMesh` | `moveDynamicMesh` (OpenFOAM 13 motion rules, below) |
 
 Other modules are refused; `-solver <application>` picks an application
 by hand.
@@ -327,6 +342,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equation gains the interface fraction times `C2` (`beta/betaStar^2`)
   `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
   phase's thermo. Per-phase turbulence (`phase`) is refused.
+- fvModels `porosityForce` (`DarcyForchheimer` and the other porosity
+  models): in the momentum equation the resistance takes the mixture
+  density and dynamic viscosity `alpha1 mu1 + alpha2 mu2`, and the
+  temperature equation takes the work of the force, `-U & (source & U)`,
+  as OpenFOAM 13 does with `totalInternalEnergy`.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
@@ -399,6 +419,27 @@ iterations, 1e-4 after 100 plateHole iterations; beamEndLoad's 10000
 match at write precision); gate foundationSolidDisplacement (a steady
 thermal-stress case with acceleration and a d2dt2 Euler case) 1e-13.
 
+### movingMesh (OpenFOAM 13)
+
+A Foundation `movingMesh` case (the movingMesh/SnakeRiverCanyon tutorial)
+moves its mesh as `vela moveDynamicMesh`, with OpenFOAM 13's rules where
+they differ from v1912 (all Foundation cases with motion solvers):
+
+- `inverseDistance` diffusivity: the face-cell wave's cell distances
+  without the near-wall correction, and every boundary face takes its
+  cell's distance (zeroGradient), not the wall distance; v1912's 0 on the
+  listed patches made the tutorial's `quadratic inverseDistance` solve
+  ill-conditioned.
+- `cellMotion` boundary values: face::average weights the face's
+  triangles by their areas projected on the face's mean normal (v1912
+  uses their magnitudes), which differs on warped faces.
+- Surfaces in `constant/geometry` and the `triSurface` geometry type.
+
+Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
+1e-11 (with the tutorial's GAMG at 1e-8 the two codes' solver paths
+differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
+Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
@@ -418,11 +459,26 @@ switches on round-off and the runs agree to ~1e-6):
   `start`, `duration`, `strength`) with the `cylindrical` or `spherical`
   `XiCorr` kernel correction; the cell zones come from
   `constant/zonesGenerator`. `planar` is refused: OpenFOAM 13 itself
-  cannot read its area. `multiCycleConstantbXiIgnition` (moving engine
-  meshes) is refused.
+  cannot read its area. `multiCycleConstantbXiIgnition` (`period`,
+  `combustionDuration`) ignites every period and, once a cycle's
+  combustion has lasted `combustionDuration`, resets the solver as
+  OpenFOAM 13 does at the first step past it: the burnt gas becomes exhaust
+  gas (`egr += (ft - fu)(1 + stoichiometricAirFuelMassRatio)`, `ft = fu`),
+  `b` and `Xi` go back to 1 (current and old time levels) and a transport
+  `Su` to the unstrained speed. It needs the `inhomogeneousEGRMixture`
+  (OpenFOAM 13 cannot reset the others) and Euler ddt. Engine cases that
+  use it (engine2Valve2D) still need the `multiValveEngine` mesh mover and
+  the meshToMesh topology changer, which are refused.
 - `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
-  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`). EGR mixtures
-  are refused.
+  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`).
+  `inhomogeneousEGRMixture` adds the exhaust gas fraction `egr`
+  (transported with the b diffusivity; in the mixture, the residual fuel
+  and the Gulder flame speed, whose equivalence ratio is
+  `stoic ft/(1 - ft - egr)` and residual fraction `egr`); RaviPetersen
+  with egr is refused, as OpenFOAM 13 does.
+- Before ignition (and between cycles) the unburnt enthalpy is set to the
+  enthalpy before the thermo is corrected, so Tu equals T on that step (as
+  OpenFOAM 13; v1912's XiFoam corrects the thermo first).
 - `hConst` or `janaf` thermo; hConst and eConst energies use `Tref` =
   298.15 K by default in every Foundation case.
 - `turbulence off` in a RAS model keeps the model with its initial
