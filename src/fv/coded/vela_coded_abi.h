@@ -153,6 +153,7 @@ struct VelaCodedContext {
     // nAllFaces values (zero on empty patches) and the 7 dimension
     // exponents; 0 if there is no such field.
     int (*surfaceField)(void* host, const char* name, int op, const double** faces, const double** dims);
+    int writeTime;  // function objects: 1 when the run writes at this time
 };
 }
-#define VELA_CODED_ABI 8
+#define VELA_CODED_ABI 9

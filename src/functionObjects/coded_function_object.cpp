@@ -21,6 +21,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -456,6 +457,23 @@ int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells,
         *dims = keep(dv);
         return 1;
     }
+    // Symmetric-tensor fields of the run (turbulenceFields R, fieldAverage
+    // Prime2Mean, a Reynolds-stress model's R) exist but are not handed to
+    // coded code: 6 components, no values.
+    bool symm = host_.functionObjectSymmTensors.count(name) || host_.functionObjectDeviceSymmTensors.count(name);
+    if (!symm && std::string(name) == "R") {
+        try {
+            symm = dynamic_cast<const models::ReynoldsStress*>(&host_.turbulence()) != nullptr;
+        } catch (const std::exception&) {
+        }
+    }
+    if (symm) {
+        *nc = 6;
+        *cells = nullptr;
+        *boundary = nullptr;
+        *dims = keep(dv);
+        return 1;
+    }
     return 0;
 }
 
@@ -677,6 +695,7 @@ void CodedFunctionObject::call(int kind) {
     c.rank = parallel::myRank();
     c.writePrecision = host_.caseRef().control().writePrecision;
     c.g = g_.empty() ? nullptr : g_.data();
+    c.writeTime = host_.writeTime() ? 1 : 0;
     if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {

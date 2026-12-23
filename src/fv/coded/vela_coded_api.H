@@ -23,8 +23,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <memory>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -367,6 +370,37 @@ inline symmTensor operator-(const symmTensor& a, const symmTensor& b) {
     for (int i = 0; i < 6; ++i) r[i] = a[i] - b[i];
     return r;
 }
+inline symmTensor operator-(const symmTensor& a) {
+    symmTensor r;
+    for (int i = 0; i < 6; ++i) r[i] = -a[i];
+    return r;
+}
+inline tensor toTensor(const symmTensor& t) {
+    return {t.xx(), t.xy(), t.xz(), t.xy(), t.yy(), t.yz(), t.xz(), t.yz(), t.zz()};
+}
+// Inner product of tensors: (a & b)_ij = a_i0 b_0j + a_i1 b_1j + a_i2 b_2j.
+inline tensor operator&(const tensor& a, const tensor& b) {
+    tensor r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) r[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
+    return r;
+}
+inline tensor operator&(const symmTensor& a, const tensor& b) { return toTensor(a) & b; }
+inline tensor operator&(const tensor& a, const symmTensor& b) { return a & toTensor(b); }
+inline tensor operator&(const symmTensor& a, const symmTensor& b) { return toTensor(a) & toTensor(b); }
+inline vector operator&(const symmTensor& t, const vector& v) { return toTensor(t) & v; }
+// Double inner products, in OpenFOAM's order of the terms.
+inline scalar operator&&(const tensor& a, const tensor& b) {
+    scalar r = 0;
+    for (int i = 0; i < 9; ++i) r += a[i] * b[i];
+    return r;
+}
+inline scalar operator&&(const symmTensor& a, const symmTensor& b) {
+    return a.xx() * b.xx() + 2 * a.xy() * b.xy() + 2 * a.xz() * b.xz() + a.yy() * b.yy() + 2 * a.yz() * b.yz() +
+           a.zz() * b.zz();
+}
+inline scalar operator&&(const symmTensor& a, const tensor& b) { return toTensor(a) && b; }
+inline scalar operator&&(const tensor& a, const symmTensor& b) { return a && toTensor(b); }
 
 namespace detail {
 inline VelaCodedContext*& context() {
@@ -712,6 +746,7 @@ VELA_CODED_BINARY(*)
 VELA_CODED_BINARY(/)
 VELA_CODED_BINARY(&)
 VELA_CODED_BINARY(^)
+VELA_CODED_BINARY(&&)
 #undef VELA_CODED_BINARY
 
 template <class A>
@@ -1110,6 +1145,10 @@ inline dimensionSet pow(const dimensionSet& a, scalar p) {
     for (int i = 0; i < 7; ++i) r.e[i] = a.e[i] * p;
     return r;
 }
+inline dimensionSet sqr(const dimensionSet& a) { return a * a; }
+inline dimensionSet pow2(const dimensionSet& a) { return a * a; }
+inline dimensionSet pow3(const dimensionSet& a) { return a * a * a; }
+inline dimensionSet pow4(const dimensionSet& a) { return a * a * a * a; }
 inline const dimensionSet dimless(0, 0, 0);
 inline const dimensionSet dimMass(1, 0, 0);
 inline const dimensionSet dimLength(0, 1, 0);
@@ -1135,6 +1174,8 @@ public:
     // An unnamed value with dimensions (named by its value, as OpenFOAM).
     dimensioned(const dimensionSet& d, const T& v) : name_("constant"), dims_(d), value_(v) {}
     dimensioned(const dimensionSet& d, Foam::zero) : name_("0"), dims_(d), value_(Field<T>(1, Foam::zero{})[0]) {}
+    dimensioned(word name, const dimensionSet& d, Foam::zero)
+        : name_(std::move(name)), dims_(d), value_(Field<T>(1, Foam::zero{})[0]) {}
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
     const T& value() const { return value_; }
@@ -1163,12 +1204,21 @@ class IOobject {
 public:
     enum readOption { MUST_READ, MUST_READ_IF_MODIFIED, READ_IF_PRESENT, NO_READ };
     enum writeOption { AUTO_WRITE, NO_WRITE };
+    enum registerOption { NO_REGISTER, REGISTER, LEGACY_REGISTER };
     template <class... Rest>
-    explicit IOobject(word name, const Rest&...) : name_(std::move(name)) {}
+    explicit IOobject(word name, const Rest&... rest) : name_(std::move(name)) {
+        (take(rest), ...);
+    }
     const word& name() const { return name_; }
+    writeOption writeOpt() const { return w_; }
 
 private:
+    template <class X>
+    void take(const X& x) {
+        if constexpr (std::is_same_v<X, writeOption>) w_ = x;
+    }
     word name_;
+    writeOption w_ = NO_WRITE;
 };
 
 class fvMesh;
@@ -1292,11 +1342,31 @@ private:
     const fvMesh* mesh_ = nullptr;
     bool runField_ = false;
     word patchType_ = "calculated";
+
+public:
+    // IOobject::AUTO_WRITE: a stored field is written at the run's write
+    // times (OpenFOAM's objectRegistry write).
+    bool autoWrite_ = false;
 };
 using volScalarField = volField<scalar>;
 using volVectorField = volField<vector>;
 using volTensorField = volField<tensor>;
 using volSymmTensorField = volField<symmTensor>;
+
+namespace detail {
+// Names of the fields this code stored (regIOobject::store), and of those
+// with IOobject::AUTO_WRITE.
+inline std::set<word>& codedStored() {
+    static std::set<word> s;
+    return s;
+}
+inline std::map<word, int>& codedAutoWrite() {  // name -> components
+    static std::map<word, int> s;
+    return s;
+}
+template <class T>
+void syncStored(volField<T>& f);
+}  // namespace detail
 
 namespace detail {
 template <class T>
@@ -1601,6 +1671,7 @@ private:
     static word typeName() {
         if constexpr (std::is_same_v<F, surfaceScalarField>) return "surfaceScalarField";
         if constexpr (std::is_same_v<F, uniformDimensionedVectorField>) return "uniformDimensionedVectorField";
+        if constexpr (std::is_same_v<F, volSymmTensorField>) return "volSymmTensorField";
         return std::is_same_v<F, volScalarField> ? "volScalarField" : "volVectorField";
     }
     template <class F>
@@ -1614,7 +1685,7 @@ private:
     F* findOther(const word& name) const {
         const word key = typeName<F>() + ":" + name;
         for (auto& e : cache_)
-            if (e.first == key) return static_cast<F*>(e.second.get());
+            if (e.key == key) return static_cast<F*>(e.ptr.get());
         F* f = nullptr;
         if constexpr (std::is_same_v<F, surfaceScalarField>) {
             const double *faces = nullptr, *dims = nullptr;
@@ -1624,18 +1695,35 @@ private:
             if (name != "g" || !c_->g) return nullptr;
             f = new F(name, vector(c_->g[0], c_->g[1], c_->g[2]));
         }
-        cache_.emplace_back(key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }));
+        cache_.push_back({key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }), nullptr});
         return f;
     }
     template <class F>
     F* findVol(const word& name) const {
-        static_assert(std::is_same_v<F, volScalarField> || std::is_same_v<F, volVectorField>,
+        static_assert(std::is_same_v<F, volScalarField> || std::is_same_v<F, volVectorField> ||
+                          std::is_same_v<F, volSymmTensorField>,
                       "VelaCFD coded function objects look up volScalarField, volVectorField, "
-                      "surfaceScalarField and uniformDimensionedVectorField (g) only");
+                      "volSymmTensorField, surfaceScalarField and uniformDimensionedVectorField (g) only");
+        if constexpr (std::is_same_v<F, volSymmTensorField>) {
+            // Symmetric-tensor fields of the run (a Reynolds-stress model's
+            // R, turbulenceFields, fieldAverage Prime2Mean) are not handed
+            // to coded code; a missing one is null, as in OpenFOAM.
+            int nc = 0;
+            const double *cells = nullptr, *bnd = nullptr, *dims = nullptr;
+            if (c_->lookupField && c_->lookupField(c_->host, name.c_str(), &nc, &cells, &bnd, &dims))
+                throw std::runtime_error("coded function objects: symmetric-tensor field " + name +
+                                         " of this run is not available to coded code");
+            return nullptr;
+        } else {
+            return findVolOf<F>(name);
+        }
+    }
+    template <class F>
+    F* findVolOf(const word& name) const {
         using T = std::conditional_t<std::is_same_v<F, volScalarField>, scalar, vector>;
         const word key = typeName<F>() + ":" + name;
         for (auto& e : cache_)
-            if (e.first == key) return static_cast<F*>(e.second.get());
+            if (e.key == key) return static_cast<F*>(e.ptr.get());
         if (!c_->lookupField) return nullptr;
         int nc = 0;
         const double *cells = nullptr, *bnd = nullptr, *dims = nullptr;
@@ -1647,10 +1735,52 @@ private:
         auto* f = new F(detail::readField<T>(cells, c_->nCells), name, GeometricBoundaryField<T>(std::move(b)),
                         dimensionSet(dims), this);
         f->setRunField(true);
-        cache_.emplace_back(key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }));
+        std::function<void()> sync;
+        if (detail::codedStored().count(name)) {
+            // A field this code stored: OpenFOAM hands out the registered
+            // object, so changes reach the run.
+            f->autoWrite_ = detail::codedAutoWrite().count(name) > 0;
+            sync = [f]() { detail::syncStored(*f); };
+        }
+        cache_.push_back({key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }), sync});
         return f;
     }
 
+public:
+    // regIOobject::store of a field the code made: registered in the run,
+    // owned by this mesh's cache for the rest of the call.
+    template <class F>
+    F& adopt(F* f) const {
+        static_assert(std::is_same_v<F, volScalarField> || std::is_same_v<F, volVectorField>,
+                      "VelaCFD coded function objects store volScalarField and volVectorField only");
+        f->setMesh(this);
+        f->store();
+        detail::codedStored().insert(f->name());
+        if (f->autoWrite_) detail::codedAutoWrite()[f->name()] = detail::nComponents<typename F::value_type>();
+        cache_.push_back({typeName<F>() + ":" + f->name(),
+                          std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }),
+                          [f]() { detail::syncStored(*f); }});
+        return *f;
+    }
+    // After the code ran: stored fields' values go back to the run.
+    void syncStored() const {
+        for (auto& e : cache_)
+            if (e.sync) e.sync();
+    }
+    // At a write time, before the code runs: OpenFOAM writes AUTO_WRITE
+    // stored fields with the run's other fields (runTime.write()), before
+    // the function objects execute, so with the values of the last call.
+    void writeStored() const {
+        for (const auto& [name, nc] : detail::codedAutoWrite()) {
+            if (nc == 1) {
+                if (volScalarField* f = findVolOf<volScalarField>(name)) f->write();
+            } else if (volVectorField* f = findVolOf<volVectorField>(name)) {
+                f->write();
+            }
+        }
+    }
+
+private:
     const VelaCodedContext* c_;
     volVectorField C_;
     scalarField V_;
@@ -1660,12 +1790,18 @@ private:
     cellZoneMesh cellZones_;
     faceZoneMesh faceZones_;
     mutable std::shared_ptr<surfaceScalarField> magSf_;
-    mutable std::vector<std::pair<word, std::shared_ptr<void>>> cache_;
+    struct Cached {
+        word key;
+        std::shared_ptr<void> ptr;
+        std::function<void()> sync;
+    };
+    mutable std::vector<Cached> cache_;
 };
 
 template <class T>
 volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v)
     : Field<T>(mesh.nCells(), v.value()), name_(io.name()), dims_(v.dimensions()), mesh_(&mesh) {
+    autoWrite_ = io.writeOpt() == IOobject::AUTO_WRITE;
     std::vector<Field<T>> b;
     for (label i = 0; i < mesh.boundaryMesh().size(); ++i) b.emplace_back(mesh.boundaryMesh()[i].size(), v.value());
     boundary_ = Boundary(std::move(b));
@@ -1756,6 +1892,11 @@ void volField<T>::store() {
         throw std::runtime_error("store(): cannot register field " + name_ + " (a field of that name exists, or " +
                                  "patch type " + patchType_ + " is not calculated or zeroGradient)");
     runField_ = true;
+}
+
+template <class T>
+void detail::syncStored(volField<T>& f) {
+    f.correctBoundaryConditions();
 }
 
 template <class T>
@@ -1932,6 +2073,7 @@ VELA_CODED_VOL_BINARY(*, *)
 VELA_CODED_VOL_BINARY(/, |)
 VELA_CODED_VOL_BINARY(&, &)
 VELA_CODED_VOL_BINARY(^, ^)
+VELA_CODED_VOL_BINARY(&&, &&)
 #undef VELA_CODED_VOL_BINARY
 
 template <class A>
@@ -2235,6 +2377,16 @@ private:
 // Base of a coded function object: mesh(), time_ and name() as in
 // OpenFOAM's generated class; the generated code adds read(), execute(),
 // write() and end(), and the codeData members.
+// OpenFOAM's regIOobject::store(ptr): the run keeps the field (later calls
+// find it with getObjectPtr/lookupObject).
+class regIOobject {
+public:
+    template <class F>
+    static F& store(F* p) {
+        return p->mesh().adopt(p);
+    }
+};
+
 class codedFunctionObjectBase {
 public:
     explicit codedFunctionObjectBase(VelaCodedContext& c) : mesh_(std::make_unique<fvMesh>(c)), time_(c), c_(&c) {}
@@ -2250,6 +2402,10 @@ public:
         c_ = &c;
         mesh_ = std::make_unique<fvMesh>(c);
         time_ = Time(c);
+    }
+    void syncStored() const { mesh_->syncStored(); }
+    void writeStored() const {
+        if (c_->writeTime) mesh_->writeStored();
     }
 
 private:
@@ -2334,9 +2490,11 @@ int velaCodedRun(VelaCodedContext* c) {
                 Body* b = static_cast<Body*>(*c->instance);
                 if (!b) throw std::runtime_error("function object not constructed");
                 b->refresh(*c);
-                if (c->kind == VELA_CODED_FO_EXECUTE)
+                if (c->kind == VELA_CODED_FO_EXECUTE) {
+                    b->writeStored();
                     b->execute();
-                else if (c->kind == VELA_CODED_FO_WRITE)
+                    b->syncStored();
+                } else if (c->kind == VELA_CODED_FO_WRITE)
                     b->write();
                 else
                     b->end();

@@ -724,6 +724,13 @@ script = "tests/coded/foundation_model_source_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412StoredField"
+title = "Fields that coded function objects store (IOobject::AUTO_WRITE, regIOobject::store, written before the function objects execute) against stored OpenFOAM v2412 results"
+shard = "multiphase-b"
+script = "tests/coded/v2412_stored_field_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"
