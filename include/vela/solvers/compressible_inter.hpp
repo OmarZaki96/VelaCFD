@@ -155,6 +155,8 @@ protected:
     void courantNumber(scalar& mean, scalar& max) const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
     void interpolateOversetFields() override;
+
+public:  // (they hold extended device lambdas, which nvcc refuses in protected members)
     // v2412 pEqn.H after the solve: U = cellMask*(HbyA + rAU*rec), one
     // acceptor pass per operation (the plain sum without overset).
     void correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,

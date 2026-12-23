@@ -113,14 +113,16 @@ public:
     // overset patch (OpenFOAM mesh.fvMesh::solve); the patch still
     // interpolates psi afterwards (correctBoundaryConditions).
     void setPlainSolve(bool on) { plainSolve_ = on; }
+    // (public: it holds extended device lambdas, which nvcc refuses in
+    // private members) The overset flux correction rows of a zone.
+    void setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
+                                  const linalg::LinearSolver& solver) const;
 
 private:
     std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
     // The solve of a field with an overset patch (vela/fv/overset.hpp).
     std::vector<linalg::SolverPerformance> solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                         const Overset& ov);
-    void setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
-                                  const linalg::LinearSolver& solver) const;
     // Every coefficient array, for the fused whole-matrix updates.
     detail::FvMatrixArrays<T> arrays();
     // this += a * o in one kernel.
