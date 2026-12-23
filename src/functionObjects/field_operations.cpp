@@ -647,16 +647,23 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         {"L", {0, 1, 0}},    {"I", {0, 0, 0}}};
     const auto& model = host.turbulence();
     // v2412 Spalart-Allmaras models estimate k, epsilon and omega (Bradshaw);
-    // v1912 has none of them.
-    const bool saEstimates = io::v2412Dialect() && dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
-    const bool hasK = saEstimates || model.findField("k") != nullptr;
+    // v1912 ones return zero k and epsilon (with a warning) and no omega.
+    const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
+    const bool saEstimates = io::v2412Dialect() && sa;
+    const bool hasK = sa || model.findField("k") != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         const auto d = dims.find(f);
         if (d == dims.end()) throw std::runtime_error(dict.path() + ": turbulenceFields field " + f + " is not known");
         const bool needsK = f != "nut" && f != "nuEff" && f != "devReff";
+        if (sa && !saEstimates && (f == "omega" || f == "nuTilda" || f == "L" || f == "I")) {
+            io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  "turbulenceFields: " + f +
+                                      " of a v1912 Spalart-Allmaras model divides by its zero k or epsilon (OpenFOAM v1912 stops with a floating-point exception)");
+            continue;
+        }
         if ((needsK && !hasK) || ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps &&
-                                  !hasOmega && !saEstimates)) {
+                                  !hasOmega && !sa)) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f + " needs a k-epsilon or k-omega model");
             continue;
@@ -664,7 +671,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         Item it;
         it.field = f;
         it.dims.exponents = {d->second[0], d->second[1], d->second[2], 0, 0, 0, 0};
-        if (saEstimates && f != "nut" && f != "nuTilda") {
+        if (sa && f != "nut" && f != "nuTilda") {
             // Calculated fields, as the model's estimates (R takes k's types).
         } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
@@ -741,6 +748,13 @@ void TurbulenceFields::execute() {
                 eps[w][i] = std::sqrt(fv1) * sk * sk / (nuT[w][i] + nut[w][i] + small);
                 omega[w][i] = eps[w][i] / (0.09 * (k[w][i] + small));
             }
+        }
+    }
+    if (sa && !saEstimates) {
+        // v1912 SpalartAllmaras k() and epsilon(): zero fields.
+        for (int w = 0; w < 2; ++w) {
+            k[w].assign(nut[w].size(), 0.0);
+            eps[w].assign(nut[w].size(), 0.0);
         }
     }
     for (int w = 0; w < 2; ++w) {

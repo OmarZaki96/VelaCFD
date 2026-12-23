@@ -293,6 +293,13 @@ script = "tests/functionObjects/v2412_region_size_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "v2412TurbulenceFields"
+title = "turbulenceFields of a Spalart-Allmaras model (v2412 estimates, v1912 zeros), mag of R, gzipped sampled surfaces and per-function-object writePrecision against stored v2412 fields"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_turbulence_fields_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
