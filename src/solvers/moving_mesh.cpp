@@ -873,10 +873,6 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
         if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;
         const std::string pt = p_->patchField(static_cast<label>(i)).type();
         if (pt != "nonConformalCyclic") refuse("a " + pt + " condition on " + p.name);
-        if (turbulence_ && turbulence_->type() != "laminar" && turbulence_->type() != "Stokes")
-            for (const Patch& o : patches)
-                if (o.name == p.coupling.originalPatch && o.type == "wall")
-                    refuse("a turbulence model with a wall original patch (" + o.name + ")");
     }
 }
 

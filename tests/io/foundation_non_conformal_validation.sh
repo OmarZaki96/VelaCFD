@@ -47,6 +47,13 @@
 # (smoothSolver, symGaussSeidel, tolerance 1e-2), then the rest of the
 # volume error swept back to the couple). Must-fail control: correctMeshPhi
 # no.
+# Sixth case (slide): the fan case's mesh, walls and kEpsilon (no fan) with
+# block A sliding along the interface (solidBody linearMotion, 0.25 m/s),
+# so the covered parts of the wall original patches change every step:
+# OpenFOAM 13 recomputes the wall-cell fractions after each move, and its
+# wall distances (the turbulence model's and the wall functions') use the
+# moved points and reach the walls across the stitched faces. U, p, phi, k,
+# epsilon, nut, Uf and meshPhi. Must-fail control: velocity 0.25 -> 0.2525.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -68,6 +75,7 @@ FANEND=0.2
 FANFIELDS="U p phi k epsilon nut"
 ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
+SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
 ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
@@ -252,6 +260,26 @@ fan = ("    nonConformalCyclic_on_%s { type fanPressureJump; patchType nonConfor
 s = s[:k] + fan % "nonCouple1" + fan % "nonCouple2" + s[k:]
 open(path, "w").write(s)
 PY
+}
+
+# Sliding variant of the fan case (no fan): block A (cellZone slider) moves
+# along the interface, so the walls' covered parts change every step.
+slideCase() {  # dir velocity
+    local c=$1
+    setUp "$c" 1.02 0.5
+    sed -i '/fanPressureJump/d' "$c/0/p"
+    sed -i 's/hex (0 1 2 3 4 5 6 7) (4 5 3)/hex (0 1 2 3 4 5 6 7) slider (4 5 3)/' "$c/system/blockMeshDict"
+    sed -i 's/{ type noSlip; }/{ type movingWallVelocity; value uniform (0 0 0); }/' "$c/0/U"
+    sed -i 's/^PIMPLE { /PIMPLE { correctPhi yes; correctMeshPhi no; /' "$c/system/fvSolution"
+    { header dictionary dynamicMeshDict
+      cat <<EOF
+mover
+{
+    type motionSolver; libs ("libfvMotionSolvers.so"); motionSolver solidBody; cellZone slider;
+    solidBodyMotionFunction linearMotion; velocity (0 $2 0);
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
 }
 
 # 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
@@ -525,15 +553,16 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
     rotorCase "$WORK/refmeshphi" 1 meshphi
+    slideCase "$WORK/refslide" 0.25
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor refmeshphi; do
+    for c in ref reffan refrotor refmeshphi refslide; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
@@ -542,6 +571,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -561,6 +591,10 @@ for f in $ROTFIELDS; do gunzip -c "$REF/sector/$f.gz" > "$rs/$f"; done
 rm="$WORK/reference/meshPhi/$ROTEND"
 mkdir -p "$rm"
 for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
+
+rl="$WORK/reference/slide/$FANEND"
+mkdir -p "$rl"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -699,6 +733,25 @@ if python3 "$FIELDS" "$WORK/meshphicontrol/$ROTEND" "$rm" "$ROTTOL" $ROTFIELDS >
     echo "must-fail control PASSED: the comparison cannot see correctMeshPhi"; fail=1
 else
     echo "PASS must-fail control (correctMeshPhi yes -> no)"
+fi
+
+slideCase "$WORK/slide" 0.25
+runVela "$WORK/slide"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/slide/$FANEND" "$rl" "$TOL" $SLIDEFIELDS; then
+    echo "PASS kEpsilon with walls on a sliding non-conformal couple"
+else
+    echo "FAIL kEpsilon with walls on a sliding non-conformal couple"; fail=1
+fi
+
+slideCase "$WORK/slidecontrol" 0.2525
+runVela "$WORK/slidecontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/slidecontrol/$FANEND" "$rl" "$TOL" $SLIDEFIELDS > "$WORK/slidecontrol/compare.log" 2>&1; then
+    cat "$WORK/slidecontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the slide"; fail=1
+else
+    echo "PASS must-fail control (slide velocity 0.25 -> 0.2525)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }
