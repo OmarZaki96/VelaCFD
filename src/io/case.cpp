@@ -441,8 +441,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
                                   foundationCopy(o, {"type", "libs"}) + "}\n";
                     }
-                } else if (type == "compressible::VoFCavitation") {
+                } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                    r.vofCavitationTypes.push_back(type);
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
@@ -894,7 +895,10 @@ void Case::reloadSystem() {
         // compressibleVoF and incompressibleVoF read the Foundation alpha
         // controls and interfaceCompression scheme themselves
         // (twoPhaseSolver's MULES and interfaceCompressionNew).
-        const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        // A region of foamMultiRun: its module in regionSolvers.
+        if (const Dictionary* rs = control_.dict.findDict("regionSolvers"); rs && !region_.empty())
+            module = rs->getOrDefault<std::string>(region_, module);
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
         if (module != "compressibleVoF" && (module != "incompressibleVoF" || !foundationCompressibleForms()))
             translateFoundationVoF(fvSchemes_, fvSolution_);
