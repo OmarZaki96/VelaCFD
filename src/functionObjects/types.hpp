@@ -341,6 +341,9 @@ public:
     }
     void execute() override;
     void write() override;
+    // OpenFOAM 13 runs it at the start time too (0/wallShearStress, the
+    // first rows of its file), before the function objects that use it.
+    bool foundationExecuteAtStart() const override { return kind_ == Kind::wallShearStress; }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }

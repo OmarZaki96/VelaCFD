@@ -1,0 +1,1 @@
+- Coded conditions and function objects compile in `dynamicCode/<name>/vela`: their headers named like OpenFOAM's in `dynamicCode/<name>` broke OpenFOAM's own compile of the same case afterwards. OpenFOAM 13 `wallShearStress` is stored for later function objects, runs at the start time and writes the time column as OpenFOAM 13.

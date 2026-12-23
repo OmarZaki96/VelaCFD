@@ -113,7 +113,8 @@ It can also set the next time step, as in the kivaTest tutorial:
 ## How it works
 
 - VelaCFD wraps `code` (with `codeInclude` and `localCode`) in a class and
-  writes it to `<case>/dynamicCode/<name>/code.C`, next to
+  writes it to `<case>/dynamicCode/<name>/vela/code.C` (a directory of its own, so
+  that OpenFOAM compiling the same case never picks up its headers), next to
   `vela_coded_api.H`, the interface the code compiles against.
 - The system C++ compiler compiles it (`VELA_CODED_CXX`, else `CXX`, else
   `c++`, with `-std=c++17 -O2`) into `lib<name>_<hash>.so`. The hash covers

@@ -7,7 +7,10 @@
 // (cell centres and volumes, the boundary patches), the fields of the run
 // (copied to the host for each call), the time (and can set the next time
 // step) and can write volume fields.
+#include <cctype>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 #include "types.hpp"
@@ -20,6 +23,93 @@
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
+
+namespace {
+
+// OpenFOAM 13 expands $variables of the function object's dictionary in the
+// code (stringOps::inplaceExpandCodeString): in codeRead the code reads the
+// value from `dict` (substituted here exactly), elsewhere a single-token
+// value is read back from its text written in scientific notation with 6
+// digits (Foam::read<type>("...")), a longer one is written in place.
+// Unknown names stay as they are.
+std::string expandCodeVariables13(const std::string& code, const io::Dictionary& dict, bool exact) {
+    std::string s = code;
+    std::size_t beg = 0;
+    while ((beg = s.find('$', beg)) != std::string::npos && beg + 1 < s.size()) {
+        if (beg > 0 && s[beg - 1] == '\\') {
+            ++beg;
+            continue;
+        }
+        std::size_t p = beg + 1;
+        std::string type;
+        if (s[p] == '<') {
+            const std::size_t e = s.find('>', p);
+            if (e == std::string::npos) break;
+            type = s.substr(p + 1, e - p - 1);
+            p = e + 1;
+        }
+        std::size_t end;  // one past the variable
+        std::string name;
+        if (p < s.size() && s[p] == '{') {
+            const std::size_t e = s.find('}', p);
+            if (e == std::string::npos) break;
+            name = s.substr(p + 1, e - p - 1);
+            end = e + 1;
+        } else {
+            end = p;
+            while (end < s.size() && (std::isalnum(static_cast<unsigned char>(s[end])) || s[end] == '/' ||
+                                      s[end] == '!' || s[end] == '.' || s[end] == ':' || s[end] == '_'))
+                ++end;
+            name = s.substr(p, end - p);
+        }
+        const io::Entry* e = name.empty() ? nullptr : dict.findScoped(name, false);
+        if (!e || e->isDict()) {
+            beg = end;
+            continue;
+        }
+        const auto& toks = e->stream();
+        std::ostringstream buf;
+        auto write = [&](const io::Token& t) {
+            if (t.type == io::Token::Type::Scalar) {
+                if (exact) {
+                    buf << std::setprecision(17) << t.scalarValue;
+                } else {
+                    buf << std::scientific << std::setprecision(6) << t.scalarValue;
+                }
+            } else if (t.type == io::Token::Type::String) {
+                buf << '"' << t.text << '"';
+            } else {
+                buf << t.toString();
+            }
+        };
+        if (toks.size() == 1) {
+            const io::Token& t = toks[0];
+            if (type.empty())
+                type = t.type == io::Token::Type::Scalar  ? "scalar"
+                       : t.type == io::Token::Type::Label ? "label"
+                       : t.type == io::Token::Type::Word  ? "word"
+                                                          : "string";
+            if (type == "word" || type == "string") {
+                buf << "Foam::word(\"" << t.text << "\")";
+            } else {
+                buf << "Foam::" << type << "(";
+                write(t);
+                buf << ")";
+            }
+        } else {
+            for (std::size_t k = 0; k < toks.size(); ++k) {
+                if (k) buf << ' ';
+                write(toks[k]);
+            }
+        }
+        const std::string v = buf.str();
+        s.replace(beg, end - beg, v);
+        beg += v.size();
+    }
+    return s;
+}
+
+}  // namespace
 
 CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
@@ -34,6 +124,12 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
     src.codeEnd = codeEntry(dict, "codeEnd");
     src.codeInclude = codeEntry(dict, "codeInclude");
     src.localCode = codeEntry(dict, "localCode");
+    if (io::foundationDialect()) {
+        for (std::string* c :
+             {&src.codeData, &src.codeExecute, &src.codeWrite, &src.codeEnd, &src.codeInclude, &src.localCode})
+            *c = expandCodeVariables13(*c, dict, false);
+        src.codeRead = expandCodeVariables13(src.codeRead, dict, true);
+    }
     std::string file = dict.sourceName().empty() ? std::string("system/controlDict") : dict.sourceName();
     if (const std::string dir = host.caseRef().dir() + "/"; file.rfind(dir, 0) == 0) file.erase(0, dir.size());
     src.where = file + ", functions/" + name_;
@@ -53,9 +149,22 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
                 markAll(e->dict(), markAll);
             }
     }
-    io::notices().ignored(dict, "codeOptions",
-                          "VelaCFD compiles the code against its own interface header; compiler options for "
-                          "OpenFOAM libraries do not apply");
+    // Include paths alone (-I$(LIB_SRC)/finiteVolume/lnInclude) change
+    // nothing: the headers they reach map to VelaCFD's interface.
+    {
+        const std::string opts = codeEntry(dict, "codeOptions");
+        std::istringstream words(opts);
+        bool onlyIncludes = true;
+        for (std::string w; words >> w;)
+            if (w.rfind("-I", 0) != 0 && w != "\\") onlyIncludes = false;
+        if (!onlyIncludes)
+            io::notices().ignored(dict, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options "
+                                  "for OpenFOAM libraries do not apply");
+    }
+    // OpenFOAM 13's codeFields names the fields foamPostProcess reads for
+    // the code; VelaCFD's function objects look them up in the run.
+    codeEntry(dict, "codeFields");
     io::notices().ignored(dict, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded function objects");
     // v1912 does not read `code` in a function object.
     if (codeEntry(dict, "code").find_first_not_of(" \t\r\n") != std::string::npos)

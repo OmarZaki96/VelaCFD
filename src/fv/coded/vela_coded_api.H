@@ -197,6 +197,93 @@ inline vector operator&(const diagTensor& t, const vector& v) {
 }
 
 // ------------------------------------------------------------- output
+// A tensor (row-major xx xy xz yx ...), and the spherical tensor I.
+class tensor {
+public:
+    tensor() = default;
+    tensor(scalar xx, scalar xy, scalar xz, scalar yx, scalar yy, scalar yz, scalar zx, scalar zy, scalar zz)
+        : v_{xx, xy, xz, yx, yy, yz, zx, zy, zz} {}
+    scalar xx() const { return v_[0]; }
+    scalar xy() const { return v_[1]; }
+    scalar xz() const { return v_[2]; }
+    scalar yx() const { return v_[3]; }
+    scalar yy() const { return v_[4]; }
+    scalar yz() const { return v_[5]; }
+    scalar zx() const { return v_[6]; }
+    scalar zy() const { return v_[7]; }
+    scalar zz() const { return v_[8]; }
+    scalar operator[](int i) const { return v_[i]; }
+    scalar& operator[](int i) { return v_[i]; }
+    tensor T() const { return {v_[0], v_[3], v_[6], v_[1], v_[4], v_[7], v_[2], v_[5], v_[8]}; }
+
+private:
+    scalar v_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+};
+class sphericalTensor {
+public:
+    explicit constexpr sphericalTensor(scalar ii = 0) : ii_(ii) {}
+    scalar ii() const { return ii_; }
+
+private:
+    scalar ii_;
+};
+inline const sphericalTensor I(1);
+inline tensor operator+(const tensor& a, const tensor& b) {
+    tensor r;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] + b[i];
+    return r;
+}
+inline tensor operator-(const tensor& a, const tensor& b) {
+    tensor r;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] - b[i];
+    return r;
+}
+inline tensor operator-(const tensor& a) {
+    tensor r;
+    for (int i = 0; i < 9; ++i) r[i] = -a[i];
+    return r;
+}
+inline tensor operator*(scalar s, const tensor& a) {
+    tensor r;
+    for (int i = 0; i < 9; ++i) r[i] = s * a[i];
+    return r;
+}
+inline tensor operator*(const tensor& a, scalar s) { return s * a; }
+inline tensor operator/(const tensor& a, scalar s) {
+    tensor r;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] / s;
+    return r;
+}
+// OpenFOAM: sphericalTensor -/+ tensor puts the value on the diagonal.
+inline tensor operator-(const sphericalTensor& s, const tensor& t) {
+    return {s.ii() - t.xx(), -t.xy(), -t.xz(), -t.yx(), s.ii() - t.yy(), -t.yz(), -t.zx(), -t.zy(), s.ii() - t.zz()};
+}
+inline tensor operator-(const tensor& t, const sphericalTensor& s) {
+    return {t.xx() - s.ii(), t.xy(), t.xz(), t.yx(), t.yy() - s.ii(), t.yz(), t.zx(), t.zy(), t.zz() - s.ii()};
+}
+inline tensor operator+(const sphericalTensor& s, const tensor& t) {
+    return {s.ii() + t.xx(), t.xy(), t.xz(), t.yx(), s.ii() + t.yy(), t.yz(), t.zx(), t.zy(), s.ii() + t.zz()};
+}
+inline tensor operator+(const tensor& t, const sphericalTensor& s) { return s + t; }
+// Outer product.
+inline tensor operator*(const vector& a, const vector& b) {
+    return {a.x() * b.x(), a.x() * b.y(), a.x() * b.z(), a.y() * b.x(), a.y() * b.y(),
+            a.y() * b.z(), a.z() * b.x(), a.z() * b.y(), a.z() * b.z()};
+}
+inline tensor sqr(const vector& a) { return a * a; }
+inline vector operator&(const tensor& t, const vector& v) {
+    return {t.xx() * v.x() + t.xy() * v.y() + t.xz() * v.z(), t.yx() * v.x() + t.yy() * v.y() + t.yz() * v.z(),
+            t.zx() * v.x() + t.zy() * v.y() + t.zz() * v.z()};
+}
+inline vector operator&(const vector& v, const tensor& t) {
+    return {v.x() * t.xx() + v.y() * t.yx() + v.z() * t.zx(), v.x() * t.xy() + v.y() * t.yy() + v.z() * t.zy(),
+            v.x() * t.xz() + v.y() * t.yz() + v.z() * t.zz()};
+}
+inline vector operator&(const sphericalTensor& s, const vector& v) {
+    return {s.ii() * v.x(), s.ii() * v.y(), s.ii() * v.z()};
+}
+inline scalar tr(const tensor& t) { return t.xx() + t.yy() + t.zz(); }
+
 namespace detail {
 inline VelaCodedContext*& context() {
     static thread_local VelaCodedContext* c = nullptr;
@@ -1398,7 +1485,8 @@ struct isDim : std::false_type {};
 template <class T>
 struct isDim<dimensioned<T>> : std::true_type {};
 template <class X>
-constexpr bool isPlain = std::is_arithmetic_v<X> || std::is_same_v<X, vector>;
+constexpr bool isPlain = std::is_arithmetic_v<X> || std::is_same_v<X, vector> || std::is_same_v<X, tensor> ||
+                         std::is_same_v<X, sphericalTensor>;
 
 template <class X>
 decltype(auto) val(const X& x) {
