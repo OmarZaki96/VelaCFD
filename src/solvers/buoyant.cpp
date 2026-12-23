@@ -69,6 +69,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+    // OpenFOAM 13's radiation fvModel corrects the model while the energy
+    // equation is assembled (v1912: after the energy is solved).
+    if (radiation_ && io::foundationDialect() && io::foundationFvOptions(caseDir, region).radiation)
+        radiationInEnergy_ = true;
     // A fluid region of chtMultiRegionFoam (transient) carries the
     // species of a multi-component mixture and a combustion model
     // (YEqn.H); buoyantPimpleFoam and chtMultiRegionSimpleFoam keep the
@@ -129,7 +133,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // chtMultiRegionFoam has no createDpdt.H: the level is created by the
     // first fvc::ddt(p), in the first pressure corrector; so does OpenFOAM
     // 13's fluid module (dpdt starts at zero).
-    if (transient_ && region.empty() && !io::foundationCompressibleForms())
+    // OpenFOAM 13's chemistry integrates from the old-time p, which makes
+    // p's old level in the first step's reaction correction (before dpdt).
+    if (transient_ &&
+        ((region.empty() && !io::foundationCompressibleForms()) || (io::foundationCompressibleForms() && chemistry_)))
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields.
     if (transient_ && io::foundationCompressibleForms()) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());

@@ -1,0 +1,1 @@
+- OpenFOAM 13 `incompressibleFluid` cases set an adjustable time step by foamRun's rules (the `maxCo` limit grows by at most `deltaTFactor`, 1.2, a step; no change when nothing limits it).

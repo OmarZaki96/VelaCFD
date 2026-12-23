@@ -446,10 +446,27 @@ VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scala
 VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
                                            scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
                                            bool grav, const Vec3& g, int integ, bool iface = false, scalar ifaceC = 0,
-                                           const Vec3& gradAlpha = Vec3{}) {
+                                           const Vec3& gradAlpha = Vec3{}, scalar tomSigma = 0, int tomCont = 0) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+    } else if (dragModel == 5) {
+        // TomiyamaDrag (v2412): CdRe by contamination, at least the Eotvos
+        // limit Re 8/3 Eo/(Eo + 4); Eo with the gravity along the parcel's
+        // own velocity.
+        const scalar f = scalar(1) + scalar(0.15) * std::pow(Re, scalar(0.687));
+        scalar cdre = tomCont == 0   ? (scalar(16) * f < scalar(48) ? scalar(16) * f : scalar(48))
+                      : tomCont == 1 ? (scalar(24) * f < scalar(72) ? scalar(24) * f : scalar(72))
+                                     : scalar(24) * f;
+        const scalar magU = std::sqrt(dotOF(Up, Up));
+        const Vec3 dir = Up / (magU > kRootVSmallS ? magU : kRootVSmallS);
+        const scalar gd = dotOF(g, dir);
+        const scalar dr = rhoP - rhoc;
+        const scalar Eo =
+            (gd < 0 ? -gd : gd) * (dr < 0 ? -dr : dr) * (d * d) / (tomSigma > kRootVSmallS ? tomSigma : kRootVSmallS);
+        const scalar lim = Re * scalar(8) / scalar(3) * Eo / (Eo + scalar(4));
+        if (lim > cdre) cdre = lim;
+        Sp = Sp + mass * scalar(0.75) * muc * cdre / (rhoP * (d * d));
     } else if (dragModel >= 2) {
         scalar f;
         if (dragModel == 2 && ac < scalar(0.8)) {
@@ -2530,10 +2547,28 @@ void KinematicCloud::readProperties() {
             if (k == "ErgunWenYuDrag") model = 2;
             if (k == "WenYuDrag") model = 3;
             if (k == "PlessisMasliyahDrag") model = 4;
+            if (k == "TomiyamaDrag") model = 5;
             if (model) {
                 if (dragModel_) refuse("particleForces", rel + ": more than one drag force is not supported yet");
                 dragModel_ = model;
-                if (model >= 2) alphacName_ = pf.subDict(k).get<std::string>("alphac");
+                if (model == 5) {
+                    // v2412 TomiyamaDrag: sigma and contamination pure,
+                    // slight or full.
+                    if (reacting_.kind != CloudKind::kinematic || mppicCloud_)
+                        refuse("particleForces", rel + ": TomiyamaDrag is supported for kinematic clouds only");
+                    const io::Dictionary& td = pf.subDict(k);
+                    tomiyamaSigma_ = static_cast<scalar>(td.get<double>("sigma"));
+                    const std::string ct = td.get<std::string>("contamination");
+                    if (ct == "pure")
+                        tomiyamaContamination_ = 0;
+                    else if (ct == "slight")
+                        tomiyamaContamination_ = 1;
+                    else if (ct == "full")
+                        tomiyamaContamination_ = 2;
+                    else
+                        refuse("particleForces", rel + ": TomiyamaDrag contamination " + ct + " (pure, slight, full)");
+                } else if (model >= 2)
+                    alphacName_ = pf.subDict(k).get<std::string>("alphac");
             } else if (k == "gravity") {
                 gravity_ = true;
             } else if (k == "interface") {
@@ -2547,7 +2582,7 @@ void KinematicCloud::readProperties() {
             } else {
                 refuse("particleForces", rel + ": particle force " + k +
                                              " is not supported yet (sphereDrag, ErgunWenYuDrag, WenYuDrag, "
-                                             "PlessisMasliyahDrag, gravity, interface)");
+                                             "PlessisMasliyahDrag, TomiyamaDrag, gravity, interface)");
             }
         }
     }
@@ -2718,6 +2753,15 @@ void KinematicCloud::readProperties() {
             if (type == "facePostProcessing" && transient_ && !mppicCloud_ && !colliding_ &&
                 reacting_.kind != CloudKind::heterogeneous) {
                 readFacePostProcessing(name, *fd);
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (type == "FreezeParticles" && transient_) {
+                // v2412 FreezeParticles: every parcel is made inactive
+                // before each evolve's injection (so a parcel moves only in
+                // the step that injects it; inactive parcels keep their
+                // place but their velocity is still solved).
+                freezeParticles_ = true;
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
@@ -3199,6 +3243,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const scalar* mp = muP_ ? muP_->data() : nullptr;
     const int iR = interpRho_, iU = interpU_, iM = interpMu_, integ = integration_;
     const int dragModel = dragModel_;
+    const scalar tomSigma = tomiyamaSigma_;
+    const int tomCont = tomiyamaContamination_;
     const bool grav = gravity_;
     const bool iface = interface_;
     const scalar ifaceC = interfaceC_;
@@ -3758,7 +3804,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                     gap[tri[2]] * y.d;
                             const VelocityUpdate vu = calcVelocity(
                                 Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
-                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA);
+                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA, tomSigma, tomCont);
                             const Vec3 deltaU = vu.deltaU;
                             const Vec3 ancp = vu.ancp;
                             const scalar Sp = vu.Sp;
@@ -7485,6 +7531,13 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     if (film_.interaction >= 0 && film_.patch < 0)
         throw std::logic_error("cloud " + name_ + ": thermoSurfaceFilm without a surface film region");
+    if (freezeParticles_) {
+        const label n = parcels_.size();
+        if (n > 0) {
+            label* act = parcels_.active.data();
+            parallel_for(n, VELA_LAMBDA(label i) { act[i] = 0; });
+        }
+    }
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.

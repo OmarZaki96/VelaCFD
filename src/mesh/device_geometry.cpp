@@ -64,7 +64,7 @@ void DeviceGeometry::compute(const std::vector<Vec3>& p0, const std::vector<Vec3
             const label* v = fv + off[f];
             const label n = off[f + 1] - off[f];
             geom::faceCentreAndArea(v, n, q1, foundation, cf[f], sf[f]);
-            sv[f] = geom::faceSweptVolume(v, n, q0, q1);
+            sv[f] = geom::faceSweptVolume(v, n, q0, q1, foundation);
         });
     // Cells: pyramids from each face to the face-centre average, summed in
     // the host's order (computeGeometry).
