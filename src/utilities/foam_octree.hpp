@@ -336,20 +336,20 @@ inline Box searchDomain(const std::vector<Vec3>& pts, std::uint32_t seed = 65431
 // OpenFOAM 13: treeBoundBox(points).extend(1e-4), the asymmetric growth by
 // s*|span| (no random numbers).
 inline Box searchDomain13(const std::vector<Vec3>& pts) {
-    Box bb{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+    Box bb{v3(1e300, 1e300, 1e300), v3(-1e300, -1e300, -1e300)};
     for (const Vec3& p : pts) {
         bb.min = Vec3{std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z)};
         bb.max = Vec3{std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z)};
     }
-    const Vec3 a{(std::sqrt(5.0) + 1) / 2, std::sqrt(2.0), (std::sqrt(13.0) - 1) / 2};
+    const Vec3 a = v3((std::sqrt(5.0) + 1) / 2, std::sqrt(2.0), (std::sqrt(13.0) - 1) / 2);
     const Vec3 b{a.y, a.z, a.x};
     const Vec3 sp = bb.max - bb.min;
     const double delta = 1e-4 * std::sqrt(sp.x * sp.x + sp.y * sp.y + sp.z * sp.z);
     const double rvs = fk::rootVSmall();
-    bb.min = Vec3{bb.min.x - std::max(delta * a.x, rvs), bb.min.y - std::max(delta * a.y, rvs),
-                  bb.min.z - std::max(delta * a.z, rvs)};
-    bb.max = Vec3{bb.max.x + std::max(delta * b.x, rvs), bb.max.y + std::max(delta * b.y, rvs),
-                  bb.max.z + std::max(delta * b.z, rvs)};
+    bb.min = v3(bb.min.x - std::max(delta * a.x, rvs), bb.min.y - std::max(delta * a.y, rvs),
+                bb.min.z - std::max(delta * a.z, rvs));
+    bb.max = v3(bb.max.x + std::max(delta * b.x, rvs), bb.max.y + std::max(delta * b.y, rvs),
+                bb.max.z + std::max(delta * b.z, rvs));
     return bb;
 }
 
