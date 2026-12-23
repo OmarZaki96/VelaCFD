@@ -983,6 +983,13 @@ script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLES"
+title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_les_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFDamping"
 title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1660,6 +1667,13 @@ title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileS
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "avalanche"
+title = "avalanche module (slopeMesh, releaseAreaMapping, faSavageHutterFoam; every friction, entrainment and deposition model) vs stored v1912 references"
+shard = "solvers-2"
+script = "tests/finiteArea/avalanche_validation.sh"
+estimate = 10
 
 [[gate]]
 name = "filmShell"

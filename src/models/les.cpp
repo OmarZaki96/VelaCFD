@@ -120,11 +120,13 @@ VELA_HD inline scalar smagorinskyK(const Tensor& g, scalar delta, scalar Ce, sca
 }
 
 // WALE subgrid k for one cell.
-VELA_HD inline scalar waleK(const Tensor& g, scalar delta, scalar Ck, scalar Cw) {
+// `small` is the dimensioned guard in the denominator: SMALL (1e-15) in
+// v1912, `small` (DBL_EPSILON) in OpenFOAM 13.
+VELA_HD inline scalar waleK(const Tensor& g, scalar delta, scalar Ck, scalar Cw, scalar small) {
     const scalar magSqrSd = magSqr(detail::dev(detail::symm(detail::dot(g, g))));
     const scalar magSqrS = magSqr(detail::symm(g));
     const scalar den = std::pow(magSqrS, scalar(2.5)) + std::pow(magSqrSd, scalar(1.25));
-    return sqr(sqr(Cw) * delta / Ck) * magSqrSd * magSqrSd * magSqrSd / (sqr(den) + detail::kSmall);
+    return sqr(sqr(Cw) * delta / Ck) * magSqrSd * magSqrSd * magSqrSd / (sqr(den) + small);
 }
 
 // 2 |nVort x (Cf - C)|, the largest over the cell's faces; nVort the unit
@@ -533,12 +535,14 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
     const io::Dictionary& les = props.dict.subDict("LES");
     les_ = les;
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    // OpenFOAM 13 LESModel kMin default: small (DBL_EPSILON); v1912 SMALL.
+    if (foundation_ && sizeof(scalar) == 8) kMin_ = std::numeric_limits<scalar>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);
     delta_.assign(lesDelta(mc, les, model));
     if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
     readNutWallFunctions(model);
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
-                         std::vector<bool>(mc.U.context().patches().size(), false));
+                         std::vector<bool>(mc.U.context().patches().size(), false), {}, foundation_);
 }
 
 LESEddyViscosity::~LESEddyViscosity() = default;
@@ -632,13 +636,14 @@ WALE::WALE(const ModelContext& mc, const io::TurbulenceProperties& props)
 void WALE::correctNut() {
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const scalar Ck = Ck_, Cw = Cw_;
+    const scalar small = foundation_ && sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : detail::kSmall;
     const Tensor* g = gradU.internal().data();
     const scalar* d = delta_.data();
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
         k_.internal().size(), VELA_LAMBDA(label c) {
-            const scalar k = waleK(g[c], d[c], Ck, Cw);
+            const scalar k = waleK(g[c], d[c], Ck, Cw, small);
             ki[c] = k;
             ni[c] = Ck * d[c] * std::sqrt(k);
         });

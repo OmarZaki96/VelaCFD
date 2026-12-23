@@ -14345,8 +14345,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 // OpenFOAM's own iterates: the solve meets its
                                 // tolerance against a normalisation factor that
                                 // inverseDistance makes huge.
-                                const linalg::SolverControls sc =
+                                linalg::SolverControls sc =
                                     fv::solverControls(io::solverDict(shrinkCase->fvSolution(), name));
+                                // The dictionary's own preconditioner: no GAMG
+                                // swap (solverSelection auto, VELA_PCG_GAMG).
+                                if (sc.preconditioner == "GAMG" && !sc.smallMeshPreconditioner.empty()) {
+                                    sc.preconditioner = sc.smallMeshPreconditioner;
+                                    sc.autoPcgGamg = false;
+                                }
                                 if (sc.solver != "PCG")
                                     io::refuse(kTool, "displacementMotionSolver: " + name + " solver " + sc.solver +
                                                           " (PCG is supported)");

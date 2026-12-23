@@ -299,6 +299,23 @@ void addConvectionCorrection(FaMatrix<P3>& a, const EdgeField<double>& phi, Area
     a.addSu(edgeIntegrate(m, corr));
 }
 
+void addNormalConvection(FaMatrix<double>&, const EdgeField<double>&, AreaField<double>&, const std::vector<double>&) {}
+
+void addNormalConvection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaField<P3>& psi,
+                         const std::vector<double>& w) {
+    // fam::div for vectors (famDiv.C): M -= n*(n & facDiv(phi, psi)), the
+    // normal part of the explicit divergence edgeIntegrate(phi interpolate(psi)).
+    const FaMesh& m = *psi.mesh;
+    const EdgeField<P3> pe = interpolate(psi, w);
+    EdgeField<P3> fl(pe.size());
+    for (std::size_t e = 0; e < pe.size(); ++e) fl[e] = phi[e] * pe[e];
+    const std::vector<P3> v = edgeIntegrate(m, fl);
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const P3& n = m.Nf[i];
+        a.source[i] = a.source[i] + m.S[i] * (n * dot(n, v[i]));
+    }
+}
+
 FaMatrix<double> famLaplacian(const EdgeField<double>& gamma, AreaField<double>& psi, bool corrected) {
     FaMatrix<double> a(psi);
     const FaMesh& m = *psi.mesh;
