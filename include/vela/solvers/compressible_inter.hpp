@@ -272,8 +272,16 @@ public:
         double deltaFactorToFilm = 0.5, alphaToFilm = 0.1, coeff = 0.1;
         Array<scalar> rate, E, Eh;
         Array<Vec3> EU;
+        // The film patch faces' owner cells, their volumes and the faces'
+        // 1/|Cf - C| on the device (a static mesh), built on first use;
+        // lastCells/lastFaces: each cell once, with the last of its faces
+        // (whose rate it takes, as a scatter in face order gives).
+        bool mapped = false;
+        Array<label> cells, lastCells, lastFaces;
+        Array<scalar> cellV, deltaCoeffs;
     };
-    FilmTransferVoF filmTransfer_;
+    mutable FilmTransferVoF filmTransfer_;
+    void mapFilmTransferPatch() const;
     void readFilmTransfer(const std::vector<std::pair<std::string, std::string>>& models);
     struct VoFCloud;
     std::shared_ptr<VoFCloud> vofCloud_;
