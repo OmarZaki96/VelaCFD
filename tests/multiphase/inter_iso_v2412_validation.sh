@@ -19,10 +19,15 @@
 #   rdfDisc     40 x 40 cells, frozen uniform flow (-0.3 -0.2 0) carrying a
 #               disc of radius 0.25 at (0.12 0.2) out through the walls,
 #               plicRDF, 40 steps (RDF values on the boundary faces)
+#   porousSlosh isoSlosh with interIsoFoam's porosity
+#               (constant/porosityProperties, JensenEtAl2014 coefficients)
+#               and a porosity field falling from 1 at x = 0 to 0.4 at x = 1
+#               (1 - 0.6 x per cell column), 20 steps
 # alpha.water, U, p_rgh, interfaceNormal/interfaceCentre and RDF must agree
 # within 1e-8 of their largest reference value; they agree to ~1e-12.
-# Must-fail controls: rdfSlosh with the water viscosity changed by 1%, and
-# rdfDisc with plicRDF limited to 1 iteration, must FAIL against the
+# Must-fail controls: rdfSlosh with the water viscosity changed by 1%,
+# rdfDisc with plicRDF limited to 1 iteration, and porousSlosh with the
+# added-mass coefficient gamma_p changed by 1%, must FAIL against the
 # references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -46,7 +51,7 @@ header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-# makeCase dir kind(slosh|disc) reconstructionScheme writeFields endTime
+# makeCase dir kind(slosh|disc) reconstructionScheme writeFields endTime [porous]
 makeCase() {
     local c=$1 kind=$2 scheme=$3 wf=$4 tEnd=$5
     mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -154,6 +159,19 @@ EOF
     { header dictionary turbulenceProperties
       echo "simulationType laminar;"
     } > "$c/constant/turbulenceProperties"
+    if [ "${6:-}" = porous ]; then
+        { header dictionary porosityProperties
+          echo "porosityEnabled true;"
+          echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+        } > "$c/constant/porosityProperties"
+        { header volScalarField porosity
+          echo "dimensions [0 0 0 0 0 0 0];"
+          echo "internalField nonuniform List<scalar> $((n * n)) ("
+          awk -v n="$n" 'BEGIN { for (j = 0; j < n; ++j) for (i = 0; i < n; ++i) printf "%.17g\n", 1 - 0.6 * (i + 0.5) / n }'
+          echo ");"
+          echo "boundaryField { walls { type zeroGradient; } frontAndBack { type empty; } }"
+        } > "$c/0/porosity"
+    fi
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         "$BUILD/vela" setAlphaField > log.setAlphaField 2>&1 &&
         { [ "$kind" = disc ] || { mv system/setAlphaFieldDict system/setAlphaFieldDict.layer &&
@@ -168,11 +186,12 @@ cases=(
     "gradSlosh slosh gradAlpha false 0.004"
     "rdfSlosh slosh plicRDF true 0.004"
     "rdfDisc disc plicRDF false 0.008"
+    "porousSlosh slosh isoAlpha false 0.004 porous"
 )
 for entry in "${cases[@]}"; do
-    read -r name kind scheme wf tEnd <<<"$entry"
+    read -r name kind scheme wf tEnd porous <<<"$entry"
     rm -rf "${WORK:?}/$name"
-    makeCase "$WORK/$name" "$kind" "$scheme" "$wf" "$tEnd"
+    makeCase "$WORK/$name" "$kind" "$scheme" "$wf" "$tEnd" "$porous"
 done
 
 fieldsOf() {  # scheme writeFields
@@ -186,7 +205,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v interIsoFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
     rm -rf "${REF:?}"
     for entry in "${cases[@]}"; do
-        read -r name kind scheme wf tEnd <<<"$entry"
+        read -r name kind scheme wf tEnd _ <<<"$entry"
         of="$WORK/${name}_v2412"
         rm -rf "${of:?}"; cp -r "$WORK/$name" "$of"
         (cd "$of" && interIsoFoam > log.interIsoFoam 2>&1)
@@ -214,7 +233,7 @@ compare() {  # label time-dir ref-dir fields...
 }
 
 for entry in "${cases[@]}"; do
-    read -r name kind scheme wf tEnd <<<"$entry"
+    read -r name kind scheme wf tEnd _ <<<"$entry"
     vela "$WORK/$name" || { fail=1; continue; }
     # shellcheck disable=SC2046
     compare "$name" "$WORK/$name/$tEnd" "$REF/$name" $(fieldsOf "$scheme" "$wf") || fail=1
@@ -243,5 +262,7 @@ control() {
 control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transportProperties "water nu x 1.01" \
     0.004 plicRDF true
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
+control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
+    0.004 isoAlpha false
 
 [ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }

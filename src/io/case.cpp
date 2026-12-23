@@ -116,6 +116,9 @@ WriteOptions ControlDict::writeOptions() const {
     o.binary = writeFormat == "binary";
     o.precision = writePrecision;
     o.compress = writeCompression;
+    // OpenFOAM v2412 Time::readDict: compression is disabled (with a
+    // warning) for binary output.
+    if (o.binary && !foundationDialect() && esiVersion() >= 2412) o.compress = false;
     return o;
 }
 
@@ -128,7 +131,8 @@ ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     ControlDict c;
-    c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    c.file = (fs::path(caseDir) / "system" / "controlDict").string();
+    c.dict = readDictionary(c.file, po);
     if (!functionsDictFile().empty() || !functionsOverride().empty()) {
         // As OpenFOAM's postProcess: -dict replaces controlDict's functions
         // with the file's, -func/-funcs add theirs.
@@ -174,8 +178,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     if (d.found("writeCompression")) {
         // "on"/"off" or the older "compressed"/"uncompressed"
         const TokenList& t = d.lookupStream("writeCompression");
+        // (v2412 knows only switches: the others are off, with a warning.)
         if (t.size() == 1 && t[0].isWord("compressed"))
-            c.writeCompression = true;
+            c.writeCompression = foundationDialect() || esiVersion() < 2412;
         else if (t.size() == 1 && t[0].isWord("uncompressed"))
             c.writeCompression = false;
         else
@@ -246,6 +251,8 @@ void setFoundationDialect(bool on) {
     foundationFlag() = on;
     // OpenFOAM 13 computes face centres its own way (round-off).
     setFoundationGeometry(on);
+    // ... and reads numbers with strtod (v1912: strtold).
+    setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
 
@@ -257,6 +264,59 @@ bool& steadyCorrectorsFlag() {
 }  // namespace
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
+namespace {
+int& esiVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setEsiVersion(int version) { esiVersionFlag() = version; }
+int esiVersion() { return esiVersionFlag(); }
+
+bool isFoundationCase(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
+    // The Foundation's banner, or its application layout: foamRun or
+    // foamMultiRun with a `solver` (module) entry.
+    if (text.find("https://openfoam.org") != std::string::npos) return true;
+    std::istringstream is(text);
+    std::string line;
+    while (std::getline(is, line)) {
+        // Only top-level entries: a nested `solver` (an ODE solver inside a
+        // function object, say) says nothing about the dialect.
+        if (line.empty() || line[0] == ' ' || line[0] == '\t') continue;
+        std::istringstream ls(line);
+        std::string key, value;
+        ls >> key >> value;
+        if (!value.empty() && value.back() == ';') value.pop_back();
+        if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
+        if (key == "solver" && !value.empty()) return true;
+    }
+    return false;
+}
+int esiBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t v = text.find("Version:");
+    if (v == std::string::npos || (end != std::string::npos && v > end)) return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    if (i >= text.size() || text[i] != 'v') return 0;
+    int n = 0, digits = 0;
+    for (++i; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    return digits == 4 ? n : 0;
+}
 namespace {
 bool& v2412Flag() {
     static bool on = false;

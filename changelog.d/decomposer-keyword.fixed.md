@@ -1,0 +1,1 @@
+- `vela decomposePar` reads OpenFOAM 13's `decomposer` keyword (the older `method` still works).

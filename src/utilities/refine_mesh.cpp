@@ -40,6 +40,9 @@
 // Three directions with useHexTopology (and all cells of a 3-D mesh) go to
 // hexRef8 (the HexRefinement engine, everything at level 0).
 //
+// OpenFOAM 13 cases go to runRefineMesh13 (zone generators, e1/e2/e3,
+// OpenFOAM 13 geometry and log).
+//
 // Non-hexahedra in a hexRef8 refinement, patchLocal and fieldBased
 // coordinate systems, and cuts that OpenFOAM would have to resolve
 // in further iterations (conflicting cuts, cuts near vertices) are refused.
@@ -68,6 +71,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace vela::utilities {
 
@@ -154,9 +158,12 @@ struct Work {
 // Foam::HashTable<label> iteration order: power-of-two buckets indexed by the
 // label, new entries at the head of their bucket, doubling once more than 80%
 // full (entries moved bucket by bucket, each to the head of its new bucket).
+// v1912 tables have at least 8 buckets; OpenFOAM 13's take the size asked
+// for (a power of two, at least 1).
 class LabelHashOrder {
 public:
-    explicit LabelHashOrder(std::size_t capacity) : buckets_(std::max<std::size_t>(capacity, 8)) {}
+    explicit LabelHashOrder(std::size_t capacity, std::size_t minimum = 8)
+        : buckets_(std::max<std::size_t>(std::max<std::size_t>(capacity, minimum), 1)) {}
     void insert(label k) {
         if (!seen_.insert(k).second) return;
         auto& b = buckets_[static_cast<std::size_t>(k) & (buckets_.size() - 1)];
@@ -182,9 +189,39 @@ private:
     std::set<label> seen_;
 };
 
-// OpenFOAM's face centre and area vector.
+// Geometry as OpenFOAM 13 computes it (set by the OpenFOAM 13 driver).
+bool gGeometry13 = false;
+
+// OpenFOAM's face centre and area vector (v1912: triangles weighted by
+// their area magnitude; OpenFOAM 13: by their area projected on the face
+// normal).
 void faceCentreArea(const std::vector<D3>& p, const std::vector<label>& f, D3& centre, D3& area) {
     const std::size_t n = f.size();
+    if (n != 3 && gGeometry13) {
+        D3 avg;
+        for (label v : f) avg = avg + p[static_cast<std::size_t>(v)];
+        avg = avg / static_cast<double>(n);
+        D3 sumA;
+        for (std::size_t k = 0; k < n; ++k) {
+            const D3& a = p[static_cast<std::size_t>(f[k])];
+            const D3& b = p[static_cast<std::size_t>(f[(k + 1) % n])];
+            sumA = sumA + cross(b - a, avg - a);
+        }
+        const double ms = mag(sumA);
+        const D3 hat = ms > 0 ? sumA / ms : D3{};
+        double sumAn = 0;
+        D3 sumAnc;
+        for (std::size_t k = 0; k < n; ++k) {
+            const D3& a = p[static_cast<std::size_t>(f[k])];
+            const D3& b = p[static_cast<std::size_t>(f[(k + 1) % n])];
+            const double an = dot(cross(b - a, avg - a), hat);
+            sumAn += an;
+            sumAnc = sumAnc + an * (a + b + avg);
+        }
+        area = 0.5 * sumA;
+        centre = sumAn > 1e-300 ? (1.0 / 3.0) * sumAnc / sumAn : avg;
+        return;
+    }
     if (n == 3) {
         const D3 &a = p[static_cast<std::size_t>(f[0])], &b = p[static_cast<std::size_t>(f[1])],
                  &c = p[static_cast<std::size_t>(f[2])];
@@ -245,7 +282,7 @@ struct Loop {
 // One refinement pass in direction d. Returns new -> old cell (within the
 // pass) and fills `added` with the added cells.
 void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>& visit, const std::vector<D3>& dirOf,
-                bool geometric, std::vector<label>& addedCells) {
+                bool geometric, std::vector<label>& addedCells, bool of13 = false) {
     const label nC = m.nCells;
     const label nF = static_cast<label>(m.faces.size());
     const label nP0 = static_cast<label>(m.points.size());
@@ -286,12 +323,10 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         for (const auto& [e, fs] : edgeFaces)
             if (fs.size() != 2) io::refuse(kTool, "cell " + std::to_string(c) + " is not closed");
         Loop L;
-        if (!geometric) {
-            bool hex = cf.size() == 6 && cellPoints.size() == 8 && edgeFaces.size() == 12;
-            for (label f : cf) hex = hex && m.faces[static_cast<std::size_t>(f)].size() == 4;
-            if (!hex)
-                io::refuse(kTool, "cell " + std::to_string(c) +
-                                      " is not a hexahedron (topological cuts are only supported on hexahedra)");
+        // hexCellLooper cuts other shapes as geomCellLooper does.
+        bool hex = cf.size() == 6 && cellPoints.size() == 8 && edgeFaces.size() == 12;
+        for (label f : cf) hex = hex && m.faces[static_cast<std::size_t>(f)].size() == 4;
+        if (!geometric && hex) {
             // The three rings of parallel edges.
             auto opposite = [&](const Edge& e, label f) {
                 const auto& q = m.faces[static_cast<std::size_t>(f)];
@@ -366,7 +401,7 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                 e = next;
                 prev = g;
             }
-            for (const Edge& x : L.edges) weight[x] = 0.5;
+            for (const Edge& x : L.edges) cellWeights[c].emplace_back(x, 0.5);
         } else {
             const D3 cc = cellCentre(m, c, cf);
             std::map<label, double> sd;
@@ -423,10 +458,18 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         auto it = cellWeights.find(c);
         if (it == cellWeights.end()) continue;
         for (const auto& [e, w] : it->second) {
+            // cellCuts::validEdgeLoop: a cut more than snapTol (0.1) times
+            // the edge length (sic: a weight against a length) from the
+            // edge's earlier cut makes the loop invalid; OpenFOAM retries
+            // such cells in further iterations. Otherwise the last cut wins.
             auto jt = weight.find(e);
-            if (jt != weight.end() && std::abs(jt->second - w) > 1e-9)
-                io::refuse(kTool,
-                           "cells cut a shared edge at different places (OpenFOAM refines them in further iterations)");
+            if (jt != weight.end()) {
+                const D3 v = m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)];
+                if (std::abs(w - jt->second) > 0.1 * mag(v))
+                    io::refuse(kTool,
+                               "cells cut a shared edge at different places (OpenFOAM refines them in "
+                               "further iterations)");
+            }
             weight[e] = w;
         }
     }
@@ -534,14 +577,24 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     // The split faces go into a label hash table sized to the cell set.
     std::size_t hashCap = 1;
     while (hashCap < set.size()) hashCap *= 2;
-    LabelHashOrder hash(hashCap);
+    LabelHashOrder hash(hashCap, of13 ? 1 : 8);
     for (label c : visit) {
         auto lit = loops.find(c);
         if (lit == loops.end()) continue;
-        for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it) hash.insert(*it);
+        if (of13) {
+            // OpenFOAM 13 copies each loop's faces from a map sized to the
+            // loop (filled in loop order).
+            std::size_t cap = 1;
+            while (cap < lit->second.edges.size()) cap *= 2;
+            LabelHashOrder local(cap, 1);
+            for (label f : lit->second.crossed) local.insert(f);
+            for (label f : local.order()) hash.insert(f);
+        } else {
+            for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it) hash.insert(*it);
+        }
     }
     // The insertion above follows the visiting order and walks each loop
-    // backwards from its last face, as OpenFOAM fills the table.
+    // backwards from its last face (v1912), as OpenFOAM fills the table.
     std::vector<NF> result(static_cast<std::size_t>(nF));
     std::vector<char> done(static_cast<std::size_t>(nF), 0);
     std::vector<NF> addedFaces;
@@ -700,9 +753,527 @@ void refineHex8(const PolyMesh& mesh, io::MeshExtras& zones, std::vector<label>&
     cells = h.order();
 }
 
+// multiDirRefinement of `cells` (sorted) on `mesh` with points `pts`:
+// one pass per direction (or direction field); `cells` comes back as the
+// refined cells in OpenFOAM's hash order, `out`/`ox` the refined mesh and
+// zones, `cellMapOut` new cell -> old cell, `outPts` (when given) the
+// points in double precision.
+void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::MeshExtras& extras, io::MeshExtras& ox,
+                    std::vector<label>& cells, std::vector<std::vector<D3>>& fieldDirs, const std::vector<D3>& dirs,
+                    bool geometric, PolyMesh& out, std::vector<label>& cellMapOut, std::vector<D3>* outPts,
+                    const std::vector<label>* firstVisit = nullptr, std::size_t hashMinimum = 8) {
+    Work w;
+    w.points = pts;
+    w.nCells = mesh.nCells;
+    w.nPatches = static_cast<label>(mesh.patches.size());
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        w.faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+        w.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+        w.neighbour.push_back(f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1);
+        w.patch.push_back(mesh.whichPatch(f));
+    }
+    w.faceZone.assign(w.faces.size(), {-1, false});
+    for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+        const io::Zone& fz = extras.faceZones[z];
+        for (std::size_t i = 0; i < fz.labels.size(); ++i)
+            w.faceZone[static_cast<std::size_t>(fz.labels[i])] = {static_cast<label>(z),
+                                                                  i < fz.flipMap.size() && fz.flipMap[i]};
+    }
+    w.cellZone.assign(static_cast<std::size_t>(w.nCells), -1);
+    for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+        for (label c : extras.cellZones[z].labels) w.cellZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+    for (label c = 0; c < w.nCells; ++c) w.cellOrigin.push_back(c);
+
+    // The refined cells, listed as OpenFOAM keeps them: each pass
+    // follows every cell by the cell split off it.
+    std::vector<label> listed = cells;
+    // OpenFOAM cuts the cells in the iteration order of the label hash
+    // set the cellSet is read into (sized to twice the set); each pass
+    // appends the cells it split off in its parents' order in a hash set
+    // of the pass's cells sized the same way.
+    std::vector<label> visit;
+    std::size_t cap0 = 1;
+    while (cap0 < cells.size()) cap0 *= 2;
+    if (firstVisit) {
+        visit = *firstVisit;
+    } else {
+        LabelHashOrder h(2 * cap0, hashMinimum);
+        for (label c : cells) h.insert(c);
+        visit = h.order();
+    }
+    for (std::size_t di = 0; di < (fieldDirs.empty() ? dirs.size() : fieldDirs.size()); ++di) {
+        std::vector<label> added;
+        refinePass(w, cells, visit, fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di], geometric, added,
+                   hashMinimum < 8);
+        std::map<label, label> childOf;
+        for (std::size_t i = 0; i < cells.size(); ++i) childOf[cells[i]] = added[i];
+        // Added cells take their parent's directions (all fields).
+        for (auto& fd : fieldDirs) {
+            fd.resize(static_cast<std::size_t>(w.nCells));
+            for (const auto& [par, ch] : childOf) fd[static_cast<std::size_t>(ch)] = fd[static_cast<std::size_t>(par)];
+        }
+        std::vector<label> next;
+        for (label c : listed) {
+            next.push_back(c);
+            next.push_back(childOf.at(c));
+        }
+        const std::size_t nVisit = visit.size();
+        {
+            std::size_t cap = 1;
+            while (cap < nVisit) cap *= 2;
+            LabelHashOrder h(2 * cap, hashMinimum);
+            for (label c : visit) h.insert(c);
+            for (label c : h.order()) visit.push_back(childOf.at(c));
+        }
+        listed = std::move(next);
+        cells.insert(cells.end(), added.begin(), added.end());
+        std::sort(cells.begin(), cells.end());
+    }
+    // Written in the iteration order of OpenFOAM's label hash set, sized
+    // to the original cell set.
+    {
+        LabelHashOrder h(cap0, hashMinimum);
+        for (label c : listed) h.insert(c);
+        cells = h.order();
+    }
+
+    // The output mesh.
+    out.nCells = w.nCells;
+    for (const D3& p : w.points)
+        out.points.push_back(Vec3{static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z)});
+    out.faceOffsets.push_back(0);
+    label nInt = 0;
+    for (std::size_t f = 0; f < w.faces.size(); ++f) {
+        out.faceVertices.insert(out.faceVertices.end(), w.faces[f].begin(), w.faces[f].end());
+        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+        out.owner.push_back(w.owner[f]);
+        if (w.neighbour[f] >= 0) {
+            out.neighbour.push_back(w.neighbour[f]);
+            ++nInt;
+        }
+    }
+    out.patches = mesh.patches;
+    {
+        label start = nInt;
+        for (std::size_t p = 0; p < out.patches.size(); ++p) {
+            label n = 0;
+            for (std::size_t f = static_cast<std::size_t>(nInt); f < w.faces.size(); ++f)
+                if (w.patch[f] == static_cast<label>(p)) ++n;
+            out.patches[p].start = start;
+            out.patches[p].size = n;
+            start += n;
+        }
+    }
+    for (std::size_t z = 0; z < ox.cellZones.size(); ++z) {
+        ox.cellZones[z].labels.clear();
+        for (label c = 0; c < w.nCells; ++c)
+            if (w.cellZone[static_cast<std::size_t>(c)] == static_cast<label>(z)) ox.cellZones[z].labels.push_back(c);
+    }
+    for (std::size_t z = 0; z < ox.faceZones.size(); ++z) {
+        ox.faceZones[z].labels.clear();
+        ox.faceZones[z].flipMap.clear();
+        for (std::size_t f = 0; f < w.faces.size(); ++f)
+            if (w.faceZone[f].first == static_cast<label>(z)) {
+                ox.faceZones[z].labels.push_back(static_cast<label>(f));
+                ox.faceZones[z].flipMap.push_back(w.faceZone[f].second);
+            }
+    }
+    for (io::Zone& z : ox.pointZones) std::sort(z.labels.begin(), z.labels.end());
+    cellMapOut = w.cellOrigin;
+    if (outPts) *outPts = w.points;
+}
+
+// OpenFOAM 13's printEdgeStats: a line per direction only when it has
+// edges, the maximum labelled maxLen/mayLen/mazLen.
+void printEdgeStats13(const PolyMesh& m, int precision) {
+    std::vector<std::pair<label, label>> edges;
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label* v = m.face(f);
+        const label n = m.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            const label a = v[k], b = v[(k + 1) % n];
+            edges.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    constexpr double edgeTol = 1e-3;
+    long n[4] = {0, 0, 0, 0};
+    double mn[4] = {0, 0, 0, 0}, mx[4] = {0, 0, 0, 0};
+    for (const auto& e : edges) {
+        const Vec3& p0 = m.points[static_cast<std::size_t>(e.first)];
+        const Vec3& p1 = m.points[static_cast<std::size_t>(e.second)];
+        double d[3] = {static_cast<double>(p1.x) - p0.x, static_cast<double>(p1.y) - p0.y,
+                       static_cast<double>(p1.z) - p0.z};
+        const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (double& c : d) c /= len;
+        int k = 3;
+        for (int a = 0; a < 3; ++a)
+            if (std::abs(d[a]) > 1 - edgeTol) {
+                k = a;
+                break;
+            }
+        mn[k] = n[k] ? std::min(mn[k], len) : len;
+        mx[k] = n[k] ? std::max(mx[k], len) : len;
+        ++n[k];
+    }
+    const auto old = std::cout.precision(precision);
+    std::cout << "Mesh edge statistics:\n";
+    const char* names[4] = {"    x aligned :", "    y aligned :", "    z aligned :", "    other     :"};
+    const char* maxNames[4] = {"maxLen", "mayLen", "mazLen", "maxLen"};
+    for (int a = 0; a < 4; ++a)
+        if (n[a])
+            std::cout << names[a] << "  number:" << n[a] << "\tminLen:" << mn[a] << "\t" << maxNames[a] << ":" << mx[a]
+                      << "\n";
+    std::cout << "\n";
+    std::cout.precision(old);
+}
+
+// OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
+// or a sequence of zone generators, each refined on the mesh the previous
+// one left, with the zone's own coordinates (or the dictionary's).
+int runRefineMesh13(const std::vector<std::string>& argv) {
+    gGeometry13 = true;
+    std::string caseDir = ".", dictArg;
+    bool overwrite = true, deprecatedOverwrite = false, all = false;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-dict" && i + 1 < argv.size()) {
+                dictArg = argv[++i];
+            } else if (s == "-noOverwrite") {
+                overwrite = false;
+            } else if (s == "-overwrite") {
+                deprecatedOverwrite = true;
+            } else if (s == "-all") {
+                all = true;
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]\n"
+                             "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                io::refuse(kTool, s + " is not supported yet");
+            } else {
+                throw std::runtime_error("unexpected argument " + s + " (vela refineMesh -help)");
+            }
+        }
+        const fs::path root(caseDir);
+        const io::ControlDict control = io::readControlDict(caseDir);
+        io::WriteOptions wo = control.writeOptions();
+        wo.pointsMinPrecision = 0;
+        const StartTime start = startTimeOf(control, caseDir);
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(root, ec)) {
+            if (!e.is_directory()) continue;
+            const std::string n = e.path().filename().string();
+            if (n == "constant" || n == "system") continue;
+            if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
+                io::refuse(kTool, "a mesh in time directory " + n);
+        }
+        std::cout << "Create time\n\n";
+        printTimeDefaults(caseDir);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
+        const std::string pmDir = io::polyMeshDir(caseDir, "");
+        io::MeshExtras extras;
+        PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
+        for (const Patch& p : mesh.patches)
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
+                p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" ||
+                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
+                io::refuse(kTool, p.type + " patch " + p.name);
+        for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+            if (fs::exists(fs::path(pmDir) / f) || fs::exists(fs::path(pmDir) / (std::string(f) + ".gz")))
+                io::refuse(kTool, std::string("refinement data (") + f + ") in the mesh");
+        for (const io::Zone& z : extras.faceZones)
+            if (!z.labels.empty()) io::refuse(kTool, "faceZone " + z.name + " (zone mapping not ported)");
+        for (const io::Zone& z : extras.pointZones)
+            if (!z.labels.empty()) io::refuse(kTool, "pointZone " + z.name + " (zone mapping not ported)");
+        std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces()
+                  << "\n    points:" << mesh.nPoints() << "\n\n";
+        printEdgeStats13(mesh, control.writePrecision);
+        if (deprecatedOverwrite)
+            std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+
+        // The working points, in double precision.
+        std::vector<D3> pts;
+        {
+            std::string resolved;
+            io::Lexer lx(io::readFileContents((fs::path(pmDir) / "points").string(), &resolved), resolved);
+            io::FileHeader h;
+            if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+            const std::vector<double> xyz = lx.readScalarList(3);
+            for (std::size_t i = 0; i + 2 < xyz.size(); i += 3) pts.push_back({xyz[i], xyz[i + 1], xyz[i + 2]});
+        }
+        if (static_cast<label>(pts.size()) != mesh.nPoints()) throw std::runtime_error("points: unexpected size");
+
+        // OpenFOAM 13 maps cell zones through the cell map, in which the
+        // added cells have no master: a zone keeps only its cells that kept
+        // their label.
+        const auto keepRetainedCells = [](io::MeshExtras& ox, const std::vector<label>& cellMap, label nOld) {
+            for (io::Zone& z : ox.cellZones) {
+                std::vector<label> kept;
+                for (label c : z.labels)
+                    if (c < nOld && c < static_cast<label>(cellMap.size()) && cellMap[static_cast<std::size_t>(c)] == c)
+                        kept.push_back(c);
+                std::sort(kept.begin(), kept.end());
+                z.labels = std::move(kept);
+            }
+        };
+        const auto vec = [&](const D3& v) {
+            std::ostringstream o;
+            o.precision(control.writePrecision);
+            o << '(' << v.x << ' ' << v.y << ' ' << v.z << ')';
+            return o.str();
+        };
+        // multiDirRefinement of `cells` (in the order given) on the
+        // current mesh. `refineDict` holds useHexTopology and geometricCut,
+        // `coords` the coordinate system and its directions.
+        const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
+                                     const io::Dictionary& coords, bool countLine = true) {
+            const label nCells0 = mesh.nCells;
+            const bool useHex = refineDict.getOrDefault<bool>("useHexTopology", false);
+            const bool geometric = refineDict.getOrDefault<bool>("geometricCut", false);
+            if (refineDict.getOrDefault<bool>("writeMesh", false)) io::refuse(kTool, "writeMesh true");
+            const auto words = coords.get<std::vector<std::string>>("directions");
+            std::vector<label> sorted = cells;
+            std::sort(sorted.begin(), sorted.end());
+            if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
+                io::refuse(kTool, "a cell listed twice");
+            PolyMesh out;
+            io::MeshExtras ox = extras;
+            std::vector<label> cellMap;
+            if (useHex && words.size() == 3) {
+                // Everything goes to hexRef8 (other cells are refused).
+                refineHex8(mesh, ox, sorted, out, cellMap);
+                pts.clear();
+                for (const Vec3& p : out.points) pts.push_back({p.x, p.y, p.z});
+            } else if (!cells.empty()) {
+                const std::string type = coords.found("type") ? coords.get<std::string>("type")
+                                                              : coords.get<std::string>("coordinateSystem");
+                if (type == "fieldBased") {
+                    // vectorIOFields <instance>/<name>, in the order listed.
+                    std::vector<std::vector<D3>> fieldDirs;
+                    for (const std::string& wn : words) {
+                        const fs::path fp = root / start.name / wn;
+                        std::string resolved;
+                        io::Lexer lx(io::readFileContents(fp.string(), &resolved), resolved);
+                        io::FileHeader h;
+                        if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+                        const std::vector<double> xyz = lx.readScalarList(3);
+                        std::vector<D3> v;
+                        for (std::size_t i = 0; i + 2 < xyz.size(); i += 3)
+                            v.push_back({xyz[i], xyz[i + 1], xyz[i + 2]});
+                        if (static_cast<label>(v.size()) != mesh.nCells)
+                            io::refuse(kTool, fp.string() + ": a direction field not sized to the cells");
+                        fieldDirs.push_back(std::move(v));
+                    }
+                    std::vector<D3> outPts;
+                    refineMultiDir(mesh, pts, extras, ox, sorted, fieldDirs, {}, geometric, out, cellMap, &outPts,
+                                   &cells, 1);
+                    pts = std::move(outPts);
+                    keepRetainedCells(ox, cellMap, nCells0);
+                    mesh = std::move(out);
+                    extras = std::move(ox);
+                    if (countLine)
+                        std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
+                                  << "\n\n";
+                    return;
+                }
+                if (type != "global") io::refuse(kTool, "coordinates type " + type);
+                bool want[3] = {false, false, false};
+                for (const std::string& w : words) {
+                    const int k = w == "e1" ? 0 : (w == "e2" ? 1 : (w == "e3" ? 2 : -1));
+                    if (k < 0) throw std::runtime_error(w + " is not in enumeration: 3(e1 e2 e3)");
+                    if (want[k]) io::refuse(kTool, "direction " + w + " listed twice");
+                    want[k] = true;
+                }
+                const io::Dictionary* gc = coords.findDict("globalCoeffs");
+                const io::Dictionary& g = gc ? *gc : coords;
+                const auto e1a = g.get<std::array<double, 3>>("e1");
+                const auto e2a = g.get<std::array<double, 3>>("e2");
+                const D3 e1{e1a[0], e1a[1], e1a[2]}, e2{e2a[0], e2a[1], e2a[2]};
+                D3 e3 = cross(e1, e2);
+                e3 = e3 / mag(e3);
+                std::cout << "Global Coordinate system:\n     e1 : " << vec(e1) << "\n     e2 : " << vec(e2)
+                          << "\n     e3 : " << vec(e3) << "\n\n";
+                std::vector<D3> dirs;
+                if (want[2]) dirs.push_back(e3);
+                if (want[0]) dirs.push_back(e1);
+                if (want[1]) dirs.push_back(e2);
+                std::vector<std::vector<D3>> noFields;
+                std::vector<D3> outPts;
+                refineMultiDir(mesh, pts, extras, ox, sorted, noFields, dirs, geometric, out, cellMap, &outPts, &cells,
+                               1);
+                pts = std::move(outPts);
+            } else {
+                out = mesh;
+                cellMap.resize(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) cellMap[static_cast<std::size_t>(c)] = c;
+            }
+            keepRetainedCells(ox, cellMap, nCells0);
+            mesh = std::move(out);
+            extras = std::move(ox);
+            // (-all calls multiDirRefinement directly: no count line.)
+            if (countLine)
+                std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells << "\n\n";
+        };
+
+        if (all) {
+            std::cout << "Refining all cells\n\n";
+            std::vector<label> cells(static_cast<std::size_t>(mesh.nCells));
+            for (label c = 0; c < mesh.nCells; ++c) cells[static_cast<std::size_t>(c)] = c;
+            // polyMesh::geometricD from the empty patches.
+            D3 sum;
+            bool anyEmpty = false;
+            for (const Patch& p : mesh.patches) {
+                if (p.type != "empty") continue;
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const label* v = mesh.face(f);
+                    const label n = mesh.faceSize(f);
+                    D3 a;
+                    for (label k = 0; k < n; ++k) {
+                        const Vec3& p0 = mesh.points[static_cast<std::size_t>(v[k])];
+                        const Vec3& p1 = mesh.points[static_cast<std::size_t>(v[(k + 1) % n])];
+                        a = a + cross(D3{p0.x, p0.y, p0.z}, D3{p1.x, p1.y, p1.z});
+                    }
+                    sum = sum + D3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+                    anyEmpty = true;
+                }
+            }
+            bool emptyDir[3] = {false, false, false};
+            if (anyEmpty) {
+                const double m = mag(sum);
+                emptyDir[0] = sum.x / m > 1e-6;
+                emptyDir[1] = sum.y / m > 1e-6;
+                emptyDir[2] = sum.z / m > 1e-6;
+            }
+            if (static_cast<int>(emptyDir[0]) + emptyDir[1] + emptyDir[2] > 1) io::refuse(kTool, "-all on a 1-D mesh");
+            io::Dictionary d;
+            io::ParseOptions po;
+            std::string text = "coordinateSystem global; globalCoeffs { e1 (1 0 0); e2 (0 1 0); } ";
+            if (!emptyDir[0] && !emptyDir[1] && !emptyDir[2]) {
+                std::cout << "3D case; refining all directions\n\n";
+                text += "directions (e1 e2 e3); useHexTopology true;";
+            } else if (emptyDir[0]) {
+                std::cout << "2D case; refining in directions y,z\n\n";
+                text += "directions (e2 e3); useHexTopology false;";
+            } else if (emptyDir[1]) {
+                std::cout << "2D case; refining in directions x,z\n\n";
+                text += "directions (e1 e3); useHexTopology false;";
+            } else {
+                std::cout << "2D case; refining in directions x,y\n\n";
+                text += "directions (e1 e2); useHexTopology false;";
+            }
+            d = io::parseDictionary(text, "refineMesh -all", po);
+            refineCells(cells, d, d, false);
+        } else {
+            // systemDict("refineMeshDict"): -dict names a file in system/
+            // when it is a plain name, else a path from the case.
+            std::string shown = "refineMeshDict";
+            fs::path dictPath = root / "system" / "refineMeshDict";
+            if (!dictArg.empty()) {
+                const fs::path given(dictArg);
+                const fs::path probe = given.is_absolute() ? given : root / given;
+                shown = dictArg;
+                if (fs::is_directory(probe)) {
+                    shown = (given / "refineMeshDict").string();
+                    dictPath = probe / "refineMeshDict";
+                } else {
+                    dictPath = given.has_parent_path() || given.is_absolute() ? probe : root / "system" / given;
+                }
+            }
+            std::cout << "Reading \"" << shown << "\"\n\n";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(dictPath.string(), po);
+            if (d.getOrDefault<bool>("hexRef8", false)) io::refuse(kTool, "hexRef8 yes");
+            const std::string defaults = writeOptionalEntries(caseDir) ? "system/" + shown : std::string();
+            const auto coordsOf = [&](const io::Dictionary& zd) -> const io::Dictionary& {
+                if (const io::Dictionary* c = zd.findDict("coordinates")) return *c;
+                if (const io::Dictionary* c = d.findDict("coordinates")) return *c;
+                throw std::runtime_error(dictPath.string() + ": coordinates not found");
+            };
+            if (d.found("set")) {
+                const std::string setName = d.get<std::string>("set");
+                for (const auto& t : io::listTimes(caseDir))
+                    if (fs::is_directory(root / t.name / "polyMesh" / "sets", ec))
+                        io::refuse(kTool, "cell sets in time directory " + t.name);
+                const fs::path setPath = fs::path(pmDir) / "sets" / setName;
+                if (!fs::exists(setPath, ec) && !fs::exists(setPath.string() + ".gz", ec))
+                    throw std::runtime_error("cannot find cellSet " + setPath.string());
+                std::vector<label> cells = io::readSetLabels(setPath.string());
+                for (label c : cells)
+                    if (c < 0 || c >= mesh.nCells)
+                        throw std::runtime_error("cellSet " + setName + ": cell " + std::to_string(c) +
+                                                 " out of range");
+                // cellSet::toc(): the labelHashSet read with 2*size buckets.
+                std::size_t cap = 1;
+                while (cap < 2 * cells.size()) cap *= 2;
+                LabelHashOrder h(cap, 1);
+                for (label c : cells) h.insert(c);
+                const std::vector<label> toc = h.order();
+                std::cout << "Refining " << toc.size() << " cells in set \"constant/polyMesh/sets/" << setName
+                          << "\"\n";
+                refineCells(toc, d, coordsOf(d));
+            } else if (d.found("zone")) {
+                if (const io::Dictionary* zd = d.findDict("zone")) {
+                    io::MeshExtras scratch = extras;
+                    const GeneratedZone gz = generateZone(mesh, scratch, "zone", *zd, caseDir, "cell",
+                                                          defaults.empty() ? defaults : defaults + "/zone");
+                    std::cout << "Refining " << gz.cells.size() << " cells in zone zone of type " << gz.type << "\n";
+                    refineCells(gz.cells, d, coordsOf(*zd));
+                } else {
+                    const std::string z = d.get<std::string>("zone");
+                    const io::Zone* cz = nullptr;
+                    for (const io::Zone& q : extras.cellZones)
+                        if (q.name == z) cz = &q;
+                    if (!cz) throw std::runtime_error("cannot find cellZone " + z);
+                    const std::vector<label> cells = cz->labels;
+                    std::cout << "Refining " << cells.size() << " cells in zone " << z << "\n";
+                    refineCells(cells, d, coordsOf(d));
+                }
+            } else if (const io::Dictionary* zs = d.findDict("zones")) {
+                for (const std::string& name : zs->keys()) {
+                    const io::Dictionary* zd = zs->findDict(name);
+                    if (!zd) throw std::runtime_error(dictPath.string() + ": zones/" + name + " is not a dictionary");
+                    io::MeshExtras scratch = extras;
+                    const GeneratedZone gz = generateZone(mesh, scratch, name, *zd, caseDir, "cell",
+                                                          defaults.empty() ? defaults : defaults + "/zones/" + name);
+                    std::cout << "Refining " << gz.cells.size() << " cells in zone " << name << " of type " << gz.type
+                              << "\n";
+                    refineCells(gz.cells, d, coordsOf(*zd));
+                }
+            }
+        }
+        printEdgeStats13(mesh, control.writePrecision);
+
+        fs::path outDir;
+        std::string location;
+        if (overwrite) {
+            outDir = pmDir;
+            location = "constant/polyMesh";
+        } else {
+            const std::string outTime = io::timeName(start.value + control.deltaT, control);
+            outDir = root / outTime / "polyMesh";
+            location = outTime + "/polyMesh";
+        }
+        extras.topoChangeNote = true;
+        std::cout << "Writing mesh to \"" << location << "\"\n";
+        io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
+        std::cout << "\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int runRefineMesh(const std::vector<std::string>& argv) {
+    if (io::foundationDialect()) return runRefineMesh13(argv);
     std::string caseDir = ".", dictPath, region;
     bool overwrite = false, all = false;
     try {
@@ -934,136 +1505,17 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             refineHex8(mesh, ox, cells, out, cellMapOut);
         } else {
             // The working mesh, points in double precision.
-            Work w;
+            std::vector<D3> pts;
             {
                 std::string resolved;
                 io::Lexer lx(io::readFileContents((fs::path(pmDir) / "points").string(), &resolved), resolved);
                 io::FileHeader h;
                 if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
                 const std::vector<double> xyz = lx.readScalarList(3);
-                for (std::size_t i = 0; i + 2 < xyz.size(); i += 3)
-                    w.points.push_back({xyz[i], xyz[i + 1], xyz[i + 2]});
+                for (std::size_t i = 0; i + 2 < xyz.size(); i += 3) pts.push_back({xyz[i], xyz[i + 1], xyz[i + 2]});
             }
-            if (static_cast<label>(w.points.size()) != mesh.nPoints())
-                throw std::runtime_error("points: unexpected size");
-            w.nCells = mesh.nCells;
-            w.nPatches = static_cast<label>(mesh.patches.size());
-            for (label f = 0; f < mesh.nFaces(); ++f) {
-                w.faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
-                w.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
-                w.neighbour.push_back(f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1);
-                w.patch.push_back(mesh.whichPatch(f));
-            }
-            w.faceZone.assign(w.faces.size(), {-1, false});
-            for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
-                const io::Zone& fz = extras.faceZones[z];
-                for (std::size_t i = 0; i < fz.labels.size(); ++i)
-                    w.faceZone[static_cast<std::size_t>(fz.labels[i])] = {static_cast<label>(z),
-                                                                          i < fz.flipMap.size() && fz.flipMap[i]};
-            }
-            w.cellZone.assign(static_cast<std::size_t>(w.nCells), -1);
-            for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
-                for (label c : extras.cellZones[z].labels)
-                    w.cellZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
-            for (label c = 0; c < w.nCells; ++c) w.cellOrigin.push_back(c);
-
-            // The refined cells, listed as OpenFOAM keeps them: each pass
-            // follows every cell by the cell split off it.
-            std::vector<label> listed = cells;
-            // OpenFOAM cuts the cells in the iteration order of the label hash
-            // set the cellSet is read into (sized to twice the set); each pass
-            // appends the cells it split off in its parents' order in a hash set
-            // of the pass's cells sized the same way.
-            std::vector<label> visit;
-            std::size_t cap0 = 1;
-            while (cap0 < cells.size()) cap0 *= 2;
-            {
-                LabelHashOrder h(2 * cap0);
-                for (label c : cells) h.insert(c);
-                visit = h.order();
-            }
-            for (std::size_t di = 0; di < (fieldDirs.empty() ? dirs.size() : fieldDirs.size()); ++di) {
-                std::vector<label> added;
-                refinePass(w, cells, visit, fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di], geometric,
-                           added);
-                std::map<label, label> childOf;
-                for (std::size_t i = 0; i < cells.size(); ++i) childOf[cells[i]] = added[i];
-                // Added cells take their parent's directions (all fields).
-                for (auto& fd : fieldDirs) {
-                    fd.resize(static_cast<std::size_t>(w.nCells));
-                    for (const auto& [par, ch] : childOf)
-                        fd[static_cast<std::size_t>(ch)] = fd[static_cast<std::size_t>(par)];
-                }
-                std::vector<label> next;
-                for (label c : listed) {
-                    next.push_back(c);
-                    next.push_back(childOf.at(c));
-                }
-                const std::size_t nVisit = visit.size();
-                {
-                    std::size_t cap = 1;
-                    while (cap < nVisit) cap *= 2;
-                    LabelHashOrder h(2 * cap);
-                    for (label c : visit) h.insert(c);
-                    for (label c : h.order()) visit.push_back(childOf.at(c));
-                }
-                listed = std::move(next);
-                cells.insert(cells.end(), added.begin(), added.end());
-                std::sort(cells.begin(), cells.end());
-            }
-            // Written in the iteration order of OpenFOAM's label hash set, sized
-            // to the original cell set.
-            {
-                LabelHashOrder h(cap0);
-                for (label c : listed) h.insert(c);
-                cells = h.order();
-            }
-
-            // The output mesh.
-            out.nCells = w.nCells;
-            for (const D3& p : w.points)
-                out.points.push_back(
-                    Vec3{static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z)});
-            out.faceOffsets.push_back(0);
-            label nInt = 0;
-            for (std::size_t f = 0; f < w.faces.size(); ++f) {
-                out.faceVertices.insert(out.faceVertices.end(), w.faces[f].begin(), w.faces[f].end());
-                out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-                out.owner.push_back(w.owner[f]);
-                if (w.neighbour[f] >= 0) {
-                    out.neighbour.push_back(w.neighbour[f]);
-                    ++nInt;
-                }
-            }
-            out.patches = mesh.patches;
-            {
-                label start = nInt;
-                for (std::size_t p = 0; p < out.patches.size(); ++p) {
-                    label n = 0;
-                    for (std::size_t f = static_cast<std::size_t>(nInt); f < w.faces.size(); ++f)
-                        if (w.patch[f] == static_cast<label>(p)) ++n;
-                    out.patches[p].start = start;
-                    out.patches[p].size = n;
-                    start += n;
-                }
-            }
-            for (std::size_t z = 0; z < ox.cellZones.size(); ++z) {
-                ox.cellZones[z].labels.clear();
-                for (label c = 0; c < w.nCells; ++c)
-                    if (w.cellZone[static_cast<std::size_t>(c)] == static_cast<label>(z))
-                        ox.cellZones[z].labels.push_back(c);
-            }
-            for (std::size_t z = 0; z < ox.faceZones.size(); ++z) {
-                ox.faceZones[z].labels.clear();
-                ox.faceZones[z].flipMap.clear();
-                for (std::size_t f = 0; f < w.faces.size(); ++f)
-                    if (w.faceZone[f].first == static_cast<label>(z)) {
-                        ox.faceZones[z].labels.push_back(static_cast<label>(f));
-                        ox.faceZones[z].flipMap.push_back(w.faceZone[f].second);
-                    }
-            }
-            for (io::Zone& z : ox.pointZones) std::sort(z.labels.begin(), z.labels.end());
-            cellMapOut = w.cellOrigin;
+            if (static_cast<label>(pts.size()) != mesh.nPoints()) throw std::runtime_error("points: unexpected size");
+            refineMultiDir(mesh, pts, extras, ox, cells, fieldDirs, dirs, geometric, out, cellMapOut, nullptr);
         }
 
         const std::string outTime = overwrite ? startName : io::timeName(startValue + control.deltaT, control);
@@ -1093,7 +1545,10 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             io::WriteOptions so = wo;
             so.binary = false;
             std::string text = io::fileHeader("cellSet", location + "/sets", "refinedCells", wo);
-            io::appendLabelList(text, cells.data(), cells.size(), so);
+            if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::appendLabelIOList(text, cells.data(), cells.size(), so);
+            else
+                io::appendLabelList(text, cells.data(), cells.size(), so);
             text += io::fileFooter();
             io::writeFileContents((outDir / "sets" / "refinedCells").string(), text, wo.compress);
         }
@@ -1104,7 +1559,11 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             std::cout << "Writing map from new to old cell to \"" << absolutePath(mapDir / "cellMap") << "\"\n\n";
             std::string text = io::fileHeader("labelList", mapLocation, "cellMap", wo,
                                               "From cells in mesh at " + outTime + " to cells in mesh at " + startName);
-            io::appendLabelList(text, cellMapOut.data(), cellMapOut.size(), wo);
+            // (v2412 writes it as a labelIOList: a blank line before the size)
+            if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::appendLabelIOList(text, cellMapOut.data(), cellMapOut.size(), wo);
+            else
+                io::appendLabelList(text, cellMapOut.data(), cellMapOut.size(), wo);
             text += io::fileFooter();
             io::writeFileContents((mapDir / "cellMap").string(), text, wo.compress);
         }

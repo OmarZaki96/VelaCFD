@@ -21,8 +21,9 @@ namespace vela::utilities {
 // boundary entry; `faces` is ignored). `utility` names the caller in
 // refusals. `overset`: the case loads the overset library (controlDict
 // libs), which makes overset a constraint type instead of a generic one.
+// `meshName`: the region the patch is in (OpenFOAM 13 mapped patches).
 io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, const char* utility,
-                         bool overset = false);
+                         bool overset = false, const std::string& meshName = "region0");
 
 // Whether controlDict's libs load the overset library.
 bool oversetLoaded(const io::Dictionary& controlDict);

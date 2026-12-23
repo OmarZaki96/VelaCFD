@@ -14,10 +14,12 @@
 
 #include "ensemble.hpp"
 #include "solver_main.hpp"
+#include "vela/core/platform.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
@@ -79,9 +81,11 @@
 #include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_box_turb.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
+#include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/cumulative_displacement.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
@@ -102,10 +106,12 @@
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
 #include "vela/utilities/foam_restore_fields.hpp"
+#include "vela/utilities/foam_setup_cht.hpp"
 #include "vela/utilities/foam_to_ensight.hpp"
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_gmv.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/foam_to_surface.hpp"
 #include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
@@ -146,16 +152,22 @@
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/select_cells.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
+#include "vela/utilities/set_atm_boundary_layer.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
 #include "vela/utilities/set_set.hpp"
+#include "vela/utilities/set_waves.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/single_cell_mesh.hpp"
 #include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
+#include "vela/utilities/snappy_hex_mesh_config.hpp"
+#include "vela/utilities/snappy_refine_mesh.hpp"
+#include "vela/utilities/split_baffles.hpp"
 #include "vela/utilities/split_cells.hpp"
 #include "vela/utilities/split_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
+#include "vela/utilities/star3_to_foam.hpp"
 #include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/stitch_mesh.hpp"
 #include "vela/utilities/subset_mesh.hpp"
@@ -184,8 +196,8 @@
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
+#include "vela/utilities/zero_dimensional_mesh.hpp"
 #include "vela/utilities/zip_up_mesh.hpp"
-#include "vela/core/platform.hpp"
 
 namespace {
 
@@ -512,175 +524,188 @@ void printList(const char* title, const std::vector<std::string>& items) {
 }
 
 void printHelp() {
-    std::cout << "Usage: vela [options]\n\n"
-                 "Runs an OpenFOAM case on the GPU with the VelaCFD solver that matches `application` in\n"
-                 "system/controlDict. Settings VelaCFD does not apply exactly are reported as notices\n"
-                 "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
-                 "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
-              << apps::commonUsage()
-              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
-              << "Utilities (vela <utility> -help for their options):\n"
-              << "  ensemble         run many cases at once in one process (one GPU), each with its own log\n"
-              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
-              << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
-              << "  reconstructPar   join processor directories back into the case\n"
-              << "  mapFields        map the fields of another case onto this case's mesh\n"
-              << "  mapFieldsPar     map fields conservatively (overlap volumes and areas)\n"
-              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
-              << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
-              << "  checkMesh        check the mesh and report its quality\n"
-              << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
-              << "  lumpedPointZones  lumped point motion: the zones of each point (constant/lumpedPointMovement)\n"
-              << "  lumpedPointForces lumped point motion: the forces on each point\n"
-              << "  lumpedPointMovement lumped point motion: the response file or slave mode\n"
-              << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
-              << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
-              << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
-              << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
-              << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
-              << "  splitMeshRegions split the mesh into one region per cell zone\n"
-              << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
-              << "  surfaceConvert   convert a triangulated surface between OBJ, STL and VTK\n"
-              << "  surfaceMeshInfo  points, faces and area of a surface (OBJ or STL)\n"
-              << "  surfacePointMerge merge surface points closer than a distance\n"
-              << "  surfaceSplitByPatch write each surface region to its own file\n"
-              << "  surfaceFind      nearest surface vertex and face centre to a point\n"
-              << "  surfaceOrient    orient surface triangles consistently about a point\n"
-              << "  autoPatch        split the boundary into patches at feature edges\n"
-              << "  postProcess      run function objects (-func/-funcs) on existing time directories\n"
-              << "  surfaceCheck     geometric and topological quality report of a surface\n"
-              << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
-              << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
-              << "  temporalInterpolate write fields at times between the saved times\n"
-              << "  deformedGeom      move the mesh points by a factor times the velocity\n"
-              << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
-              << "  foamToEnsight     convert a case to EnSight Gold format\n"
-              << "  insideCells       cellSet of the cells inside a closed surface\n"
-              << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
-              << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
-              << "  foamToGMV         write GMV input files\n"
-              << "  foamDataToFluent  write fields as Fluent data files\n"
-              << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
-              << "  surfaceMeshImport  OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
-              << "  surfaceMeshExport  surfMesh to an OBJ/STL file\n"
-              << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
-              << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
-              << "  splitCells        split cells whose faces meet at more than a feature angle\n"
-              << "  collapseEdges     collapse small and in-line edges (system/collapseDict)\n"
-              << "  combinePatchFaces merge coplanar boundary faces\n"
-              << "  PDRMesh           PDRFoam mesh prep: remove blockedCells, add baffles (system/PDRMeshDict)\n"
-              << "  pdfPlot           graph of a distribution model (constant/pdfDict) sampled nSamples times\n"
-              << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
-              << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
-              << "  objToVTK         OBJ line file to legacy VTK\n"
-              << "  surfaceMeshConvert  convert a polygon surface (scale, triangulate)\n"
-              << "  surfaceFeatureConvert  convert between edgeMesh formats\n"
-              << "  zipUpMesh        close cells with hanging vertices\n"
-              << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
-              << "  surfaceAdd       add two surfaces, merging common points\n"
-              << "  surfacePatch     split surface regions at feature edges (surfacePatchDict)\n"
-              << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
-              << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
-              << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
-              << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
-              << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
-              << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
-              << "  setSet           run batch commands on cell, face and point sets and zones\n"
-              << "  surfaceRedistributePar  spread a surface over the processors of a decomposed case\n"
-              << "  redistributePar      decompose or reconstruct a case as redistributePar does\n"
-              << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
-              << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
-              << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
-              << "  surfaceLambdaMuSmooth  lambda/mu (Taubin) smoothing of a surface\n"
-              << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
-              << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
-              << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
-              << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
-              << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
-              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
-              << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
-              << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
-              << "  foamyHexMesh     3-D conformal Voronoi mesher (system/foamyHexMeshDict), Vela's own algorithm\n"
-              << "  foamyQuadMesh    2-D conformal Voronoi mesher (system/foamyQuadMeshDict), Vela's own algorithm\n"
-              << "  stitchMesh       couple patch pairs into internal faces (perfect, integral, partial)\n"
-              << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
-              << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
-              << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
-              << "  particleTracks   write the tracks of a cloud's parcels to VTK/particleTracks.vtk\n"
-              << "  steadyParticleTracks  write sampled parcel tracks per time to VTK/<time>/particleTracks.vtk\n"
-              << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
-              << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
-              << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
-              << "  fluent3DMeshToFoam  convert a 3-D ASCII Fluent mesh (any cell shape) to polyMesh\n"
-              << "  ideasUnvToFoam      convert an I-DEAS universal (.unv) mesh to polyMesh\n"
-              << "  netgenNeutralToFoam convert a Netgen neutral tetrahedral mesh to polyMesh\n"
-              << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
-              << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
-              << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
-              << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
-              << "  cfx4ToFoam          convert a CFX-4 geometry file to polyMesh\n"
-              << "  star4ToFoam         convert a STAR-CD/PROSTAR v4 mesh to polyMesh\n"
-              << "  vtkUnstructuredToFoam convert a legacy ASCII VTK unstructured grid to polyMesh\n"
-              << "  fireToFoam          convert an AVL/FIRE polyhedral mesh (.fpma/.fpmb) to polyMesh\n"
-              << "  foamToFireMesh      write the mesh as an AVL/FIRE polyhedral mesh (meshExport.fpmb)\n"
-              << "  foamToStarMesh      write the mesh as PROSTAR v4 files (meshExport.vrt/.cel/.bnd)\n"
-              << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
-              << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
-              << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
-              << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
-              << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
-              << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
-              << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
-              << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
-              << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
-              << "  noise               spectra (Prms, PSD, SPL, 1/3 octaves) of pressure histories\n"
-              << "  foamToTetDualMesh   copy vol fields onto a tetDualMesh's points (pointDualAddressing)\n"
-              << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
-              << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
-              << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
-              << "  writeMeshObj        write the mesh as OBJ files (points, edges, centres, patches)\n"
-              << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
-              << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
-              << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
-              << "  equilibriumFlameT   equilibrium flame temperature (CO2/H2O dissociation)\n"
-              << "  equilibriumCO       equilibrium constants of CO2/O2/H2O dissociation\n"
-              << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
-              << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
-              << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
-              << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
-              << "  mirrorMesh          mirror the mesh about a plane\n"
-              << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
-              << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
-              << "  surfaceWrap         wrap messy CAD surfaces into one closed surface (VelaCFD)\n"
-              << "  delaunayMesh        tetrahedral mesh inside closed surfaces (VelaCFD)\n"
-              << "  surfaceToFMS        convert an STL surface to cfMesh's FMS format (v2412)\n"
-              << "  FMSToSurface        convert a cfMesh FMS surface to OBJ, STL or VTK (v2412)\n"
-              << "  cartesian2DMesh     2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher\n"
-              << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
-              << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
-              << "  mergeMeshes      append the mesh of one case to another's\n"
-              << "  reconstructParMesh join processor meshes by matching their processor faces\n"
-              << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
-              << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
-              << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
-              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
-              << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
-              << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
-              << "  foamDictionary   print, query and change entries of a dictionary file\n"
-              << "  foamListTimes    list (or remove) the time directories of a case\n"
-              << "  foamListRegions  list the regions of constant/regionProperties\n"
-              << "  patchSummary     the boundary condition types of the fields on each patch\n"
-              << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
-              << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
-              << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
-              << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
-              << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n"
-              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n"
-              << "  makeFaMesh       finite-area mesh (constant/faMesh) from system/faMeshDefinition\n"
-              << "  checkFaMesh      check the finite-area mesh and report its quality\n"
-              << "  writeMorpherCPs  write the control points of volumetric B-spline boxes\n"
-              << "  writeActiveDesignVariables  write the active design variables of the boxes\n"
-              << "  computeSensitivities  adjoint sensitivities from existing primal and adjoint fields\n\n";
+    std::cout
+        << "Usage: vela [options]\n\n"
+           "Runs an OpenFOAM case on the GPU with the VelaCFD solver that matches `application` in\n"
+           "system/controlDict. Settings VelaCFD does not apply exactly are reported as notices\n"
+           "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
+           "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
+        << apps::commonUsage() << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
+        << "Utilities (vela <utility> -help for their options):\n"
+        << "  ensemble         run many cases at once in one process (one GPU), each with its own log\n"
+        << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
+        << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
+        << "  reconstructPar   join processor directories back into the case\n"
+        << "  mapFields        map the fields of another case onto this case's mesh\n"
+        << "  mapFieldsPar     map fields conservatively (overlap volumes and areas)\n"
+        << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
+        << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
+        << "  checkMesh        check the mesh and report its quality\n"
+        << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+        << "  lumpedPointZones  lumped point motion: the zones of each point (constant/lumpedPointMovement)\n"
+        << "  lumpedPointForces lumped point motion: the forces on each point\n"
+        << "  lumpedPointMovement lumped point motion: the response file or slave mode\n"
+        << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
+        << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
+        << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
+        << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
+        << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
+        << "  splitMeshRegions split the mesh into one region per cell zone\n"
+        << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+        << "  surfaceConvert   convert a triangulated surface between OBJ, STL and VTK\n"
+        << "  surfaceMeshInfo  points, faces and area of a surface (OBJ or STL)\n"
+        << "  surfacePointMerge merge surface points closer than a distance\n"
+        << "  surfaceSplitByPatch write each surface region to its own file\n"
+        << "  surfaceFind      nearest surface vertex and face centre to a point\n"
+        << "  surfaceOrient    orient surface triangles consistently about a point\n"
+        << "  autoPatch        split the boundary into patches at feature edges\n"
+        << "  postProcess      run function objects (-func/-funcs) on existing time directories\n"
+        << "  foamPostProcess  the same for OpenFOAM 13 cases (OpenFOAM 13's log)\n"
+        << "  surfaceCheck     geometric and topological quality report of a surface\n"
+        << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
+        << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
+        << "  temporalInterpolate write fields at times between the saved times\n"
+        << "  deformedGeom      move the mesh points by a factor times the velocity\n"
+        << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
+        << "  foamToEnsight     convert a case to EnSight Gold format\n"
+        << "  insideCells       cellSet of the cells inside a closed surface\n"
+        << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
+        << "  foamToSurface     write the mesh boundary as a surface file\n"
+        << "  cumulativeDisplacement  point displacement of each time from the constant/ mesh\n"
+        << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
+        << "  foamToGMV         write GMV input files\n"
+        << "  foamDataToFluent  write fields as Fluent data files\n"
+        << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
+        << "  surfaceMeshImport  OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
+        << "  surfaceMeshExport  surfMesh to an OBJ/STL file\n"
+        << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
+        << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
+        << "  splitCells        split cells whose faces meet at more than a feature angle\n"
+        << "  collapseEdges     collapse small and in-line edges (system/collapseDict)\n"
+        << "  combinePatchFaces merge coplanar boundary faces\n"
+        << "  PDRMesh           PDRFoam mesh prep: remove blockedCells, add baffles (system/PDRMeshDict)\n"
+        << "  pdfPlot           graph of a distribution model (constant/pdfDict) sampled nSamples times\n"
+        << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
+        << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
+        << "  objToVTK         OBJ line file to legacy VTK\n"
+        << "  surfaceMeshConvert  convert a polygon surface (scale, triangulate)\n"
+        << "  surfaceFeatureConvert  convert between edgeMesh formats\n"
+        << "  zipUpMesh        close cells with hanging vertices\n"
+        << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
+        << "  surfaceAdd       add two surfaces, merging common points\n"
+        << "  surfacePatch     split surface regions at feature edges (surfacePatchDict)\n"
+        << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
+        << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
+        << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
+        << "  snappyRefineMesh refine the cells cut by a surface until its edges are short (snappyRefineMeshDict)\n"
+        << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
+        << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
+        << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
+        << "  setSet           run batch commands on cell, face and point sets and zones\n"
+        << "  surfaceRedistributePar  spread a surface over the processors of a decomposed case\n"
+        << "  redistributePar      decompose or reconstruct a case as redistributePar does\n"
+        << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
+        << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
+        << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
+        << "  surfaceLambdaMuSmooth  lambda/mu (Taubin) smoothing of a surface\n"
+        << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
+        << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
+        << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
+        << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
+        << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
+        << "  createNonConformalCouples  create non-conformal cyclic couples (OpenFOAM 13)\n"
+        << "  splitBaffles     duplicate the points shared by the two sides of baffles (OpenFOAM 13)\n"
+        << "  zeroDimensionalMesh  one-cell mesh of a zero-dimensional case (OpenFOAM 13)\n"
+        << "  foamSetupCHT         multi-region case files from templates (OpenFOAM 13)\n"
+        << "  star3ToFoam          pro-STAR v3 mesh to OpenFOAM (OpenFOAM 13)\n"
+        << "  setAtmBoundaryLayer  atmospheric boundary layer U, k, epsilon (OpenFOAM 13)\n"
+        << "  setWaves         set volume fraction and velocity from constant/waveProperties (OpenFOAM 13)\n"
+        << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
+        << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
+        << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+        << "  foamyHexMesh     3-D conformal Voronoi mesher (system/foamyHexMeshDict), Vela's own algorithm\n"
+        << "  foamyQuadMesh    2-D conformal Voronoi mesher (system/foamyQuadMeshDict), Vela's own algorithm\n"
+        << "  stitchMesh       couple patch pairs into internal faces (perfect, integral, partial)\n"
+        << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
+        << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
+        << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
+        << "  particleTracks   write the tracks of a cloud's parcels to VTK/particleTracks.vtk\n"
+        << "  steadyParticleTracks  write sampled parcel tracks per time to VTK/<time>/particleTracks.vtk\n"
+        << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
+        << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
+        << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
+        << "  fluent3DMeshToFoam  convert a 3-D ASCII Fluent mesh (any cell shape) to polyMesh\n"
+        << "  ideasUnvToFoam      convert an I-DEAS universal (.unv) mesh to polyMesh\n"
+        << "  netgenNeutralToFoam convert a Netgen neutral tetrahedral mesh to polyMesh\n"
+        << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
+        << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
+        << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
+        << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
+        << "  cfx4ToFoam          convert a CFX-4 geometry file to polyMesh\n"
+        << "  star4ToFoam         convert a STAR-CD/PROSTAR v4 mesh to polyMesh\n"
+        << "  vtkUnstructuredToFoam convert a legacy ASCII VTK unstructured grid to polyMesh\n"
+        << "  fireToFoam          convert an AVL/FIRE polyhedral mesh (.fpma/.fpmb) to polyMesh\n"
+        << "  foamToFireMesh      write the mesh as an AVL/FIRE polyhedral mesh (meshExport.fpmb)\n"
+        << "  foamToStarMesh      write the mesh as PROSTAR v4 files (meshExport.vrt/.cel/.bnd)\n"
+        << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
+        << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
+        << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
+        << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
+        << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+        << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
+        << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
+        << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
+        << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
+        << "  noise               spectra (Prms, PSD, SPL, 1/3 octaves) of pressure histories\n"
+        << "  foamToTetDualMesh   copy vol fields onto a tetDualMesh's points (pointDualAddressing)\n"
+        << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
+        << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
+        << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
+        << "  writeMeshObj        write the mesh as OBJ files (points, edges, centres, patches)\n"
+        << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
+        << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
+        << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
+        << "  equilibriumFlameT   equilibrium flame temperature (CO2/H2O dissociation)\n"
+        << "  equilibriumCO       equilibrium constants of CO2/O2/H2O dissociation\n"
+        << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
+        << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
+        << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
+        << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
+        << "  mirrorMesh          mirror the mesh about a plane\n"
+        << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
+        << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
+        << "  surfaceWrap         wrap messy CAD surfaces into one closed surface (VelaCFD)\n"
+        << "  delaunayMesh        tetrahedral mesh inside closed surfaces (VelaCFD)\n"
+        << "  surfaceToFMS        convert an STL surface to cfMesh's FMS format (v2412)\n"
+        << "  FMSToSurface        convert a cfMesh FMS surface to OBJ, STL or VTK (v2412)\n"
+        << "  cartesian2DMesh     2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher\n"
+        << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
+        << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
+        << "  mergeMeshes      append the mesh of one case to another's\n"
+        << "  reconstructParMesh join processor meshes by matching their processor faces\n"
+        << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
+        << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
+        << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
+        << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
+        << "  surfaceFeatures  feature edges of surfaces (OpenFOAM 13 system/surfaceFeaturesDict)\n"
+        << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
+        << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
+        << "  foamDictionary   print, query and change entries of a dictionary file\n"
+        << "  foamListTimes    list (or remove) the time directories of a case\n"
+        << "  foamListRegions  list the regions of constant/regionProperties\n"
+        << "  patchSummary     the boundary condition types of the fields on each patch\n"
+        << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
+        << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
+        << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
+        << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
+        << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n"
+        << "  snappyHexMeshConfig write the blockMesh/snappyHexMesh dictionaries for constant/geometry (OpenFOAM 13)\n"
+        << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n"
+        << "  makeFaMesh       finite-area mesh (constant/faMesh) from system/faMeshDefinition\n"
+        << "  checkFaMesh      check the finite-area mesh and report its quality\n"
+        << "  writeMorpherCPs  write the control points of volumetric B-spline boxes\n"
+        << "  writeActiveDesignVariables  write the active design variables of the boxes\n"
+        << "  computeSensitivities  adjoint sensitivities from existing primal and adjoint fields\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -758,7 +783,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "XiFluid") return "XiFoam";
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
-    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "shockFluid") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "rhoCentralDyMFoam" : "rhoCentralFoam";
+    }
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
@@ -1152,8 +1186,25 @@ int main(int argc, char** argv) {
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
     if (argc > 1 && argv[1][0] != '-') platform::setEnv("FOAM_EXECUTABLE", argv[1], false);
-    if (argc > 1 && std::string(argv[1]) == "ensemble")
+    // Utilities on an OpenFOAM Foundation case use OpenFOAM 13's dialect.
+    if (argc > 1 && argv[1][0] != '-' && std::string(argv[1]) != "ensemble") {
+        std::string caseDir = ".";
+        for (int i = 2; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
+        if (io::isFoundationCase(caseDir)) {
+            io::setFoundationDialect(true);
+            // Utilities keep OpenFOAM 13 non-conformal couples as they are
+            // (solvers below read them as cyclicAMI pairs).
+            io::setNonConformalAsAMI(false);
+        } else {
+            // An ESI case's banner release (v2412 forms).
+            io::setEsiVersion(io::esiBannerVersion(caseDir));
+        }
+    }
+    if (argc > 1 && std::string(argv[1]) == "ensemble") {
+        io::setNonConformalAsAMI(true);
         return apps::runEnsemble(std::vector<std::string>(argv + 2, argv + argc), runCase);
+    }
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "decomposePar")
@@ -1228,6 +1279,10 @@ int main(int argc, char** argv) {
         return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")
         return utilities::runSurfaceMeshExtract(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToSurface")
+        return utilities::runFoamToSurface(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cumulativeDisplacement")
+        return utilities::runCumulativeDisplacement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "insideCells")
         return utilities::runInsideCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToEnsightParts")
@@ -1244,6 +1299,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamRestoreFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postProcess")
         return utilities::runPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamPostProcess")
+        return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
         return utilities::runRefinementLevel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")
@@ -1298,10 +1355,30 @@ int main(int argc, char** argv) {
         return utilities::runSetsToZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createNonConformalCouples")
+        return utilities::runCreateNonConformalCouples(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitBaffles")
+        return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setWaves")
+        return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
+        return utilities::runSnappyHexMeshConfig(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setAtmBoundaryLayer")
+        return utilities::runSetAtmBoundaryLayer(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "star3ToFoam")
+        return utilities::runStar3ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamSetupCHT")
+        return utilities::runFoamSetupCHT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "zeroDimensionalMesh")
+        return utilities::runZeroDimensionalMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceFeatures")
+        return utilities::runSurfaceFeatures(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setAlphaField")
         return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "snappyRefineMesh")
+        return utilities::runSnappyRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineMesh")
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
@@ -1508,5 +1585,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
+    io::setNonConformalAsAMI(true);
     return runCase(o, std::cout);
 }

@@ -1,0 +1,110 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "0";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   nonuniform List<scalar> 
+62
+(
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+351.25
+300
+300
+300
+300
+300
+351.25
+300
+300
+300
+300
+300
+351.25
+300
+300
+300
+300
+300
+351.25
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+300
+351.25
+351.25
+300
+300
+300
+351.25
+351.25
+300
+300
+300
+300
+300
+300
+300
+300
+)
+;
+
+boundaryField
+{
+    walls
+    {
+        type            fixedValue;
+        value           uniform 310;
+    }
+    top
+    {
+        type            zeroGradient;
+    }
+    amiA
+    {
+        type            cyclicAMI;
+        value           nonuniform List<scalar> 7(300 300 349.5432289 351.25 351.25 341.3181542 300);
+    }
+    amiB
+    {
+        type            cyclicAMI;
+        value           nonuniform List<scalar> 4(301.3007448 351.25 351.25 309.2702707);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //

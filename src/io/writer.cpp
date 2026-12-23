@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/writer.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <fstream>
 
 #include "vela/core/config.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/lexer.hpp"
 
@@ -29,11 +31,19 @@ std::string fileHeader(const std::string& className, const std::string& location
     h += "  (OpenFOAM-compatible case file)\n";
     h += "\\*---------------------------------------------------------------------------*/\n";
     h += "FoamFile\n{\n";
-    h += "    version     2.0;\n";
+    // OpenFOAM 13 headers carry no version or arch entries; v1912 writes
+    // the class, then arch for binary files only (IOobject::writeHeader);
+    // v2412 arch always, and the note before the class.
+    const bool foundation = foundationDialect();
+    const bool esi2412 = !foundation && esiVersion() >= 2412;
+    const std::string arch = "    arch        \"LSB;label=32;scalar=64\";\n";
+    const std::string noteLine = note.empty() ? std::string() : "    note        \"" + note + "\";\n";
+    if (!foundation) h += "    version     2.0;\n";
     h += opts.binary ? "    format      binary;\n" : "    format      ascii;\n";
-    h += "    arch        \"LSB;label=32;scalar=64\";\n";
+    if (esi2412) h += arch + noteLine;
     h += "    class       " + className + ";\n";
-    if (!note.empty()) h += "    note        \"" + note + "\";\n";
+    if (!foundation && !esi2412 && opts.binary) h += arch;
+    if (!esi2412) h += noteLine;
     if (!location.empty()) h += "    location    \"" + location + "\";\n";
     h += "    object      " + object + ";\n";
     h += "}\n";
@@ -144,13 +154,16 @@ void appendScalarList(std::string& out, const double* v, std::size_t n, int nCom
         return;
     }
     appendLabel(out, static_cast<std::int64_t>(n));
-    const bool inlineList = n <= 10 && nComp == 1;
+    // OpenFOAM writes short ASCII lists on one line: v1912 scalars only,
+    // OpenFOAM 13 and v2412 every contiguous type (vectors, tensors too).
+    const bool inlineList = n <= 10 && (nComp == 1 || foundationDialect() || esiVersion() >= 2412);
     out += inlineList ? "(" : "\n(\n";
     for (std::size_t i = 0; i < n; ++i) {
         if (nComp == 1) {
             if (inlineList && i) out += ' ';
             appendScalar(out, v[i], opts.precision);
         } else {
+            if (inlineList && i) out += ' ';
             out += '(';
             for (std::size_t k = 0; k < nc; ++k) {
                 if (k) out += ' ';
@@ -197,7 +210,26 @@ std::string renderTokens(const TokenList& tokens, const WriteOptions& opts) {
                 appendScalarList(list, c.data.data(), c.size(), c.nComponents, opts);
             }
             if (!list.empty() && list.back() == '\n') list.pop_back();
-            out += list;
+            // OpenFOAM 13 starts a long-form list ("N\n(...)") on its own
+            // line and ends an ASCII one with a new line (as field values).
+            std::size_t d = 0;
+            while (d < list.size() && std::isdigit(static_cast<unsigned char>(list[d]))) ++d;
+            // (OpenFOAM v2412 too in ASCII; its empty lists are "0()".)
+            const bool esiEmpty = !foundationDialect() && esiVersion() >= 2412 && list.compare(0, d, "0") == 0;
+            // (Binary: an empty list is its size only; others "\nN\n(...)".)
+            if (esiEmpty) {
+                out += opts.binary ? "0" : "0()";
+            } else if ((foundationDialect() || esiVersion() >= 2412) && d > 0 && d < list.size() && list[d] == '\n') {
+                // (An empty binary list has no brackets: "\n0\n".)
+                if (opts.binary && list.size() >= 2 && list.compare(list.size() - 2, 2, "()") == 0 &&
+                    list.compare(0, d, "0") == 0)
+                    list.erase(list.size() - 2);
+                if (!out.empty() && out.back() == ' ') out.pop_back();
+                out += " \n" + list;
+                if (!opts.binary) out += "\n";
+            } else {
+                out += list;
+            }
         } else if (t.isScalar()) {
             appendScalar(out, t.scalarValue, opts.precision);
         } else {
@@ -218,13 +250,11 @@ void writeDictionary(std::string& out, const Dictionary& dict, int indent, const
             writeDictionary(out, e->dict(), indent + 4, opts);
             out += pad + "}\n";
         } else {
+            // (Ostream::writeKeyword pads the keyword even with no value.)
             out += pad + kw;
-            const std::string value = renderTokens(e->stream(), opts);
-            if (!value.empty()) {
-                const int n = std::max(1, 16 - static_cast<int>(kw.size()));
-                out.append(static_cast<std::size_t>(n), ' ');
-                out += value;
-            }
+            const int n = std::max(1, 16 - static_cast<int>(kw.size()));
+            out.append(static_cast<std::size_t>(n), ' ');
+            out += renderTokens(e->stream(), opts);
             out += ";\n";
         }
     }

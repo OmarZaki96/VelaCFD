@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vela/io/case.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::utilities {
@@ -259,7 +260,8 @@ PolyMesh shapeMesh(const std::vector<Vec3>& points, const std::vector<CellShape>
         if (!sp.physicalType.empty()) info.dict.setText("physicalType", sp.physicalType);
         // polyPatch::New puts wall and constraint patches in their type's group.
         if (sp.type == "wall" || io::isConstraintPatchType(sp.type))
-            info.dict.setText("inGroups", "1(" + sp.type + ")");
+            info.dict.setText("inGroups",
+                              std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + sp.type + ")");
         infos.push_back(std::move(info));
     }
     // Unmatched faces.
@@ -283,7 +285,8 @@ PolyMesh shapeMesh(const std::vector<Vec3>& points, const std::vector<CellShape>
         info.type = defaultType;
         info.dict.setText("type", defaultType);
         if (defaultType == "wall" || io::isConstraintPatchType(defaultType))
-            info.dict.setText("inGroups", "1(" + defaultType + ")");
+            info.dict.setText("inGroups",
+                              std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + defaultType + ")");
         infos.push_back(std::move(info));
     }
     m.faceOffsets.push_back(0);

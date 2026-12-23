@@ -48,6 +48,30 @@ Vec3 faceCentre(const PolyMesh& mesh, label f) {
     const label n = mesh.faceSize(f);
     const label* fv = mesh.face(f);
     const auto& P = mesh.points;
+    if (n == 3) return (scalar(1) / scalar(3)) * (P[fv[0]] + P[fv[1]] + P[fv[2]]);
+    Vec3 cp{0, 0, 0};
+    for (label i = 0; i < n; ++i) cp += P[fv[i]];
+    cp /= static_cast<scalar>(n);
+    scalar sumA = 0;
+    Vec3 sumAc{0, 0, 0};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& a = P[fv[i]];
+        const Vec3& b = P[fv[(i + 1) % n]];
+        const Vec3 c = a + b + cp;
+        // 2 * triangle area as OpenFOAM rounds it: (a - centre) ^ (b - centre).
+        const scalar area = mag(cross(a - cp, b - cp));
+        sumA += area;
+        sumAc += area * c;
+    }
+    return sumA > 1e-300 ? sumAc / (3 * sumA) : cp;
+}
+
+// The face centre nearWallDist's face::nearestPoint uses, rounded as
+// v1912 sprayFoam's near-wall distances show (the wall functions' y).
+Vec3 nearFaceCentre(const PolyMesh& mesh, label f) {
+    const label n = mesh.faceSize(f);
+    const label* fv = mesh.face(f);
+    const auto& P = mesh.points;
     if (n == 3) return (P[fv[0]] + P[fv[1]] + P[fv[2]]) / scalar(3);
     Vec3 cp{0, 0, 0};
     for (label i = 0; i < n; ++i) cp += P[fv[i]];
@@ -146,7 +170,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
         std::vector<Vec3> ctr(static_cast<std::size_t>(n));
         for (label i = 0; i < n; ++i) {
             const label f = faces[i];
-            ctr[i] = faceCentre(mesh, f);
+            ctr[i] = nearFaceCentre(mesh, f);
             for (label k = 0; k < mesh.faceSize(f); ++k) pointFaces[mesh.face(f)[k]].push_back(i);
         }
         std::vector<label> nbrs;
@@ -632,8 +656,37 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
 
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
-    const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
-    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
+    const FvMesh& fm = U_.context().mesh();
+    // The distances depend on the centres of the wall faces' cells only
+    // (both forms; OpenFOAM 13's wave correction reaches further cells but
+    // keeps only the wall cells' values): unless the host geometry is
+    // current anyway, only those centres come from the device.
+    std::vector<Vec3> gathered;
+    const std::vector<Vec3>* cc = nullptr;
+    if (fm.hostGeometryCurrent()) {
+        cc = &fm.hostGeometry().cellCentres;
+    } else {
+        if (wallOwnerNCells_ != polyMesh_.nCells || wallOwnerTopology_ != fm.topologyVersion()) {
+            wallOwnerCells_.clear();
+            for (const Patch& p : polyMesh_.patches) {
+                if (!isWallPatchType(p.type)) continue;
+                for (label f = p.start; f < p.start + p.size; ++f) wallOwnerCells_.push_back(polyMesh_.owner[f]);
+            }
+            std::sort(wallOwnerCells_.begin(), wallOwnerCells_.end());
+            wallOwnerCells_.erase(std::unique(wallOwnerCells_.begin(), wallOwnerCells_.end()), wallOwnerCells_.end());
+            wallOwnerCellsDev_.assign(wallOwnerCells_);
+            wallOwnerNCells_ = polyMesh_.nCells;
+            wallOwnerTopology_ = fm.topologyVersion();
+        }
+        const label n = static_cast<label>(wallOwnerCells_.size());
+        const std::vector<Vec3> host = fm.cellCentresAt(wallOwnerCellsDev_);
+        gathered.assign(static_cast<std::size_t>(polyMesh_.nCells), Vec3{});
+        for (label i = 0; i < n; ++i)
+            gathered[static_cast<std::size_t>(wallOwnerCells_[static_cast<std::size_t>(i)])] =
+                host[static_cast<std::size_t>(i)];
+        cc = &gathered;
+    }
+    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, *cc) : nearWallDistance(polyMesh_, *cc));
     // cyclicACMI: the overlap of the moved patches, so the weights of the
     // nonOverlapPatch wall functions and the cells they constrain.
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);

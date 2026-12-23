@@ -109,6 +109,9 @@ public:
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
+    // Terms added to the assembled momentum equation (after the fvOptions,
+    // before the relaxation): interIsoFoam's v2412 porosity.
+    virtual void finishMomentumEquation(fv::fvVectorMatrix& /*UEqn*/) {}
     // The stress divergence of the momentum equation from a model per phase
     // (compressibleInterFoam twoPhaseTransport): added to UEqn in place of
     // the mixture's divDevRhoReff when this returns true.
@@ -317,6 +320,9 @@ protected:
     // interpolated cells).
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    // v2412 interIsoFoam porosity per cell (empty: none). Weights the
+    // phase fraction and the Courant numbers by the pore volume.
+    Array<scalar> poreFraction_;
     bool masksSet_ = false;
 };
 

@@ -3,6 +3,8 @@
 #include "vela/io/mesh_io.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -11,6 +13,7 @@
 #include <sstream>
 #include <type_traits>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -236,6 +239,7 @@ bool isConstraintPatchType(const std::string& t) {
                                   "nonuniformTransformCyclic",
                                   "nonConformalCyclic",
                                   "nonConformalError",
+                                  "nonConformalProcessorCyclic",
                                   "processor",
                                   "processorCyclic",
                                   "symmetryPlane",
@@ -282,6 +286,18 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+std::string meshInstanceName(const std::string& caseDir, const std::string& meshDir) {
+    const fs::path rel = fs::path(meshDir).lexically_relative(fs::path(caseDir));
+    return rel.empty() || rel.begin() == rel.end() ? std::string("constant") : rel.begin()->string();
+}
+
+namespace {
+thread_local bool tlNonConformalAsAMI = true;
+}
+
+void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
+bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
+
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
@@ -296,6 +312,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     // face intersection.
     std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
     for (const auto& [name, d] : entries) {
+        if (!tlNonConformalAsAMI) break;
         if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");
@@ -344,7 +361,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" ||
+                info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped")
+                readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);
@@ -455,13 +474,80 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
 
 // ---- writing ----------------------------------------------------------------------------
 
+// OpenFOAM (v1912, v2412 and 13 alike) starts a list in its long form
+// ("N\n(...)", the form of lists over 10 entries and of binary lists) with
+// a new line (UList::writeList), one blank line more than the bodies built
+// here: insert it when the body from `at` starts that way. A binary list
+// ends at its ")".
+void foundationListGap(std::string& s, std::size_t at, bool binary) {
+    std::size_t i = at;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (i > at && i < s.size() && s[i] == '\n') {
+        s.insert(at, "\n");
+        if (binary && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0) s.pop_back();
+    }
+}
+
 namespace {
 
-std::string meshNote(const PolyMesh& m) {
+// OpenFOAM ends a short ASCII list written on one line ("N(a b ...)",
+// "N{v}") at its last bracket.
+void foundationInlineLabelEnd(std::string& s, std::size_t at, bool binary) {
+    if (binary) return;
+    std::size_t i = at;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (i > at && i < s.size() && (s[i] == '(' || s[i] == '{') && s.size() >= 2 && s.back() == '\n') s.pop_back();
+}
+
+// An ASCII labelIOList as UList::writeList lays it out: two or more equal
+// values as "N{v}" (else appendLabelList's forms).
+void appendIOLabelList(std::string& s, const std::int32_t* v, std::size_t n, const WriteOptions& opts) {
+    bool uniform = !opts.binary && n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i) uniform = v[i] == v[0];
+    if (uniform)
+        s += std::to_string(n) + "{" + std::to_string(v[0]) + "}\n";
+    else
+        appendLabelList(s, v, n, opts);
+}
+
+}  // namespace
+
+void appendLabelIOList(std::string& s, const std::int32_t* v, std::size_t n, const WriteOptions& opts) {
+    const std::size_t at = s.size();
+    if (n == 0)
+        s += opts.binary ? "\n0\n" : "0()";
+    else
+        appendIOLabelList(s, v, n, opts);
+    foundationListGap(s, at, opts.binary);
+    foundationInlineLabelEnd(s, at, opts.binary);
+}
+
+namespace {
+
+std::string meshNote(const PolyMesh& m, bool topoChange = false) {
+    if (foundationDialect() && !topoChange)
+        return "nPoints: " + std::to_string(m.nPoints()) + " nCells: " + std::to_string(m.nCells) +
+               " nFaces: " + std::to_string(m.nFaces()) + " nInternalFaces: " + std::to_string(m.nInternalFaces());
     return "nPoints:" + std::to_string(m.nPoints()) + "  nCells:" + std::to_string(m.nCells) +
            "  nFaces:" + std::to_string(m.nFaces()) + "  nInternalFaces:" + std::to_string(m.nInternalFaces());
 }
 
+}  // namespace
+
+namespace {
+// An empty binary List is written "\n0\n" (no brackets) by every OpenFOAM
+// release: applied to a mesh file's text before its footer.
+void emptyBinaryListEnd(std::string& s, bool binary) {
+    if (!binary) return;
+    for (const char* tail : {"\n0\n()\n", "\n0\n()"}) {
+        const std::size_t n = std::char_traits<char>::length(tail);
+        if (s.size() >= n && s.compare(s.size() - n, n, tail) == 0) {
+            s.resize(s.size() - n);
+            s += "\n0\n";
+            return;
+        }
+    }
+}
 }  // namespace
 
 void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
@@ -479,7 +565,33 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
     std::string s = fileHeader("vectorField", location, object, popts);
-    appendScalarList(s, xyz.data(), points.size(), 3, popts);
+    const std::size_t at = s.size();
+    const std::size_t n = points.size();
+    bool uniform = !popts.binary && n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i)
+        uniform = points[i].x == points[0].x && points[i].y == points[0].y && points[i].z == points[0].z;
+    auto vec = [&](std::size_t i) {
+        s += '(';
+        for (int k = 0; k < 3; ++k) {
+            if (k) s += ' ';
+            appendScalar(s, xyz[3 * i + static_cast<std::size_t>(k)], popts.precision);
+        }
+        s += ')';
+    };
+    if (uniform || (!popts.binary && n <= 10)) {
+        // UList::writeList: "N{(x y z)}" for equal points, a short list on
+        // one line, ended at its bracket.
+        s += std::to_string(n) + (uniform ? "{" : "(");
+        for (std::size_t i = 0; i < (uniform ? 1 : n); ++i) {
+            if (i) s += ' ';
+            vec(i);
+        }
+        s += uniform ? "}" : ")";
+    } else {
+        appendScalarList(s, xyz.data(), n, 3, popts);
+    }
+    foundationListGap(s, at, popts.binary);
+    emptyBinaryListEnd(s, popts.binary);
     s += fileFooter();
     writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
@@ -488,13 +600,14 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
 // type, physicalType, inGroups, nFaces, startFace, then the type's own
 // entries. Scalars are written the way an OpenFOAM stream does (6
 // significant digits).
-Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
+Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision) {
     Dictionary d;
     // OpenFOAM's order: type, physicalType, inGroups, nFaces,
     // startFace, then the patch type's own entries. Scalars are
     // written the way an OpenFOAM stream does (6 significant digits).
-    // (The reader keeps cyclicSlip patches as cyclic.)
-    const std::string type = info && p.type == "cyclic" && info->type == "cyclicSlip" ? info->type : p.type;
+    // A cyclicSlip patch is read as cyclic (same fields): written back
+    // under its own type.
+    const std::string type = info && info->type == "cyclicSlip" && p.type == "cyclic" ? info->type : p.type;
     d.setText("type", type);
     auto copy = [&](const Entry* e) {
         if (e->isDict()) {
@@ -505,6 +618,7 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
         for (Token& t : toks) {
             if (t.type != Token::Type::Scalar) continue;
             std::ostringstream os;
+            os.precision(precision);
             os << t.scalarValue;
             t = Token::makeWord(os.str(), t.line);
         }
@@ -530,12 +644,26 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
             "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
             "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
             "processor", "processorCyclic"};
-        const bool own = ownGroup.count(type) > 0;
-        if (own && (!g || plain) && std::find(groups.begin(), groups.end(), type) == groups.end()) {
-            groups.push_back(type);
-            std::string text = std::to_string(groups.size()) + "(";
+        // (v2412 mappedPatch adds its own group, mappedWall "wall" then
+        // "mappedPatch", when read.)
+        std::vector<std::string> add;
+        if (ownGroup.count(type)) add.push_back(type);
+        const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
+        const bool readGroups = esi24 && !(info && info->constructed);
+        if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
+        if (readGroups && type == "mappedPatch") add = {"mappedPatch"};
+        bool missing = false;
+        for (const std::string& a : add)
+            missing = missing || std::find(groups.begin(), groups.end(), a) == groups.end();
+        // (v2412 writes the groups read back as a sized word list.)
+        if ((missing && (!g || plain)) || (plain && esi24)) {
+            for (const std::string& a : add)
+                if (std::find(groups.begin(), groups.end(), a) == groups.end()) groups.push_back(a);
+            // (OpenFOAM 13 writes the word list with its type.)
+            std::string text = (foundationDialect() ? "List<word> " : "") + std::to_string(groups.size()) + "(";
             for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
-            d.setText("inGroups", text + ")");
+            // (An empty group list is not written.)
+            if (!groups.empty()) d.setText("inGroups", text + ")");
         } else if (g) {
             copy(g);
         }
@@ -544,29 +672,148 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
     }
     d.setText("nFaces", std::to_string(p.size));
     d.setText("startFace", std::to_string(p.start));
+    // v2412 mappedPatchBase::write: sampleMode, sampleWorld,
+    // sampleRegion, samplePatch, coupleGroup, then offsetMode and its entry
+    // unless the patch is collocated (uniform zero offset, nearest face).
+    const std::string mode = info ? info->dict.getOrDefault<std::string>("sampleMode", "") : "";
+    if (info && !foundationDialect() && esiVersion() >= 2412 && (type == "mappedPatch" || type == "mappedWall") &&
+        !mode.empty() && mode != "nearestPatchFaceAMI") {
+        const Dictionary& in = info->dict;
+        for (const char* k :
+             {"sampleMode", "sampleWorld", "sampleRegion", "samplePatch", "sampleDatabase", "coupleGroup"}) {
+            // (sampleDatabase: "true" when set, else not written.)
+            if (std::string(k) == "sampleDatabase") {
+                if (in.getOrDefault<bool>("sampleDatabase", false)) {
+                    if (in.found("sampleDatabasePath")) refuse("mappedPatch", in.path() + ": sampleDatabasePath");
+                    d.setText("sampleDatabase", "true");
+                }
+                continue;
+            }
+            if (const Entry* e = in.findEntry(k, false, false)) {
+                if (e->isStream() && e->stream().size() == 1 && e->stream()[0].isStringOrWord() &&
+                    e->stream()[0].text.empty())
+                    continue;
+                copy(e);
+            }
+        }
+        std::string om;
+        if (!in.readIfPresent("offsetMode", om))
+            om = in.found("offsets") ? "nonuniform" : in.found("distance") ? "normal" : "uniform";
+        bool zero = true;
+        if (om == "uniform")
+            if (const Entry* e = in.findEntry("offset", false, false); e && e->isStream())
+                for (const Token& t : e->stream())
+                    // (A word stands for text put in later: not zero.)
+                    if ((t.isNumber() && t.number() != 0) || t.isWord()) zero = false;
+        if (!(om == "uniform" && zero && mode == "nearestPatchFace")) {
+            d.setText("offsetMode", om);
+            const char* key = om == "nonuniform" ? "offsets" : om == "normal" ? "distance" : "offset";
+            if (const Entry* e = in.findEntry(key, false, false))
+                copy(e);
+            else if (om == "uniform")
+                d.setText("offset", "(0 0 0)");
+            else
+                refuse("mappedPatch", in.path() + ": offsetMode " + om + " without " + key);
+        }
+        return d;
+    }
+    // v2412: a patch type decomposePar's libraries do not define (overset,
+    // ...) is a genericPolyPatch, writing its other entries as
+    // primitiveEntry does: every token separated by a space.
+    static const std::set<std::string> builtin = {"patch",
+                                                  "wall",
+                                                  "empty",
+                                                  "symmetry",
+                                                  "symmetryPlane",
+                                                  "wedge",
+                                                  "cyclic",
+                                                  "cyclicSlip",
+                                                  "nonuniformTransformCyclic",
+                                                  "processor",
+                                                  "processorCyclic",
+                                                  "cyclicAMI",
+                                                  "cyclicACMI",
+                                                  "cyclicPeriodicAMI",
+                                                  "cyclicRepeatAMI",
+                                                  "mappedPatch",
+                                                  "mappedWall",
+                                                  "mappedVariableThicknessWall",
+                                                  "regionCoupled",
+                                                  "regionCoupledWall"};
+    const bool generic = !foundationDialect() && esiVersion() >= 2412 && !builtin.count(type);
     if (info) {
         for (const Entry* e : info->dict.entries()) {
             const std::string& k = e->keyword();
             if (k == "type" || k == "nFaces" || k == "startFace" || k == "physicalType" || k == "inGroups") continue;
             copy(e);
+            if (!generic || e->isDict()) continue;
+            Entry* w = d.findEntry(k, false, false);
+            if (!w || w->stream().size() < 2) continue;
+            std::string text;
+            for (const Token& t : w->stream()) text += (text.empty() ? "" : " ") + t.toString();
+            w->stream() = TokenList{Token::makeWord(text)};
         }
     }
     return d;
 }
+
+namespace {
+
+// OpenFOAM 13's cyclicTransform::write: its entries at precision 16, the
+// axis normalised, the angle back from radians.
+void foundationTransformEntries(Dictionary& d) {
+    if (!d.found("transformType")) return;
+    auto text = [](double v) {
+        std::string out;
+        appendScalar(out, v, 16);
+        return out;
+    };
+    auto vectorEntry = [&](const char* k, bool normalise) {
+        const Entry* e = d.findEntry(k, false, false);
+        if (!e || !e->isStream()) return;
+        const TokenList& t = e->stream();
+        if (t.size() != 5 || !t[0].isPunct('(') || !t[4].isPunct(')')) return;
+        double v[3];
+        for (int i = 0; i < 3; ++i) {
+            if (!t[static_cast<std::size_t>(i + 1)].isNumber()) return;
+            v[i] = t[static_cast<std::size_t>(i + 1)].number();
+        }
+        if (normalise) {
+            const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (m < 1e-300) return;
+            for (double& c : v) c /= m;
+        }
+        d.set(k, TokenList{Token::makeWord("(" + text(v[0]) + " " + text(v[1]) + " " + text(v[2]) + ")")});
+    };
+    vectorEntry("rotationAxis", true);
+    vectorEntry("rotationCentre", false);
+    vectorEntry("separation", false);
+    if (const Entry* e = d.findEntry("rotationAngle", false, false);
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isNumber()) {
+        const double unit = 3.14159265358979323846 / 180;  // unitDegrees
+        d.set("rotationAngle", TokenList{Token::makeWord(text(e->stream()[0].number() * unit / unit))});
+    }
+}
+
+}  // namespace
 
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,
                    const std::string& loc) {
     const fs::path base(dir);
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string note = meshNote(mesh);
+    const std::string note = meshNote(mesh, extras && extras->topoChangeNote);
 
     writePoints(mesh.points, dir, loc, opts);
     if (opts.binary) {
         std::string s = fileHeader("faceCompactList", loc, "faces", opts);
+        const std::size_t at = s.size();
         appendLabelList(s, mesh.faceOffsets.data(), mesh.faceOffsets.size(), opts);
+        foundationListGap(s, at, opts.binary);
         s += "\n";
         appendLabelList(s, mesh.faceVertices.data(), mesh.faceVertices.size(), opts);
+        if (s.back() == '\n') s.pop_back();  // OpenFOAM ends a binary list at ")"
+        emptyBinaryListEnd(s, true);
         s += fileFooter();
         writeFileContents((base / "faces").string(), s, opts.compress);
     } else {
@@ -574,7 +821,11 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         // (e.g. ParaView's built-in one) only accept faceCompactList in binary.
         std::string s = fileHeader("faceList", loc, "faces", opts);
         s.reserve(s.size() + mesh.faceVertices.size() * 8 + mesh.owner.size() * 4);
-        s += std::to_string(mesh.nFaces()) + "\n(\n";
+        // UList::writeList: a list of at most one face on one line, ending
+        // at its bracket (no blank line before it).
+        const bool oneLine = mesh.nFaces() <= 1;
+        if (!oneLine) s += "\n";
+        s += std::to_string(mesh.nFaces()) + (oneLine ? "(" : "\n(\n");
         for (label f = 0; f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
             const label* v = mesh.face(f);
@@ -584,24 +835,31 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                 if (k) s += ' ';
                 s += std::to_string(v[k]);
             }
-            s += ")\n";
+            s += oneLine ? ")" : ")\n";
         }
-        s += ")\n";
+        s += oneLine ? ")" : ")\n";
         s += fileFooter();
         writeFileContents((base / "faces").string(), s, opts.compress);
     }
     {
         std::string s = fileHeader("labelList", loc, "owner", opts, note);
-        appendLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
+        const std::size_t at = s.size();
+        appendIOLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
+        foundationListGap(s, at, opts.binary);
+        foundationInlineLabelEnd(s, at, opts.binary);
+        emptyBinaryListEnd(s, opts.binary);
         s += fileFooter();
         writeFileContents((base / "owner").string(), s, opts.compress);
     }
     {
         std::string s = fileHeader("labelList", loc, "neighbour", opts, note);
+        const std::size_t at = s.size();
         if (mesh.neighbour.empty())
-            s += "0\n";  // OpenFOAM writes the empty neighbour list as its size alone
+            s += opts.binary ? "\n0\n" : "0()";  // an empty List
         else
-            appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
+            appendIOLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
+        foundationListGap(s, at, opts.binary);
+        foundationInlineLabelEnd(s, at, opts.binary);
         s += fileFooter();
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }
@@ -615,7 +873,13 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             const Patch& p = mesh.patches[i];
             const PatchInfo* info = nullptr;
             if (extras && i < extras->patches.size() && extras->patches[i].name == p.name) info = &extras->patches[i];
-            const Dictionary d = writtenPatchDict(p, info);
+            PatchInfo transformed;
+            if (foundationDialect() && info && info->dict.found("transformType")) {
+                transformed = *info;
+                foundationTransformEntries(transformed.dict);
+                info = &transformed;
+            }
+            const Dictionary d = writtenPatchDict(p, info, opts.boundaryPrecision > 0 ? opts.boundaryPrecision : 6);
             s += "    " + p.name + "\n    {\n";
             std::string body = d.toString();
             // indent body by 8
@@ -623,22 +887,42 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             while (pos < body.size()) {
                 const std::size_t nl = body.find('\n', pos);
                 const std::size_t end = nl == std::string::npos ? body.size() : nl;
-                s += "        " + body.substr(pos, end - pos) + "\n";
+                const std::string line = body.substr(pos, end - pos);
                 pos = end + 1;
+                // OpenFOAM 13 writes a word list of two or more entries in
+                // its long form, unindented: "List<word> \nN\n(\na\n...)\n;".
+                static const std::string lw = "List<word> ";
+                const std::size_t at = line.find(lw);
+                if (foundationDialect() && line.rfind("inGroups", 0) == 0 && at != std::string::npos) {
+                    const std::size_t open = line.find('(', at);
+                    const std::string count = line.substr(at + lw.size(), open - at - lw.size());
+                    if (open != std::string::npos && count != "0" && count != "1") {
+                        s += "        " + line.substr(0, at + lw.size()) + "\n" + count + "\n(\n";
+                        std::istringstream words(line.substr(open + 1, line.rfind(')') - open - 1));
+                        for (std::string w; words >> w;) s += w + "\n";
+                        s += ")\n;\n";
+                        continue;
+                    }
+                }
+                s += "        " + line + "\n";
             }
             s += "    }\n";
         }
-        s += ")\n";
+        // (OpenFOAM ends the list without a new line.)
+        s += ")";
         s += fileFooter();
         writeFileContents((base / "boundary").string(), s, false);
     }
     if (extras) {
         if (!extras->cellZones.empty())
-            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts, loc);
+            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts, loc,
+                       foundationDialect());
         if (!extras->faceZones.empty())
-            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts, loc);
+            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts, loc,
+                       foundationDialect());
         if (!extras->pointZones.empty())
-            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts, loc);
+            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts, loc,
+                       foundationDialect());
     }
 }
 
@@ -654,7 +938,10 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
     const std::size_t n = v.size();
     if (n == 0) {
         if (foundation)
-            s += std::string("List<") + type + "> " + (opts.binary ? "\n0\n" : "0()");
+            s += std::string("List<") + type + "> " +
+                 (!opts.binary                                     ? "0()"
+                  : (!foundationDialect() && esiVersion() >= 2412) ? "0"
+                                                                   : "\n0\n");
         else
             s += opts.binary ? "0" : "0()";
         return;
@@ -697,7 +984,14 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
 
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
                 const WriteOptions& opts, const std::string& location, bool foundation) {
-    std::string s = fileHeader(className, location, fs::path(path).filename().string(), opts);
+    // OpenFOAM 13 writes its zone lists with their own classes.
+    std::string cls = className;
+    if ((foundation || foundationDialect()) && cls == "regIOobject")
+        cls = std::string(labelsKey) == "cellLabels"   ? "cellZoneList"
+              : std::string(labelsKey) == "faceLabels" ? "faceZoneList"
+                                                       : "pointZoneList";
+    foundation = foundation || foundationDialect();
+    std::string s = fileHeader(cls.c_str(), location, fs::path(path).filename().string(), opts);
     auto putLabel = [](std::string& o, label l) { o += std::to_string(l); };
     // OpenFOAM 13 writes bools as words.
     auto putBool = [foundation](std::string& o, bool b) {
@@ -710,8 +1004,35 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
         k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
         return k;
     };
+    // OpenFOAM v2412 (ZoneMesh): the zone names as header meta data, each
+    // zone right after the bracket, entries in keyword columns, empty lists
+    // typed.
+    const bool esi2412 = !foundation && esiVersion() >= 2412;
+    if (esi2412 && !zones.empty()) {
+        std::string meta = "    meta\n    {\n        names           " + std::to_string(zones.size()) + " (";
+        for (const Zone& z : zones) meta += " " + z.name;
+        meta += " );\n    }\n";
+        const std::size_t at = s.find("}\n// * * ");
+        if (at != std::string::npos) s.insert(at, meta);
+    }
     if (zones.empty()) {
         s += "0()";
+    } else if (esi2412) {
+        s += std::to_string(zones.size()) + "\n(";
+        for (const Zone& z : zones) {
+            s += z.name + "\n{\n    " + key("type") + z.type + ";\n    " + key(labelsKey);
+            appendZoneList(s, "label", z.labels, opts, putLabel, true);
+            s += ";\n";
+            if (z.type == "faceZone") {
+                std::vector<bool> flip = z.flipMap;
+                flip.resize(z.labels.size(), false);
+                s += "    " + key("flipMap");
+                appendZoneList(s, "bool", flip, opts, putBool, true);
+                s += ";\n";
+            }
+            s += "}\n";
+        }
+        s += ")";
     } else {
         s += std::to_string(zones.size()) + "\n(\n";
         for (std::size_t i = 0; i < zones.size(); ++i) {
