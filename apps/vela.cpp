@@ -685,7 +685,8 @@ void printHelp() {
 // OpenFOAM Foundation (v11+) cases have no `application` (or foamRun) and
 // select a solver module with `solver`; the Vela application that solves
 // the same equations. Steady modules (ddtSchemes default steadyState) map
-// to the SIMPLE applications.
+// to the SIMPLE applications (incompressibleFluid: unless its PIMPLE loop
+// has more than one corrector).
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -699,7 +700,20 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     namespace fs = std::filesystem;
     const bool hasG = fs::exists(caseDir + "/constant/g");
-    if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
+    if (module == "incompressibleFluid") {
+        // OpenFOAM 13 runs the PIMPLE loop when steady too (a SIMPLE dict
+        // only when there is no PIMPLE one). With one outer and one pressure
+        // corrector that is SIMPLE; with more, the PIMPLE application.
+        bool pimpleLoop = false;
+        try {
+            const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+            if (const io::Dictionary* pd = sol.findDict("PIMPLE"))
+                pimpleLoop =
+                    pd->getOrDefault<label>("nOuterCorrectors", 1) > 1 || pd->getOrDefault<label>("nCorrectors", 1) > 1;
+        } catch (const std::exception&) {
+        }
+        return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
+    }
     if (module == "fluid" || module == "isothermalFluid") {
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
