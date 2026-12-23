@@ -1,1 +1,0 @@
-- `vela blockMesh` divides curved edges that a block runs backwards as OpenFOAM v1912 does (inverse grading, reversed), so their points match to the last bit.

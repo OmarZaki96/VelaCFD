@@ -708,6 +708,14 @@ private:
         double outerDiameter = 0, innerDiameter = 0, UMag = 0;
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
+        // v2412: position and direction as tables of the time since SOI
+        // (a moving injector), the injector velocity (pos(t) - pos(t0))/(t
+        // - t0) added to each parcel, t0 the previous parcel's time
+        // (written as t0 to the OutputProperties).
+        bool movingPosition = false, movingDirection = false, writeT0 = false;
+        TimeFunction positionF[3], directionF[3];
+        double t0 = 0;
+        D3v Uinjector;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
         // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
         // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
@@ -784,6 +792,7 @@ private:
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void coneNozzleTangents(Injector& in);
     void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
     void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;
     // An injectedParticle cloud (extractEulerianParticles output) of the

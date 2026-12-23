@@ -1,1 +1,0 @@
-- OpenFOAM 13 cases with motion solvers use OpenFOAM 13's `inverseDistance` diffusivity (no near-wall correction, cell values on boundary faces) and its projected-area face average for `cellMotion` boundary values.
