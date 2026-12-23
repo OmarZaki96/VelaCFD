@@ -541,14 +541,25 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.lo[i] = static_cast<scalar>(loC[static_cast<std::size_t>(i)] * double(p.R));
             }
         } else if (thermo == "hPolynomial") {
-            // hs = integral of Cp, offset so that it equals Hf at Tstd.
+            // ha = integral of Cp, offset so that it equals Hf at Tstd
+            // (v1912). OpenFOAM v2412 offsets it to Href (default 0) at Tref
+            // (default Tstd) less the equation of state's H(Pstd, Tref), so
+            // its Ha leaves out Hf and Hs = Ha - Hf shifts by -Hf.
             p.capacity = ThermoProperties::hPolynomial;
             p.Hf = static_cast<scalar>(formationEnthalpy(td));
             if (td.found("Sf")) (void)td.get<double>("Sf");  // required by OpenFOAM v1912; entropy only
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
-            p.hC[0] += p.Hf - ThermoProperties::poly(p.hC, static_cast<scalar>(kTstd));
+            if (io::v2412Dialect()) {
+                const scalar Tref = static_cast<scalar>(td.getOrDefault<double>("Tref", kTstd));
+                const scalar Href = static_cast<scalar>(td.getOrDefault<double>("Href", 0.0));
+                (void)td.getOrDefault<double>("Sref", 0.0);  // entropy only
+                (void)td.getOrDefault<double>("Pref", 1e5);
+                p.hC[0] += (Href - ThermoProperties::poly(p.hC, Tref)) - p.eosH(static_cast<scalar>(1e5), Tref);
+            } else {
+                p.hC[0] += p.Hf - ThermoProperties::poly(p.hC, static_cast<scalar>(kTstd));
+            }
         } else {
             const bool h = thermo == "hConst" || thermo == "hRefConst";
             p.capacity = h ? ThermoProperties::hConst : ThermoProperties::eConst;
