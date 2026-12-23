@@ -618,7 +618,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
-        solver == "displacementLayeredMotion") {
+        solver == "displacementLayeredMotion" || solver == "displacementPointSmoothing") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -684,13 +684,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                                      "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
-                                      "displacementLayeredMotion, "
-                                      "sixDoFRigidBodyMotion and "
-                                      "rigidBodyMotion are)");
+        io::refuse("dynamicMesh",
+                   "constant/dynamicMeshDict: motionSolver " + solver +
+                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                       "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
+                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                       "displacementLayeredMotion, displacementPointSmoothing, "
+                       "sixDoFRigidBodyMotion and "
+                       "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).

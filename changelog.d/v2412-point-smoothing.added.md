@@ -1,0 +1,1 @@
+- OpenFOAM v2412's `displacementPointSmoothing` motion solver: the laplacian and geometricElementTransform point smoothers, relaxation against the snappyHexMesh mesh-quality checks, and the extra `meshPoint` point patches of `constant/polyMesh/pointMesh/boundary`. The v2412 badMove and faceZoneBlock tutorials match v2412 to the last bit.

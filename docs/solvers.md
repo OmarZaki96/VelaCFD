@@ -909,6 +909,42 @@ a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
+## Point smoothing (OpenFOAM v2412)
+
+`motionSolver displacementPointSmoothing` (OpenFOAM v2412) runs in
+`moveDynamicMesh` and the solvers that move a mesh with a displacement
+solver. Each step the point displacement is smoothed `nPointSmootherIter`
+times on the geometry of the displaced points, the point conditions
+applied after each pass:
+
+- `pointSmoother laplacian`: a boundary point goes to the mean of the
+  centres of its boundary faces, an internal point to the mean of the
+  centres of its cells.
+- `pointSmoother geometricElementTransform` (`transformationParameter`):
+  each cell's points move towards their dual-cell centres plus the dual
+  normal, rescaled to the cell's mean edge length; boundary points the
+  same way within their faces.
+- `relaxationFactors` with a `meshQuality` dictionary (snappyHexMesh's
+  checks): the points of faces that fail the checks step down the list
+  of factors (each factor the share of the new displacement against the
+  previous step's points) until none fails or the last factor is reached.
+- `moveInternalFaces false` moves the boundary points only.
+
+Point patches: the mesh patches and the extra `meshPoint` patches of
+`constant/polyMesh/pointMesh/boundary` (as v2412's `surfaceMeshExtract
+-featureAngle` and `-extractZonePoints` write them). Point conditions:
+`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`.
+
+Gate v2412PointSmoothing (tests/solvers/v2412_point_smoothing_validation.sh):
+the v2412 badMove tutorial (laplacian, relaxation) and a coarser
+faceZoneBlock (geometricElementTransform) on stored v2412 meshes match the
+stored v2412 points to the last bit.
+
+Not yet (refused with `[dynamicMesh]`): the equipotential and
+laplacianConstraint smoothers, `surfaceSlipDisplacement`,
+`edgeSlipDisplacement` and `pointAttraction` with this solver,
+`multiDisplacement`, 2-D meshes and decomposed runs.
+
 ## Layer addition and removal
 
 `pimpleFoam` and `compressibleInterDyMFoam` run `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes

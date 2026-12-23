@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM v2412's displacementPointSmoothing motion
+# solver (`vela moveDynamicMesh`) against stored OpenFOAM v2412 points:
+# - badMove: the v2412 tutorial mesh/moveDynamicMesh/badMove (a 5 x 5 x 4
+#   box whose corner edge, a meshPoint patch of constant/polyMesh/
+#   pointMesh/boundary, is pulled into the box so that cells turn inside
+#   out): laplacian smoother, 10 passes, relaxationFactors with the
+#   meshQuality checks (the points of failing faces step back towards the
+#   previous step's points), slip walls; 10 steps.
+# - zoneBlock: the v2412 tutorial mesh/moveDynamicMesh/faceZoneBlock on a
+#   coarser mesh (10 x 10 x 10, y grading 10): the points of a faceZone (a
+#   meshPoint patch) move with a table, geometricElementTransform smoother
+#   (transformationParameter 0.667), 10 passes; 6 steps.
+# The meshes and their point patches are stored as v2412 wrote them
+# (v2412's blockMesh, topoSet, surfaceMeshExtract -featureAngle); Vela and
+# v2412 agree to the last bit; tolerance 1e-12.
+# (meshQuality holds v2412's etc/caseDicts/meshQualityDict values.)
+# Must-fail controls: badMove with the second relaxation factor 0.7, zoneBlock
+# with transformationParameter 0.6.
+#
+# MAKE_REFERENCE=1 with OpenFOAM v2412's environment (WM_PROJECT_DIR)
+# rewrites the stored meshes and points.
+#
+# Usage: tests/solvers/v2412_point_smoothing_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "v2412_point_smoothing_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: v2412_point_smoothing_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/v2412PointSmoothing"
+TOL=${VELA_POINT_SMOOTHING_TOL:-1e-12}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+MESHFILES="points faces owner neighbour boundary faceZones pointMesh/boundary"
+
+header() {  # class object [location]
+    printf '/*--------------------------------*- C++ -*----------------------------------*\\\n'
+    printf '| =========                 |                                                 |\n'
+    printf '| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n'
+    printf '|  \\\\    /   O peration     | Version:  v2412                                 |\n'
+    printf '|   \\\\  /    A nd           | Website:  www.openfoam.com                      |\n'
+    printf '|    \\\\/     M anipulation  |                                                 |\n'
+    printf '\\*---------------------------------------------------------------------------*/\n'
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+controlDict() {  # dir endTime
+    { header dictionary controlDict
+      cat <<EOF2
+application moveDynamicMesh;
+startFrom startTime; startTime 0; stopAt endTime; endTime $2; deltaT 1;
+writeControl timeStep; writeInterval 1; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF2
+    } > "$1/system/controlDict"
+    { header dictionary fvSchemes
+      printf 'ddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\n'
+      printf 'divSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\n'
+      printf 'interpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n'
+    } > "$1/system/fvSchemes"
+    { header dictionary fvSolution; printf 'PIMPLE {}\n'; } > "$1/system/fvSolution"
+}
+
+slipWalls() {
+    for p in minX maxX minY maxY minZ maxZ; do printf '    %s { type slip; }\n' "$p"; done
+}
+
+setUpBadMove() {  # dir [relaxationFactors]
+    local c=$1 relax=${2:-"1.0 0.8 0.6 0.4 0.2 0.0"}
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant/polyMesh" "$c/system"
+    controlDict "$c" 10
+    { header dictionary dynamicMeshDict
+      cat <<EOF2
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver displacementPointSmoothing;
+displacementPointSmoothingCoeffs
+{
+    pointSmoother laplacian;
+    nPointSmootherIter 10;
+    relaxationFactors ($relax);
+    meshQuality
+    {
+        maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-13;
+        minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05;
+        minVolRatio 0.01; minTriangleTwist -1; minEdgeLength -1;
+    }
+}
+EOF2
+    } > "$c/constant/dynamicMeshDict"
+    { header pointVectorField pointDisplacement
+      printf 'dimensions [0 1 0 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n'
+      slipWalls
+      printf '    boundaryEdges { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (1 -1 0))); }\n}\n'
+    } > "$c/0/pointDisplacement"
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+vertices ((-2 -2 -2) (2 -2 -2) (2 2 -2) (-2 2 -2) (-2 -2 2) (2 -2 2) (2 2 2) (-2 2 2));
+blocks (hex (0 1 2 3 4 5 6 7) (5 5 4) simpleGrading (1 1 1));
+boundary
+(
+    minX { type patch; faces ((0 4 7 3)); }
+    maxX { type patch; faces ((1 2 6 5)); }
+    minY { type patch; faces ((0 1 5 4)); }
+    maxY { type patch; faces ((3 7 6 2)); }
+    minZ { type patch; faces ((0 3 2 1)); }
+    maxZ { type patch; faces ((4 5 6 7)); }
+);
+EOF2
+    } > "$c/system/blockMeshDict"
+}
+
+setUpZoneBlock() {  # dir [transformationParameter]
+    local c=$1 tp=${2:-0.667}
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant/polyMesh" "$c/system"
+    controlDict "$c" 6
+    { header dictionary dynamicMeshDict
+      cat <<EOF2
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver displacementPointSmoothing;
+displacementPointSmoothingCoeffs
+{
+    pointSmoother geometricElementTransform;
+    transformationParameter $tp;
+    nPointSmootherIter 10;
+}
+EOF2
+    } > "$c/constant/dynamicMeshDict"
+    { header pointVectorField pointDisplacement
+      printf 'dimensions [0 1 0 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n'
+      printf '    movingZone { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (3 (0.2 0 0)) (6 (0 0 0))); }\n'
+      printf '    movingZoneEdges { $movingZone; }\n'
+      slipWalls
+      printf '}\n'
+    } > "$c/0/pointDisplacement"
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+vertices ((-2 -2 -2) (2 -2 -2) (2 2 -2) (-2 2 -2) (-2 -2 2) (2 -2 2) (2 2 2) (-2 2 2));
+blocks (hex (0 1 2 3 4 5 6 7) (10 10 10) simpleGrading (1 10 1));
+boundary
+(
+    minX { type patch; faces ((0 4 7 3)); }
+    maxX { type patch; faces ((1 2 6 5)); }
+    minY { type patch; faces ((0 1 5 4)); }
+    maxY { type patch; faces ((3 7 6 2)); }
+    minZ { type patch; faces ((0 3 2 1)); }
+    maxZ { type patch; faces ((4 5 6 7)); }
+);
+EOF2
+    } > "$c/system/blockMeshDict"
+    { header dictionary topoSetDict
+      cat <<'EOF2'
+actions
+(
+    { name c0; type cellSet; action new; source boxToCell; box (-1 -1 -1) (1 1 1); }
+    { name movingZoneFaces; type faceSet; action new; source cellToFace; set c0; option outside; }
+    { name movingZone; type faceZoneSet; action new; source setToFaceZone; faceSet movingZoneFaces; }
+);
+EOF2
+    } > "$c/system/topoSetDict"
+}
+
+# The v2412 mesh (and its point patches): made by v2412 for the reference,
+# otherwise copied from the stored files.
+makeMesh() {  # dir case
+    local c=$1 name=$2
+    if [ -n "${MAKE_REFERENCE:-}" ]; then
+        (cd "$c" && blockMesh > log.blockMesh 2>&1)
+        [ "$name" = zoneBlock ] && (cd "$c" && topoSet > log.topoSet 2>&1)
+        mkdir -p "$c/constant/triSurface"
+        if [ "$name" = badMove ]; then
+            (cd "$c" && surfaceMeshExtract -featureAngle 45 -patches '(minX maxY)' constant/triSurface/blockMesh.obj \
+                > log.surfaceMeshExtract 2>&1)
+        else
+            (cd "$c" && surfaceMeshExtract -featureAngle 45 -patches '(ZZZZZZ)' -faceZones '(movingZone)' \
+                -extractZonePoints constant/triSurface/blockMesh.obj > log.surfaceMeshExtract 2>&1)
+        fi
+        mkdir -p "$REF/$name/pointMesh"
+        for f in $MESHFILES; do
+            [ -f "$c/constant/polyMesh/$f" ] && gzip -9nc "$c/constant/polyMesh/$f" > "$REF/$name/$f.gz"
+        done
+    else
+        mkdir -p "$c/constant/polyMesh/pointMesh"
+        for f in $MESHFILES; do
+            [ -f "$REF/$name/$f.gz" ] && gunzip -c "$REF/$name/$f.gz" > "$c/constant/polyMesh/$f"
+        done
+    fi
+    rm -f "$c/system/blockMeshDict" "$c/system/topoSetDict"
+}
+
+run() {  # dir
+    if [ -n "${MAKE_REFERENCE:-}" ]; then
+        (cd "$1" && moveDynamicMesh > log.run 2>&1)
+    else
+        (cd "$1" && "$BUILD/vela" > log.run 2>&1)
+    fi
+}
+
+compare() {  # dir case times... -> prints the largest difference
+    local c=$1 name=$2; shift 2
+    python3 - "$c" "$REF/$name" "$@" <<'EOF2'
+import gzip, re, sys
+def read(text):
+    body = text[text.index('}', text.index('FoamFile')) + 1:]
+    m = re.search(r'(\d+)\s*\(', body)
+    n = int(m.group(1))
+    vals = re.findall(r'\(([^()]*)\)', body[m.end() - 1:])[:n]
+    return [list(map(float, v.split())) for v in vals]
+c, ref = sys.argv[1], sys.argv[2]
+worst = 0.0
+for t in sys.argv[3:]:
+    a = read(open(f'{c}/{t}/polyMesh/points').read())
+    b = read(gzip.open(f'{ref}/points.{t}.gz', 'rt').read())
+    if len(a) != len(b):
+        print(f'{t}: {len(a)} points, reference {len(b)}'); sys.exit(1)
+    d = max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))
+    worst = max(worst, d)
+print(f'{worst:.3e}')
+EOF2
+}
+
+fail=0
+check() {  # name setup times...
+    local name=$1 setup=$2; shift 2
+    local c="$WORK/$name"
+    $setup "$c"
+    makeMesh "$c" "$name"
+    run "$c" || { echo "FAIL $name: the run failed"; tail -5 "$c/log.run"; fail=1; return; }
+    if [ -n "${MAKE_REFERENCE:-}" ]; then
+        for t in "$@"; do gzip -9nc "$c/$t/polyMesh/points" > "$REF/$name/points.$t.gz"; done
+        echo "wrote $REF/$name"
+        return
+    fi
+    local d
+    d=$(compare "$c" "$name" "$@")
+    if python3 -c "import sys; sys.exit(0 if float('$d') <= $TOL else 1)"; then
+        echo "ok   $name: points within $d of OpenFOAM v2412"
+    else
+        echo "FAIL $name: points differ by $d (tolerance $TOL)"; fail=1
+    fi
+}
+
+mustFail() {  # name setup-command times...
+    local name=$1 setup=$2; shift 2
+    local c="$WORK/$name"
+    eval "$setup"
+    makeMesh "$c" "${name%%-*}"
+    run "$c" || { echo "ok   $name: the control run fails"; return; }
+    local d
+    d=$(compare "$c" "${name%%-*}" "$@")
+    if python3 -c "import sys; sys.exit(0 if float('$d') > $TOL else 1)"; then
+        echo "ok   $name: the control differs by $d"
+    else
+        echo "FAIL $name: the control matches the reference ($d)"; fail=1
+    fi
+}
+
+check badMove setUpBadMove 1 2 5 10
+check zoneBlock setUpZoneBlock 1 3 6
+if [ -z "${MAKE_REFERENCE:-}" ]; then
+    mustFail badMove-relax "setUpBadMove \"\$c\" '1.0 0.7 0.6 0.4 0.2 0.0'" 1 2 5 10
+    mustFail zoneBlock-tp "setUpZoneBlock \"\$c\" 0.6" 1 3 6
+fi
+[ $fail = 0 ] && echo "== displacementPointSmoothing matches OpenFOAM v2412"
+exit $fail

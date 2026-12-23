@@ -1,0 +1,883 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM v2412's displacementPointSmoothing motion solver: the point
+// displacement is smoothed by a point smoother (laplacian: the mean of the
+// face centres around a boundary point and of the cell centres around an
+// internal one; geometricElementTransform: each cell's points moved towards
+// its dual-cell centres, rescaled to the cell's size, and the boundary
+// points the same way within their faces), nPointSmootherIter times on the
+// geometry of the displaced points, the point conditions applied after
+// each pass. With relaxationFactors, the points of faces that fail the
+// meshQuality checks fall back step by step towards the previous step's
+// points (each factor the share of the new displacement), the geometry kept
+// as OpenFOAM's polyMeshGeometry keeps it (faces and cells updated where
+// they changed only).
+//
+// Point patches: the mesh patches and the extra point patches of
+// constant/polyMesh/pointMesh/boundary (v2412 meshPoint patches, as
+// surfaceMeshExtract -featureAngle writes them). Point conditions: slip,
+// fixedValue, uniformFixedValue, zeroGradient and calculated.
+#include "point_smoothing_motion.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <stdexcept>
+
+#include "../utilities/mesh_quality.hpp"
+#include "vela/fv/function1.hpp"
+#include "vela/fv/mesh_motion.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
+
+namespace vela::solvers {
+namespace {
+
+namespace fs = std::filesystem;
+constexpr scalar kSmall = 1e-15;        // OpenFOAM SMALL
+constexpr scalar kRootVSmall = 1e-150;  // OpenFOAM ROOTVSMALL
+constexpr scalar kVSmall = 1e-300;      // OpenFOAM VSMALL
+
+Vec3 crossV(const Vec3& a, const Vec3& b) { return cross(a, b); }
+
+// The labels of a List<label>-like entry: N(a b c), N{a}, or a compound.
+std::vector<label> readLabels(const io::TokenList& t, const std::string& where) {
+    std::vector<label> out;
+    std::size_t i = 0;
+    if (i < t.size() && t[i].isWord() && t[i].text.rfind("List<", 0) == 0) ++i;
+    if (i < t.size() && t[i].isCompound()) {
+        const io::CompoundList& c = *t[i].compound;
+        for (auto v : c.labels) out.push_back(static_cast<label>(v));
+        return out;
+    }
+    long long n = -1;
+    if (i < t.size() && t[i].isLabel()) n = t[i++].labelValue;
+    if (i < t.size() && t[i].isPunct('{')) {
+        ++i;
+        if (i >= t.size() || !t[i].isLabel()) throw std::runtime_error(where + ": expected a label");
+        out.assign(static_cast<std::size_t>(n), static_cast<label>(t[i].labelValue));
+        return out;
+    }
+    if (i >= t.size() || !t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of labels");
+    for (++i; i < t.size() && !t[i].isPunct(')'); ++i) {
+        if (!t[i].isLabel()) throw std::runtime_error(where + ": expected a label");
+        out.push_back(static_cast<label>(t[i].labelValue));
+    }
+    return out;
+}
+
+// OpenFOAM pointConstraint (number of constraints, direction) entries:
+// N((n (x y z)) ...) or N{(n (x y z))}.
+std::vector<std::pair<label, Vec3>> readConstraints(const io::TokenList& t, const std::string& where) {
+    std::vector<std::pair<label, Vec3>> out;
+    std::size_t i = 0;
+    if (i < t.size() && t[i].isWord() && t[i].text.rfind("List<", 0) == 0) ++i;
+    long long n = -1;
+    if (i < t.size() && t[i].isLabel()) n = t[i++].labelValue;
+    auto one = [&](std::size_t& k) {
+        auto expect = [&](char c) {
+            if (k >= t.size() || !t[k].isPunct(c))
+                throw std::runtime_error(where + ": expected '" + std::string(1, c) + "' in a pointConstraint");
+            ++k;
+        };
+        expect('(');
+        if (k >= t.size() || !t[k].isLabel()) throw std::runtime_error(where + ": expected a label");
+        const label m = static_cast<label>(t[k++].labelValue);
+        expect('(');
+        double v[3];
+        for (double& x : v) {
+            if (k >= t.size() || !t[k].isNumber()) throw std::runtime_error(where + ": expected a number");
+            x = t[k++].number();
+        }
+        expect(')');
+        expect(')');
+        return std::make_pair(m, Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])});
+    };
+    if (i < t.size() && t[i].isPunct('{')) {
+        ++i;
+        const auto c = one(i);
+        out.assign(static_cast<std::size_t>(n), c);
+        return out;
+    }
+    if (i >= t.size() || !t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of pointConstraints");
+    ++i;
+    while (i < t.size() && !t[i].isPunct(')')) out.push_back(one(i));
+    return out;
+}
+
+// OpenFOAM face::areaNormal (triangles around the point average) and
+// Vector::normalise.
+Vec3 faceAreaNormal(const PolyMesh& m, label f, const std::vector<Vec3>& p) {
+    const label n = m.faceSize(f);
+    const label* v = m.face(f);
+    if (n == 3) return 0.5 * crossV(p[v[1]] - p[v[0]], p[v[2]] - p[v[0]]);
+    Vec3 c = p[v[0]];
+    for (label k = 1; k < n; ++k) c = c + p[v[k]];
+    c = c / static_cast<scalar>(n);
+    Vec3 a{0, 0, 0};
+    for (label k = 0; k < n; ++k) {
+        const Vec3& x = p[v[k]];
+        const Vec3& y = p[v[(k + 1) % n]];
+        a = a + 0.5 * crossV(y - x, c - x);
+    }
+    return a;
+}
+Vec3 normalised(const Vec3& v) {
+    const scalar s = mag(v);
+    return s < kRootVSmall ? Vec3{0, 0, 0} : v / s;
+}
+
+// tensor & vector with OpenFOAM's component order.
+Vec3 apply(const Tensor& t, const Vec3& v) {
+    return {t.xx * v.x + t.xy * v.y + t.xz * v.z, t.yx * v.x + t.yy * v.y + t.yz * v.z,
+            t.zx * v.x + t.zy * v.y + t.zz * v.z};
+}
+
+// cell::labels and cell::edges (OpenFOAM order).
+std::vector<label> cellLabels(const PolyMesh& m, const std::vector<label>& cFaces) {
+    std::vector<label> out;
+    for (std::size_t i = 0; i < cFaces.size(); ++i) {
+        const label f = cFaces[i];
+        const label* v = m.face(f);
+        for (label k = 0; k < m.faceSize(f); ++k) {
+            if (i == 0 || std::find(out.begin(), out.end(), v[k]) == out.end()) out.push_back(v[k]);
+        }
+    }
+    return out;
+}
+std::vector<std::array<label, 2>> cellEdges(const PolyMesh& m, const std::vector<label>& cFaces) {
+    std::vector<std::array<label, 2>> out;
+    for (const label f : cFaces) {
+        const label n = m.faceSize(f);
+        const label* v = m.face(f);
+        for (label k = 0; k < n; ++k) {
+            const std::array<label, 2> e{v[k], v[(k + 1) % n]};
+            bool found = false;
+            for (const auto& x : out)
+                if ((x[0] == e[0] && x[1] == e[1]) || (x[0] == e[1] && x[1] == e[0])) {
+                    found = true;
+                    break;
+                }
+            if (!found) out.push_back(e);
+        }
+    }
+    return out;
+}
+
+// OpenFOAM v2412 cellPointConnectivity: for each cell and each of its
+// points (cell::labels order), the points joined to it by the cell's edges
+// and the faces between them, in turn around the point.
+struct CellPointConnectivity {
+    std::vector<std::vector<std::vector<label>>> points, faces;
+    CellPointConnectivity(const PolyMesh& m, const std::vector<std::vector<label>>& cells) {
+        points.resize(cells.size());
+        faces.resize(cells.size());
+        using L = std::vector<label>;
+        for (std::size_t ci = 0; ci < cells.size(); ++ci) {
+            const L& cF = cells[ci];
+            const L cP = cellLabels(m, cF);
+            const auto cE = cellEdges(m, cF);
+            std::vector<std::pair<label, label>> pointLabelIdx(cP.size());
+            for (std::size_t k = 0; k < cP.size(); ++k) pointLabelIdx[k] = {cP[k], static_cast<label>(k)};
+            std::sort(pointLabelIdx.begin(), pointLabelIdx.end());
+            std::vector<L> eLE(2 * cE.size(), L(3, -1));
+            for (std::size_t e = 0; e < cE.size(); ++e) {
+                eLE[2 * e] = {cE[e][0], cE[e][1], static_cast<label>(e)};
+                eLE[2 * e + 1] = {cE[e][1], cE[e][0], -static_cast<label>(e) - 1};
+            }
+            std::sort(eLE.begin(), eLE.end());
+            std::vector<L> eLF;
+            for (std::size_t fi = 0; fi < cF.size(); ++fi) {
+                const label f = cF[fi];
+                const label* v = m.face(f);
+                const label n = m.faceSize(f);
+                const int owner = m.owner[static_cast<std::size_t>(f)] == static_cast<label>(ci) ? 1 : 0;
+                for (label k = 0; k < n; ++k)
+                    eLF.push_back({v[(k + owner) % n], v[(k + (owner ? 0 : 1)) % n], static_cast<label>(fi)});
+            }
+            std::sort(eLF.begin(), eLF.end());
+            std::vector<L> edgeFace(cE.size()), faceEdge(cF.size());
+            for (std::size_t I = 0; I < eLF.size(); ++I) {
+                const label eIdx = eLE[I][2];
+                const label absE = eIdx >= 0 ? eIdx : -eIdx - 1;
+                const label absF = eLF[I][2];
+                const label fIdx = eIdx >= 0 ? absF : -absF - 1;
+                edgeFace[static_cast<std::size_t>(absE)].push_back(fIdx);
+                faceEdge[static_cast<std::size_t>(absF)].push_back(eIdx);
+            }
+            std::vector<std::array<label, 4>> pe;
+            for (std::size_t e = 0; e < cE.size(); ++e) {
+                const label f0 = edgeFace[e][0], f1 = edgeFace[e][1];
+                const label a0 = f0 >= 0 ? f0 : -f0 - 1, a1 = f1 >= 0 ? f1 : -f1 - 1;
+                const bool order = f0 > f1;
+                const label ab[2] = {a0, a1};
+                pe.push_back({cE[e][0], static_cast<label>(e), ab[order ? 1 : 0], ab[order ? 0 : 1]});
+                pe.push_back({cE[e][1], static_cast<label>(e), ab[order ? 0 : 1], ab[order ? 1 : 0]});
+            }
+            std::sort(pe.begin(), pe.end());
+            std::vector<L> pEdges(cP.size());
+            std::vector<std::vector<std::pair<label, label>>> pFacePairs(cP.size());
+            {
+                std::size_t I = 0;
+                label old = pe[0][0];
+                for (const auto& x : pe) {
+                    if (old != x[0]) {
+                        ++I;
+                        old = x[0];
+                    }
+                    const std::size_t pi = static_cast<std::size_t>(pointLabelIdx[I].second);
+                    pEdges[pi].push_back(x[1]);
+                    pFacePairs[pi].push_back({x[2], x[3]});
+                }
+            }
+            points[ci].resize(cP.size());
+            faces[ci].resize(cP.size());
+            for (std::size_t pi = 0; pi < cP.size(); ++pi) {
+                auto& fp = pFacePairs[pi];
+                L& ed = pEdges[pi];
+                L fIdx{fp[0].first};
+                for (std::size_t a = 1; a < fp.size(); ++a) {
+                    for (std::size_t b = a; b < fp.size(); ++b) {
+                        if (fp[a - 1].second == fp[b].first) {
+                            std::swap(ed[a], ed[b]);
+                            std::swap(fp[a], fp[b]);
+                            break;
+                        }
+                    }
+                    fIdx.push_back(fp[a].first);
+                }
+                L& pp = points[ci][pi];
+                L& ff = faces[ci][pi];
+                pp.resize(fIdx.size());
+                for (std::size_t k = 0; k < ed.size() && k < pp.size(); ++k) {
+                    const auto& e = cE[static_cast<std::size_t>(ed[k])];
+                    pp[k] = e[e[0] == cP[pi] ? 1 : 0];
+                }
+                ff.resize(fIdx.size());
+                for (std::size_t k = 0; k < fIdx.size(); ++k) ff[k] = cF[static_cast<std::size_t>(fIdx[k])];
+            }
+        }
+    }
+};
+
+class PointSmoothingMotion final : public LaplacianMotion {
+public:
+    PointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
+                         const std::string& startTime, const fv::MeshMotion& motion);
+    const std::vector<Vec3>* pointDisplacement() const override { return &pd_; }
+    std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                bool finalIter, const MotionSolveServices& services) override;
+    std::vector<io::FieldData> writeData() const override;
+    std::string description() const override { return "displacementPointSmoothing (" + smootherName_ + ")"; }
+
+private:
+    struct PointPatch {
+        std::string name, type;
+        bool meshPoint = false;
+        label polyPatch = -1;              // mesh patch (facePointPatch), -1 for meshPoint
+        std::vector<label> points;         // mesh points (OpenFOAM meshPoints order)
+        std::vector<Vec3> constraintDirs;  // meshPoint: the constraints' directions
+        std::vector<Vec3> value;
+        std::unique_ptr<fv::Function1<Vec3>> uniformValue;
+    };
+    void evaluate(const PolyMesh& mesh, double t);
+    std::vector<Vec3> patchNormals(const PolyMesh& mesh, const PointPatch& pp) const;
+    void markAffectedFaces(const std::vector<char>& changed, std::vector<char>& affected) const;
+    std::vector<label> toList(const std::vector<char>& f) const;
+    void correctGeometry(const std::vector<Vec3>& p, const std::vector<label>& faces);
+    void smooth(const std::vector<label>& faces, const std::vector<Vec3>& current);
+    void smoothLaplacian(const std::vector<label>& faces, const std::vector<Vec3>& current);
+    void smoothGeometric(const std::vector<label>& faces, const std::vector<Vec3>& current);
+    void relax(const PolyMesh& mesh);
+
+    PolyMesh mesh_;  // topology (points: the working copy for the checks)
+    std::vector<std::vector<label>> cells_;
+    std::vector<std::vector<label>> pointCells_;
+    std::vector<Vec3> points0_, pd_, relaxed_;
+    MeshGeometry geo_;  // polyMeshGeometry
+    std::vector<PointPatch> patches_;
+    std::string smootherName_;
+    label nIter_ = 1;
+    scalar transformation_ = 0;
+    std::vector<scalar> relaxationFactors_;
+    utilities::quality::Controls quality_;
+    std::vector<char> facesToMove_;
+    std::unique_ptr<CellPointConnectivity> connectivity_;
+    io::FieldData pointData_;
+};
+
+PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
+                                           const std::string& startTime, const fv::MeshMotion& motion)
+    : mesh_(mesh), points0_(points0), relaxed_(mesh.points) {
+    if (parallel::nRanks() > 1)
+        io::refuse("dynamicMesh", "motionSolver displacementPointSmoothing in a decomposed run is not supported yet");
+    const io::Dictionary& coeffs = motion.coeffs();
+    smootherName_ = coeffs.get<std::string>("pointSmoother");
+    if (smootherName_ == "geometricElementTransform") {
+        transformation_ = coeffs.get<scalar>("transformationParameter");
+    } else if (smootherName_ != "laplacian") {
+        io::refuse("dynamicMesh", coeffs.path() + "/pointSmoother: " + smootherName_ +
+                                      " is not supported yet (laplacian and geometricElementTransform are)");
+    }
+    nIter_ = coeffs.get<label>("nPointSmootherIter");
+    if (coeffs.found("relaxationFactors")) {
+        relaxationFactors_ = coeffs.get<std::vector<scalar>>("relaxationFactors");
+        const io::Dictionary* q = coeffs.findDict("meshQuality");
+        if (!q) throw std::runtime_error(coeffs.path() + ": relaxationFactors need a meshQuality dictionary");
+        quality_ = utilities::quality::readControls(*q);
+        io::markAllUsed(*coeffs.findEntry("meshQuality"));
+    }
+    const bool moveInternal = coeffs.getOrDefault<bool>("moveInternalFaces", true);
+    facesToMove_.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
+    for (label f = moveInternal ? 0 : mesh.nInternalFaces(); f < mesh.nFaces(); ++f) facesToMove_[f] = 1;
+
+    for (const Patch& p : mesh.patches)
+        if ((p.type == "empty" || p.type == "wedge") && p.size > 0)
+            io::refuse("dynamicMesh", "displacementPointSmoothing on a 2-D mesh (" + p.type + " patch " + p.name +
+                                          ") is not supported yet");
+    cells_ = utilities::quality::cellFaces(mesh);
+    pointCells_.resize(static_cast<std::size_t>(mesh.nPoints()));
+    for (std::size_t ci = 0; ci < cells_.size(); ++ci) {
+        std::vector<label> pts;
+        for (label f : cells_[ci]) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k) pts.push_back(v[k]);
+        }
+        std::sort(pts.begin(), pts.end());
+        pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+        for (label p : pts) pointCells_[static_cast<std::size_t>(p)].push_back(static_cast<label>(ci));
+    }
+    geo_ = computeGeometry(mesh);
+    if (smootherName_ == "geometricElementTransform")
+        connectivity_ = std::make_unique<CellPointConnectivity>(mesh, cells_);
+
+    // Point patches: the mesh's, then constant/polyMesh/pointMesh/boundary's extra ones.
+    std::vector<io::PatchInfo> infos = c.meshExtras().patches;
+    std::vector<label> sizes;
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        PointPatch pp;
+        pp.name = mesh.patches[i].name;
+        pp.polyPatch = static_cast<label>(i);
+        std::vector<char> seen(static_cast<std::size_t>(mesh.nPoints()), 0);
+        for (label f = mesh.patches[i].start; f < mesh.patches[i].start + mesh.patches[i].size; ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                if (!seen[v[k]]) {
+                    seen[v[k]] = 1;
+                    pp.points.push_back(v[k]);
+                }
+        }
+        sizes.push_back(static_cast<label>(pp.points.size()));
+        patches_.push_back(std::move(pp));
+    }
+    const fs::path pmb = fs::path(c.dir()) / "constant" / "polyMesh" / "pointMesh" / "boundary";
+    if (fs::exists(pmb)) {
+        for (auto& entry : io::readNamedDictListFile(pmb.string())) {
+            const std::string& name = entry.first;
+            const io::Dictionary& d = entry.second;
+            const std::string type = d.get<std::string>("type");
+            const auto it =
+                std::find_if(patches_.begin(), patches_.end(), [&](const PointPatch& q) { return q.name == name; });
+            if (it != patches_.end()) continue;  // a mesh patch
+            if (type != "meshPoint")
+                io::refuse("dynamicMesh", pmb.string() + ": point patch " + name + " of type " + type +
+                                              " is not supported yet (meshPoint is)");
+            PointPatch pp;
+            pp.name = name;
+            pp.meshPoint = true;
+            pp.points = readLabels(d.lookupStream("meshPoints"), pmb.string() + "/" + name + "/meshPoints");
+            const auto cs = readConstraints(d.lookupStream("constraints"), pmb.string() + "/" + name + "/constraints");
+            if (cs.size() != pp.points.size())
+                throw std::runtime_error(pmb.string() + ": patch " + name +
+                                         ": sizes of meshPoints and constraints differ");
+            for (const auto& x : cs) pp.constraintDirs.push_back(x.second);
+            io::PatchInfo info;
+            info.name = name;
+            info.type = "meshPoint";
+            infos.push_back(info);
+            sizes.push_back(static_cast<label>(pp.points.size()));
+            patches_.push_back(std::move(pp));
+        }
+    }
+    const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
+    pointData_ = io::readField(path, &infos, &sizes, mesh.nPoints(), c.parseOptions());
+    if (pointData_.nComponents != 3) throw std::runtime_error(path + ": expected a pointVectorField");
+    {
+        const std::vector<double> v = pointData_.internalValues(static_cast<std::size_t>(mesh.nPoints()));
+        pd_.resize(static_cast<std::size_t>(mesh.nPoints()));
+        for (std::size_t i = 0; i < pd_.size(); ++i)
+            pd_[i] = Vec3{static_cast<scalar>(v[3 * i]), static_cast<scalar>(v[3 * i + 1]),
+                          static_cast<scalar>(v[3 * i + 2])};
+    }
+    for (std::size_t i = 0; i < patches_.size(); ++i) {
+        PointPatch& pp = patches_[i];
+        const io::PatchFieldData& d = pointData_.patches[i];
+        pp.type = d.type;
+        if (pp.polyPatch >= 0) {
+            const std::string& mt = mesh.patches[static_cast<std::size_t>(pp.polyPatch)].type;
+            if (mt != "patch" && mt != "wall")
+                io::refuse("dynamicMesh", path + ": displacementPointSmoothing with a " + mt + " patch (" + pp.name +
+                                              ") is not supported yet");
+        }
+        if (pp.type == "fixedValue") {
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            pp.value.resize(pp.points.size());
+            for (std::size_t k = 0; k < pp.value.size(); ++k)
+                pp.value[k] = Vec3{static_cast<scalar>(v[3 * k]), static_cast<scalar>(v[3 * k + 1]),
+                                   static_cast<scalar>(v[3 * k + 2])};
+        } else if (pp.type == "uniformFixedValue") {
+            pp.uniformValue = fv::Function1<Vec3>::New("uniformValue", d.dict);
+            pp.value.assign(pp.points.size(), Vec3{0, 0, 0});
+        } else if (pp.type != "slip" && pp.type != "zeroGradient" && pp.type != "calculated") {
+            io::refuse("dynamicMesh", path + ": point condition " + pp.type + " on " + pp.name +
+                                          " with displacementPointSmoothing is not supported yet (slip, fixedValue, "
+                                          "uniformFixedValue, zeroGradient and calculated are)");
+        }
+    }
+}
+
+// facePointPatch::pointNormals (PrimitivePatch: the face unit normals
+// around each point, summed and normalised) or meshPointPatch's.
+std::vector<Vec3> PointSmoothingMotion::patchNormals(const PolyMesh& mesh, const PointPatch& pp) const {
+    if (pp.meshPoint) return pp.constraintDirs;
+    const Patch& p = mesh.patches[static_cast<std::size_t>(pp.polyPatch)];
+    std::vector<label> local(static_cast<std::size_t>(mesh.nPoints()), -1);
+    for (std::size_t k = 0; k < pp.points.size(); ++k)
+        local[static_cast<std::size_t>(pp.points[k])] = static_cast<label>(k);
+    std::vector<Vec3> n(pp.points.size(), Vec3{0, 0, 0});
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        const Vec3 u = normalised(faceAreaNormal(mesh, f, mesh.points));
+        const label* v = mesh.face(f);
+        for (label k = 0; k < mesh.faceSize(f); ++k) {
+            Vec3& x = n[static_cast<std::size_t>(local[static_cast<std::size_t>(v[k])])];
+            x = x + u;
+        }
+    }
+    for (Vec3& x : n) x = normalised(x);
+    return n;
+}
+
+// pointConstraints::constrainDisplacement(pd, false) on a 3-D mesh without
+// constraint patches: the conditions evaluated in patch order.
+void PointSmoothingMotion::evaluate(const PolyMesh& mesh, double t) {
+    for (PointPatch& pp : patches_) {
+        if (pp.type == "slip") {
+            const std::vector<Vec3> n = patchNormals(mesh, pp);
+            for (std::size_t k = 0; k < pp.points.size(); ++k) {
+                const Vec3 nh = n[k];
+                Tensor T;
+                T.xx = 1 - 2 * (nh.x * nh.x);
+                T.xy = 0 - 2 * (nh.x * nh.y);
+                T.xz = 0 - 2 * (nh.x * nh.z);
+                T.yx = 0 - 2 * (nh.y * nh.x);
+                T.yy = 1 - 2 * (nh.y * nh.y);
+                T.yz = 0 - 2 * (nh.y * nh.z);
+                T.zx = 0 - 2 * (nh.z * nh.x);
+                T.zy = 0 - 2 * (nh.z * nh.y);
+                T.zz = 1 - 2 * (nh.z * nh.z);
+                Vec3& v = pd_[static_cast<std::size_t>(pp.points[k])];
+                v = (v + apply(T, v)) / scalar(2);
+            }
+        } else if (pp.type == "fixedValue" || pp.type == "uniformFixedValue") {
+            if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
+            for (std::size_t k = 0; k < pp.points.size(); ++k)
+                pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+        }
+    }
+}
+
+// The faces of every cell around the points of the changed faces.
+void PointSmoothingMotion::markAffectedFaces(const std::vector<char>& changed, std::vector<char>& affected) const {
+    std::vector<char> pts(static_cast<std::size_t>(mesh_.nPoints()), 0);
+    for (label f = 0; f < mesh_.nFaces(); ++f) {
+        if (!changed[static_cast<std::size_t>(f)]) continue;
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) pts[static_cast<std::size_t>(v[k])] = 1;
+    }
+    for (label p = 0; p < mesh_.nPoints(); ++p) {
+        if (!pts[static_cast<std::size_t>(p)]) continue;
+        for (label c : pointCells_[static_cast<std::size_t>(p)])
+            for (label f : cells_[static_cast<std::size_t>(c)]) affected[static_cast<std::size_t>(f)] = 1;
+    }
+}
+
+std::vector<label> PointSmoothingMotion::toList(const std::vector<char>& f) const {
+    std::vector<label> out;
+    for (std::size_t i = 0; i < f.size(); ++i)
+        if (f[i]) out.push_back(static_cast<label>(i));
+    return out;
+}
+
+// polyMeshGeometry::correct(p, changedFaces).
+void PointSmoothingMotion::correctGeometry(const std::vector<Vec3>& p, const std::vector<label>& faces) {
+    for (const label f : faces) {
+        const label n = mesh_.faceSize(f);
+        const label* v = mesh_.face(f);
+        const std::size_t fi = static_cast<std::size_t>(f);
+        if (n == 3) {
+            geo_.faceCentres[fi] = (p[v[0]] + p[v[1]] + p[v[2]]) / scalar(3);
+            geo_.faceAreas[fi] = 0.5 * crossV(p[v[1]] - p[v[0]], p[v[2]] - p[v[0]]);
+            continue;
+        }
+        Vec3 sumN{0, 0, 0}, sumAc{0, 0, 0};
+        scalar sumA = 0;
+        Vec3 fc = p[v[0]];
+        for (label k = 1; k < n; ++k) fc = fc + p[v[k]];
+        fc = fc / static_cast<scalar>(n);
+        for (label k = 0; k < n; ++k) {
+            const Vec3& a = p[v[k]];
+            const Vec3& b = p[v[(k + 1) % n]];
+            const Vec3 c = a + b + fc;
+            const Vec3 nn = crossV(b - a, fc - a);
+            const scalar ar = mag(nn);
+            sumN = sumN + nn;
+            sumA += ar;
+            sumAc = sumAc + ar * c;
+        }
+        if (sumA < kRootVSmall) {
+            geo_.faceCentres[fi] = fc;
+            geo_.faceAreas[fi] = Vec3{0, 0, 0};
+        } else {
+            geo_.faceCentres[fi] = (1.0 / 3.0) * sumAc / sumA;
+            geo_.faceAreas[fi] = 0.5 * sumN;
+        }
+    }
+    std::vector<char> cellIn(static_cast<std::size_t>(mesh_.nCells), 0);
+    for (const label f : faces) {
+        cellIn[static_cast<std::size_t>(mesh_.owner[static_cast<std::size_t>(f)])] = 1;
+        if (f < mesh_.nInternalFaces())
+            cellIn[static_cast<std::size_t>(mesh_.neighbour[static_cast<std::size_t>(f)])] = 1;
+    }
+    for (label ci = 0; ci < mesh_.nCells; ++ci) {
+        if (!cellIn[static_cast<std::size_t>(ci)]) continue;
+        const std::vector<label>& cF = cells_[static_cast<std::size_t>(ci)];
+        Vec3 cEst{0, 0, 0};
+        Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
+                std::numeric_limits<scalar>::max()};
+        Vec3 hi = -1 * lo;
+        for (label f : cF) {
+            const Vec3& c = geo_.faceCentres[static_cast<std::size_t>(f)];
+            cEst = cEst + c;
+            lo = Vec3{std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z)};
+            hi = Vec3{std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z)};
+        }
+        cEst = cEst / static_cast<scalar>(cF.size());
+        scalar vol = 0;
+        Vec3 cc{0, 0, 0};
+        for (label f : cF) {
+            const std::size_t fi = static_cast<std::size_t>(f);
+            scalar pyr3 = dot(geo_.faceAreas[fi], geo_.faceCentres[fi] - cEst);
+            if (mesh_.owner[fi] != ci) pyr3 = -pyr3;
+            vol += pyr3;
+            const Vec3 pCtr = (3.0 / 4.0) * geo_.faceCentres[fi] + (1.0 / 4.0) * cEst;
+            cc = cc + pyr3 * pCtr;
+        }
+        if (std::abs(vol) > kVSmall) {
+            const Vec3 x = cc / vol;
+            const bool inside = x.x >= lo.x && x.x <= hi.x && x.y >= lo.y && x.y <= hi.y && x.z >= lo.z && x.z <= hi.z;
+            cc = inside ? x : cEst;
+        } else {
+            cc = cEst;
+        }
+        geo_.cellCentres[static_cast<std::size_t>(ci)] = cc;
+        geo_.cellVolumes[static_cast<std::size_t>(ci)] = vol * (1.0 / 3.0);
+    }
+}
+
+void PointSmoothingMotion::smooth(const std::vector<label>& faces, const std::vector<Vec3>& current) {
+    if (smootherName_ == "laplacian")
+        smoothLaplacian(faces, current);
+    else
+        smoothGeometric(faces, current);
+}
+
+// laplacianPointSmoother::calculate (serial: only internal faces count as
+// internal).
+void PointSmoothingMotion::smoothLaplacian(const std::vector<label>& faces, const std::vector<Vec3>& current) {
+    (void)current;
+    const label nIF = mesh_.nInternalFaces();
+    std::vector<label> counts(static_cast<std::size_t>(mesh_.nPoints()), 0);
+    std::vector<char> move(static_cast<std::size_t>(mesh_.nPoints()), 0);
+    for (label f : faces) {
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) move[static_cast<std::size_t>(v[k])] = 1;
+    }
+    for (std::size_t p = 0; p < move.size(); ++p)
+        if (move[p]) {
+            counts[p] = 0;
+            pd_[p] = Vec3{0, 0, 0};
+        }
+    for (label f : faces) {
+        if (f < nIF) continue;
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) {
+            const std::size_t p = static_cast<std::size_t>(v[k]);
+            pd_[p] = pd_[p] + (geo_.faceCentres[static_cast<std::size_t>(f)] - points0_[p]);
+            ++counts[p];
+        }
+    }
+    for (label f : faces) {
+        if (f >= nIF) continue;
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) {
+            const std::size_t p = static_cast<std::size_t>(v[k]);
+            if (counts[p] != 0) continue;
+            for (label c : pointCells_[p]) {
+                pd_[p] = pd_[p] + (geo_.cellCentres[static_cast<std::size_t>(c)] - points0_[p]);
+                ++counts[p];
+            }
+        }
+    }
+    for (std::size_t p = 0; p < move.size(); ++p)
+        if (move[p] && counts[p] != 0) pd_[p] = pd_[p] / static_cast<scalar>(counts[p]);
+}
+
+// geometricElementTransformPointSmoother::calculate.
+void PointSmoothingMotion::smoothGeometric(const std::vector<label>& faces, const std::vector<Vec3>& cur) {
+    const label nIF = mesh_.nInternalFaces();
+    const std::size_t nP = static_cast<std::size_t>(mesh_.nPoints());
+    std::vector<label> counts(nP, -1);
+    std::vector<char> moveAll(nP, 0), moveBoundary(nP, 0);
+    for (label f : faces) {
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) {
+            moveAll[static_cast<std::size_t>(v[k])] = 1;
+            if (f >= nIF) moveBoundary[static_cast<std::size_t>(v[k])] = 1;
+        }
+    }
+    for (std::size_t p = 0; p < nP; ++p)
+        if (moveAll[p]) {
+            counts[p] = 0;
+            pd_[p] = Vec3{0, 0, 0};
+        }
+    std::vector<char> cellIn(static_cast<std::size_t>(mesh_.nCells), 0);
+    for (label f : faces) {
+        cellIn[static_cast<std::size_t>(mesh_.owner[static_cast<std::size_t>(f)])] = 1;
+        if (f < nIF) cellIn[static_cast<std::size_t>(mesh_.neighbour[static_cast<std::size_t>(f)])] = 1;
+    }
+    std::vector<Vec3> tp(cur);
+    const auto& fc = geo_.faceCentres;
+    for (label ci = 0; ci < mesh_.nCells; ++ci) {
+        if (!cellIn[static_cast<std::size_t>(ci)]) continue;
+        const std::vector<label>& cF = cells_[static_cast<std::size_t>(ci)];
+        const std::vector<label> cP = cellLabels(mesh_, cF);
+        const auto cE = cellEdges(mesh_, cF);
+        for (std::size_t cpi = 0; cpi < cP.size(); ++cpi) {
+            const std::size_t p = static_cast<std::size_t>(cP[cpi]);
+            if (counts[p] == -1) continue;
+            const std::vector<label>& pP = connectivity_->points[static_cast<std::size_t>(ci)][cpi];
+            const std::vector<label>& pF = connectivity_->faces[static_cast<std::size_t>(ci)][cpi];
+            const std::size_t n = pP.size();
+            Vec3 dualAverage{0, 0, 0};
+            for (std::size_t k = 0; k < n; ++k)
+                dualAverage = dualAverage + (cur[pP[k]] + fc[static_cast<std::size_t>(pF[k])]);
+            dualAverage = dualAverage / static_cast<scalar>(2 * n);
+            Vec3 dualNormal{0, 0, 0};
+            for (std::size_t k = 0; k < n; ++k) {
+                const std::size_t nx = (k + 1) % n;
+                const Vec3 edgeCentre = 0.5 * (cur[pP[k]] + cur[p]);
+                const Vec3 nextFaceCentre = fc[static_cast<std::size_t>(pF[nx])];
+                const Vec3 nextEdgeCentre = 0.5 * (cur[pP[nx]] + cur[p]);
+                dualNormal = dualNormal + crossV(nextFaceCentre - edgeCentre, edgeCentre - dualAverage);
+                dualNormal = dualNormal + crossV(nextEdgeCentre - nextFaceCentre, nextFaceCentre - dualAverage);
+            }
+            const Vec3 dualNormalHat = dualNormal / std::max(mag(dualNormal), kRootVSmall);
+            scalar sumA = 0;
+            Vec3 sumAc{0, 0, 0};
+            for (std::size_t k = 0; k < n; ++k) {
+                const std::size_t nx = (k + 1) % n;
+                const Vec3 edgeCentre = 0.5 * (cur[pP[k]] + cur[p]);
+                const Vec3 nextFaceCentre = fc[static_cast<std::size_t>(pF[nx])];
+                const Vec3 nextEdgeCentre = 0.5 * (cur[pP[nx]] + cur[p]);
+                const Vec3 c1 = edgeCentre + nextFaceCentre + dualAverage;
+                const Vec3 c2 = nextFaceCentre + nextEdgeCentre + dualAverage;
+                const Vec3 n1 = crossV(nextFaceCentre - edgeCentre, edgeCentre - dualAverage);
+                const Vec3 n2 = crossV(nextEdgeCentre - nextFaceCentre, nextFaceCentre - dualAverage);
+                const scalar a1 = dot(n1, dualNormalHat);
+                const scalar a2 = dot(n2, dualNormalHat);
+                sumA += a1 + a2;
+                sumAc = sumAc + (a1 * c1 + a2 * c2);
+            }
+            const Vec3 dualCentre = sumAc / std::max(sumA, kRootVSmall) / scalar(3);
+            tp[p] = dualCentre + transformation_ * dualNormal / std::sqrt(std::max(mag(dualNormal), kRootVSmall));
+        }
+        scalar ls = 0, tls = 0;
+        for (const auto& e : cE) {
+            ls += mag(cur[e[1]] - cur[e[0]]);
+            tls += mag(tp[e[1]] - tp[e[0]]);
+        }
+        ls /= static_cast<scalar>(cE.size());
+        tls /= static_cast<scalar>(cE.size());
+        const scalar ratio = tls > kSmall ? ls / tls : scalar(0);
+        const Vec3& cc = geo_.cellCentres[static_cast<std::size_t>(ci)];
+        for (const label q : cP) {
+            const std::size_t p = static_cast<std::size_t>(q);
+            if (counts[p] == -1) continue;
+            const Vec3 np = cc + ratio * (tp[p] - cc);
+            ++counts[p];
+            pd_[p] = pd_[p] + (np - points0_[p]);
+        }
+    }
+    for (std::size_t p = 0; p < nP; ++p)
+        if (moveBoundary[p]) {
+            counts[p] = 0;
+            pd_[p] = Vec3{0, 0, 0};
+        }
+    for (label f : faces) {
+        if (f < nIF) continue;
+        const label n = mesh_.faceSize(f);
+        const label* v = mesh_.face(f);
+        Vec3 nh = geo_.faceAreas[static_cast<std::size_t>(f)];
+        nh = nh / std::max(kSmall, mag(nh));
+        for (label k = 0; k < n; ++k) {
+            const label prev = v[(k - 1 + n) % n], next = v[(k + 1) % n];
+            const Vec3 dualCentre = cur[v[k]] / scalar(2) + (cur[next] + cur[prev]) / scalar(4);
+            const Vec3 dualNormal = crossV((cur[next] - cur[prev]) / scalar(2), nh);
+            tp[static_cast<std::size_t>(v[k])] =
+                dualCentre + transformation_ * dualNormal / std::sqrt(std::max(mag(dualNormal), kRootVSmall));
+        }
+        scalar ls = 0, tls = 0;
+        for (label k = 0; k < n; ++k) {
+            const label a = v[k], b = v[(k + 1) % n];
+            ls += mag(cur[b] - cur[a]);
+            tls += mag(tp[b] - tp[a]);
+        }
+        ls /= static_cast<scalar>(n);
+        tls /= static_cast<scalar>(n);
+        const scalar ratio = tls > kSmall ? ls / tls : scalar(0);
+        const Vec3& c = fc[static_cast<std::size_t>(f)];
+        for (label k = 0; k < n; ++k) {
+            const std::size_t p = static_cast<std::size_t>(v[k]);
+            const Vec3 np = c + ratio * (tp[p] - c);
+            ++counts[p];
+            pd_[p] = pd_[p] + (np - points0_[p]);
+        }
+    }
+    for (std::size_t p = 0; p < nP; ++p)
+        if (moveAll[p] && counts[p] != 0) pd_[p] = pd_[p] / static_cast<scalar>(counts[p]);
+}
+
+// displacementPointSmoothingMotionSolver::relax.
+void PointSmoothingMotion::relax(const PolyMesh& mesh) {
+    (void)mesh;
+    const std::size_t nP = static_cast<std::size_t>(mesh_.nPoints());
+    if (relaxationFactors_.empty() || (relaxationFactors_.size() == 1 && relaxationFactors_[0] == 1.0)) {
+        for (std::size_t p = 0; p < nP; ++p) relaxed_[p] = points0_[p] + pd_[p];
+        return;
+    }
+    const std::vector<Vec3> oldRelaxed = relaxed_;
+    std::vector<char> affected = facesToMove_;
+    std::vector<label> level(nP, -1);
+    for (label f = 0; f < mesh_.nFaces(); ++f) {
+        if (!affected[static_cast<std::size_t>(f)]) continue;
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k) level[static_cast<std::size_t>(v[k])] = 0;
+    }
+    const label nLevels = static_cast<label>(relaxationFactors_.size());
+    bool complete = false;
+    while (!complete) {
+        for (std::size_t p = 0; p < nP; ++p)
+            if (level[p] >= 0) {
+                const scalar x = relaxationFactors_[static_cast<std::size_t>(level[p])];
+                relaxed_[p] = (1 - x) * oldRelaxed[p] + x * (points0_[p] + pd_[p]);
+            }
+        std::vector<char> marked(static_cast<std::size_t>(mesh_.nFaces()), 0);
+        markAffectedFaces(affected, marked);
+        const std::vector<label> markedList = toList(marked);
+        correctGeometry(relaxed_, markedList);
+        mesh_.points = relaxed_;
+        std::vector<char> wrong(static_cast<std::size_t>(mesh_.nFaces()), 0);
+        std::string log;
+        utilities::quality::checkMesh(mesh_, geo_, cells_, quality_, markedList, {}, wrong, log, nullptr, false);
+        std::fill(affected.begin(), affected.end(), 0);
+        markAffectedFaces(wrong, affected);
+        std::vector<char> toRelax(nP, 0);
+        for (label f = 0; f < mesh_.nFaces(); ++f) {
+            if (!affected[static_cast<std::size_t>(f)]) continue;
+            const label* v = mesh_.face(f);
+            for (label k = 0; k < mesh_.faceSize(f); ++k) toRelax[static_cast<std::size_t>(v[k])] = 1;
+        }
+        complete = true;
+        for (std::size_t p = 0; p < nP; ++p)
+            if (toRelax[p] && level[p] < nLevels - 1) {
+                ++level[p];
+                complete = false;
+            }
+    }
+    for (label f = 0; f < mesh_.nFaces(); ++f) {
+        const label* v = mesh_.face(f);
+        for (label k = 0; k < mesh_.faceSize(f); ++k)
+            if (level[static_cast<std::size_t>(v[k])] > 0) {
+                facesToMove_[static_cast<std::size_t>(f)] = 1;
+                break;
+            }
+    }
+}
+
+// displacementPointSmoothingMotionSolver::solve, then curPoints.
+std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t, double, const fv::FvSchemes&, bool,
+                                                  const MotionSolveServices&) {
+    // pointDisplacement.boundaryFieldRef().updateCoeffs(): the fixed
+    // conditions put their values in the field (valuePointPatchField).
+    for (PointPatch& pp : patches_) {
+        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
+        for (std::size_t k = 0; k < pp.points.size(); ++k) pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+    }
+    std::vector<char> affected(static_cast<std::size_t>(mesh_.nFaces()), 0);
+    markAffectedFaces(facesToMove_, affected);
+    const std::vector<label> faces = toList(affected);
+    const std::size_t nP = static_cast<std::size_t>(mesh_.nPoints());
+    std::vector<Vec3> cur(nP);
+    for (label i = 0; i < nIter_; ++i) {
+        for (std::size_t p = 0; p < nP; ++p) cur[p] = points0_[p] + pd_[p];
+        correctGeometry(cur, faces);
+        smooth(faces, cur);
+        evaluate(mesh, t);
+    }
+    relax(mesh);
+    for (std::size_t p = 0; p < nP; ++p) pd_[p] = relaxed_[p] - points0_[p];
+    evaluate(mesh, t);
+    for (std::size_t p = 0; p < nP; ++p) relaxed_[p] = points0_[p] + pd_[p];
+    return relaxed_;
+}
+
+std::vector<io::FieldData> PointSmoothingMotion::writeData() const {
+    io::FieldData p = pointData_;
+    p.internalUniform = false;
+    p.internal.clear();
+    for (const Vec3& v : pd_) {
+        p.internal.push_back(v.x);
+        p.internal.push_back(v.y);
+        p.internal.push_back(v.z);
+    }
+    for (std::size_t i = 0; i < patches_.size() && i < p.patches.size(); ++i) {
+        const PointPatch& pp = patches_[i];
+        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        p.patches[i].hasValue = true;
+        p.patches[i].valueUniform = false;
+        p.patches[i].value.clear();
+        for (const label q : pp.points) {
+            const Vec3& v = pd_[static_cast<std::size_t>(q)];
+            p.patches[i].value.push_back(v.x);
+            p.patches[i].value.push_back(v.y);
+            p.patches[i].value.push_back(v.z);
+        }
+    }
+    return {p};
+}
+
+}  // namespace
+
+std::unique_ptr<LaplacianMotion> newPointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0,
+                                                         const io::Case& c, const std::string& startTime,
+                                                         const fv::MeshMotion& motion) {
+    return std::make_unique<PointSmoothingMotion>(mesh, points0, c, startTime, motion);
+}
+
+}  // namespace vela::solvers

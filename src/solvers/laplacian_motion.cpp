@@ -18,8 +18,8 @@
 #include "../fv/coded/coded_library.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
+#include "point_smoothing_motion.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
-#include "vela/solvers/sixdof_motion.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -38,6 +38,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/lumped_point_movement.hpp"
+#include "vela/solvers/sixdof_motion.hpp"
 #include "vela/solvers/wave_maker.hpp"
 
 namespace vela::solvers {
@@ -2793,6 +2794,7 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
                                                     const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
+    if (s == "displacementPointSmoothing") return newPointSmoothingMotion(mesh, points0, c, startTime, motion);
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";
