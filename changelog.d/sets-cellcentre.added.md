@@ -1,1 +1,0 @@
-- `cellCentre` sample sets (with `bounds`; `axis` defaults to `xyz` as in OpenFOAM v1912 and v2412).
