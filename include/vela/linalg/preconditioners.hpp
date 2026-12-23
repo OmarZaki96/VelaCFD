@@ -116,6 +116,33 @@ private:
 // where it is usable.
 bool naturalDICRequested();
 
+// DIC/DILU in block multicolour order (LduAddressing::blockColoring): the
+// same factorisation as MulticolorDILUPreconditioner, with "earlier" meaning
+// an earlier position in the block order. Each sweep runs one kernel per
+// block colour with one thread per block. Opt-in on every backend
+// (VELA_BLOCK_DIC=<block size>, see docs/numerics.md).
+class BlockColoredDILUPreconditioner final : public Preconditioner {
+public:
+    explicit BlockColoredDILUPreconditioner(label blockSize) : blockSize_(blockSize) {}
+    void update(const LduMatrix& A) override;
+    void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
+    std::vector<const void*> graphKey() const override;
+
+    // The sweeps (public: they hold device lambdas).
+    void sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const;
+
+private:
+    label blockSize_;
+    const LduMatrix* A_ = nullptr;
+    Array<scalar> rDinv_;         // by position
+    Array<scalar> coef_, coefT_;  // a_cj and a_jc of BlockColoring's entries
+};
+
+// VELA_BLOCK_DIC=<n> (n > 0): DIC/DILU use BlockColoredDILUPreconditioner
+// with blocks of n cells; 0 when unset.
+label blockDICSize();
+
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).
 // forward: colours ascending; backward: descending.
 void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, bool forward);

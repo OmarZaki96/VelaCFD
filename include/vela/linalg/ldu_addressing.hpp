@@ -178,6 +178,32 @@ struct BlockSchedule {
     label maxEntries = 0;     // most entries in one block
 };
 
+// Block multicolour order for ILU sweeps (algebraic block multicolouring):
+// the cells are grouped into compact blocks of up to blockSize cells, grown
+// breadth-first over the two-sided faces from the lowest unassigned cell;
+// the block graph is coloured (first fit, in block order), so blocks of one
+// colour share no face. A sweep runs one colour at a time, one thread per
+// block, in natural cell order inside the block: it converges much like the
+// natural order where the cell colouring (red-black on structured meshes)
+// does not. The order depends on blockSize only, not on the thread count.
+struct BlockColoring {
+    label blockSize = 0;
+    label nBlocks = 0;
+    label nColors = 0;
+    std::vector<label> hostColorStart;  // [nColors+1] first block of each colour
+    Array<label> blockStart;            // [nBlocks+1] positions in cells, blocks by colour
+    Array<label> cells;                 // [nCells] block by block, ascending inside a block
+    Array<label> rank;                  // [nCells] the position of each cell in cells
+    // The two-sided row entries of each position p: those of earlier
+    // positions in [entStart[p], upperStart[p]), then later ones up to
+    // entStart[p+1], each group in row order; entCol the neighbour cells,
+    // entRow the row entries (index into the row arrays).
+    Array<label> entStart;    // [nCells+1]
+    Array<label> upperStart;  // [nCells]
+    Array<label> entCol;      // [nEntries]
+    Array<label> entRow;      // [nEntries]
+};
+
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
 // gather structure. Faces need not be in OpenFOAM upper-triangular order;
 // the owner is always the "lower" address. Owns device memory and is
@@ -244,6 +270,9 @@ public:
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
     const BlockSchedule& blockSchedule(label blockSize) const;
+    // Block multicolour order (host setup, cached for the last block size
+    // asked for).
+    const BlockColoring& blockColoring(label blockSize) const;
 
     // Identity of this structure: different for every constructed
     // addressing, carried along by moves, so that caches keyed by an
@@ -287,6 +316,7 @@ private:
     // addressing again each move, usually with the same rows).
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
+    mutable std::unique_ptr<BlockColoring> blockColoring_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
 };

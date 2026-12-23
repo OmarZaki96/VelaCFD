@@ -655,6 +655,40 @@ void testNaturalDIC() {
 #endif
 }
 
+// VELA_BLOCK_DIC=<n> (every backend): block multicolour DIC/DILU. On a
+// structured box it needs fewer PCG iterations than the cell colouring.
+void testBlockDIC() {
+    std::printf("Block multicolour DIC/DILU:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    label it[2] = {0, 0};
+    for (int block = 0; block < 2; ++block) {
+        if (block) setenv("VELA_BLOCK_DIC", "64", 1);
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "DIC";
+        c.tolerance = test::tol(1e-10, 1e-5);
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+        it[block] = perf.nIterations;
+        unsetenv("VELA_BLOCK_DIC");
+    }
+    std::printf("  PCG DIC iterations: multicolour %ld, block %ld\n", long(it[0]), long(it[1]));
+    CHECK(it[1] < it[0]);
+    const BlockColoring& bc = p->addr.blockColoring(64);
+    CHECK(bc.blockStart.toHost().back() == p->h.n);
+    auto q = makeProblem(16, true, 0.6);
+    setenv("VELA_BLOCK_DIC", "64", 1);
+    SolverControls c;
+    c.solver = "PBiCGStab";
+    c.preconditioner = "DILU";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged);
+    unsetenv("VELA_BLOCK_DIC");
+}
+
 void run() {
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
@@ -673,6 +707,7 @@ void run() {
     testGamgAgglomerator();
     testSolveComponents();
     testNaturalDIC();
+    testBlockDIC();
 }
 
 }  // namespace
