@@ -26,9 +26,18 @@
 #               new cyclic faces by walking each of the two regions from a
 #               seed face) and a plate of wall baffles; the mesh files must
 #               hold the same tokens
+#   regions     -region air with -dict createZonesDict.air (a bare name, read
+#               from system/air): intersection (cells, oriented faces),
+#               remove, disk and cylinder surfaces, a radius read from
+#               another file with $params!geom/r; zone files and log
+#   zeroDimensionalMesh  OpenFOAM 13's one-cell mesh (files and log)
+#   splitBaffles  OpenFOAM 13's splitBaffles on the baffles case (the points
+#               the two sides of the plate share are duplicated, the cyclic
+#               pair joins its cells); mesh files and log against stored
+#               ones, also with -noOverwrite (mesh in time 1)
 #
-# Must-fail control: the box of the first generator moved by 0.01 must
-# FAIL. MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
+# Must-fail controls: the box of the first generator moved by 0.01 and the
+# regions case with the disk 0.02 wider must FAIL. MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
 #
 # Usage: tests/utilities/create_zones_validation.sh <build-dir> [work-dir]
 
@@ -174,6 +183,45 @@ EOF
     } > "$c/system/createBafflesDict"
 }
 
+setUpRegions() {  # dir disk-radius
+    local c=$1 r=$2
+    rm -rf "$c"; mkdir -p "$c/system/air"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 12;"
+    } > "$c/system/controlDict"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+vertices
+(
+    (0 0 0) (1 0 0) (1 0.8 0) (0 0.8 0) (0 0 0.6) (1 0 0.6) (1 0.8 0.6) (0 0.8 0.6)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (14 11 8) simpleGrading (1.2 1 0.9)
+);
+boundary
+(
+    walls { type wall; faces ((0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    } > "$c/system/air/blockMeshDict"
+    { header dictionary params
+      echo "geom { r $r; }"
+    } > "$c/system/air/params"
+    { header dictionary createZonesDict.air
+      cat <<'EOF'
+diskF { type surface; surface disk; origin (0.47 0.41 0.31); normal (0.1 0.2 1); radius $params!geom/r; }
+cylF { type surface; surface cylinder; point1 (0.2 0.37 0.1); point2 (0.75 0.4 0.47); radius 0.23; }
+boxC { type box; zoneType cell; min (0.1 0.1 0.05); max (0.7 0.6 0.5); }
+sphC { type sphere; zoneType cell; centre (0.5 0.4 0.3); radius 0.33; }
+both { type intersection; boxC; sphC; }
+facesIn { type intersection; cylF; boxF { type box; zoneType face; min (0 0 0); max (0.6 0.8 0.6); } }
+gone { type remove; cellZone sphC; faceZones (cylF); }
+EOF
+    } > "$c/system/air/createZonesDict.air"
+}
+
 ZONES="cellZones faceZones pointZones"
 MESH="boundary faces owner neighbour points faceZones cellZones"
 CASES="generators binary"
@@ -202,6 +250,35 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
         gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/baffles/$f.gz"
     done
+    sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles" | gzip -9n > "$REF/baffles/log.gz"
+    (cd "$WORK/baffles" && splitBaffles > log.splitBaffles 2>&1) || { echo "OpenFOAM splitBaffles failed"; exit 1; }
+    mkdir -p "$REF/splitBaffles"
+    for f in $MESH; do
+        [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
+        gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/splitBaffles/$f.gz"
+    done
+    sed -n '/^Create time/,$p' "$WORK/baffles/log.splitBaffles" | gzip -9 > "$REF/splitBaffles/log.gz"
+    setUpRegions "$WORK/regions" 0.19
+    (cd "$WORK/regions" && blockMesh -region air > log.blockMesh 2>&1 &&
+        createZones -region air -dict createZonesDict.air > log.createZones 2>&1) ||
+        { echo "OpenFOAM failed for regions"; exit 1; }
+    mkdir -p "$REF/regions"
+    for f in $ZONES; do
+        [ -f "$WORK/regions/constant/air/polyMesh/$f" ] || continue
+        gzip -9 -c "$WORK/regions/constant/air/polyMesh/$f" > "$REF/regions/$f.gz"
+    done
+    sed -n '/^Create time/,$p' "$WORK/regions/log.createZones" | gzip -9 > "$REF/regions/log.gz"
+    rm -rf "$WORK/zeroD" && mkdir -p "$WORK/zeroD/system"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;"
+    } > "$WORK/zeroD/system/controlDict"
+    (cd "$WORK/zeroD" && zeroDimensionalMesh > log.zeroDimensionalMesh 2>&1) || { echo "OpenFOAM zeroDimensionalMesh failed"; exit 1; }
+    mkdir -p "$REF/zeroDimensionalMesh"
+    for f in boundary faces owner neighbour points; do
+        gzip -9 -c "$WORK/zeroD/constant/polyMesh/$f" > "$REF/zeroDimensionalMesh/$f.gz"
+    done
+    sed -n '/^Create time/,$p' "$WORK/zeroD/log.zeroDimensionalMesh" | gzip -9 > "$REF/zeroDimensionalMesh/log.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -262,7 +339,92 @@ for f in $MESH; do
         echo "  $f differs from OpenFOAM 13's"; bok=1
     fi
 done
+if cmp -s <(gunzip -c "$REF/baffles/log.gz") <(sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles"); then
+    echo "  log identical"
+else
+    echo "  log differs:"; diff <(gunzip -c "$REF/baffles/log.gz") <(sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles") | head -5 || true; bok=1
+fi
 if [ "$bok" = 0 ]; then echo "PASS baffles"; else echo "FAIL baffles"; fail=1; fi
+
+meshSame() {  # reference dir, polyMesh dir -> prints and returns 1 on a difference
+    local f r=0
+    for f in $MESH; do
+        if [ ! -f "$1/$f.gz" ]; then
+            if [ -f "$2/$f" ]; then echo "  $f written (OpenFOAM 13 writes none)"; r=1; fi
+            continue
+        fi
+        if [ ! -f "$2/$f" ]; then echo "  $f missing"; r=1; continue; fi
+        if [ "$(gunzip -c "$1/$f.gz" | tokens)" = "$(tokens < "$2/$f")" ]; then
+            echo "  $f same tokens"
+        else
+            echo "  $f differs from OpenFOAM 13's"; r=1
+        fi
+    done
+    return $r
+}
+
+echo "== splitBaffles"
+cp -r "$WORK/baffles" "$WORK/baffles1"
+sok=0
+(cd "$WORK/baffles" && "$BUILD/vela" splitBaffles > log.splitBaffles 2>&1) || { echo "vela splitBaffles failed"; tail -3 "$WORK/baffles/log.splitBaffles"; exit 1; }
+meshSame "$REF/splitBaffles" "$WORK/baffles/constant/polyMesh" || sok=1
+if cmp -s <(gunzip -c "$REF/splitBaffles/log.gz") "$WORK/baffles/log.splitBaffles"; then echo "  log identical"; else
+    echo "  log differs:"; diff <(gunzip -c "$REF/splitBaffles/log.gz") "$WORK/baffles/log.splitBaffles" | head -5 || true; sok=1; fi
+(cd "$WORK/baffles1" && "$BUILD/vela" splitBaffles -noOverwrite > log.splitBaffles 2>&1) || { echo "vela splitBaffles -noOverwrite failed"; exit 1; }
+echo "  -noOverwrite:"
+meshSame "$REF/splitBaffles" "$WORK/baffles1/1/polyMesh" || sok=1
+grep -q "^Writing mesh to time 1$" "$WORK/baffles1/log.splitBaffles" || { echo "  -noOverwrite log has no 'Writing mesh to time 1'"; sok=1; }
+if [ "$sok" = 0 ]; then echo "PASS splitBaffles"; else echo "FAIL splitBaffles"; fail=1; fi
+
+runRegions() {  # dir disk-radius -> 0 when zone files and log match
+    local c=$1 f r=0
+    setUpRegions "$c" "$2"
+    (cd "$c" && "$BUILD/vela" blockMesh -region air > log.blockMesh 2>&1 &&
+        "$BUILD/vela" createZones -region air -dict createZonesDict.air > log.createZones 2>&1) ||
+        { echo "  vela failed"; tail -3 "$c/log.createZones"; return 1; }
+    for f in $ZONES; do
+        if [ ! -f "$REF/regions/$f.gz" ]; then
+            [ ! -f "$c/constant/air/polyMesh/$f" ] || { echo "  $f written (OpenFOAM 13 writes none)"; r=1; }
+            continue
+        fi
+        if cmp -s <(gunzip -c "$REF/regions/$f.gz" | body) <(body < "$c/constant/air/polyMesh/$f"); then
+            echo "  $f identical"
+        else
+            echo "  $f differs from OpenFOAM 13's"; r=1
+        fi
+    done
+    cmp -s <(gunzip -c "$REF/regions/log.gz") <(sed -n '/^Create time/,$p' "$c/log.createZones") && echo "  log identical" ||
+        { echo "  log differs"; r=1; }
+    return $r
+}
+
+echo "== regions"
+if runRegions "$WORK/regions" 0.19; then echo "PASS regions"; else echo "FAIL regions"; fail=1; fi
+
+echo "== zeroDimensionalMesh"
+rm -rf "$WORK/zeroD" && mkdir -p "$WORK/zeroD/system"
+{ header dictionary controlDict
+  echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+  echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;"
+} > "$WORK/zeroD/system/controlDict"
+(cd "$WORK/zeroD" && "$BUILD/vela" zeroDimensionalMesh > log.zeroDimensionalMesh 2>&1) || { echo "vela zeroDimensionalMesh failed"; exit 1; }
+zok=0
+for f in boundary faces owner neighbour points; do
+    if [ "$(gunzip -c "$REF/zeroDimensionalMesh/$f.gz" | tokens)" = "$(tokens < "$WORK/zeroD/constant/polyMesh/$f")" ]; then
+        echo "  $f same tokens"
+    else
+        echo "  $f differs from OpenFOAM 13's"; zok=1
+    fi
+done
+cmp -s <(gunzip -c "$REF/zeroDimensionalMesh/log.gz") "$WORK/zeroD/log.zeroDimensionalMesh" && echo "  log identical" || { echo "  log differs"; zok=1; }
+if [ "$zok" = 0 ]; then echo "PASS zeroDimensionalMesh"; else echo "FAIL zeroDimensionalMesh"; fail=1; fi
+
+echo "== must-fail control (splitBaffles output against createBaffles reference)"
+if meshSame "$REF/baffles" "$WORK/baffles/constant/polyMesh" > "$WORK/split-control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the duplicated points"; fail=1
+else
+    echo "PASS splitBaffles must-fail control"
+fi
 
 echo "== must-fail control (box moved by 0.01)"
 setUp "$WORK/control" ascii 0.21
@@ -271,6 +433,13 @@ if compare generators "$WORK/control" > "$WORK/control.log"; then
     echo "must-fail control PASSED: the comparison cannot see the moved box"; fail=1
 else
     echo "PASS must-fail control"
+fi
+
+echo "== must-fail control (regions, disk 0.02 wider)"
+if runRegions "$WORK/regions-control" 0.21 > "$WORK/regions-control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the wider disk"; fail=1
+else
+    echo "PASS regions must-fail control"
 fi
 
 [ "$fail" = 0 ] && echo "== createZones validation: PASS" || { echo "== createZones validation: FAIL"; exit 1; }

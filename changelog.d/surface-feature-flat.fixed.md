@@ -1,0 +1,1 @@
+- `vela surfaceFeatureExtract` classifies a geometric feature edge flatter than the flat tolerance as flat (only reachable with an included angle near 180 degrees), as OpenFOAM does.

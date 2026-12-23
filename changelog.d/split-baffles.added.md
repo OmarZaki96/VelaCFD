@@ -1,0 +1,2 @@
+- `vela mergeOrSplitBaffles -split` duplicates the points shared by the two sides of baffles and writes the `duplicatedPoints` pointSet, matching OpenFOAM v1912.
+- `vela splitBaffles` is OpenFOAM 13's splitBaffles: the same point duplication over the points of non-coupled patches, with cyclic pairs joining their cells and snappyHexMesh's `pointLevel` extended to the new points.

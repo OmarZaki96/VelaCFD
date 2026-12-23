@@ -1,0 +1,1 @@
+- Case files read without a case directory (for example `system/controlDict` read by blockMesh) resolve `<case>`, `<system>` and `<constant>` include tags against their own case, as OpenFOAM does.

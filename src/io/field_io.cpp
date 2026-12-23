@@ -3,10 +3,12 @@
 #include "vela/io/field_io.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 
 namespace fs = std::filesystem;
@@ -25,8 +27,8 @@ bool constraintFieldFits(const std::string& fieldType, const std::string& patchT
             if (patchType == t) return true;
         return false;
     };
-    if (fieldType == "wedge" || fieldType == "empty" || fieldType == "symmetry" ||
-        fieldType == "symmetryPlane" || fieldType == "processorCyclic")
+    if (fieldType == "wedge" || fieldType == "empty" || fieldType == "symmetry" || fieldType == "symmetryPlane" ||
+        fieldType == "processorCyclic")
         return patchType == fieldType;
     if (fieldType == "cyclic" || fieldType == "cyclicSlip" || fieldType == "nonuniformTransformCyclic")
         return in({"cyclic", "cyclicSlip", "nonuniformTransformCyclic"});
@@ -91,6 +93,13 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
     // writes it at run time (binary streams drop the type and the brackets).
+    // OpenFOAM 13 and v2412 keep the type: "nonuniform List<T> 0()" (binary:
+    // OpenFOAM 13 "List<T> \n0\n", v2412 "List<T> 0").
+    if (v.empty() && (foundationDialect() || esiVersion() >= 2412))
+        return "nonuniform List<" + std::string(elementTypeName(nComp, className)) +
+               (!opts.binary          ? "> 0()"
+                : foundationDialect() ? "> \n0\n"
+                                      : "> 0");
     if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
@@ -98,6 +107,16 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     std::string list;
     appendScalarList(list, v.data(), v.size() / nc, nComp, opts);
     if (!list.empty() && list.back() == '\n') list.pop_back();
+    // OpenFOAM 13 starts a long-form list ("N\n(...)") on its own line and
+    // ends an ASCII one with a new line before the ';'.
+    std::size_t i = 0;
+    while (i < list.size() && std::isdigit(static_cast<unsigned char>(list[i]))) ++i;
+    // OpenFOAM v2412 too (UList::writeList: binary always "\nN\n").
+    if ((foundationDialect() || esiVersion() >= 2412) && i > 0 && i < list.size() && list[i] == '\n') {
+        s += "\n" + list;
+        if (!opts.binary) s += "\n";
+        return s;
+    }
     s += list;
     return s;
 }
@@ -364,8 +383,10 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
-        s += "\nvalue           " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
-             ";\n\n";
+        // (OpenFOAM 13: one blank line after the dimensions, as elsewhere.)
+        s += (foundationDialect() ? "value           " : "\nvalue           ") +
+             fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
+             (foundationDialect() ? ";\n" : ";\n\n");
         s += fileFooter();
         writeFileContents(path, s, opts.compress);
         return;
@@ -390,11 +411,37 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 else
                     d.set(e->keyword(), e->stream());
             }
-            writeDictionary(s, d, 8, opts);
+            {
+                std::string text;
+                writeDictionary(text, d, 8, opts);
+                // OpenFOAM 13 writes an empty typed list in binary as
+                // "List<T> \n0\n" (the tokens come back as "List<T> 0\n()").
+                if (foundationDialect() && opts.binary)
+                    for (std::size_t at = text.find("> 0\n();"); at != std::string::npos;
+                         at = text.find("> 0\n();", at))
+                        text.replace(at, 7, "> \n0\n;");
+                // OpenFOAM 13 writes a Function1 (a sub-dictionary starting
+                // with its type) with writeKeyword: the keyword padded.
+                if (foundationDialect())
+                    for (const Entry* e : d.entries()) {
+                        if (!e->isDict() || e->dict().entries().empty() ||
+                            e->dict().entries().front()->keyword() != "type")
+                            continue;
+                        const std::string& kw = e->keyword();
+                        const std::string from = "        " + kw + "\n        {\n";
+                        const std::size_t at = text.find(from);
+                        if (at == std::string::npos) continue;
+                        text.replace(
+                            at, from.size(),
+                            "        " + kw + std::string(kw.size() < 15 ? 16 - kw.size() : 1, ' ') + "\n        {\n");
+                    }
+                s += text;
+            }
             if (p.hasValue && !p.valueInPlace) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }
+            if (!p.trailing.empty()) writeDictionary(s, p.trailing, 8, opts);
             s += "    }\n";
         }
     } else {

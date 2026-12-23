@@ -1,0 +1,1 @@
+- `vela reconstructPar` reconstructs OpenFOAM 13 processor meshes with non-conformal couples as OpenFOAM 13 does: moved points and `fvMesh/polyFaces` per time, couple patch values and surface fields (rotatingCube after three parallel foamRun steps identical).

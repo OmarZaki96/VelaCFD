@@ -1,0 +1,1 @@
+- `vela refineHexMesh` writes OpenFOAM v2412's forms for v2412 cases (log header and `pointBoundaryMesh` debug list, labelIOList layout of `cellLevel`/`pointLevel`, `level0Edge` spacing, binary `refinementHistory` and `level0Edge`) and now keeps cell zones in every dialect; gate `refineHexMesh2412`.

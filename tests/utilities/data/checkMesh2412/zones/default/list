@@ -1,0 +1,4 @@
+nonManifoldPoints.gz
+nonOrthoFaces.gz
+skewFaces.gz
+wrongOrientedFaces.gz

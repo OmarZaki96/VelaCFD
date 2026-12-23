@@ -661,6 +661,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "atmBoundaryLayerInletK",
             "atmBoundaryLayerInletEpsilon",
             "inletOutlet",
+            "zeroInletOutlet (OpenFOAM 13)",
             "uniformInletOutlet",
             "outletInlet",
             "mixed",
@@ -1144,6 +1145,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
+    if (t == "zeroInletOutlet") {
+        // OpenFOAM 13: inletOutlet towards zero (flux `phi`).
+        spec.inletValue = {T{}};
+        return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec, "zeroInletOutlet");
+    }
     if (t == "uniformInletOutlet") {
         // inletOutlet towards uniformInletValue, a Function1 of time
         // (refValue = uniformInletValue(t) at each update).
