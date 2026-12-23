@@ -900,6 +900,7 @@ void writeEnsightSurfaceSeries(const std::filesystem::path& foDir, const std::st
                                bool meshChanged, EnsightSurfaceSeries& series, const std::vector<Vec3>& points,
                                const std::vector<label>& conn, const std::vector<label>& offsets,
                                const std::vector<VtpArray>& arrays, bool v2412);
+struct TopoIsoSurface;
 
 class Surfaces : public FunctionObject {
 public:
@@ -944,9 +945,16 @@ private:
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
         bool isoCell = false;  // isoSurfaceCell: the cell algorithm, cell values only
-        long long generation = 0;              // iso geometry version (ensight series)
-        std::vector<Vec3> geomPoints;          // vtk: the surface's points
-        std::vector<label> conn, offsets;      // vtk: its polygons
+        // v2412 isoSurface with isoMethod topo: the iso values, filter,
+        // snapping and the cells outside bounds (blocked).
+        bool isoTopo = false;
+        std::vector<double> isoValues;
+        int topoFilter = 0;
+        bool topoSnap = true;
+        std::vector<char> topoBlocked;
+        long long generation = 0;          // iso geometry version (ensight series)
+        std::vector<Vec3> geomPoints;      // vtk: the surface's points
+        std::vector<label> conn, offsets;  // vtk: its polygons
         // patchInternalField with interpolate: per face, the cellPoint
         // weights (cell, 3 points, 4 weights) at the sample point of the
         // last face sampled in the same cell; per surface point, the faces
@@ -965,6 +973,7 @@ private:
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate);
     void buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
                                const std::string& file, const std::string& key);
     void cutIso(Surface& s);

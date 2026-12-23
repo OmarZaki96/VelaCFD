@@ -2,8 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of OpenFOAM v2412's default cuttingPlane algorithm
-# (isoMethod topo), which OpenFOAM v1912 (CI's) does not have: marching
+# Validation gate of OpenFOAM v2412's default cuttingPlane and isoSurface
+# algorithm (isoMethod topo), which OpenFOAM v1912 (CI's) does not have: marching
 # tetrahedra over the face-triangle/cell-centre decomposition, cut points
 # snapped to an edge end within 1% of the edge, and each cell's triangles
 # merged into the polygons of their outer loops (regularise diagcell, the
@@ -16,7 +16,8 @@
 # The case: a 2-D 0.1 x 0.1 m lid-driven box (20 x 20 graded cells,
 # icoFoam), 2 steps of 0.005 s. Six cuttingPlanes in the raw format (cell
 # values and, with interpolate, cellPoint point values; offsets; bounds;
-# regularise none and cell; snap false) and surfaceFieldValue
+# regularise none and cell; snap false), four isoSurfaces of p (isoValues,
+# bounds, regularise none and cell, isoSurfaceTopo) and surfaceFieldValue
 # (areaIntegrate(p), areaNormalIntegrate(U)) on two sampled cuttingPlanes,
 # within 1e-12 of the largest reference magnitude.
 # Must-fail control: plane a with regularise none (triangles) must FAIL.
@@ -84,6 +85,22 @@ functions
             f { type cuttingPlane; point (0.06 0.02 0.003); normal (0.3 1 0.5); interpolate false; snap false; }
         }
     }
+    isos
+    {
+        type surfaces; libs (sampling); writeControl timeStep; writeInterval 2;
+        surfaceFormat raw; fields (p U); interpolationScheme cellPoint;
+        surfaces
+        {
+            i1 { type isoSurface; isoField p; isoValue 0; interpolate true; }
+            i2
+            {
+                type isoSurface; isoField p; isoValues (-0.05 0.05); interpolate false;
+                bounds (0.01 0.01 -1) (0.09 0.08 1);
+            }
+            i3 { type isoSurface; isoField p; isoValue 0.02; interpolate false; regularise none; }
+            i4 { type isoSurfaceTopo; isoField p; isoValue -0.02; interpolate true; regularise cell; }
+        }
+    }
     flowA
     {
         type surfaceFieldValue; libs (fieldFunctionObjects); writeControl timeStep; writeInterval 1;
@@ -146,9 +163,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$of" && blockMesh > log.blockMesh 2>&1 && icoFoam > log.run 2>&1) ||
         { echo "OpenFOAM v2412 failed (see $of)"; exit 1; }
     rm -rf "${REF:?}"
-    mkdir -p "$REF/fields" "$REF/cuts" "$REF/flowA" "$REF/flowC"
+    mkdir -p "$REF/fields" "$REF/cuts" "$REF/isos" "$REF/flowA" "$REF/flowC"
     for f in U p phi; do cp "$of/$END/$f" "$REF/fields/"; done
     cp "$of/postProcessing/cuts/$END/"*.raw "$REF/cuts/"
+    cp "$of/postProcessing/isos/$END/"*.raw "$REF/isos/"
     cp "$of/postProcessing/flowA/0/surfaceFieldValue.dat" "$REF/flowA/"
     cp "$of/postProcessing/flowC/0/surfaceFieldValue.dat" "$REF/flowC/"
     echo "references written to $REF"
@@ -156,7 +174,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 # Rows of numbers of two files, within TOL of the largest reference
-# magnitude of each column (surfaceFieldValue: the end time's row; the
+# magnitude of each column (at least 1e-3 of the file's; surfaceFieldValue: the end time's row; the
 # reference also holds the first step's).
 compareTables() {  # <vela file> <reference file> [last: the last rows only]
     python3 - "$1" "$2" "$TOL" "${3:-}" <<'PY'
@@ -176,8 +194,10 @@ if len(a) != len(r) or any(len(x) != len(y) for x, y in zip(a, r)):
     print(f"  {name}: {len(a)} rows, reference {len(r)}  FAILED")
     sys.exit(1)
 worst = 0.0
+top = max([1e-300] + [abs(v) for y in r for v in y])
 for j in range(len(r[0]) if r else 0):
-    scale = max(abs(y[j]) for y in r) or 1.0
+    scale = max(abs(y[j]) for y in r)
+    scale = max(scale, 1e-3 * top)  # p on its 0 iso-surface is round-off
     worst = max([worst] + [abs(x[j] - y[j]) / scale for x, y in zip(a, r)])
 ok = worst <= tol
 print(f"  {name}: {len(r)} rows, rel {worst:.2e}" + ("" if ok else "  FAILED"))
@@ -196,8 +216,8 @@ runCase() {  # <dir>
 
 compareAll() {  # <dir>
     local c=$1 bad=0 f
-    for f in "$REF/cuts/"*.raw; do
-        compareTables "$c/postProcessing/cuts/$END/$(basename "$f")" "$f" || bad=1
+    for f in "$REF/cuts/"*.raw "$REF/isos/"*.raw; do
+        compareTables "$c/postProcessing/$(basename "$(dirname "$f")")/$END/$(basename "$f")" "$f" || bad=1
     done
     for f in flowA flowC; do
         compareTables "$(ls "$c/postProcessing/$f/"*/surfaceFieldValue.dat)" "$REF/$f/surfaceFieldValue.dat" last || bad=1
@@ -227,8 +247,8 @@ else
     fail=1
 fi
 if [ $fail = 0 ]; then
-    echo "v2412 topo cuttingPlane validation: PASS"
+    echo "v2412 topo cuttingPlane/isoSurface validation: PASS"
 else
-    echo "v2412 topo cuttingPlane validation: FAIL"
+    echo "v2412 topo cuttingPlane/isoSurface validation: FAIL"
     exit 1
 fi

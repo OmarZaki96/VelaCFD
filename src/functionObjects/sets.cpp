@@ -1426,6 +1426,86 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
+        if ((type == "isoSurface" || type == "isoSurfaceTopo") && io::v2412Dialect()) {
+            std::string method = type == "isoSurfaceTopo" ? "topo" : "default";
+            for (const char* k : {"isoMethod", "isoAlgorithm"})
+                if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
+            if (method == "topo" || method == "default") {
+                const std::string key = scope + "/surfaces/" + e->keyword();
+                if (parallel::nRanks() > 1)
+                    io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
+                for (const Patch& pp : host.polyMesh().patches) {
+                    if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" ||
+                        pp.type == "cyclicSlip")
+                        io::refuse("functionObjects",
+                                   d.path() + ": v2412 isoSurface (topo) on a mesh with " + pp.type + " patches");
+                }
+                for (const char* k : {"zone", "zones"})
+                    if (d.found(k))
+                        io::refuse("functionObjects", d.path() + "/" + k + ": v2412 isoSurface (topo) on cellZones");
+                if (d.getOrDefault<bool>("average", false))
+                    io::refuse("functionObjects", d.path() + "/average: v2412 isoSurface average true");
+                if (d.getOrDefault<bool>("triangulate", false))
+                    io::refuse("functionObjects", d.path() + "/triangulate: v2412 isoSurface triangulate true");
+                d.getOrDefault<bool>("simpleSubMesh", false);
+                d.findEntry("mergeTol");
+                d.findEntry("exposedPatchName");
+                Surface s;
+                s.name = e->keyword();
+                s.onCells = true;
+                s.iso = true;
+                s.isoTopo = true;
+                s.interpolate = d.getOrDefault<bool>("interpolate", false);
+                s.isoField = d.get<std::string>("isoField");
+                if (d.found("isoValues")) {
+                    s.isoValues = d.get<std::vector<double>>("isoValues");
+                    std::sort(s.isoValues.begin(), s.isoValues.end());
+                    s.isoValues.erase(std::unique(s.isoValues.begin(), s.isoValues.end()), s.isoValues.end());
+                } else {
+                    s.isoValues = {d.get<double>("isoValue")};
+                }
+                s.topoFilter = static_cast<int>(
+                    topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
+                               d.found("regularise"), TopoFilter::diagcell));
+                s.topoSnap = d.getOrDefault<bool>("snap", true);
+                if (const io::Entry* be = d.findEntry("bounds")) {
+                    std::vector<double> v;
+                    const std::string text = io::toString(be->stream());
+                    const char* c = text.c_str();
+                    while (*c) {
+                        char* end = nullptr;
+                        const double x = std::strtod(c, &end);
+                        if (end != c) {
+                            v.push_back(x);
+                            c = end;
+                        } else {
+                            ++c;
+                        }
+                    }
+                    if (v.size() != 6)
+                        throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
+                    const MeshGeometry geo = cutGeometry(host);
+                    s.topoBlocked.assign(static_cast<std::size_t>(host.polyMesh().nCells), 0);
+                    for (label k = 0; k < host.polyMesh().nCells; ++k) {
+                        const Vec3& x = geo.cellCentres[static_cast<std::size_t>(k)];
+                        if (!(x.x >= v[0] && x.y >= v[1] && x.z >= v[2] && x.x <= v[3] && x.y <= v[4] && x.z <= v[5]))
+                            s.topoBlocked[static_cast<std::size_t>(k)] = 1;
+                    }
+                }
+                if (s.interpolate && scheme != "cellPoint") {
+                    io::notices().approximated(file, key + "/interpolationScheme",
+                                               "surfaces: point values are interpolated with cellPoint, not " + scheme);
+                }
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                surfaces_.push_back(std::move(s));
+                continue;
+            }
+            if (method != "point") {
+                io::notices().approximated(
+                    file, scope + "/surfaces/" + e->keyword() + "/isoMethod",
+                    "surfaces: isoSurface isoMethod " + method + " is cut with the point algorithm");
+            }
+        }
         if (type == "isoSurface") {
             // v1912 sampledIsoSurface (point algorithm): cut at every write
             // from the iso field and its volPointInterpolation point values;
@@ -1855,15 +1935,37 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
 void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
-    const PolyMesh& mesh = host.polyMesh();
-    const TopoIsoSurface t = topoCuttingPlane(mesh, cutGeometry(host), d, point, normal);
+    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal);
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && scheme_ != "cellPoint") {
+        io::notices().approximated(file, key + "/interpolationScheme",
+                                   "surfaces: point values are interpolated with cellPoint, not " + scheme_);
+    }
+    fillTopo(s, t, interpolate);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
+        Host::StoredSurface st;
+        st.cells = t.cells;
+        for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+            std::vector<Vec3> fp;
+            for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+            st.Sf.push_back(foamFaceAreaNormal(fp));
+        }
+        st.nFaces = static_cast<long long>(t.cells.size());
+        host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
+    }
+}
+
+// A v2412 topological cut as the surface's geometry: face values are their
+// cells', point values (interpolate) cellPoint in the cell of the point's
+// first face (sampledSurface::sampleOnPoints).
+void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
+    const PolyMesh& mesh = host_.polyMesh();
     s.geomPoints = t.points;
     s.conn = t.conn;
     s.offsets.assign(t.offsets.begin() + 1, t.offsets.end());
     s.centres.clear();
     std::vector<label> firstCell(t.points.size(), -1);
-    std::vector<Vec3> Sf;
     for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
         std::vector<Vec3> fp;
         for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q) {
@@ -1872,9 +1974,9 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
             if (firstCell[static_cast<std::size_t>(pi)] < 0) firstCell[static_cast<std::size_t>(pi)] = t.cells[k];
         }
         s.centres.push_back(foamFaceCentre(fp));
-        Sf.push_back(foamFaceAreaNormal(fp));
     }
     s.faces.assign(t.cells);
+    s.pointCellWeights.clear();
     if (interpolate) {
         s.interpolate = true;
         s.cutPoints = s.geomPoints;
@@ -1882,17 +1984,6 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
         s.pointCellWeights.resize(s.cutPoints.size());
         for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
             s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
-        if (scheme_ != "cellPoint") {
-            io::notices().approximated(file, key + "/interpolationScheme",
-                                       "surfaces: point values are interpolated with cellPoint, not " + scheme_);
-        }
-    }
-    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
-        Host::StoredSurface st;
-        st.cells = t.cells;
-        st.Sf = std::move(Sf);
-        st.nFaces = static_cast<long long>(t.cells.size());
-        host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
     }
 }
 
@@ -2419,6 +2510,29 @@ void Surfaces::cutIso(Surface& s) {
         return;
     }
     const PolyMesh& mesh = host_.polyMesh();
+    if (s.isoTopo) {
+        // v2412 sampledIsoSurface (topo): the cells' values and their
+        // volPointInterpolation point values, one cut per iso value.
+        const MeshGeometry geo = cutGeometry(host_);
+        const std::vector<label> base = tetBasePointsOF13(mesh, geo);
+        std::vector<double> cv, pv;
+        for (scalar x : f->internalToHost()) cv.push_back(static_cast<double>(x));
+        for (scalar x : cellPoint_->pointValues(*f)) pv.push_back(static_cast<double>(x));
+        TopoIsoSurface all;
+        for (const double iso : s.isoValues) {
+            const TopoIsoSurface t =
+                isoSurfaceTopo(mesh, geo.cellCentres, base, cv, pv, iso, static_cast<TopoFilter>(s.topoFilter),
+                               s.topoSnap, s.topoBlocked, {});
+            const label shift = static_cast<label>(all.points.size()), cshift = static_cast<label>(all.conn.size());
+            all.points.insert(all.points.end(), t.points.begin(), t.points.end());
+            all.pointToVerts.insert(all.pointToVerts.end(), t.pointToVerts.begin(), t.pointToVerts.end());
+            for (const label q : t.conn) all.conn.push_back(q + shift);
+            for (std::size_t k = 1; k < t.offsets.size(); ++k) all.offsets.push_back(t.offsets[k] + cshift);
+            all.cells.insert(all.cells.end(), t.cells.begin(), t.cells.end());
+        }
+        fillTopo(s, all, s.interpolate);
+        return;
+    }
     IsoSurfaceValues v;
     for (scalar x : f->internalToHost()) v.cells.push_back(static_cast<double>(x));
     for (scalar x : f->boundaryToHost()) v.boundary.push_back(static_cast<double>(x));
