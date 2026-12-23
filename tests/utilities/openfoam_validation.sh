@@ -12144,8 +12144,8 @@ pd_pair() {  # name input-dir expect args... (PD_VELA_ARGS replaces vela's args)
         echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
     local ok=1 res
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.pd) || ok=0
-    # The log from "Feature:" on (OpenFOAM's banner and "Create mesh" lines dropped).
-    if ! diff <(sed -n '/^Feature:/,$p' "$WORK/$name.of/log.pd") "$WORK/$name.vela/log.pd" >/dev/null; then
+    # The log from "Create time" on (OpenFOAM's banner dropped).
+    if ! diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.pd") <(sed -n '/^Create time/,$p' "$WORK/$name.vela/log.pd") >/dev/null; then
         ok=0; res="$res
 log differs"
     fi
