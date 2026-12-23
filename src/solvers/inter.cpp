@@ -2063,6 +2063,9 @@ void InterSolver::step() {
     }
     const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
+    const bool topoOuter =
+        io::foundationDialect() && topoChanged_ && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     PressureCorrectorOptions o;
     o.transient = true;
@@ -2084,7 +2087,10 @@ void InterSolver::step() {
                 correctInterface();
             }
             profileMark("mesh motion");
-        } else if (outer == 1 && topoChanged_) {
+        } else if (topoChanged_ && (outer == 1 || topoOuter)) {
+            // OpenFOAM 13 (motionCorrector) repeats this in every outer
+            // corrector that moves the mesh (moveMeshOuterCorrectors), from
+            // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: gh and ghf of the new mesh; with
             // correctPhi the flux of the mapped Uf, CorrectPhi, the mixture.
             makeGh(false);

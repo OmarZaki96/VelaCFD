@@ -733,9 +733,9 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   sloshingTank2D tutorial match OpenFOAM 13 to 1e-9. `correctPhi` solves
   OpenFOAM 13's compressible pcorr equation (`ddt(psiByRho, pcorr)`, the
   previous step's `rAU`, the divergence of the step's start) but still
-  differs from OpenFOAM 13 by about 5e-9 per step, and a `noSlip` wall
-  that moves with the mesh (rather than `movingWallVelocity`) differs
-  more.
+  differs from OpenFOAM 13 by about 5e-9 per step. A `noSlip` wall that
+  moves with the mesh takes the mesh's normal velocity, as OpenFOAM 13's
+  (the rocking tank with `noSlip` walls matches to 5e-10).
 - With turbulence, each phase's conductivity gains `rho Cp nut` (OpenFOAM
   13's compressibleVoF transport model; there is no `alphat` field).
 - `prghEntrainmentPressure` (the entrainment total pressure under
@@ -1069,7 +1069,11 @@ static tank with sub-cycled alpha and an MRF annulus):
   floatingObject on 2 and 4 processors matches OpenFOAM 13's serial run to
   1e-8 over 5 steps on the tutorial mesh (gate
   `foundationFloatingObjectParallel`: 20 steps on a coarse copy against a
-  serial run). Non-conformal couples across processors (rotatingCube
+  serial run, and the serial run against OpenFOAM 13 to 5e-8). With
+  `moveMeshOuterCorrectors`, OpenFOAM 13 rebuilds the flux from `Uf` after
+  a refinement in every outer corrector, not only the first. Its `noSlip`
+  takes the mesh's normal velocity on a moving mesh
+  (`U = n meshPhi/|Sf|`). Non-conformal couples across processors (rotatingCube
   decomposed) still run as the cyclicAMI approximation described above;
   restarts with a mover and the refiner, and other movers with it, are
   refused.

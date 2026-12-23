@@ -19,7 +19,8 @@
 # - OpenFOAM 13 evaluates the processor patches after a change (no stale
 #   mapped values, unlike v1912).
 # The refinement history must be OpenFOAM 13's (stored from its serial
-# run), and each processor's alpha.water, U, p_rgh, phi, k and epsilon must
+# run), the serial run's alpha.water, U and p_rgh at 0.2 s must match
+# OpenFOAM 13's serial run (stored, with its mesh), and each processor's alpha.water, U, p_rgh, phi, k and epsilon must
 # match a serial Vela run of the same case cell by cell (compare_refined.py
 # --part), at 0.1 and 0.2 s. (OpenFOAM 13's own decomposed run of this case
 # departs from its serial run after the second refinement; on the tutorial
@@ -30,7 +31,8 @@
 #
 # The stored input (the mesh after OpenFOAM 13's blockMesh and subsetMesh,
 # the fields after its setFields) is data/foundationFloatingObject/case.
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored history.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored history and
+# the stored OpenFOAM 13 fields (data/foundationFloatingObject/of13).
 #
 # Usage: tests/io/foundation_floating_object_parallel_validation.sh <build-dir> [work-dir]
 
@@ -47,6 +49,8 @@ COMPARE="$HERE/../solvers/compare_refined.py"
 TOL=${VELA_FLOATING_OBJECT_TOL:-1e-7}
 TIMES="0.1 0.2"
 FIELDS="alpha.water U p_rgh phi k epsilon"
+REFTIME=0.2
+REFFIELDS="alpha.water U p_rgh"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 setUp() {  # dir
@@ -69,6 +73,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     setUp "$WORK/ref"
     (cd "$WORK/ref" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; tail -n 20 "$WORK/ref/log.foamRun"; exit 1; }
     history "$WORK/ref/log.foamRun" > "$DATA/changes.txt"
+    rm -rf "$DATA/of13"
+    mkdir -p "$DATA/of13/$REFTIME/polyMesh"
+    for f in $REFFIELDS; do gzip -9n -c "$WORK/ref/$REFTIME/$f" > "$DATA/of13/$REFTIME/$f.gz"; done
+    for f in points faces owner neighbour boundary; do
+        gzip -9n -c "$WORK/ref/$REFTIME/polyMesh/$f" > "$DATA/of13/$REFTIME/polyMesh/$f.gz"
+    done
     echo "history written to $DATA/changes.txt ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -113,6 +123,16 @@ for c in serial parallel; do
     fi
 done
 grep -q "Unrefined" "$DATA/changes.txt" || { echo "  the reference has no unrefinement"; fail=1; }
+rm -rf "$WORK/of13"
+mkdir -p "$WORK/of13/$REFTIME/polyMesh"
+for f in "$DATA/of13/$REFTIME"/*.gz; do gunzip -c "$f" > "$WORK/of13/$REFTIME/$(basename "$f" .gz)"; done
+for f in "$DATA/of13/$REFTIME"/polyMesh/*.gz; do gunzip -c "$f" > "$WORK/of13/$REFTIME/polyMesh/$(basename "$f" .gz)"; done
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$WORK/serial" "$REFTIME" "$WORK/of13" "$REFTIME" "$TOL" $REFFIELDS; then
+    echo "PASS floatingObject serial vs OpenFOAM 13 at $REFTIME s"
+else
+    echo "FAIL floatingObject serial vs OpenFOAM 13 at $REFTIME s"; fail=1
+fi
 if compareAll "$WORK/parallel"; then
     echo "PASS floatingObject on 2 processors ($(wc -l < "$DATA/changes.txt") mesh changes)"
 else
