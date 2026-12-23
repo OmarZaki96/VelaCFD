@@ -1564,7 +1564,7 @@ void SurfaceFieldValue::write() {
                     double s2 = 0;
                     for (std::size_t f = 0; f < nf; ++f) s2 += magSf_[f] * (at(f, c) - mean) * (at(f, c) - mean);
                     s2 = parallel::sum(static_cast<scalar>(s2));
-                    r = std::sqrt(s2 / den) / mean;
+                    r = std::sqrt(s2 / den) / (mean + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
                 }
                 o.v[c] = r;
             }

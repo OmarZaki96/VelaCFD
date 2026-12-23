@@ -725,6 +725,8 @@ public:
 
 private:
     void setCells();
+    void writeRegionFields() const;
+    bool writeFields_ = false;
     std::vector<std::string> fields_;
     std::string operation_, weightField_, region_;
     // OpenFOAM 13 cell selection (cellZone <name|all>): the header's
@@ -1052,6 +1054,7 @@ private:
         io::DimensionSet dims;
     };
     std::vector<std::string> fields_;
+    bool patterns_ = false;  // fields has regular expressions
     std::string pattern_;
     std::vector<Result> results_;
 };
@@ -1069,6 +1072,7 @@ public:
             r.s.reset();
             r.v.reset();
         }
+        executed_ = false;
     }
 
 private:
@@ -1079,6 +1083,7 @@ private:
         io::DimensionSet dims;
     };
     std::vector<Result> results_;
+    bool executed_ = false;
 };
 
 // flux: interpolate(U) & Sf of a vector field.
@@ -1275,11 +1280,18 @@ public:
     void attachMesh() override;
 
 private:
+    void writeV2412(const std::vector<scalar>& x);
+
     std::string field_;
     int nBins_ = 1;
     double min_ = 0, max_ = 0;
     bool hasMin_ = false, hasMax_ = false;
     std::vector<scalar> volumes_;
+    // v2412: the histogram model (equalBinWidth, unequalBinWidth) and the
+    // unequalBinWidth ranges.
+    std::string model_;
+    std::vector<std::pair<double, double>> ranges_;
+    bool headerWritten_ = false;
 };
 
 // regionSizeDistribution: the regions of a phase fraction field (cells
@@ -1678,10 +1690,31 @@ private:
     std::vector<scalar> volumes_;
     // cylindrical true: angular momentum (and writePosition's cyl_* fields).
     bool cylindrical_ = false, writePosition_ = false;
+    bool writeMomentum_ = false;  // v2412: the momentum field
     CylindricalSystem cs_;
     Vec3 angular_{};
     std::vector<Vec3> cellCentres_, faceCentres_;
     void report();  // log lines and the row of the momentum file
+};
+
+// norm (OpenFOAM v2412): the field divided by a norm (L1: sum of |x| over
+// the cells; L2/Lp: |x| per value; max: the largest |x| of cells and
+// boundary faces; composite: a Function1 of time; divisorField: a scalar
+// field), each stabilised by SMALL as OpenFOAM's stabilise.
+class Norm : public FunctionObject {
+public:
+    Norm(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "norm"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, result_, norm_, divisorField_;
+    double p_ = 2;
+    std::unique_ptr<fv::Function1<scalar>> divisor_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+    io::DimensionSet dims_;
 };
 
 // abort: ends the run when its file appears (nextWrite, writeNow or
@@ -1750,10 +1783,12 @@ private:
     io::DimensionSet dims_;
 };
 
-// blendingFactor: the blending factor of a field's convection scheme. None
-// of VelaCFD's schemes is blended (localBlended, CoBlended, ... are refused
-// by the solvers), so, as OpenFOAM v1912 for such schemes, the factor is 0
-// and every cell counts as "scheme 1".
+// blendingFactor: the blending factor of a field's convection scheme. For
+// CoBlended, as OpenFOAM, 1 - the smallest face factor of each cell
+// (evaluated at execute, with that step's deltaT and flux), and the cells
+// below tolerance, above 1 - tolerance and between counted. For schemes
+// that do not blend, as OpenFOAM, the factor stays 0 and every cell counts
+// as "scheme 1". localBlended and DEShybrid are refused.
 class BlendingFactor : public FunctionObject {
 public:
     BlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
@@ -1762,7 +1797,9 @@ public:
     void write() override;
 
 private:
-    std::string field_, scheme_;
+    std::string field_, scheme_, phiName_;
+    fv::DivScheme div_;  // CoBlended: the convection scheme
+    double tolerance_ = 1e-3;
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;

@@ -344,11 +344,33 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
     }
 }
 
+std::string FunctionObject::scopedName(const std::string& n) const {
+    if (io::v2412Dialect() && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
+    return name_ + ":" + n;
+}
+
+template <class T>
+const fv::VolField<T>* FunctionObject::oldTimeOf(const fv::VolField<T>* base, const std::string& name,
+                                                 std::map<std::string, OldTimeCopy<T>>& cache) const {
+    if (!base || base->nOldTimes() < 1) return nullptr;
+    OldTimeCopy<T>& c = cache[name];
+    if (!c.field) c.field = std::make_unique<fv::VolField<T>>(base->context(), name, T{}, "calculated");
+    if (c.timeIndex != base->timeIndex()) {
+        c.field->internal() = base->oldTime().clone();
+        c.field->boundary() = base->oldTimeBoundary().clone();
+        c.timeIndex = base->timeIndex();
+    }
+    return c.field.get();
+}
+
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
     if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
     if (it != host_.functionObjectScalars.end()) return it->second;
-    return host_.context().registry().scalarField(name);  // readFields
+    if (const fv::volScalarField* f = host_.context().registry().scalarField(name)) return f;  // readFields
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return oldTimeOf(scalarField(name.substr(0, name.size() - 2)), name, oldScalars_);
+    return nullptr;
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
@@ -357,7 +379,10 @@ const fv::volVectorField* FunctionObject::vectorField(const std::string& name) c
         if (const fv::volVectorField* f = rh->findRegionVectorField(name)) return f;
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
-    return host_.context().registry().vectorField(name);  // readFields
+    if (const fv::volVectorField* f = host_.context().registry().vectorField(name)) return f;  // readFields
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return oldTimeOf(vectorField(name.substr(0, name.size() - 2)), name, oldVectors_);
+    return nullptr;
 }
 
 void FunctionObject::publish(const fv::volScalarField& f, const io::DimensionSet* dims) const {
@@ -683,6 +708,7 @@ std::vector<std::string> availableTypes() {
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
                                   "lambVector",
+                                  "LambVector",
                                   "limitFields",
                                   "patchProbes",
                                   "mag",
@@ -691,6 +717,7 @@ std::vector<std::string> availableTypes() {
                                   "momentum",
                                   "multiFieldValue",
                                   "nearWallFields",
+                                  "norm",
                                   "particleDistribution",
                                   "pointHistory",
                                   "pressure",
@@ -858,7 +885,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
     if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
-    if (type == "lambVector") return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
+    if (type == "norm") return std::make_unique<Norm>(host, name, dict);
+    if (type == "lambVector" || type == "LambVector")
+        return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
     if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);
     if (type == "writeCellVolumes") return std::make_unique<FieldOperation>(host, name, dict, FO::cellVolumes);
     if (type == "turbulenceFields") return std::make_unique<TurbulenceFields>(host, name, dict);

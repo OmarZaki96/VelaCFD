@@ -843,7 +843,11 @@ from its first step. Other condition types are refused.
   centres, the bins' volume fractions and cell counts. The bin of a value
   is (value - min)/width truncated towards zero, so values up to one width
   below `min` count in the first bin (as v1912); others outside the range
-  are left out.
+  are left out. In a v2412 case (`model equalBinWidth` with `nBins`,
+  optional `min`/`max`, or `model unequalBinWidth` with `ranges`): one
+  `histogram.dat` table, a row per bin (time, |bin centre|, cell count,
+  volume fraction), no rows when no cell is binned; with only `max` given
+  `min` is 0, as v2412.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
@@ -946,12 +950,14 @@ from its first step. Other condition types are refused.
   (inside a box: to its nearest face). As v1912 every surfaceDistance
   object shares that one field, and `calculateCells no` leaves the cell
   values alone. Other geometry types are refused.
-- `blendingFactor` (`field`, `phi`, `result`): `blendingFactor(<field>)`
-  and `blendingFactor.dat` (cells using scheme 1, scheme 2 and blended).
-  None of VelaCFD's convection schemes is blended, so, as v1912 for such
-  schemes, the factor is 0 everywhere (zeroGradient patches) and every
-  cell counts as scheme 1; blended schemes (`localBlended`, `CoBlended`,
-  ...) are refused.
+- `blendingFactor` (`field`, `phi`, `result`, `tolerance`):
+  `blendingFactor(<field>)` and `blendingFactor.dat` (cells using scheme
+  1, scheme 2 and blended). For `CoBlended` the factor of a cell is 1 -
+  the smallest face blending factor of its faces, from that step's deltaT
+  and flux, and the cells below `tolerance`, above 1 - `tolerance` and
+  between are counted, as OpenFOAM. For schemes that do not blend, as
+  OpenFOAM, the factor is 0 everywhere (zeroGradient patches) and every
+  cell counts as scheme 1; `localBlended` and `DEShybrid` are refused.
 - `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
   copies of the fields whose values on the selected patches (written as
   `calculated`) are the cellPoint values at `distance` inside the domain
