@@ -5054,8 +5054,8 @@ WFEOF
     rd_pair reconstruct "$S/cavityDec" 2 pass -reconstruct
     rd_pair reconstructLatest "$S/cavityDec" 2 pass -reconstruct -latestTime
     rd_pair reconstructWithZero "$S/cavityDec" 2 pass -reconstruct -withZero
-    # Refused: redistributing an already decomposed case, scotch.
-    rd_pair redistribute "$S/cavityDec" 2 refuse
+    # Refused: scotch. (Redistributing a decomposed case: gate
+    # redistributePar, tests/parallel/redistribute_par_validation.sh.)
     cp -r "$S/cavity" "$S/cavityScotch" && dpdict "$S/cavityScotch" 2 scotch "2 1 1"
     rd_pair scotch "$S/cavityScotch" 2 refuse -decompose
     # Must-fail control: Vela splits in y, OpenFOAM in x.
