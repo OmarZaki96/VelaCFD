@@ -30,6 +30,9 @@ struct PatchCoupling {
     bool hasRotationAngle{false};
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
+    // v2412 cyclicAMI `fraction`: the part of the displacement a particle
+    // crossing the couple is advanced (untracked) on the receiving side.
+    scalar fraction{0};
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     bool hasScale{false};            // cyclicACMI (v2412): a `scale` PatchFunction1
     // The boundary-file entry holding `scale` (its PatchFunction1 is built

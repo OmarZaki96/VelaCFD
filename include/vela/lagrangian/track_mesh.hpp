@@ -74,6 +74,11 @@ public:
     // (TrackMeshView::amiReceive); empty to clear.
     void setAmiReceive(const std::vector<label>& receive);
     bool hasAmi() const { return !amiReceiveHost_.empty(); }
+    // v2412 pointFace: per boundary face, the neighbour faces of its AMI
+    // addressing (CSR offsets over the boundary faces, polyMesh faces) and
+    // its patch's AMI ownership (TrackMeshView::amiCand*); empty to clear.
+    void setAmiCandidates(const std::vector<label>& offsets, const std::vector<label>& faces,
+                          const std::vector<label>& owner, const std::vector<scalar>& fraction);
     // particle::stepFractionSpan of the current sub-cycle ((0, 1) outside).
     void setStepFractionSpan(scalar start, scalar scale) const {
         spanStart_ = start;
@@ -95,6 +100,10 @@ private:
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;
     Array<label> amiReceive_;
+    std::vector<label> amiCandOffsetsHost_, amiCandFacesHost_, amiOwnerHost_;
+    Array<label> amiCandOffsets_, amiCandFaces_, amiOwner_;
+    std::vector<scalar> amiFractionHost_;
+    Array<scalar> amiFraction_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;

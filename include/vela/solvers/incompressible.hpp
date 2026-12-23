@@ -583,6 +583,10 @@ public:
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
+    // Whether CorrectPhi runs after the motion (its correctUphiBCs evaluates
+    // the patches that fix U); moveMesh(true, ...) also serves solvers that
+    // only want the absolute flux Sf & Uf (DPMFoam with correctPhi off).
+    virtual bool correctPhiRuns() const { return true; }
     // fvc::makeRelative of the solver's flux phi after a move: phi -=
     // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
     virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }

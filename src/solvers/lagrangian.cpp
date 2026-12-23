@@ -5,6 +5,7 @@
 // uncoupledKinematicParcelFoam).
 #include "vela/solvers/lagrangian.hpp"
 
+#include <algorithm>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -99,8 +101,6 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     reportNotices(false);
 }
 
-namespace {
-
 // cyclicAMIPolyPatch::pointFace: v1912's AMI tgtPointFace/srcPointFace take
 // the first overlapping neighbour face that the ray (FULL_RAY) hits or
 // misses eligibly, which is the first face of the AMI addressing unless all
@@ -134,9 +134,34 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
             k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
     }
     tm.setAmiReceive(recv);
+    // v2412: every face of the addressing (pointFace rays them in order),
+    // and which side owns the couple (the lower patch index).
+    if (!io::v2412Dialect()) return;
+    std::vector<std::vector<label>> cand(static_cast<std::size_t>(nb));
+    std::vector<label> owner(static_cast<std::size_t>(nb), 0);
+    std::vector<scalar> fraction(static_cast<std::size_t>(nb), 0);
+    for (label g = 0; g < cp.nGhosts; ++g) {
+        const label f = cp.ghostFace[static_cast<std::size_t>(g)];
+        const label patch = pm.whichPatch(f);
+        const Patch& pt = pm.patches[static_cast<std::size_t>(patch)];
+        if (pt.type != "cyclicAMI") continue;
+        const auto nbIt = std::find_if(pm.patches.begin(), pm.patches.end(),
+                                       [&](const Patch& q) { return q.name == pt.coupling.neighbourPatch; });
+        const std::size_t bf = static_cast<std::size_t>(f - pm.nInternalFaces());
+        fraction[bf] = pt.coupling.fraction;
+        owner[bf] = nbIt != pm.patches.end() && patch < static_cast<label>(nbIt - pm.patches.begin()) ? 1 : 0;
+        for (label k = cp.donorOffsets[static_cast<std::size_t>(g)];
+             k < cp.donorOffsets[static_cast<std::size_t>(g) + 1]; ++k)
+            if (cp.donorFaces[static_cast<std::size_t>(k)] >= 0)
+                cand[bf].push_back(cp.donorFaces[static_cast<std::size_t>(k)]);
+    }
+    std::vector<label> off(static_cast<std::size_t>(nb) + 1, 0), faces;
+    for (std::size_t b = 0; b < cand.size(); ++b) {
+        faces.insert(faces.end(), cand[b].begin(), cand[b].end());
+        off[b + 1] = static_cast<label>(faces.size());
+    }
+    tm.setAmiCandidates(off, faces, owner, fraction);
 }
-
-}  // namespace
 
 // KinematicCloud::patchData: U's boundary values and fixesValue flags.
 void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld) {

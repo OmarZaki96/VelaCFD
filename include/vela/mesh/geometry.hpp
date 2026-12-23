@@ -52,6 +52,11 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);
 // they build the regions' meshes.
 using RegionMeshReader = std::function<std::shared_ptr<const PolyMesh>(const std::string& region)>;
 void setNonConformalRegionMeshReader(RegionMeshReader reader);
+// computePolyGeometry with the mesh's points replaced by `points` (one
+// per mesh point), then the stitch of computeGeometry.
+MeshGeometry computePolyGeometry(const PolyMesh& mesh, const Vec3* points);
+// The same with the mesh's points replaced by `points` (one per mesh point).
+MeshGeometry computeGeometry(const PolyMesh& mesh, const Vec3* points);
 
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);

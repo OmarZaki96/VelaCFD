@@ -794,8 +794,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
                                                 : updateMovingWallVelocity();
     if (!stitchMeshPhi.empty()) stitchedFaceVelocity(nonConformalStitchLayout(*mesh_), newStep);
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
-    // (the others when U is next corrected).
-    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
+    // (the others when U is next corrected). The update looks up the field
+    // named "U" only: a velocity named otherwise (DPMFoam's U.air) keeps
+    // its boundary values until it is next corrected.
+    if (walls && !correctPhi && !moveKeepsUBoundary_ && U.name() == "U") U.correctFixedValueBoundaries();
     if (amiTopo_) {
         // dynamicMotionSolverFvMeshAMI::update: U.correctBoundaryConditions(),
         // Uf = fvc::interpolate(U).
@@ -815,8 +817,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // correctUphiBCs (inside CorrectPhi): the patches that fix U are
         // evaluated with this absolute flux (their coefficients updated
         // again).
-        refreshMovingWallsCN(true);
-        U.correctFixedValueBoundaries();
+        if (correctPhiRuns()) {
+            refreshMovingWallsCN(true);
+            U.correctFixedValueBoundaries();
+        }
         correctPhiAfterMotion();
         makeFluxRelative(*phi_);
     }

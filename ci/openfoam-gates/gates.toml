@@ -335,6 +335,13 @@ script = "tests/lagrangian/v2412_mppic_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "dpmAmi"
+title = "OpenFOAM v2412 DPMDyMFoam with parcels crossing a turning cyclicAMI (mixerVessel slab) against stored v2412 references, v1912 refused"
+shard = "compressible-2"
+script = "tests/lagrangian/dpm_ami_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "v2412Forms"
 title = "OpenFOAM v2412 hConst Tref default (sonicFoam prism) and 2-D fvDOM solid angle (fireFoam smallPoolFire2D) against stored v2412 references"
 shard = "compressible-2"

@@ -4926,7 +4926,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             if (kind == 3) {
                                 // Not handled: particle::hitFace's default.
                                 if (r.constraint && m.amiReceive && m.amiReceive[s.face - m.nInternalFaces] != -2) {
-                                    if (!hitCyclicAMI(m, s, sv, ok)) keepP = false;
+                                    // hitFace(s): the whole step's displacement (v2412's
+                                    // AMI ray and fraction use it).
+                                    if (!hitCyclicAMI(m, s, sv, ok, sv)) keepP = false;
                                     if (!ok) break;
                                     continue;
                                 }

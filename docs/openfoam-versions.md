@@ -31,7 +31,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
-stops); MPPIC damping and packing corrections applied inside each tracking
+stops; on a moving mesh the tet moves with the mesh's own cell centres,
+not each cell's, and the hit cubic is solved as v2412's `cubicEqn` does,
+fused multiply-adds included; a particle that hits a cyclicAMI face is
+moved to where a ray along the whole step's displacement meets the faces
+the AMI weights name, then on by the patch's `fraction` of that
+displacement, untracked, and the AMI's point values enter the cell-point
+interpolation, gate `dpmAmi`); MPPIC damping and packing corrections applied inside each tracking
 step from fields built before the injection, the normal size distribution
 (`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
 point's random draws in v2412's order; DSMC's random points in a tet
