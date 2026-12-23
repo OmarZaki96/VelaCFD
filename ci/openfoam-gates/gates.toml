@@ -1928,6 +1928,13 @@ script = "tests/io/foundation_comfort_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "ageComfort"
+title = "age and comfort function objects (comfortHotRoom, hotRoomComfort) against stored OpenFOAM v2412 and OpenFOAM 13 results"
+shard = "solvers-2"
+script = "tests/functionObjects/age_comfort_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationPower"
 title = "OpenFOAM 13 power function object (face powers, divergences, domain integrals) against stored OpenFOAM 13 results"
 shard = "heat-b"

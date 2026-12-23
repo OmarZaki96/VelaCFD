@@ -202,10 +202,11 @@ private:
     std::vector<std::string> registeredPhases_;  // added to the field registry here
 };
 
-// OpenFOAM 13 age: the mean age of the fluid, div(phi, age) == rho (or 1
-// for a volumetric flux), with optional laminar plus turbulent diffusion,
-// solved to steady state at each execution from zero (or the age file of
-// the current time). Walls are zeroGradient, other patches zeroInletOutlet.
+// OpenFOAM 13 and v2412 age: the mean age of the fluid, div(phi, age) ==
+// rho (or 1 for a volumetric flux), with optional laminar plus turbulent
+// diffusion, solved to steady state at each execution from zero (or the age
+// file of the current time). Walls are zeroGradient, other patches
+// zeroInletOutlet (OpenFOAM 13) or inletOutlet with inletValue 0 (v2412).
 class Age : public FunctionObject {
 public:
     Age(Host& host, std::string name, const io::Dictionary& dict);
@@ -224,8 +225,10 @@ private:
     io::FieldData data_;
 };
 
-// OpenFOAM 13 comfort (EN ISO 7730): predicted mean vote PMV, predicted
-// percentage of dissatisfied PPD and draught rating DR from T and U.
+// OpenFOAM 13 and v2412 comfort (EN ISO 7730): predicted mean vote PMV,
+// predicted percentage of dissatisfied PPD and draught rating DR from T and
+// U; v2412 also clamps the cloth temperature to [10, 40] degC at each
+// iteration and writes the operative temperature Top.
 class Comfort : public FunctionObject {
 public:
     Comfort(Host& host, std::string name, const io::Dictionary& dict);
@@ -240,7 +243,7 @@ private:
     scalar tolerance_ = 1e-4;
     label maxClothIter_ = 100;
     scalar Icl_ = 0, fcl_ = 0;
-    std::unique_ptr<fv::volScalarField> PMV_, PPD_, DR_;
+    std::unique_ptr<fv::volScalarField> PMV_, PPD_, DR_, Top_;
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +

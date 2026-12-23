@@ -1,7 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// OpenFOAM 13's age and comfort function objects.
+// OpenFOAM 13's and v2412's age and comfort function objects.
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -42,9 +42,11 @@ scalar entryValue(const io::Dictionary& d, const char* key, scalar def) {
     return static_cast<scalar>(d.get<double>(key));
 }
 
-// D = rho (nut + mu/rho) (compressible) or nu + nut, cells and faces.
+// D = rho (nut + mu/rho) (compressible; v2412: rho nut + mu) or nu + nut,
+// cells and faces.
 void effectiveViscosity(fv::volScalarField& D, const fv::volScalarField* rho, const fv::volScalarField* mu, scalar nu,
                         const fv::volScalarField* nuField, const fv::volScalarField* nut) {
+    const bool v2412 = !io::foundationDialect();
     for (int part = 0; part < 2; ++part) {
         const bool cells = part == 0;
         scalar* o = cells ? D.internal().data() : D.boundary().data();
@@ -55,6 +57,11 @@ void effectiveViscosity(fv::volScalarField& D, const fv::volScalarField* rho, co
         const scalar* t = nut ? (cells ? nut->internal().data() : nut->boundary().data()) : nullptr;
         parallel_for(
             n, VELA_LAMBDA(label i) {
+                if (r && v2412) {
+                    // v2412 muEff = mut + mu, mut = rho nut.
+                    o[i] = t ? r[i] * t[i] + m[i] : m[i];
+                    return;
+                }
                 const scalar lam = r ? m[i] / r[i] : (v ? v[i] : nu);
                 const scalar nuEff = t ? t[i] + lam : lam;
                 o[i] = r ? r[i] * nuEff : nuEff;
@@ -96,9 +103,10 @@ std::vector<T> hostCopy(const T* p, label n) {
 Age::Age(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     phiName_ = dict.getOrDefault<std::string>("phi", "phi");
     rhoName_ = dict.getOrDefault<std::string>("rho", "rho");
-    if (dict.found("nCorrectors")) {
+    if (dict.found("nCorrectors") && io::foundationDialect()) {
         nCorr_ = dict.get<label>("nCorrectors");
     } else {
+        // (v2412 reads only nCorr.)
         nCorr_ = dict.getOrDefault<label>("nCorr", 5);
     }
     schemesField_ = dict.getOrDefault<std::string>("schemesField", "age");
@@ -110,6 +118,17 @@ Age::Age(Host& host, std::string name, const io::Dictionary& dict) : FunctionObj
         throw std::runtime_error("function object " + name_ + ": no density field " + rhoName_);
     if (diffusion_ && host.compressible() && !host.mu())
         io::refuse("functionObjects", dict.path() + ": age with diffusion in this solver (no viscosity field)");
+    // v2412 constrains and corrects the age with the case's fvOptions (and
+    // adds their source in incompressible cases): not ported for options
+    // that act on the age.
+    if (!io::foundationDialect() && host.caseOptions())
+        for (const auto& o : host.caseOptions()->options()) {
+            const auto& f = o->fieldNames();
+            if (std::find(f.begin(), f.end(), schemesField_) != f.end() ||
+                std::find(f.begin(), f.end(), "age") != f.end())
+                io::refuse("functionObjects",
+                           dict.path() + ": OpenFOAM v2412 age with fvOptions acting on age (" + o->name() + ")");
+        }
 }
 
 io::FieldData Age::ageData(const std::vector<double>& internal) const {
@@ -123,10 +142,12 @@ io::FieldData Age::ageData(const std::vector<double>& internal) const {
     for (const Patch& p : host_.context().patches()) {
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = isWallPatchType(p.type) ? "zeroGradient" : constraintPatchType(p.type) ? p.type : "zeroInletOutlet";
+        const char* open = io::foundationDialect() ? "zeroInletOutlet" : "inletOutlet";
+        pd.type = isWallPatchType(p.type) ? "zeroGradient" : constraintPatchType(p.type) ? p.type : open;
         io::Dictionary dd;
         dd.setText("type", pd.type);
-        if (pd.type == "zeroInletOutlet") {
+        if (pd.type == "inletOutlet") dd.setText("inletValue", "uniform 0");
+        if (pd.type == "zeroInletOutlet" || pd.type == "inletOutlet") {
             dd.setText("value", "uniform 0");
             pd.hasValue = true;
             pd.valueUniform = true;
@@ -259,6 +280,13 @@ void Comfort::execute() {
         }
         Trad = static_cast<scalar>(Tarea / area);
     }
+    const bool v2412 = !io::foundationDialect();
+    if (Trad < scalar(283.15) || Trad > scalar(313.15))
+        host_.log() << "--> FOAM Warning : functions/" << name_
+                    << ": The calculated mean wall radiation temperature is out of the\nbounds specified in EN ISO "
+                    << (v2412 ? "7730:2005" : "7730:2006")
+                    << "\nValid range is 10 degC < T < 40 degC\nThe actual value is: "
+                    << host_.num(Trad - scalar(273.15)) << "\n\n";
     const scalar M = scalar(58.15) * metabolicRate_;
     const scalar W = scalar(58.15) * extWork_;
     double meanU = 0;
@@ -295,8 +323,11 @@ void Comfort::execute() {
             prev[i] = Tcl[i];
             const double hcN = 2.38 * std::sqrt(std::sqrt(std::abs(Tcl[i] - Tof(i))));
             const double d = hcF[i] - hcN;
-            hc[i] = (d >= 0 ? 1.0 : 0.0) * hcF[i] + (d <= 0 ? 1.0 : 0.0) * hcN;
+            // pos(s) = s > 0 and neg0(s) = s <= 0 (OpenFOAM 13 and v2412).
+            hc[i] = (d > 0 ? 1.0 : 0.0) * hcF[i] + (d <= 0 ? 1.0 : 0.0) * hcN;
             Tcl[i] = ((f1 - f2) - IclF3Fcl * (pow4(Tcl[i]) - pow4Trad)) - (IclFcl * hc[i]) * (Tcl[i] - Tof(i));
+            // v2412: Tcl.clamp_range(283.15, 313.15) (cells and faces).
+            if (v2412) Tcl[i] = std::min(std::max(Tcl[i], 283.15), 313.15);
         }
         double dmax = 0;
         for (label i = 0; i < nc; ++i) dmax = std::max(dmax, std::abs(Tcl[i] - prev[i]));
@@ -350,6 +381,12 @@ void Comfort::execute() {
     make(PMV_, "PMV", pmv);
     make(PPD_, "PPD", ppd);
     make(DR_, "DR", dr);
+    if (v2412) {
+        // The operative temperature Top = (T + Trad)/2.
+        std::vector<double> top(nc + nb);
+        for (label i = 0; i < nc + nb; ++i) top[i] = 0.5 * (Tof(i) + Trad);
+        make(Top_, "Top", top);
+    }
 }
 
 void Comfort::write() {
@@ -358,6 +395,11 @@ void Comfort::write() {
     writeField(solvers::toFieldData(*PMV_, none));
     writeField(solvers::toFieldData(*PPD_, none));
     writeField(solvers::toFieldData(*DR_, none));
+    if (Top_) {
+        io::DimensionSet temperature;
+        temperature.exponents = {0, 0, 0, 1, 0, 0, 0};
+        writeField(solvers::toFieldData(*Top_, temperature));
+    }
 }
 
 }  // namespace vela::functionObjects
