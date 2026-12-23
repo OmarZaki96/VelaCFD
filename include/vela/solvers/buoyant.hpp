@@ -81,9 +81,13 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+
+public:  // (it holds an extended device lambda, which nvcc refuses in a protected member)
     // OpenFOAM 13 waveSurfacePressure's zeta (its patch values from the
     // conditions after each step).
     void syncZeta();
+
+protected:
     std::unique_ptr<fv::volVectorField> zeta_;
     io::FieldData zetaData_;
     bool zetaFromFile_ = false;
