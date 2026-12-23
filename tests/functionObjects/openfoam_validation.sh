@@ -264,6 +264,12 @@ setFunctions "$c" '
             lineBoth { type midPointAndFace; axis x; start (-0.01 0.01 0); end (0.05 0.01 0); }
             lineOutside { type face; axis distance; start (0.15 -0.05 0); end (0.15 0.05 0); }
             cloud1 { type cloud; axis xyz; points ((0.02 0.001 0) (0.12 -0.005 0) (0.25 0.01 0)); }
+            lineInside { type midPoint; axis x; start (0.0503 0.0011 0); end (0.0812 0.0021 0); }
+            lineInsideFace { type face; axis xyz; start (0.0503 0.0011 0); end (0.0812 0.0021 0); }
+            lineEndOnFace { type face; axis y; start (0.0611 0.0123 0); end (0.0611 0 0); }
+            lineEndOnFaceMid { type midPointAndFace; axis y; start (0.0611 0.0123 0); end (0.0611 0 0); }
+            cellsBox { type cellCentre; bounds (0.1 -0.01 -1) (0.12 0.01 1); }
+            cellsDist { type cellCentre; axis distance; bounds (0.2 0 -1) (0.21 0.01 1); }
         );
     }
     surf1
@@ -1622,9 +1628,9 @@ if command -v rhoPimpleFoam >/dev/null; then
     fi
     # The thermocoupleTestCase tutorial itself (buoyantPimpleFoam, fvDOM:
     # the bead reads the radiation model's G), on a 6x6x6 mesh with a second
-    # bead near the hot wall corner, the ODE solver tightened from the
-    # tutorial's rodas23 relTol 1e-8 (whose error shows at 1e-6) to RKCK45
-    # relTol 1e-12. Control: the bead epsilon x 1.001.
+    # bead near the hot wall corner, with the tutorial's ODE solver (rodas23,
+    # relTol 1e-8: its truncation error shows at 1e-6, so VelaCFD has to take
+    # OpenFOAM's adaptive steps). Control: the bead epsilon x 1.001.
     t="$WORK/thermocoupleTestCase"
     rm -rf "$t" "${t}_vela" "${t}_control"
     cp -r "$TUT/heatTransfer/buoyantPimpleFoam/thermocoupleTestCase" "$t" && chmod -R u+w "$t"
@@ -1635,9 +1641,8 @@ if command -v rhoPimpleFoam >/dev/null; then
     fd -entry writeInterval -set 0.3 "$t/system/controlDict"
     fd -entry writePrecision -set 12 "$t/system/controlDict"
     fd -entry functions/probes/probeLocations -set "((0.5 0.5 0.5) (0.03 0.05 0.97))" "$t/system/controlDict"
-    fd -entry functions/probes/solver -set RKCK45 "$t/system/controlDict"
-    fd -entry functions/probes/relTol -set 1e-12 "$t/system/controlDict"
     grep -q 'interpolationScheme cellPoint' "$t/system/controlDict" || { echo "thermocoupleTestCase: no cellPoint"; exit 1; }
+    grep -q 'solver *rodas23' "$t/system/controlDict" || { echo "thermocoupleTestCase: no rodas23"; exit 1; }
     for q in $(foamDictionary -entry solvers -keywords "$t/system/fvSolution"); do
         fd -entry "solvers/$q/tolerance" -set 1e-13 "$t/system/fvSolution"
         fd -entry "solvers/$q/relTol" -set 0 "$t/system/fvSolution"

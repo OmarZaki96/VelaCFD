@@ -15,6 +15,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/inter_iso.hpp"
@@ -44,8 +45,20 @@ void CompressibleInterSolver::readIsoAlphaControls() {
         if (ad.getOrDefault<bool>(k, false))
             io::refuse("isoAdvectionWrite", ad.sourceName() + ": " + k + " is not implemented yet");
     }
-    if (ad.findEntry("porosityEnabled") && ad.get<bool>("porosityEnabled"))
-        io::refuse("isoAdvectionPorosity", ad.sourceName() + ": porosityEnabled is not implemented yet");
+    // v2412 isoAdvection takes porosityEnabled from constant/porosityProperties
+    // (the alpha dictionary's entry is overridden). compressibleInterIsoFoam
+    // creates no porosity field, so OpenFOAM stops there.
+    (void)ad.findEntry("porosityEnabled");
+    const std::string pfile = case_.constantDir() + "/porosityProperties";
+    if (io::fileExists(pfile)) {
+        io::ParseOptions po;
+        po.caseDir = case_.dir();
+        if (io::readDictionary(pfile, po).getOrDefault<bool>("porosityEnabled", false))
+            io::refuse("isoAdvectionPorosity",
+                       pfile +
+                           ": porosityEnabled needs a porosity field, which compressibleInterIsoFoam does not "
+                           "create (OpenFOAM v2412 stops here too)");
+    }
 }
 
 void CompressibleInterSolver::isoAlphaEqn(scalar dt) {

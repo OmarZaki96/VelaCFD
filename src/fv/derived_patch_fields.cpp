@@ -2016,6 +2016,46 @@ void MappedFlowRatePatchField::updateCoeffs(const PatchUpdateArgs&) {
         mappedFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, nbrPhi_.data(), nullptr, refValue().data());
 }
 
+// ------------------------------------------- filmPyrolysisVelocityCoupled
+FilmPyrolysisVelocityPatchField::FilmPyrolysisVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "filmPyrolysisVelocityCoupled") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "filmPyrolysisVelocityCoupled");
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+}
+
+void FilmPyrolysisVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const FieldRegistry& reg = ctx_.registry();
+    // As v1912: nothing before the film and pyrolysis models exist.
+    if (!reg.filmPatchData() || !reg.mappedFlux() || size_ == 0) return;
+    const std::vector<double> alpha = reg.filmPatchData()(patchi_, "alpha");
+    const std::vector<double> Us = reg.filmPatchData()(patchi_, "Us");
+    std::vector<double> phi = reg.mappedFlux()(patchi_, "phiGas");
+    if (reg.massFlux(phiName_)) {
+        const VolField<scalar>* rho = reg.scalarField(rhoName_);
+        if (!rho)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": filmPyrolysisVelocityCoupled did not find the density " + rhoName_);
+        const std::vector<scalar> rb = rho->boundaryToHost();
+        for (label j = 0; j < size_; ++j) phi[static_cast<std::size_t>(j)] /= rb[static_cast<std::size_t>(bstart_ + j)];
+    }
+    const std::vector<Vec3>& Sf = ctx_.mesh().hostGeometry().faceAreas;
+    std::vector<Vec3> v(static_cast<std::size_t>(size_));
+    for (label j = 0; j < size_; ++j) {
+        const std::size_t k = static_cast<std::size_t>(j);
+        const Vec3 S = Sf[static_cast<std::size_t>(start_ + j)];
+        const scalar magSf = mag(S);
+        const Vec3 nf = S / magSf;
+        const scalar UAve = static_cast<scalar>(-phi[k]) / magSf;
+        const scalar a = static_cast<scalar>(alpha[k]);
+        const Vec3 uf{static_cast<scalar>(Us[3 * k]), static_cast<scalar>(Us[3 * k + 1]),
+                      static_cast<scalar>(Us[3 * k + 2])};
+        v[k] = a * uf + ((scalar(1) - a) * UAve) * nf;
+    }
+    refValue().assign(v);
+}
+
 PhaseHydrostaticPressurePatchField::PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi,
                                                                        const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, phaseHydrostaticSpec(ctx, patchi, spec),
@@ -3099,9 +3139,7 @@ FluxCorrectedVelocityPatchField::FluxCorrectedVelocityPatchField(const FvContext
                                                                  const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::zeroGradient, spec, "fluxCorrectedVelocity") {
     phiName_ = spec.dict ? word(*spec.dict, "phi", "phi") : std::string("phi");
-    if (spec.dict && spec.dict->findEntry("rho"))
-        io::refuse("fluxCorrectedVelocity", "patch " + patchName(ctx, patchi) +
-                                                ": fluxCorrectedVelocity with a mass flux (rho) is not implemented");
+    rhoName_ = spec.dict ? word(*spec.dict, "rho", "rho") : std::string("rho");
 }
 
 void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* boundary) const {
@@ -3116,12 +3154,17 @@ void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* bound
         return;
     }
     const scalar* ph = phi->values().data();
+    // A mass flux (compressible solvers) is divided by the patch density,
+    // as OpenFOAM's: n phi/(rho |Sf|).
+    const scalar* rho = ctx_.registry().massFlux(phiName_) ? patchValues(rhoName_) : nullptr;
     parallel_for(
         size_, VELA_LAMBDA(label i) {
             const label f = start + i;
             const Vec3 n = m.Sf[f] / m.magSf[f];
             const Vec3 u = internal[m.owner[f]];
-            b[i] = u - n * dot(n, u) + n * ph[f] / m.magSf[f];
+            // (n phi)/(rho |Sf|) in OpenFOAM's order.
+            const scalar d = rho ? rho[i] * m.magSf[f] : m.magSf[f];
+            b[i] = u - n * dot(n, u) + n * ph[f] / d;
         });
 }
 

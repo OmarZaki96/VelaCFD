@@ -118,7 +118,8 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
 void RunTime::adjustDeltaTForWrite() {
     const double wi = control_.writeInterval;
     if (wi <= 0) return;
-    const double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
         // OpenFOAM 13: allow up to 1% longer steps before splitting, and
@@ -384,7 +385,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
-    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking);
+    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
+                         setup.meshToMesh);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
@@ -453,7 +455,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
-    if (setup_.refiningMesh && !motion_) createRefinement();
+    if (setup_.refiningMesh && (!motion_ || motion_->refiner())) createRefinement();
+    if (motion_ && motion_->meshToMesh()) createMeshToMesh();
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
@@ -2057,6 +2060,7 @@ void IncompressibleSolver::writeFields() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
+    writeMeshToMeshMesh();
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {

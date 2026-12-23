@@ -449,12 +449,13 @@ void writeStlBinary(const TriSurfaceData& s, const std::string& path) {
 // line.
 struct ItemWriter {
     std::ostringstream& os;
+    int perLine = 6;
     int n = 0;
     template <class T>
     void put(T v) {
         if (n) os << ' ';
         os << v;
-        if (++n == 6) {
+        if (++n == perLine) {
             os << '\n';
             n = 0;
         }
@@ -465,13 +466,13 @@ struct ItemWriter {
     }
 };
 
-void writeVtk(const TriSurfaceData& s, const std::string& path, int prec) {
+void writeVtk(const TriSurfaceData& s, const std::string& path, int prec, int perLine) {
     const std::vector<Zone> zones = zonesOf(s);
     std::ostringstream os;
     os.precision(prec);
     os << "# vtk DataFile Version 2.0\nsurface written " << dateTime() << "\nASCII\nDATASET POLYDATA\n\n";
     os << "POINTS " << s.points.size() << " float\n";
-    ItemWriter w{os};
+    ItemWriter w{os, perLine};
     for (const P3& p : s.points)
         for (double c : p) w.put(static_cast<float>(c));
     w.flush();
@@ -519,7 +520,7 @@ TriSurfaceData readTriSurface(const std::string& in, const char* tool) {
 
 std::string surfaceExt(const std::string& path) { return extOfPath(path); }
 
-void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision) {
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision, int vtkPerLine) {
     const std::string ext = extOfPath(path);
     if (ext == "obj")
         writeObj(s, path, precision);
@@ -528,7 +529,7 @@ void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sort
     else if (ext == "stlb")
         writeStlBinary(s, path);
     else if (ext == "vtk")
-        writeVtk(s, path, precision);
+        writeVtk(s, path, precision, vtkPerLine);
     else
         throw std::runtime_error("cannot write surface format ." + ext);
 }

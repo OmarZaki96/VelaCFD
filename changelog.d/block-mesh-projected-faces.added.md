@@ -1,1 +1,0 @@
-- `vela blockMesh` projects block faces onto sphere and cylinder geometry (`faces ( project ... )`) and projects edges with OpenFOAM's iterative arc-length correction, as OpenFOAM v1912 and v2412 do; the sphere, sphere7 and sphere7ProjectedEdges tutorials are identical, and gate `blockMesh2412` gains two projection cases.
