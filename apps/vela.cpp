@@ -60,6 +60,7 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/savage_hutter.hpp"
 #include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
@@ -150,6 +151,7 @@
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
 #include "vela/utilities/refinement_level.hpp"
+#include "vela/utilities/release_area_mapping.hpp"
 #include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/select_cells.hpp"
@@ -161,6 +163,7 @@
 #include "vela/utilities/set_waves.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/single_cell_mesh.hpp"
+#include "vela/utilities/slope_mesh.hpp"
 #include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/snappy_hex_mesh_config.hpp"
@@ -223,6 +226,7 @@ enum class Kind {
     surfactant,
     sphereSurfactant,
     liquidFilm,
+    savageHutter,
     compressibleInter,
     compressibleInterDyM,
     compressibleInterIso,
@@ -436,6 +440,7 @@ const std::vector<Application> applications = {
     {"surfactantFoam", Kind::surfactant, "finite-area passive scalar transport on a surface (constant/faMesh)"},
     {"sphereSurfactantFoam", Kind::sphereSurfactant, "surfactantFoam on a sphere with a set flow (constant/faMesh)"},
     {"liquidFilmFoam", Kind::liquidFilm, "finite-area thin liquid film driven by gravity and surface tension"},
+    {"faSavageHutterFoam", Kind::savageHutter, "finite-area shallow granular flow (avalanche module, Savage-Hutter)"},
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -740,6 +745,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     const bool hasG = fs::exists(caseDir + "/constant/g");
     if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
     if (module == "fluid" || module == "isothermalFluid") {
+        // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
+        if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
     }
@@ -783,7 +790,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "XiFluid") return "XiFoam";
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
-    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "shockFluid") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "rhoCentralDyMFoam" : "rhoCentralFoam";
+    }
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
@@ -838,6 +854,7 @@ std::string applicationOf(const std::string& caseDir) {
             }
         }
         const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        if (steady) io::setFoundationSteadyCorrectors(true);
         io::setFoundationDialect(true);
         std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
         return app;
@@ -872,6 +889,10 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
     io::setEsiVersion(version);
     io::readOptimisationSwitches(caseDir);
+    // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
+    // where they differ from v1912's (wall distance across touching wall
+    // patches, ...).
+    if (forced.empty() && version >= 2306) io::setV2412Dialect(true);
     // v1912 is the default and prints nothing (v1912 logs stay as they were).
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
@@ -963,6 +984,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str(), out);
             case Kind::liquidFilm:
                 return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str(), out);
+            case Kind::savageHutter:
+                return apps::runSolver<solvers::SavageHutterSolver>(o, label.c_str(), out);
             case Kind::fire:
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str(), out);
             case Kind::inter:
@@ -1322,6 +1345,10 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshExport(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "singleCellMesh")
         return utilities::runSingleCellMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "slopeMesh")
+        return utilities::runSlopeMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "releaseAreaMapping")
+        return utilities::runReleaseAreaMapping(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToGMV")
         return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")

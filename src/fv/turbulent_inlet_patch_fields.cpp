@@ -1220,7 +1220,9 @@ void RandomTurbulentInletPatchField<T>::relax() {
     out.reserve(s.cur.size());
     std::vector<std::array<double, 3>> r(s.cur.size());
     for (auto& ri : r)
-        for (int c = 0; c < nc; ++c) cmpt(ri, c) = s.rnd.sample01();
+        // OpenFOAM 13's randomGenerator draws one number per component
+        // (scalar01 = sample / 2^31); v1912's Random combines two.
+        for (int c = 0; c < nc; ++c) cmpt(ri, c) = io::foundationDialect() ? s.rnd.sample01Of13() : s.rnd.sample01();
     for (std::size_t i = 0; i < s.cur.size(); ++i) {
         const auto& ref = s.ref[i];
         double magRef = 0;

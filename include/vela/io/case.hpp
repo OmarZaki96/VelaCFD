@@ -92,6 +92,12 @@ void setEsiVersion(int version);
 void readOptimisationSwitches(const std::string& caseDir);
 bool useCombinedWallPatch();
 int esiVersion();
+// The steady OpenFOAM Foundation run maps to a solver that runs every
+// PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
+// SIMPLE mode does (buoyant fluids); otherwise one corrector is run, with
+// a notice.
+void setFoundationSteadyCorrectors(bool on);
+bool foundationSteadyCorrectors();
 // v2412's rules apply where v2412 computes something differently from
 // v1912: for a case whose banner names v2412 or later (esiVersion(), not a
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's

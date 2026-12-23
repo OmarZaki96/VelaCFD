@@ -983,6 +983,13 @@ script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLES"
+title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_les_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFDamping"
 title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1036,6 +1043,13 @@ name = "foundationReverseBurner"
 title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_reverse_burner_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationSteadyHeatTransfer"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1110,7 +1124,7 @@ estimate = 2
 
 [[gate]]
 name = "foundationShockFluid"
-title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms, moving mesh with a meshToMesh swap) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_shock_fluid_validation.sh"
 estimate = 1
@@ -1452,11 +1466,18 @@ script = "tests/multiphase/compressible_inter_iso_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "hPolynomialV2412"
+title = "hPolynomial enthalpy reference through liquid evaporation (reactingParcelFoam, OpenFOAM v2412)"
+shard = "heat-b"
+script = "tests/lagrangian/hpolynomial_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_v2412_validation.sh"
-estimate = 2
+estimate = 3
 
 [[gate]]
 name = "icoReactingMultiphase"
@@ -1646,6 +1667,13 @@ title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileS
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "avalanche"
+title = "avalanche module (slopeMesh, releaseAreaMapping, faSavageHutterFoam; every friction, entrainment and deposition model) vs stored v1912 references"
+shard = "solvers-2"
+script = "tests/finiteArea/avalanche_validation.sh"
+estimate = 10
 
 [[gate]]
 name = "filmShell"
