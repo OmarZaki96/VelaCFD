@@ -27,6 +27,7 @@ struct SolverControls {
     // vector equation solved as one system (solver PBiCCCG), with a
     // tolerance and relTol per component.
     bool coupled = false;
+    bool noNorm = false;  // v2412 `norm none`: residuals are not normalised
     scalar cmptTolerance[3] = {1e-6, 1e-6, 1e-6};
     scalar cmptRelTol[3] = {0, 0, 0};
 

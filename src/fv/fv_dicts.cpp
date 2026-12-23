@@ -68,11 +68,13 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
     // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
-    // usual normFactor (the only one v1912 has).
+    // usual normFactor (the only one v1912 has); none divides by 1.
     if (d.found("norm")) {
         const std::string norm = d.get<std::string>("norm");
-        if (norm != "default" && norm != "L1_scaled")
-            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled)");
+        if (norm == "none")
+            c.noNorm = true;
+        else if (norm != "default" && norm != "L1_scaled")
+            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled, none)");
     }
     d.readIfPresent("nSweeps", c.nSweeps);
     // GAMG settings sit at the top level for "solver GAMG", and inside the
