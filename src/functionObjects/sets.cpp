@@ -127,11 +127,18 @@ PlaneCutCells planeCutCells(const PolyMesh& mesh, const Vec3& p0, const Vec3& n)
                 label a = v[k], b = v[(k + 1) % m];
                 if (side[sz(a)] == side[sz(b)]) continue;
                 if (side[sz(b)] < side[sz(a)]) std::swap(a, b);  // a on the lower side
+                // OpenFOAM decides by the intersection fraction along the
+                // edge, not by the sides: a point within 1e-15 of the
+                // plane can still be cut "between" (both versions).
+                const Vec3& pa = mesh.points[sz(a)];
+                const double den0 = static_cast<double>(dot(mesh.points[sz(b)] - pa, n));
+                const double den = den0 >= 0 ? den0 + 1e-300 : den0 - 1e-300;  // stabilise(VSMALL)
+                const double alpha = static_cast<double>(dot(p0 - pa, n)) / den;
                 std::pair<label, label> key;
-                if (side[sz(a)] == 1) {
+                if (alpha < tol) {
                     key = {a, a};  // leaves the plane forwards
                     type |= 1u;
-                } else if (side[sz(b)] == 1) {
+                } else if (alpha >= 1 - tol) {
                     key = {b, b};  // reaches the plane from behind
                     type |= 2u;
                 } else {
@@ -1541,8 +1548,8 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     } else if (mode == "uniform") {
         offset = d.get<Vec3>("offset");
     } else {
-        io::refuse("functionObjects", d.path() + ": patchInternalField offsetMode " + mode +
-                                          " is not supported (normal, uniform)");
+        io::refuse("functionObjects",
+                   d.path() + ": patchInternalField offsetMode " + mode + " is not supported (normal, uniform)");
     }
     if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": patchInternalField in decomposed runs");
     const std::size_t nf = faces.size();
@@ -1552,12 +1559,14 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     std::vector<label> cellFaceOff(static_cast<std::size_t>(mesh.nCells) + 1, 0), cellFaceList;
     {
         std::vector<char> want(static_cast<std::size_t>(mesh.nCells), 0);
-        for (label b : faces) want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
+        for (label b : faces)
+            want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
         const label nFaces = mesh.nFaces();
         for (label f = 0; f < nFaces; ++f) {
             if (want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
                 ++cellFaceOff[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]) + 1];
-            if (f < mesh.nInternalFaces() && want[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
+            if (f < mesh.nInternalFaces() &&
+                want[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
                 ++cellFaceOff[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)]) + 1];
         }
         for (std::size_t c = 0; c < static_cast<std::size_t>(mesh.nCells); ++c) cellFaceOff[c + 1] += cellFaceOff[c];
@@ -1565,10 +1574,12 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
         std::vector<label> fill(cellFaceOff.begin(), cellFaceOff.end() - 1);
         for (label f = 0; f < nFaces; ++f) {
             const label o = mesh.owner[static_cast<std::size_t>(f)];
-            if (want[static_cast<std::size_t>(o)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(o)]++)] = f;
+            if (want[static_cast<std::size_t>(o)])
+                cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(o)]++)] = f;
             if (f < mesh.nInternalFaces()) {
                 const label n = mesh.neighbour[static_cast<std::size_t>(f)];
-                if (want[static_cast<std::size_t>(n)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = f;
+                if (want[static_cast<std::size_t>(n)])
+                    cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = f;
             }
         }
     }
@@ -1582,7 +1593,8 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
         samples[k] = x;
         const label c = mesh.owner[static_cast<std::size_t>(f)];
         bool inside = true;
-        for (label q = cellFaceOff[static_cast<std::size_t>(c)]; q < cellFaceOff[static_cast<std::size_t>(c) + 1] && inside; ++q) {
+        for (label q = cellFaceOff[static_cast<std::size_t>(c)];
+             q < cellFaceOff[static_cast<std::size_t>(c) + 1] && inside; ++q) {
             const label g = cellFaceList[static_cast<std::size_t>(q)];
             const Vec3 Sg = geo.faceAreas[static_cast<std::size_t>(g)];
             const scalar dd = dot(x - geo.faceCentres[static_cast<std::size_t>(g)], Sg);
@@ -1851,6 +1863,13 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     } else if (d.findEntry("cell")) {
         algo = d.get<bool>("cell") ? "cell" : "point";
     }
+    if (io::v2412Dialect() && !d.found("isoAlgorithm") && !d.found("cell")) {
+        // v2412: isoMethod, default topo (a different cut of the cells).
+        const std::string m = d.getOrDefault<std::string>("isoMethod", "topo");
+        if (m != "cell")
+            io::notices().approximated(d, "isoMethod",
+                                       "distanceSurface: isoMethod " + m + " is cut with the cell method");
+    }
     if (algo != "cell") {
         skip("isoAlgorithm", "isoAlgorithm " + algo + " is not implemented (cell is)");
         return;
@@ -1861,8 +1880,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     if (d.findEntry("regularise")) {
         const std::string r = d.get<std::string>("regularise");
         static const std::set<std::string> no{"false", "off", "no", "n", "f", "none"};
-        static const std::set<std::string> yes{"true",     "on",  "yes",       "y",      "t",
-                                               "cell",     "diagcell", "partial", "full"};
+        static const std::set<std::string> yes{"true", "on", "yes", "y", "t", "cell", "diagcell", "partial", "full"};
         if (no.count(r)) {
             regularise = false;
         } else if (!yes.count(r)) {
@@ -1913,8 +1931,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     for (std::size_t k : order) st.push_back({t.faces[k][0], t.faces[k][1], t.faces[k][2]});
 
     const PolyMesh& mesh = host.polyMesh();
-    const IsoSurface iso =
-        distanceSurface(mesh, computeGeometry(mesh), sp, st, distance, signedDistance, regularise);
+    const IsoSurface iso = distanceSurface(mesh, computeGeometry(mesh), sp, st, distance, signedDistance, regularise);
     Surface s;
     s.name = name;
     s.onCells = true;
