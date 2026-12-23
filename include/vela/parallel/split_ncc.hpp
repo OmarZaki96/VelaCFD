@@ -5,8 +5,10 @@
 // decomposePar gives each processor the nonConformalCyclic patches of its
 // part and one nonConformalProcessorCyclic patch per neighbouring processor
 // and couple (both with no faces until stitched). Every processor here
-// stitches the whole mesh (the undecomposed constant/polyMesh, at the moved
-// points on a moving mesh) exactly as a serial run does, and keeps its part:
+// stitches the couples of the whole mesh (the undecomposed
+// constant/polyMesh, at the moved points on a moving mesh) exactly as a
+// serial run does, from the faces and points around them only, and keeps
+// its part:
 // - the stitched faces whose two original faces are both its own go on its
 //   nonConformalCyclic patches, in the serial run's order;
 // - those whose other side is on processor r go on its
@@ -38,8 +40,14 @@ struct DecomposedNcc {
     std::vector<label> cellLocal;
     // Global face -> this processor's face (-1 where it has none).
     std::vector<label> localFace;
-    // The whole mesh's geometry, stitched (its stitch result in
-    // globalGeometry.stitch).
+    // The part of the whole mesh the stitch needs (the faces at the couples'
+    // original and cyclic patches, the cells next to the original faces):
+    // its points are gathered after each move and only it is stitched, so
+    // the cost per move follows the couples' size, not the mesh's.
+    // (Couples between regions, nonConformalMappedWall, stitch the whole
+    // mesh with the other regions instead: globalGeometry.)
+    struct CoupleRegion;
+    std::shared_ptr<CoupleRegion> couples;
     MeshGeometry globalGeometry;
     bool geometryValid = false;
     // A foamMultiRun region's context: its name, and the whole mesh's

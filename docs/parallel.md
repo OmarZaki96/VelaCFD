@@ -282,8 +282,9 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   `nonConformalProcessorCyclic` patches (one per couple patch and pair of
   processors that hold its two original patches), and runs decomposed by
   OpenFOAM 13 read as they are. Every process holds the undecomposed mesh
-  and stitches it whole, as a serial run does (on a moving mesh again after
-  every move, from every process's moved points), and keeps its part: the
+  and stitches its couples as a serial run does, from the faces around the
+  couples' original patches only (on a moving mesh again after every move,
+  gathering only those faces' moved points), and keeps its part: the
   stitched faces whose two sides are its own on its `nonConformalCyclic`
   patches, the others on its `nonConformalProcessorCyclic` patch to the
   other side's process, whose ghosts an `AmiHalo` fills. On a moving mesh
