@@ -234,6 +234,14 @@ void MixedPatchField<T>::materialise() const {
 }
 
 template <class T>
+void MixedPatchField<T>::startFromCells() {
+    if (implicit_)
+        vf0_ = 0;
+    else
+        fillArray(valueFraction_, this->size_, scalar(0));
+}
+
+template <class T>
 std::string MixedPatchField<T>::type() const {
     return typeName_;
 }
@@ -1131,7 +1139,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "alphatFilmWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
-    if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
+    if (t == "inletOutlet") {
+        auto f = std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
+        if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
+        return f;
+    }
     if (t == "zeroInletOutlet") {
         // OpenFOAM 13: inletOutlet towards zero (flux `phi`).
         spec.inletValue = {T{}};
@@ -1176,7 +1188,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "outletInlet") {
         if (spec.inletValue.empty()) spec.inletValue = spec.value;
-        return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
+        auto f = std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
+        if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
+        return f;
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
     if (t == filmPyrolysisTemperatureType()) {
