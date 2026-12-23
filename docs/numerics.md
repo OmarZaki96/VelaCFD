@@ -678,7 +678,12 @@ These change iteration counts slightly but not the converged solution:
    less than 5%. Smaller or looser systems, asymmetric ones, and any setting
    the entry gives itself keep OpenFOAM's iteration path, so such cases
    give the same bits as `solverSelection exact`. A switch is reported as
-   a notice. The default is `auto`; `solverSelection exact;` (or
+   a notice. CPU builds never switch `krylovAcceleration` on by
+   themselves (`VELA_AUTO_KRYLOV_MIN_CELLS` or the entry still can): on 4
+   CPU threads plain GAMG was as fast or faster on every case measured,
+   1.66x on turbulentFlatPlate (210k cells, aspect ratio 20k, relTol
+   0.01), 1.40x on simpleFoam motorBike (354k), 1.30x on pimpleFoam
+   pitzDaily (12k) and 1.10x at 196k, with the same residuals. The default is `auto`; `solverSelection exact;` (or
    `VELA_SOLVER_SELECTION=exact`) keeps OpenFOAM's iteration path on every
    system. The OpenFOAM validation gates pin `exact` and the
    `solverSelection` gate checks that `auto` converges to OpenFOAM's
