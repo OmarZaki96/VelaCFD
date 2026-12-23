@@ -26,6 +26,10 @@
 # (localEuler, OpenFOAM 13's reciprocal time step from |phi|) with
 # kOmegaSST and a nutkRoughWallFunction on the body (OpenFOAM 13's limits),
 # 3 steps.
+# A fifth case runs the first on a mesh whose inner points are shifted by up
+# to a third of a cell (stored points), with a thin motion band (inner and
+# outer distance 0.02 and 0.15) and converged alpha solves: warped faces,
+# non-orthogonal corrections and the moving-mesh flux of warped faces.
 # Must-fail control: the cuboid mass 15 -> 15.03 kg (density 500 -> 501).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -236,6 +240,15 @@ EOF
             'atmosphere { type calculated; value uniform 7.5e-5; }'
         return 0
     fi
+    if [ "${3:-}" = warped ]; then
+        # Converged alpha solves: six fixed iterations leave different
+        # iterates on the warped mesh (Vela's DILU is multicolour).
+        sed -i 's/tolerance 1e-300; relTol 0; maxIter 6; minIter 1;/tolerance 1e-16; relTol 0; maxIter 100; minIter 1;/' \
+            "$c/system/fvSolution"
+        sed -i 's/innerDistance 0.05;/innerDistance 0.02;/; s/outerDistance 0.35;/outerDistance 0.15;/' \
+            "$c/constant/dynamicMeshDict"
+        return 0
+    fi
     [ "${3:-}" = forced ] || return 0
     { header dictionary waveProperties
       cat <<'EOF'
@@ -262,13 +275,39 @@ EOF
     } > "$c/constant/fvModels"
 }
 
+warpPoints() {  # polyMesh dir: shift the points not on the boundary
+    python3 - "$1" <<'EOF'
+import math, re, sys
+d = sys.argv[1]
+def body(f):
+    s = open(f).read()
+    i = s.index("\n(\n")
+    return s[:i], int(s[:i].split()[-1]), s[i + 3:]
+head, n, rest = body(d + "/points")
+pts = [[float(x) for x in m.split()] for m in re.findall(r"\(([^()]*)\)", rest)[:n]]
+_, nf, frest = body(d + "/faces")
+faces = [[int(x) for x in m.split()] for m in re.findall(r"\d+\(([^()]*)\)", frest)[:nf]]
+_, nInt, _ = body(d + "/neighbour")
+onBoundary = set(v for f in faces[nInt:] for v in f)
+h = 1.0 / 12
+with open(d + "/points", "w") as out:
+    out.write(head + "\n(\n")
+    for i, p in enumerate(pts):
+        if i not in onBoundary:
+            p = [p[k] + 0.35 * h * math.sin(1.7 * i + 2.3 * k) for k in range(3)]
+        out.write("(%s)\n" % " ".join("%.17g" % x for x in p))
+    out.write(")\n")
+EOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/forced"
-    mkdir -p "$REF/shaken" "$REF/lts"
-    for v in plain forced shaken lts; do
+    mkdir -p "$REF/shaken" "$REF/lts" "$REF/warped"
+    for v in plain forced shaken lts warped; do
         d="$REF"; [ $v != plain ] && d="$REF/$v"
         setUp "$WORK/ref-$v" 15 $v
         (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+            { [ $v != warped ] || warpPoints constant/polyMesh; } &&
             setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
         if [ $v = shaken ]; then
@@ -281,16 +320,17 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         fi
         for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$d/$f.gz"; done
         cp "$WORK/ref-$v/$END/uniform/rigidBodyMotionState" "$d/rigidBodyMotionState"
+        [ $v = warped ] && gzip -9 -n -c "$WORK/ref-$v/constant/polyMesh/points" > "$d/points.gz"
     done
     gzip -9 -n -c "$WORK/ref-plain/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
-runVela() {  # dir
+runVela() {  # dir [points.gz]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         "$BUILD/vela" subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
-        gunzip -c "$REF/points.gz" > constant/polyMesh/points &&
+        gunzip -c "${2:-$REF/points.gz}" > constant/polyMesh/points &&
         "$BUILD/vela" setFields > log.setFields 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
@@ -365,6 +405,19 @@ if python3 "$FIELDS" "$WORK/lts/3" "$r" "$TOL" $NAMESL; then
     echo "PASS local time stepping, kOmegaSST, rough wall"
 else
     echo "FAIL local time stepping, kOmegaSST, rough wall"; fail=1
+fi
+
+r="$WORK/reference-warped/$END"
+rm -rf "$WORK/reference-warped"; mkdir -p "$r"
+for f in $NAMES; do gunzip -c "$REF/warped/$f.gz" > "$r/$f"; done
+setUp "$WORK/warped" 15 warped
+runVela "$WORK/warped" "$REF/warped/points.gz"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/warped/$END" "$r" "$TOL" $NAMES &&
+    compareState "$WORK/warped/$END/uniform/rigidBodyMotionState" "$REF/warped/rigidBodyMotionState"; then
+    echo "PASS floating body on a warped mesh"
+else
+    echo "FAIL floating body on a warped mesh"; fail=1
 fi
 
 r="$WORK/reference/$END"
