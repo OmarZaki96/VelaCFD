@@ -1,0 +1,1 @@
+- OpenFOAM 13 `fluid` cases on moving meshes add OpenFOAM's mesh-motion pressure work, `div(interpolate(rho)*meshPhi, p/rho)`, to the energy equation. Without it a deforming mesh (a piston) gave no expansion cooling and differed by percents; a rotating mesh differed slightly.

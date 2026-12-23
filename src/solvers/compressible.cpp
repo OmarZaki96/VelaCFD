@@ -1276,9 +1276,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             const fv::volScalarField divK = explicitConvection(*phi_, *K_, "div(phi,K)");
             E.addSource(divK.internal(), -1);
         }
-        if (isE && foundationPressureWork_) {
-            // OpenFOAM 13 fluid: + fvc::div(phi, p/rho) with the
-            // div(phi,(p|rho)) scheme (v1912: div(phi/rho_f, p)).
+        // OpenFOAM 13 fluid: p/rho (cells and patches) for the pressure work.
+        const auto pOverRho = [&] {
             fv::volScalarField pByRho = scalarTemp(ctx, "(p|rho)");
             {
                 const scalar* pc = pt_->internal().data();
@@ -1293,7 +1292,12 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     VELA_LAMBDA(label b) { ob[b] = rb[b] != 0 ? pb[b] / rb[b] : scalar(0); });
                 pByRho.updateGhosts();
             }
-            const fv::volScalarField divp = explicitConvection(*phi_, pByRho, "div(phi,(p|rho))");
+            return pByRho;
+        };
+        if (isE && foundationPressureWork_) {
+            // OpenFOAM 13 fluid: + fvc::div(phi, p/rho) with the
+            // div(phi,(p|rho)) scheme (v1912: div(phi/rho_f, p)).
+            const fv::volScalarField divp = explicitConvection(*phi_, pOverRho(), "div(phi,(p|rho))");
             E.addSource(divp.internal(), -1);
         } else if (isE) {
             // + fvc::div(phi/interpolate(rho), p, "div(phiv,p)")
@@ -1317,6 +1321,21 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         } else {
             // - dpdt
             if (dpdt_) E.addSource(dpdt_->internal(), 1);
+        }
+        if (foundationPressureWork_ && meshMoving()) {
+            // OpenFOAM 13 isothermalFluid::pressureWork on a moving mesh (e
+            // and h): + fvc::div(interpolate(rho)*meshPhi(rho, U), p/rho,
+            // "div(phi,(p|rho))").
+            const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+            fv::surfaceScalarField mf(ctx, "meshPhi", scalar(0));
+            {
+                const scalar* rf = rhof.values().data();
+                const scalar* m = ddtMeshPhi().data();  // fvc::meshPhi(rho, U)
+                scalar* o = mf.values().data();
+                parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = rf[f] * m[f]; });
+            }
+            const fv::volScalarField divp = explicitConvection(mf, pOverRho(), "div(phi,(p|rho))");
+            E.addSource(divp.internal(), -1);
         }
     } else {
         // Steady: + fvc::div(phi, Ekp) (e) or + fvc::div(phi, K) (h), with
