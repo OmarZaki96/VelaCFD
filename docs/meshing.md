@@ -74,10 +74,114 @@ and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `layerControls { layerMethod surface; expansionRatio 1.2;
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
-mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
-maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+mixedFaceLayers 0; featureAngle 60; convexFeatureAngle 60; maxGapFraction 0.4;
+nSmoothNormals 3; maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
 slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
+
+Background meshes of any shape: `domain { background true; cellSize h;
+level (a b); }` meshes inside the mesh already in `constant/polyMesh` (as
+blockMesh makes it for snappyHexMesh) instead of a box: its boundary faces
+become a surface (fan triangles) whose patches keep their names and types,
+refined to `level` (default (0 0)); the box is its bounding box grown by
+0.6 of a cell, and the box sides, outside it, go. Patches of other types
+than patch, wall and symmetry(Plane) are refused (cyclics would need
+matching cuts on both sides). The cut rounds the mesh's sharp edges and
+corners as it does a wall's: a turned 2 m block meshed at 12.5 cm keeps
+99.3% of its volume, the curved squareBend duct 99.9%. Block cell zones
+are not carried over.
+
+Zone surfaces: `refinement { surfaces { <name> { level (a b); faceZone
+<fz>; cellZone <cz>; cellZoneInside inside; faceType internal; } } }`
+(snappyHexMesh's keys) makes a surface a zone instead of a wall, for MRF,
+porous zones, AMI and the like. It is meshed as a thin sheet (below),
+then the two walls on each of its faces are joined into one internal
+face. On a closed surface the cell zone is the cells whose centre it
+encloses (`cellZoneInside inside`), or the rest (`outside`), or the side
+holding `insidePoint` (`cellZoneInside insidePoint; insidePoint (x y z);`).
+An open surface (a membrane across a pipe, an AMI cylinder ending on the
+walls) needs `insidePoint`: the cell zone is then the cells reached from
+it without crossing the surface, which with the walls must close it off
+(else it is refused). The face zone is the zone surface's faces, oriented
+along its normals (out of the inside); cube faces lying on the surface
+(as where a flat surface snaps onto a cell-face plane) belong to it too.
+`faceType baffle` then makes each zone face two walls, `<patch>` on the
+inside cell and `<patch>_slave` on the other, copies of each other, of
+the surface's patchInfo type (wall by default), both in the face zone;
+`faceType boundary` (for AMI) also gives the two sides their own points.
+A zone inside another (relativeMotion's dualWing inside its rotor): each
+cell is in one zone, the inner one. Walls left without a partner that lie
+on another surface, as where an AMI cylinder ends on the inlets, take that
+surface's patch. Gate checks: a sphere zone holds the wall sphere's
+volume (to 1e-6), with insidePoint inside and outside, as baffles and
+boundaries, nested in a second sphere zone, and an open sheet across the
+box (exact volume). Against snappyHexMesh, the cell zone's share of the
+domain: membrane 24.37% (snappy 24.41%), annularThermalMixer 21.99%
+(21.97%); relativeMotion's rotor zone is the exact cylinder's to six
+digits. Limits: along a sharp zone edge (a cylinder's rim) the cut leaves
+some cubes whole, so there the face zone steps along cell faces (3% of an
+MRF cylinder's zone faces at three levels), and checkMesh may report its
+edges there as shared by more than two zone faces; baffle and boundary
+zones need a surface of one region; no prism layers on zone surfaces.
+Surfaces' `patchInfo { type patch; inGroups (inlet); }` (and per
+region) sets their patches' types and groups, as in snappyHexMesh. Faces
+on the domain box's sides that lie on a surface (an inlet given on the
+block's side), or that snapping moved onto one, take that surface's patch,
+and box-side patches left without faces are dropped, so a snappyHexMesh
+case's 0/ files fit.
+
+Sharp edges (`sharpEdgeAngle`, default 45 degrees; 0 turns it off):
+triangle edges where the surface turns by more than that angle, or where
+two patches meet, are kept in the cut. Where such an edge crosses a cube
+face, the face's chord between the two crossings is bent through the
+point where the edge crosses, on both cubes of the face; the wall in the
+cube is then split along the edge into one face on each side, where the
+cell stays convex across it (around a convex solid corner the fluid cell
+is reflex, and a split there inverts face pyramids, so the wall stays one
+face). Zone surfaces get the same treatment on both sides. With layers
+grown from the surface (`layerMethod surface`) the option is off by
+default. Set explicitly, it keeps only the edges where the solid is
+concave, because where it is convex the bent wall keeps the layer columns
+from forming (the gate's cube fell from 99% to 75% coverage). Even so, on
+motorBike it raised Cd from 0.425 to 0.444 (snappyHexMesh: 0.414) and the
+skewed faces from 2 to 6.
+
+Surface points lying on a side of the domain box (an inlet given on the
+block's side) are moved just outside it before the lattice shift, so
+walls ending there reach the side.
+
+After meshing, the area of every surface patch is compared with its
+triangles' area inside the mesh's bounding box; the five patches furthest
+short (more than 10%) are named in a warning. Thin parts and edges
+smaller than the cells are what is lost: refine there.
+
+Solver checks (2026-12-23), against snappyHexMesh:
+
+- membrane (cell and face zones): inlet and outlet areas within 1% of the
+  STL. Where the open membrane ends on the pipe and sleeve walls, the cut
+  can leave a cell on both sides of its end; faces between a cell zone's
+  cells and the rest that the surface missed therefore join its face zone
+  (membrane 7.70 against the STL's 7.53, a few faces stepping along the
+  cells). Sleeve outlet 2.64 kg/s against snappyHexMesh's 2.67, pipe outlet
+  0.54 against 0.52.
+- rotatingFanInRoom (rotating AMI zone): a closed zone's cells are found
+  by flooding from the cells on either side of its joined faces (each
+  connected region taking the side most of its centres are on), not by a
+  test of each cell centre, so its faces are exactly the surface's. At the
+  cylinder's rims the zone's walls bend through the rim instead of being
+  split there (a split leaves cells with inverted face pyramids on the
+  reflex side), so the rims' tiny faces are gone and the run needs no
+  `lowWeightCorrection` (tutorial mesh: 0.5 s; level 3: 0.1 s, both meshers).
+  Fan torque over 0.05-0.1 s: tutorial levels (2) poly-hexcore -0.476 N m
+  against snappyHexMesh's -0.592 (the thin blades come out 15% short of the
+  STL's area, snappyHexMesh 10%); the tutorial's suggested level 3,
+  -0.667 against -0.656 (+1.7%; blade area 5% short, snappyHexMesh 10%).
+  Poly-hexcore needs the finer level on the blades.
+
+Analytic cylinders are sampled only where they can reach the domain box
+(their caps cut to two cells beyond it), along their axis at the cell
+size there, so a 20 m cylinder through a 0.1 m thick 2-D domain is not
+sampled along its whole length (3.6M triangles before, 64k now).
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
 copy (coincident triangles with opposite normals, as motorBike's fairing,
@@ -283,7 +387,12 @@ surface triangulation first:
    `expansionRatio` and the cube edge at the triangle; at most
    `maxGapFraction` of the free distance along the normal to the nearest
    other triangle (ray cast); zero at open, non-manifold and feature edges
-   (`featureAngle`) and next to triangles without layers; smoothed, then
+   (`featureAngle`; `convexFeatureAngle` instead where the surface bends
+   away from the fluid, so layers can fan round outward corners: a wrapped
+   motorBike at 2 cm went from 53% to 69% of its wall faces layered with
+   `featureAngle 75; convexFeatureAngle 120;`, without inverted cells,
+   while 90 for both inverted one cell) and next to triangles without
+   layers; smoothed, then
    limited to change by at most `maxSlope` per unit length along the
    surface (so the layers end in ramps however small the triangles are);
    triangles that would flip shrink their vertices until none do.

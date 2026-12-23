@@ -1,0 +1,1 @@
+- docs/example-messy-cad.md: a worked example from messy CAD to a drag coefficient (surfaceWrap, delaunayMesh with prism layers, velaSimple), cross-checked against polyHexcoreMesh on the same wrapped surface.

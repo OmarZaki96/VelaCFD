@@ -1,0 +1,2 @@
+- `polyHexcoreMesh`: a closed zone surface (an AMI cylinder) keeps its rims: no tiny faces off the surface there, so rotatingFanInRoom runs without `lowWeightCorrection`; cubes whose only sheet points were snapped onto the sheet are now split along it (a rotating zone leaked through them on finer meshes).
+- `polyHexcoreMesh`: walls next to the end of a zone surface (annularThermalMixer's rotating tube on its inlet and outlet discs) take the solid surface's patch, not the zone's, so the zone's faces all pair up.
