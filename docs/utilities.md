@@ -12,10 +12,10 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict without patch maps, clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
-| `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology) |
+| `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology, -parallel per processor) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela lumpedPointZones`, `vela lumpedPointForces`, `vela lumpedPointMovement` | lumpedPointZones, lumpedPointForces, lumpedPointMovement | done (serial) |
-| `vela topoSet` | topoSet | done |
+| `vela topoSet` | topoSet | done (-parallel per processor, local sources) |
 | `vela createPatch` | createPatch | done |
 | `vela blockMesh` | blockMesh | done |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
@@ -52,12 +52,12 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
-| `vela patchSummary` | patchSummary | done |
+| `vela patchSummary` | patchSummary | done (-parallel per processor) |
 | `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover (double-precision builds only) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover; -parallel as the serial mesh, decomposed again (double-precision builds only) |
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
@@ -4691,6 +4691,33 @@ vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite] [-de
 
 (`-decomposeParDict` is accepted and, as in a serial OpenFOAM run,
 not read; `-fileHandler` only as `uncollated`.)
+
+With `-parallel` (`mpirun -np <n> vela snappyHexMesh -parallel
+-overwrite`, as the tutorials' `runParallel` starts it) the first rank
+merges the processor meshes as reconstructParMesh does, meshes the result
+with the serial mesher and decomposes it again with the case's
+decomposeParDict (or `-decomposeParDict`) into
+`processor*/constant/polyMesh` (level fields in the processors' start
+time); the other ranks return at once, and it also runs without a
+launcher. The mesh is the serial one, reported as an approximation:
+OpenFOAM's decomposed snappyHexMesh balances the load and meshes each
+processor, which gives a slightly different mesh (v2412 gap_detection:
+11653 points in parallel, 11650 serially). It is identical to OpenFOAM's
+serial route (reconstructParMesh -constant, snappyHexMesh -overwrite,
+decomposePar -force): v2412 gap_detection and motorBike give the same
+processor meshes. Refused with `-parallel`: no `-overwrite`, collated
+processor data.
+
+topoSet, checkMesh and patchSummary accept `-parallel` by running the
+serial utility on each rank's processor mesh (the files they write are
+OpenFOAM's; the report printed is processor 0's, an approximation of
+OpenFOAM's totals). topoSet refuses sources that look across processors
+(regionToCell, nearestToCell, surfaceToCell, ...); checkMesh writes no
+`-writeFields` fields in parallel (ignored notice). The
+`snappyHexMeshParallel` gate
+(`tests/utilities/snappy_hex_mesh_parallel_validation.sh`) checks the
+processor meshes against the serial route and the per-processor sets
+against a serial topoSet, with a must-fail control.
 
 Castellated, snapped and layered meshes (all three stages of
 snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as

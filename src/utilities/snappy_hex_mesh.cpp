@@ -65,6 +65,7 @@
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -77,8 +78,11 @@
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/hex_refinement.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/patch_entries.hpp"
+#include "vela/utilities/per_processor.hpp"
+#include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -4530,7 +4534,156 @@ label countExtrusion(const LayerPatch& pp, const std::vector<int>& status) {
     return n;
 }
 
+namespace {
+
+// snappyHexMesh -parallel: the serial mesher on the case's decomposed
+// mesh, written back decomposed. The processor meshes are merged as
+// reconstructParMesh merges them, meshed serially in a scratch copy of the
+// case, and the result decomposed again with the case's decomposeParDict
+// (or -decomposeParDict) into processor*/constant/polyMesh. The mesh equals
+// the serial one: OpenFOAM's decomposed snappyHexMesh balances and meshes
+// each processor and gives a (slightly) different mesh. Only the first
+// rank of an MPI launch does the work; the others return at once.
+int runSnappyParallelSerial(const std::vector<std::string>& argv) {
+    if (launcherRank() != 0) return 0;
+    std::string caseDir = ".", decompDict;
+    std::vector<std::string> serial;
+    bool overwrite = false;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        if (s == "-parallel") continue;
+        if ((s == "-case" || s == "-decomposeParDict") && i + 1 < argv.size()) {
+            (s == "-case" ? caseDir : decompDict) = argv[i + 1];
+            if (s == "-decomposeParDict") {
+                ++i;
+                continue;
+            }
+            serial.push_back(s);
+            serial.push_back(argv[++i]);
+            continue;
+        }
+        if (s == "-overwrite") overwrite = true;
+        serial.push_back(s);
+    }
+    if (!overwrite)
+        io::refuse(kTool, "-parallel without -overwrite (meshes per stage in the processor time directories)");
+    fs::path root = fs::absolute(caseDir).lexically_normal();
+    if (root.filename().empty()) root = root.parent_path();
+    if (io::fileHandler::hasCollated(root.string())) io::refuse(kTool, "-parallel with collated processor data");
+    label nProcs = 0;
+    while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+    // The scratch cases: the case's system and constant without its mesh.
+    const fs::path work = root / ".velaSnappyParallel";
+    const fs::path merged = work / "merged", split = work / "split";
+    fs::remove_all(work);
+    for (const fs::path& w : {merged, split}) {
+        fs::create_directories(w / "constant");
+        fs::copy(root / "system", w / "system", fs::copy_options::recursive);
+        for (const auto& e : fs::directory_iterator(root / "constant"))
+            if (e.path().filename() != "polyMesh")
+                fs::copy(e.path(), w / "constant" / e.path().filename(), fs::copy_options::recursive);
+    }
+    for (label p = 0; p < nProcs; ++p) {
+        const std::string pn = "processor" + std::to_string(p);
+        fs::create_directories(merged / pn / "constant");
+        fs::copy(root / pn / "constant" / "polyMesh", merged / pn / "constant" / "polyMesh",
+                 fs::copy_options::recursive);
+    }
+    // The decomposed mesh, merged quietly.
+    {
+        std::ostringstream quiet;
+        std::streambuf* old = std::cout.rdbuf(quiet.rdbuf());
+        int rc = 0;
+        try {
+            rc = runReconstructParMesh({"-case", merged.string(), "-constant"});
+        } catch (...) {
+            std::cout.rdbuf(old);
+            throw;
+        }
+        std::cout.rdbuf(old);
+        if (rc != 0) throw std::runtime_error("-parallel: merging the processor meshes failed");
+        for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
+    }
+    io::notices().approximated((root / "system" / "snappyHexMeshDict").string(), "-parallel",
+                               "the mesh is snappyHexMesh's serial mesh, decomposed again with the case's "
+                               "decomposeParDict; OpenFOAM's decomposed snappyHexMesh meshes each processor "
+                               "(with load balancing) and gives a slightly different mesh");
+    std::vector<std::string> sargs = serial;
+    for (std::size_t i = 0; i < sargs.size(); ++i)
+        if (sargs[i] == "-case") sargs[i + 1] = merged.string();
+    if (std::find(sargs.begin(), sargs.end(), "-case") == sargs.end()) {
+        sargs.push_back("-case");
+        sargs.push_back(merged.string());
+    }
+    const int rc = runSnappyHexMesh(sargs);
+    if (rc != 0) return rc;
+    // Decomposed again, quietly, into the case's processor meshes.
+    fs::copy(merged / "constant" / "polyMesh", split / "constant" / "polyMesh", fs::copy_options::recursive);
+    // The fields it wrote (cellLevel, pointLevel in the start time) are
+    // decomposed with it, as each processor writes its own.
+    std::vector<std::string> timeDirs;
+    for (const auto& e : fs::directory_iterator(merged)) {
+        const std::string n = e.path().filename().string();
+        if (e.is_directory() && !n.empty() && (std::isdigit(static_cast<unsigned char>(n[0])) || n[0] == '-')) {
+            fs::copy(e.path(), split / n, fs::copy_options::recursive);
+            timeDirs.push_back(n);
+        }
+    }
+    {
+        std::vector<std::string> dargs = {"-case", split.string()};
+        if (!decompDict.empty()) {
+            dargs.push_back("-decomposeParDict");
+            dargs.push_back(fs::path(decompDict).is_absolute() ? decompDict : (root / decompDict).string());
+        }
+        std::ostringstream quiet;
+        std::streambuf* old = std::cout.rdbuf(quiet.rdbuf());
+        int drc = 0;
+        try {
+            drc = runDecomposePar(dargs);
+        } catch (...) {
+            std::cout.rdbuf(old);
+            throw;
+        }
+        std::cout.rdbuf(old);
+        if (drc != 0) throw std::runtime_error("-parallel: decomposing the mesh failed");
+    }
+    label nNew = 0;
+    while (fs::is_directory(split / ("processor" + std::to_string(nNew)))) ++nNew;
+    if (nNew != nProcs)
+        throw std::runtime_error("-parallel: the decomposeParDict gives " + std::to_string(nNew) +
+                                 " processors, the case has " + std::to_string(nProcs));
+    for (label p = 0; p < nProcs; ++p) {
+        const std::string pn = "processor" + std::to_string(p);
+        fs::remove_all(root / pn / "constant" / "polyMesh");
+        fs::copy(split / pn / "constant" / "polyMesh", root / pn / "constant" / "polyMesh",
+                 fs::copy_options::recursive);
+        for (const std::string& t : timeDirs)
+            if (fs::is_directory(split / pn / t)) {
+                fs::create_directories(root / pn / t);
+                fs::copy(split / pn / t, root / pn / t,
+                         fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+            }
+    }
+    fs::remove_all(work);
+    io::notices().print(std::cerr, false);
+    return 0;
+}
+
+}  // namespace
+
 int runSnappyHexMesh(const std::vector<std::string>& argv) {
+    if (std::find(argv.begin(), argv.end(), "-parallel") != argv.end()) {
+        try {
+            return runSnappyParallelSerial(argv);
+        } catch (const io::UnsupportedError& e) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
+            return 2;
+        } catch (const std::exception& e) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
+            return 1;
+        }
+    }
     std::string caseDir = ".", dictPath;
     bool overwrite = false, noOverwrite = false;
     try {

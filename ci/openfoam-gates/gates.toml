@@ -1704,6 +1704,13 @@ script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "snappyHexMeshParallel"
+title = "snappyHexMesh -parallel (the serial mesher on a decomposed case, decomposed again) against the serial route, and per-processor topoSet, checkMesh and patchSummary -parallel"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "cellDecomposer2412"
 title = "postProcess cellDecomposer (v2412 tet decomposition into a mesh region) against stored v2412 output"
 shard = "utilities"
