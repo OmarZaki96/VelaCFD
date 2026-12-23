@@ -2848,13 +2848,14 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     cv->surfaces = geomsOf(c);
                     if (cv->curve)
                         for (const Geometry* g : cv->surfaces)
-                            if (g->kind == Geometry::Kind::extrudedCircle)
+                            if (g->kind == Geometry::Kind::extrudedCircle) {
                                 if (g_esi2412)
                                     curveMessages += "projectCurve : Using curved surface " + g->name +
                                                      " to predict starting points.\n";
                                 else
                                     std::cout << "projectCurveEdge : Using curved surface " << g->name
                                               << " to predict starting points.\n";
+                            }
                     cv->pts = {verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)]};
                 } else if (kind == "line") {
                     continue;
