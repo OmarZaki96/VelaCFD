@@ -418,6 +418,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             constexpr double pi = 3.14159265358979323846;
             const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
             userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
+            io::setUserTimeUnit("CAD", 1 / userScale);
         } else if (type != "real") {
             throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
         }
@@ -520,7 +521,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                haloOffset);
     }
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
-    ctx_->registry().setTime(t0.value);
+    ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
     // fvSolution cache { grad(U); ... }: gradients reused while their field

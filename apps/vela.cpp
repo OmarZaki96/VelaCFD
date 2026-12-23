@@ -742,7 +742,18 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         if (type != "heRhoThermo" || steady) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }
-    if (module == "XiFluid") return "XiFoam";
+    if (module == "XiFluid") {
+        // A moving mesh (dynamicMeshDict mover): XiDyMFoam's solver.
+        bool moving = false;
+        try {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict", po).found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "XiDyMFoam" : "XiFoam";
+    }
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
     if (module == "shockFluid") return "rhoCentralFoam";

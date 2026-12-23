@@ -84,6 +84,10 @@ Dictionary readDictionary(const std::string& path, const ParseOptions& opts = {}
 // OpenFOAM Foundation unit expression ("rpm", "mm", "s"): the factor to SI.
 // False when the text is not a unit expression.
 bool unitFactor(const std::string& text, double& factor);
+// OpenFOAM 13's user-time unit (the engine user time adds [CAD], one crank
+// degree in seconds): known to unitFactor from then on. An empty name
+// removes it.
+void setUserTimeUnit(const std::string& name, double seconds);
 
 // Tokenize a snippet without dictionary structure (e.g. "uniform (1 0 0)").
 TokenList tokenize(std::string_view text, const std::string& sourceName = "<string>");

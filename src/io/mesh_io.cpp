@@ -282,7 +282,9 @@ bool nonConformalMeshMoves(const std::string& dir) {
     for (const fs::path& f :
          {pm.parent_path() / "dynamicMeshDict", pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"}) {
         if (!fs::exists(f, ec)) continue;
-        const Dictionary d = readDictionary(f.string());
+        ParseOptions po;
+        po.caseDir = f.parent_path().parent_path().string();  // $FOAM_CASE in #include paths
+        const Dictionary d = readDictionary(f.string(), po);
         if (d.found("mover") || d.found("topoChanger") || d.found("distributor")) return true;
         const std::string t = d.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
         return t != "staticFvMesh";

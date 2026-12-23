@@ -104,6 +104,9 @@ public:
     fv::volScalarField xiG13() const;
     fv::volScalarField xiProfile13(const fv::volScalarField& b) const;
     // up = sqrt(2/3 k) and tauEta = sqrt(|muu/(rhou epsilon)|).
+    // momentumTransport.epsilon() of OpenFOAM 13 (kEpsilon family, kEqn,
+    // kOmegaSST).
+    fv::volScalarField turbulenceEpsilon13() const;
     void turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const;
     // The Xi of the kernel correction (XiCorr): Xi times the correction
     // of each igniting model.

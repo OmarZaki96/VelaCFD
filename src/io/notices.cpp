@@ -441,8 +441,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // (the mesh and the solution are the same).
         // A refiner kept with a motion (readDynamicMeshDict) is read by
         // solvers that both move and refine meshes.
-        const bool movingRefiner =
-            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && refiningMesh;
+        // The meshToMesh topology changer: the solver refuses it where it
+        // does not swap meshes.
+        std::string topoType;
+        if (const Dictionary* topo = d.findDict("topoChanger")) topo->readIfPresent("type", topoType);
+        const bool movingRefiner = d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh &&
+                                   (refiningMesh || topoType == "meshToMesh");
         const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();

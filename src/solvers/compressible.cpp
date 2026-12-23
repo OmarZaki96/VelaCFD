@@ -1323,18 +1323,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             if (dpdt_) E.addSource(dpdt_->internal(), 1);
         }
         if (foundationPressureWork_ && meshMoving()) {
-            // OpenFOAM 13 isothermalFluid::pressureWork on a moving mesh (e
-            // and h): + fvc::div(interpolate(rho)*meshPhi(rho, U), p/rho,
-            // "div(phi,(p|rho))").
-            const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
-            fv::surfaceScalarField mf(ctx, "meshPhi", scalar(0));
-            {
-                const scalar* rf = rhof.values().data();
-                const scalar* m = ddtMeshPhi().data();  // fvc::meshPhi(rho, U)
-                scalar* o = mf.values().data();
-                parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = rf[f] * m[f]; });
-            }
-            const fv::volScalarField divp = explicitConvection(mf, pOverRho(), "div(phi,(p|rho))");
+            const fv::volScalarField divp = meshPressureWork13();
             E.addSource(divp.internal(), -1);
         }
     } else {
@@ -1707,21 +1696,30 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         parallel_for(nf, VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? rf[f] * fh[f] : scalar(0); });
     }
     if (transient_) addRhoDdtCorr(rhorAUf, phiHbyA);
-    // fvc::makeRelative(phiHbyA, rho, U).
-    if (meshMoving()) makeFluxRelative(phiHbyA);
-    // MRF.makeRelative(interpolate(rho), phiHbyA).
-    if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
-
     // SIMPLEC face coefficient rho*rAtU.
     std::unique_ptr<fv::volScalarField> rhorAtU;
     if (o.consistent) {
         rhorAtU = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "rhorAtU"));
         product(*rhorAtU, *rho_, *rAtU);
     }
-
-    // constrainPressure: fixedFluxPressure gradient from the mass flux.
-    constrainPressureRho(p, phiHbyA,
-                         o.consistent ? rhorAtU->boundary().data() : rhorAUf.values().data() + mv.nInternalFaces);
+    const scalar* gammaB = o.consistent ? rhorAtU->boundary().data() : rhorAUf.values().data() + mv.nInternalFaces;
+    // OpenFOAM 13 sets the fixedFluxPressure gradients from the ABSOLUTE
+    // phiHbyA (MRF-relative only), before fvc::makeRelative; v1912 and
+    // v2412 make the flux relative to the mesh first. (They differ on
+    // moving fixedFluxPressure walls.)
+    const bool constrainAbsolute = foundationCorrector && meshMoving();
+    if (constrainAbsolute) {
+        if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
+        constrainPressureRho(p, phiHbyA, gammaB);
+    }
+    // fvc::makeRelative(phiHbyA, rho, U).
+    if (meshMoving()) makeFluxRelative(phiHbyA);
+    if (!constrainAbsolute) {
+        // MRF.makeRelative(interpolate(rho), phiHbyA).
+        if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
+        // constrainPressure: fixedFluxPressure gradient from the mass flux.
+        constrainPressureRho(p, phiHbyA, gammaB);
+    }
 
     // SIMPLEC flux and HbyA corrections:
     //   interpolate(rho*(rAtU - rAU))*snGrad(p)*magSf, HbyA -= (rAU - rAtU)*grad(p).
@@ -3109,6 +3107,37 @@ void CompressibleSolver::storeDivRhoU() {
         makeFluxRelative(phiAbs, -1);
     }
     divRhoU_ = fv::fvc::div(phiAbs).internal().clone();
+}
+
+fv::volScalarField CompressibleSolver::meshPressureWork13() {
+    // OpenFOAM 13 isothermalFluid::pressureWork on a moving mesh (e and h):
+    // fvc::div(interpolate(rho)*meshPhi(rho, U), p/rho, "div(phi,(p|rho))").
+    const fv::FvContext& ctx = *ctx_;
+    const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+    fv::surfaceScalarField mf(ctx, "meshPhi", scalar(0));
+    {
+        const scalar* rf = rhof.values().data();
+        const scalar* m = ddtMeshPhi().data();  // fvc::meshPhi(rho, U)
+        scalar* o = mf.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = rf[f] * m[f]; });
+    }
+    fv::volScalarField pByRho = scalarTemp(ctx, "(p|rho)");
+    {
+        const scalar* pc = pt_->internal().data();
+        const scalar* pb = pt_->boundary().data();
+        const scalar* rc = rho_->internal().data();
+        const scalar* rb = rho_->boundary().data();
+        scalar* oc = pByRho.internal().data();
+        scalar* ob = pByRho.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = pc[c] / rc[c]; });
+        parallel_for(
+            static_cast<label>(pByRho.boundary().size()),
+            VELA_LAMBDA(label b) { ob[b] = rb[b] != 0 ? pb[b] / rb[b] : scalar(0); });
+        pByRho.updateGhosts();
+    }
+    const fv::DivScheme s = schemes_.div("div(phi,(p|rho))");
+    const fv::GradScheme g = schemes_.grad(s.interp.gradName.empty() ? "grad((p|rho))" : s.interp.gradName);
+    return fv::fvc::div(mf, pByRho, s, g);
 }
 
 void CompressibleSolver::makeFluxRelative(fv::surfaceScalarField& phi, scalar sign) {

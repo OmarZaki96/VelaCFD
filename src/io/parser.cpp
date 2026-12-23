@@ -430,6 +430,12 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
 // SI ("1 [mm]" is 0.001, "1500 [rpm]" is 157.08 rad/s). Returns false when
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
+// The user-time unit (setUserTimeUnit): name and seconds.
+std::pair<std::string, double>& userTimeUnit() {
+    static std::pair<std::string, double> u;
+    return u;
+}
+
 class UnitParser {
 public:
     explicit UnitParser(std::string s) : s_(std::move(s)) {}
@@ -521,6 +527,7 @@ private:
             {"hr", 3600},      {"cSt", 1e-6},     {"cP", 1e-3}};
         for (const auto& [n, f] : named)
             if (u == n) return f;
+        if (!userTimeUnit().first.empty() && u == userTimeUnit().first) return userTimeUnit().second;
         static const std::pair<const char*, double> prefixes[] = {{"k", 1e3},  {"M", 1e6},  {"G", 1e9}, {"c", 1e-2},
                                                                   {"m", 1e-3}, {"u", 1e-6}, {"n", 1e-9}};
         for (const auto& [p, f] : prefixes)
@@ -1245,6 +1252,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 }  // namespace
 
 bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
+
+void setUserTimeUnit(const std::string& name, double seconds) { userTimeUnit() = {name, seconds}; }
 
 void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
                          char closing) {

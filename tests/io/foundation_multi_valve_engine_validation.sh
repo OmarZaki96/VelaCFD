@@ -16,7 +16,10 @@
 # the moved points, U, p, T, rho, phi and meshPhi at 70 CAD. It also checks
 # OpenFOAM 13's mesh-motion pressure work, div(interpolate(rho)*meshPhi,
 # p/rho), in the energy equation (without it T is off by 0.2 K after one
-# step). Must-fail control: rpm 500 -> 505.
+# step), and that the piston's fixedFluxExtrapolatedPressure gradient comes
+# from the absolute phiHbyA (OpenFOAM 13 constrains the pressure before
+# making the flux mesh-relative; v1912 after). Must-fail control: rpm 500 ->
+# 505.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -198,6 +201,7 @@ internalField uniform 1e5;
 boundaryField
 {
     ".*" { type zeroGradient; }
+    piston { type fixedFluxExtrapolatedPressure; }
     frontAndBack { type empty; }
 }
 EOF
