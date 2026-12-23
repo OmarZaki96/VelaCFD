@@ -56,13 +56,31 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM 13 externalTemperature is accepted on a single-region fluid
+// while its fields are read (the solver sets the coefficients).
+const std::string& allowSingleRegionExternalTemperature(const std::string& caseDir, const std::string& region) {
+    fv::setSingleRegionExternalTemperatureActive(region.empty() && io::foundationDialect());
+    return caseDir;
+}
+}  // namespace
+
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
     // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
     // single-region mesh, no reactions).
-    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset, false,
+    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm, true, region,
+                         !overset, movingMesh, false, overset, false,
                          algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting, reacting),
       reacting_(reacting) {
+    fv::setSingleRegionExternalTemperatureActive(false);
+    if (region.empty() && io::foundationDialect()) {
+        externalTemperatures_ = std::make_unique<FoundationExternalTemperatures>(*this);
+        if (externalTemperatures_->empty())
+            externalTemperatures_.reset();
+        else
+            setBeforeEnergy([this] { externalTemperatures_->update(time_->value()); });
+    }
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)

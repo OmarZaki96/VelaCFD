@@ -17,6 +17,22 @@
 
 namespace vela::solvers {
 
+class BuoyantSolver;
+// OpenFOAM 13 externalTemperature walls of a single-region fluid case: the
+// mixed coefficients from the fluid's kappaEff, set before each energy
+// equation as in a region of foamMultiRun (cht_multi_region.cpp).
+class FoundationExternalTemperatures {
+public:
+    explicit FoundationExternalTemperatures(BuoyantSolver& fluid);
+    ~FoundationExternalTemperatures();
+    bool empty() const;
+    void update(double time);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
@@ -91,6 +107,7 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {

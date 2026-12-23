@@ -627,8 +627,10 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 namespace {
 thread_local bool regionCoupling = false;
 thread_local bool filmPyrolysisCoupling = false;
+thread_local bool singleRegionExternalTemperature = false;
 }  // namespace
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setSingleRegionExternalTemperatureActive(bool active) { singleRegionExternalTemperature = active; }
 void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
@@ -1267,7 +1269,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {
-        if (!regionCoupling)
+        if (!regionCoupling && !(singleRegionExternalTemperature && t == foundationExternalTemperatureType()))
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");

@@ -15,6 +15,12 @@
 # the time step. Vela and OpenFOAM 13 agree to about 1e-11; tolerance 1e-8.
 # Must-fail control: kEpsilon C1 1.44 -> 1.45.
 #
+# Case "external": the same room with OpenFOAM 13's externalTemperature on
+# a single-region fluid: the ceiling loses heat through a layer to Ta by a
+# relaxed coefficient h, the side walls by a power Q and radiation
+# (emissivity) to Ta; the coefficients come from the fluid's kappaEff
+# before each energy equation. Must-fail control: ceiling h 5 -> 5.5.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]
@@ -62,8 +68,8 @@ heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
     printf ')\n'
 }
 
-setUp() {  # dir C1
-    local c=$1
+setUp() {  # dir C1 [external ceiling h]
+    local c=$1 hExt=${3:-}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF2'
@@ -136,8 +142,14 @@ EOF2
     { header uniformDimensionedScalarField pRef; printf 'dimensions [1 -1 -2 0 0 0 0];\nvalue 1e5;\n'; } \
         > "$c/constant/pRef"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' 'type noSlip;' 'type noSlip;'
-    field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
-        'type fixedValue; value uniform 300;' 'type zeroGradient;'
+    if [ -n "$hExt" ]; then
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            "type externalTemperature; Ta constant 280; h uniform $hExt; thicknessLayers (0.1); kappaLayers (0.5); relaxation 0.8; value uniform 300;" \
+            'type externalTemperature; Ta constant 290; Q constant -500; emissivity 0.5; value uniform 300;'
+    else
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            'type fixedValue; value uniform 300;' 'type zeroGradient;'
+    fi
     field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' 'type calculated; value uniform 1e5;' \
         'type calculated; value uniform 1e5;' 'type calculated; value uniform 1e5;'
     local ffp='type fixedFluxPressure; value uniform 0;'
@@ -156,6 +168,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    mkdir -p "$REF/external"
+    setUp "$WORK/refExt" 1.44 5
+    (cd "$WORK/refExt" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/refExt/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refExt/$END/$f" > "$REF/external/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
@@ -187,6 +204,26 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
 else
     echo "PASS must-fail control (kEpsilon C1 1.44 -> 1.45)"
+fi
+re="$WORK/referenceExt/$END"
+rm -rf "$WORK/referenceExt"; mkdir -p "$re"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/external/$f.gz" > "$re/$f"; done
+setUp "$WORK/external" 1.44 5
+runVela "$WORK/external"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/external/$END" "$re" "$TOL" $NAMES; then
+    echo "PASS external (externalTemperature on a single-region fluid)"
+else
+    echo "FAIL external (externalTemperature on a single-region fluid)"; fail=1
+fi
+setUp "$WORK/controlExt" 1.44 5.5
+runVela "$WORK/controlExt"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlExt/$END" "$re" "$TOL" $NAMES > "$WORK/controlExt/compare.log" 2>&1; then
+    cat "$WORK/controlExt/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the ceiling h"; fail=1
+else
+    echo "PASS must-fail control (ceiling h 5 -> 5.5)"
 fi
 [ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
     { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }
