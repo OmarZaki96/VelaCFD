@@ -1,0 +1,1 @@
+- OpenFOAM 13 non-conformal couples with turbulence: the near-wall distance wave crosses the stitched couple faces, as OpenFOAM 13's does, the wall functions' wall-cell fractions follow every re-stitch of a moving couple, and OpenFOAM 13 wall distances measure to the moved walls. `entrainmentPressure` without a `value` starts at `p0`, as in OpenFOAM 13.

@@ -494,7 +494,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         ctx_->meshMoved();
     }
     if (ctx_->nGhosts() > 0) U_->refreshOldTimeGhosts();
-    if (turbulence_) turbulence_->meshMoved();
+    if (turbulence_) {
+        turbulence_->setMovedPolyMesh(movedMesh_.get());
+        turbulence_->meshMoved();
+    }
     if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_, dt);
 
     // meshPhi = swept volume / deltaT (zero on empty faces).

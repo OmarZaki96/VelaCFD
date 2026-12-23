@@ -1266,7 +1266,7 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 }  // namespace
 
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
-                              const WallDistance* previous) {
+                              const WallDistance* previous, const PolyMesh* moved) {
     bool correctWalls = true;
     // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
@@ -1313,7 +1313,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
-    if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
+    if (nCorrectors13 >= 0)
+        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings());
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     return out;
 }

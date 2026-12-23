@@ -584,10 +584,16 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
     const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
-    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
+    const PolyMesh& moved = movedPolyMesh() ? *movedPolyMesh() : polyMesh_;
+    const Couplings* ncc = &U_.context().mesh().couplings();
+    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(moved, cc, ncc) : nearWallDistance(polyMesh_, cc));
     // cyclicACMI: the overlap of the moved patches, so the weights of the
     // nonOverlapPatch wall functions and the cells they constrain.
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
+    // OpenFOAM 13 non-conformal couples: the wall cells' stitched wall area
+    // fractions of the new stitch.
+    if (wall_.of13 && !wall_.cellFraction.empty())
+        setFoundationWallFractions(wall_, polyMesh_, U_.context().mesh(), false);
 }
 
 void EddyViscosity::validateMapped() {
@@ -651,9 +657,10 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     return w;
 }
 
-void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh) {
+void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh, bool wallDistance) {
     const MeshGeometry& g = fvMesh.hostGeometry();
     if (!g.stitch || w.nWallCells == 0) return;
+    if (wallDistance) w.y.assign(foundationNearWallDistance(mesh, g.cellCentres, &fvMesh.couplings()));
     // OpenFOAM 13's wallCellWallFunctionFvPatchScalarField: the wall cells'
     // fv wall area (stitched faces) over their poly wall area.
     std::unordered_map<label, double> polyArea;
@@ -701,20 +708,46 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
     w.wallCellMask.assign(mask);
 }
 
-void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections,
-                                   WallDistance& d) {
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
+                                   const Couplings* ncc) {
     if (nCorrections <= 0) return;
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
-    const auto& Cf = geom.faceCentres;
-    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
-    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
-    for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
+    // OpenFOAM 13 non-conformal couples: the wave also crosses the stitched
+    // faces (fv faces of the nonConformalCyclic patches), faces nF.. here,
+    // from the patch cell to the cell across, at the stitched face centre.
+    std::vector<Vec3> Cf(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
+    std::vector<label> xOwner, xNbr;
+    if (ncc && !ncc->ghostOwnGeometry.empty()) {
+        for (label g = 0; g < ncc->nGhosts; ++g) {
+            const std::size_t gi = static_cast<std::size_t>(g);
+            if (!ncc->ghostOwnGeometry[gi] || (!ncc->ghostPlaceholder.empty() && ncc->ghostPlaceholder[gi])) continue;
+            if (ncc->donorOffsets[gi + 1] - ncc->donorOffsets[gi] != 1) continue;
+            xOwner.push_back(mesh.owner[ncc->ghostFace[gi]]);
+            xNbr.push_back(ncc->donorCells[static_cast<std::size_t>(ncc->donorOffsets[gi])]);
+            Cf.push_back(ncc->ghostCf[gi]);
+        }
+    }
+    const label nX = static_cast<label>(xOwner.size());
+    const label nT = nF + nX;
+    const auto own = [&](label f) { return f < nF ? mesh.owner[f] : xOwner[static_cast<std::size_t>(f - nF)]; };
+    const auto nbr = [&](label f) {
+        return f < nIn ? mesh.neighbour[f] : f >= nF ? xNbr[static_cast<std::size_t>(f - nF)] : label(-1);
+    };
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn + 2 * nX));
+    for (label f = 0; f < nT; ++f) {
+        ++cOff[own(f) + 1];
+        if (nbr(f) >= 0) ++cOff[nbr(f) + 1];
+    }
     for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
     {
         std::vector<label> fill(cOff.begin(), cOff.end() - 1);
         for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
         for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+        for (label f = nF; f < nT; ++f) {
+            cFaces[fill[own(f)]++] = f;
+            cFaces[fill[nbr(f)]++] = f;
+        }
     }
     // wallFace: the nearest wall face found so far (-1: none) and the
     // squared distance to its polygon (face::nearestPoint, fan triangles
@@ -724,8 +757,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         scalar distSqr = -kGreat;
         bool valid() const { return distSqr > -kSmall; }
     };
-    std::vector<Info> faceInfo(static_cast<std::size_t>(nF)), cellInfo(static_cast<std::size_t>(nC));
-    std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<Info> faceInfo(static_cast<std::size_t>(nT)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nT), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     auto update = [&](Info& x, const Vec3& pt, const Info& w) {
         const scalar dd = faceDistance(mesh, w.wall, Cf[w.wall], pt);
@@ -750,7 +783,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     auto faceToCell = [&]() {
         for (label f : changedFaces) {
             const Info info = faceInfo[f];
-            const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
+            const label cs[2] = {own(f), nbr(f)};
             for (label c : cs) {
                 if (c < 0 || cellInfo[c].wall == info.wall) continue;
                 if (update(cellInfo[c], C[c], info) && !cellChanged[c]) {
@@ -800,7 +833,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     }
 }
 
-std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
+                                               const Couplings* ncc) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     MeshGeometry g;
     g.cellCentres = cellCentres;
@@ -810,7 +844,7 @@ std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::
     WallDistance d;
     d.cells.assign(static_cast<std::size_t>(nC), kGreat);
     d.boundary.assign(static_cast<std::size_t>(nF - nIn), kGreat);
-    foundationCorrectWallDistance(mesh, g, 2, d);
+    foundationCorrectWallDistance(mesh, g, 2, d, ncc);
     std::vector<scalar> y(static_cast<std::size_t>(nF - nIn), 0);
     for (const Patch& p : mesh.patches) {
         if (!isWallPatchType(p.type)) continue;

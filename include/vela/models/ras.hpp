@@ -63,7 +63,9 @@ struct WallData {
 
 // Sets the fractions above when `fvMesh` is stitched (else leaves them
 // empty). Call after makeWallData.
-void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh);
+// (wallDistance: also the wall distances across the stitched faces, at
+// construction; a moved mesh sets them itself)
+void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh, bool wallDistance = true);
 
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
 // weighted face only acts above this weight.
@@ -104,7 +106,10 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 // polygon of any wall patch, from a two-layer wall-face wave (the same on
 // each of the cell's wall faces; v1912 measures each face within its own
 // patch).
-std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+// ncc: the couplings of an OpenFOAM 13 non-conformal mesh, whose stitched
+// faces the wall-face wave crosses as OpenFOAM 13's fv wave does.
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
+                                               const Couplings* ncc = nullptr);
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
@@ -153,7 +158,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 // replacing the distance of every cell and boundary face it reaches with
 // the exact distance to that polygon. Takes a wave without correctWalls.
 // No transfer across coupled patches.
-void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d);
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
+                                   const Couplings* ncc = nullptr);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -348,8 +354,10 @@ protected:
 // previous: after a mesh motion, OpenFOAM's advectionDiffusion method
 // (its meshWave predictor runs only once) iterates on from the last
 // distance field; meshWave recomputes it.
+// moved: the moved points of a moving mesh (OpenFOAM 13's wall-face
+// correction measures to the moved wall faces).
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false,
-                              const WallDistance* previous = nullptr);
+                              const WallDistance* previous = nullptr, const PolyMesh* moved = nullptr);
 
 // epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
 // in the wall cells from the cell k, the wall nut and the wall velocity

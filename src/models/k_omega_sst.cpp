@@ -148,7 +148,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 void KOmegaSST::meshMoved() {
     EddyViscosity::meshMoved();
     if (yCells_.size() == 0) return;
-    const WallDistance wd = caseWallDistance(mc_, type());
+    const WallDistance wd = caseWallDistance(mc_, type(), false, nullptr, wall_.of13 ? movedPolyMesh() : nullptr);
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
     setProcessorWallDistance(wd);

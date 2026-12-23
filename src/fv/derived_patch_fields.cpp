@@ -682,11 +682,19 @@ PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFi
     }
     return s;
 }
+
+// OpenFOAM 13 dynamicPressure: without a value the patch starts at p0.
+PatchFieldSpec<scalar> valueOrP0Spec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    if (s.value.empty() && ctx.patches()[patchi].size > 0 && !d.found("value") && d.found("p0"))
+        s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+    return needValueSpec(ctx, patchi, std::move(s), type);
+}
 }  // namespace
 
 EntrainmentPressurePatchField::EntrainmentPressurePatchField(const FvContext& ctx, label patchi,
                                                              const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "entrainmentPressure"),
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, valueOrP0Spec(ctx, patchi, spec, "entrainmentPressure"),
                               "entrainmentPressure") {
     const io::Dictionary& d = *spec.dict;
     toDevice(p0_, readPatchValues<scalar>(d, "p0", size_), size_);
