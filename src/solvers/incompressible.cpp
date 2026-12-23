@@ -449,6 +449,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             }
         }
     }
+    // OpenFOAM 13 writes uniform/time's deltaT and deltaT0 in user time.
+    if (userTime && userScale != 1 && !setup.engineMesh) {
+        restartDt /= userScale;
+        restartDt0 /= userScale;
+        restartDeltaT0_ = restartDt0;
+    }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     // With adjustTimeStep, OpenFOAM continues from the written time step
     // (a fixed time step comes from controlDict, as edited).

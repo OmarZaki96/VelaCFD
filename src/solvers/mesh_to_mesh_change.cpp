@@ -40,11 +40,13 @@
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace fs = std::filesystem;
 
@@ -338,13 +340,16 @@ void IncompressibleSolver::createMeshToMesh() {
     if (!setup_.meshToMesh)
         io::refuse("dynamicMesh",
                    "a mover with the meshToMesh topology changer works in incompressibleFluid "
-                   "(pimpleFoam) and shockFluid (rhoCentralDyMFoam) only so far");
+                   "(pimpleFoam), fluid, XiFluid and shockFluid only so far");
     if (parallel::active())
         io::refuse("dynamicMesh", "the meshToMesh topology changer in a decomposed run is not supported yet");
-    if (motion_->solver() != "velocityComponentLaplacian" && motion_->solver() != "velocityLaplacian")
+    // multiValveEngine: OpenFOAM 13's mapMesh resets every object's scale
+    // and its execution count, as a mover built on the new mesh starts.
+    if (motion_->solver() != "velocityComponentLaplacian" && motion_->solver() != "velocityLaplacian" &&
+        motion_->solver() != "multiValveEngine")
         io::refuse("dynamicMesh", "the meshToMesh topology changer with the " + motion_->solver() +
-                                      " motion solver is not supported yet (velocityComponentLaplacian and "
-                                      "velocityLaplacian are)");
+                                      " motion solver is not supported yet (velocityComponentLaplacian, "
+                                      "velocityLaplacian and multiValveEngine are)");
     if (startTimeValue_ != 0)
         io::refuse("dynamicMesh", "restarting a run with the meshToMesh topology changer is not supported yet");
     io::ParseOptions po;
@@ -357,6 +362,10 @@ void IncompressibleSolver::createMeshToMesh() {
     if (!d) throw std::logic_error("createMeshToMesh: no topoChanger");
     d->findEntry("type");
     d->findEntry("libs");
+    io::notices().approximated(*d, "type",
+                               "boundary values are mapped by face overlap area; OpenFOAM 13 intersects the "
+                               "patches along point normals, which also couples a little of the faces round "
+                               "patch corners (about 1e-3 of the flow after a swap that moves a corner)");
     auto c = std::make_shared<MeshToMeshChanger>();
     c->times = d->get<std::vector<double>>("times");
     if (c->times.empty()) throw std::runtime_error(d->path() + "/times: no times");
@@ -378,7 +387,13 @@ void IncompressibleSolver::createMeshToMesh() {
     }
     // OpenFOAM 13 adds a function object whose next action is the next
     // mesh time.
-    time_->setNextActionFunction([c](double t) { return c->timeToNextMesh(t); });
+    // The mesh times are user times (crank-angle degrees with an engine user
+    // time); the solver's times are seconds.
+    const double us = case_.userTimeScale();
+    time_->setNextActionFunction([c, us](double t) {
+        const double d = c->timeToNextMesh(t * us);
+        return d == std::numeric_limits<double>::max() ? d : d / us;
+    });
     meshToMesh_ = std::move(c);
 }
 
@@ -386,7 +401,7 @@ bool IncompressibleSolver::changeMeshToMesh() {
     if (!meshToMesh_) return false;
     const MeshToMeshChanger& c = *meshToMesh_;
     // OpenFOAM 13 swaps before the time increment: the time of the step before.
-    double meshTime = c.meshTime(time_->value() - time_->deltaT());
+    double meshTime = c.meshTime((time_->value() - time_->deltaT()) * case_.userTimeScale());
     const long long index = static_cast<long long>((meshTime + c.timeDelta / 2) / c.timeDelta);
     if (c.timeIndices.count(index) == 0) return false;
     meshTime = static_cast<double>(index) * c.timeDelta;
@@ -395,7 +410,28 @@ bool IncompressibleSolver::changeMeshToMesh() {
     const std::string dir = case_.dataDir() + "/constant/meshes/" + meshTimeName + "/polyMesh";
     if (!io::fileExists(dir + "/faces")) throw std::runtime_error("meshToMesh: no mesh " + dir);
     io::MeshExtras extras;
-    PolyMesh tgt = io::readPolyMesh(dir, &extras);
+    // Read as the start mesh is: non-conformal couples stitched again at
+    // every move where the solver does that.
+    PolyMesh tgt = [&] {
+        struct StitchScope {
+            explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
+            ~StitchScope() { allowMovingNonConformalStitch(false); }
+        } scope(setup_.movingMesh && setup_.stitchMovingCouples);
+        return io::readPolyMesh(dir, &extras);
+    }();
+    // OpenFOAM 13 zonesGenerator::mapMesh generates the constant/zonesGenerator
+    // zones again on the new mesh.
+    if (io::foundationDialect()) {
+        fs::path zg = fs::path(case_.dataDir()) / "constant";
+        if (!case_.region().empty()) zg /= case_.region();
+        zg /= "zonesGenerator";
+        if (fs::exists(zg)) {
+            io::ParseOptions zpo;
+            zpo.caseDir = case_.dataDir();
+            utilities::applyZoneGenerators(tgt, extras, io::readDictionary(zg.string(), zpo), case_.dataDir(),
+                                           zg.string());
+        }
+    }
     const PolyMesh& src = *movedMesh_;
 
     Mapping m;

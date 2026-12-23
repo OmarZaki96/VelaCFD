@@ -279,8 +279,13 @@ namespace {
 bool nonConformalMeshMoves(const std::string& dir) {
     const fs::path pm(dir);
     std::error_code ec;
-    for (const fs::path& f :
-         {pm.parent_path() / "dynamicMeshDict", pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"}) {
+    // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
+    // constant/meshes/<time>/polyMesh.
+    std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict",
+                                pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"};
+    if (pm.parent_path().parent_path().filename() == "meshes")
+        dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path() / "dynamicMeshDict");
+    for (const fs::path& f : dicts) {
         if (!fs::exists(f, ec)) continue;
         ParseOptions po;
         po.caseDir = f.parent_path().parent_path().string();  // $FOAM_CASE in #include paths

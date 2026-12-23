@@ -843,6 +843,10 @@ protected:
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    // A compressible solver rebuilt on a swapped mesh (meshToMesh): the
+    // mapped rho*U (OpenFOAM 13's rhoU), which the first move's stitch
+    // interpolates onto the non-conformal faces.
+    std::unique_ptr<fv::VolField<Vec3>> mappedRhoU_;
     Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
     int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created

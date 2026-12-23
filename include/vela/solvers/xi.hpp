@@ -61,6 +61,8 @@ public:
     // ignite.H: the ignition sources of the b equation.
     void addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b, const fv::volScalarField& rhou);
     void addWriteData(std::vector<io::FieldData>& data) const override;
+    // A mesh swap (meshToMesh) also maps Xi, Su and Tu.
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
 
     // OpenFOAM 13 XiFluid (a Foundation case): combustionProperties
     // laminarFlameSpeed/flameWrinkling, the bXiIgnition fvModels and the

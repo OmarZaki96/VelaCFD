@@ -455,8 +455,8 @@ switches on round-off and the runs agree to ~1e-6):
   `b` and `Xi` go back to 1 (current and old time levels) and a transport
   `Su` to the unstrained speed. It needs the `inhomogeneousEGRMixture`
   (OpenFOAM 13 cannot reset the others) and Euler ddt. Engine cases that
-  use it (engine2Valve2D) still need the `multiValveEngine` mesh mover and
-  the meshToMesh topology changer, which are refused.
+  use it (engine2Valve2D) run with the `multiValveEngine` mesh mover and
+  the meshToMesh topology changer (see the mesh swaps below).
 - `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
   thermo mixes from `ft` and `fu`; v1912 derives fu from `b`).
   `inhomogeneousEGRMixture` adds the exhaust gas fraction `egr`
@@ -550,13 +550,15 @@ static tank with sub-cycled alpha and an MRF annulus):
 ### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)
 
 `topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
-`velocityLaplacian` or `velocityComponentLaplacian` mover runs in
-`incompressibleFluid` and `shockFluid` (serial, from time 0), as OpenFOAM
-13's movingCone tutorials:
+`velocityLaplacian`, `velocityComponentLaplacian` or `multiValveEngine`
+mover runs in `incompressibleFluid`, `fluid`, `XiFluid` and `shockFluid`
+(serial, from time 0), as OpenFOAM 13's movingCone and engine2Valve2D
+tutorials:
 
 - The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
   time (the run time, or with `repeat` / `cycle` the time folded back and
   forth) rounds to a listed time; the time step lands on the next swap.
+  With an engine `userTime` the listed times are crank angles.
 - The volume fields are mapped by cell-volume intersection (the overlaps
   OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
   the nearest mapped one) and the patch fields by face-area intersection
@@ -568,6 +570,11 @@ static tank with sub-cycled alpha and an MRF annulus):
   they are, not recomputed from the mapped temperature (the wave speeds of
   the first step after the swap come from the mapped psi), and K, and
   swaps before the step with the time step set from the old mesh's fluxes.
+- `fluid` and `XiFluid` map the thermo's fields the same way (e and, for
+  XiFluid, heu too) and build rhoUf from the mapped rho*U, as OpenFOAM 13's
+  `rhoU` does; on a mesh with non-conformal couples rhoUf on the stitched
+  faces is interpolated from rho*U after every move, and the case's
+  `constant/zonesGenerator` zones are regenerated on each new mesh.
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 
@@ -575,8 +582,11 @@ movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
 to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
 projects along point normals and so couples a little of the faces next to
 the cone's corners; VelaCFD leaves those slivers out, which changes the wall
-pressure there before the first corrector of the step after a swap. Gate
-`foundationMeshToMesh`.
+pressure there before the first corrector of the step after a swap
+(reported as an approximation). The `fluid` cone matches to 1e-10 after its
+first swap. XiFluid/engine2Valve2D matches OpenFOAM 13 to 1e-12 up to the
+first swap that opens a valve (100 CAD, upwind schemes), then differs by about 1e-3 in the
+cells of the valve gap. Gate `foundationMeshToMesh`.
 
 ### MRF and SRF tutorials (OpenFOAM 13)
 

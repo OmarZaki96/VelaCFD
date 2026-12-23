@@ -898,16 +898,46 @@ void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& 
     if (ctx_->nGhosts() > 0) U.updateGhosts();
     // OpenFOAM 13 re-interpolates a face velocity only where it finds the
     // volume field of its name without the "f" (surfaceToVolVelocity):
-    // `fluid`'s rhoUf has no rhoU, so it keeps its mapped values.
-    if (compressible_) return;
-    const auto Ui = fv::fvc::interpolate(U);
+    // `fluid`'s rhoUf has no rhoU, so it keeps its mapped values, unless a
+    // topology changer (meshToMesh) runs: then preSolve stores rhoU = rho*U
+    // every step and rhoUf is the interpolate of it.
+    std::unique_ptr<fv::volVectorField> rhoU;
+    if (compressible_) {
+        const fv::volScalarField* rho = meshToMesh_ ? ctx_->registry().scalarField("rho") : nullptr;
+        if (!rho) return;
+        rhoU = std::make_unique<fv::volVectorField>(*ctx_, "rhoU", Vec3{}, "calculated");
+        // On the swap's step: the mapped rhoU of the old mesh.
+        const fv::volVectorField* mapped = mappedRhoU_.get();
+        const scalar* rc = rho->internal().data();
+        const scalar* rb = rho->boundary().data();
+        const Vec3* uc = U.internal().data();
+        const Vec3* ubv = U.boundary().data();
+        Vec3* oc = rhoU->internal().data();
+        Vec3* ob = rhoU->boundary().data();
+        if (mapped) {
+            const Vec3* mc = mapped->internal().data();
+            const Vec3* mb = mapped->boundary().data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { oc[c] = mc[c]; });
+            parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = mb[b]; });
+        } else {
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
+            parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rb[b] * ubv[b]; });
+        }
+        mappedRhoU_.reset();
+        // The error patches are zero gradient: the cell's rho*U.
+        for (const auto& o : layout.origs)
+            rhoU->patchField(o.errorPatch).evaluate(rhoU->internal().data(), rhoU->boundary().data());
+        rhoU->updateGhosts();
+    }
+    const fv::volVectorField& V = rhoU ? *rhoU : U;
+    const auto Ui = fv::fvc::interpolate(V);
     const Vec3* ui = Ui.values().data();
     Vec3* uf = Uf_.data();
     for (const auto& s : layout.sides) {
         const label f0 = s.ghost0;
         parallel_for(s.nActive, VELA_LAMBDA(label i) { uf[f0 + i] = ui[f0 + i]; });
     }
-    const Vec3* ub = U.boundary().data();
+    const Vec3* ub = V.boundary().data();
     for (const auto& o : layout.origs) {
         const label e0 = o.error0;
         parallel_for(2 * o.size, VELA_LAMBDA(label i) { uf[e0 + i] = ub[e0 - nif + i]; });

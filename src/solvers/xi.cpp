@@ -1183,6 +1183,13 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(thermo_->TuWriteData());
 }
 
+void XiSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    CompressibleSolver::snapshotExtraData(data);
+    data.push_back(XiData_.name.empty() ? toFieldData(*Xi_, dimensions(0, 0, 0)) : toFieldData(*Xi_, XiData_));
+    data.push_back(SuData_.name.empty() ? toFieldData(*Su_, dimensions(0, 1, -1)) : toFieldData(*Su_, SuData_));
+    data.push_back(thermo_->TuWriteData());
+}
+
 void XiSolver::step() {
     if (foundation13_) {
         step13();
@@ -1250,22 +1257,32 @@ void XiSolver::step() {
 
 int XiSolver::run() {
     scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    adjustDeltaT(true, co);
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    if (!resuming_) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(false, co);
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        if (engine_)
-            log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
-        else
-            log_ << "Time = " << time_->timeName() << "\n\n";
+        adjustDeltaT(true, co);
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a swapped mesh (meshToMesh) continues this
+            // time step.
+            resuming_ = false;
+        } else {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            if (engine_)
+                log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
+            else
+                log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13 swaps meshes before the step (isothermalFluid preSolve).
+            if (changeMeshToMesh()) return 0;  // rebuilt on the new mesh
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();
@@ -2568,6 +2585,7 @@ void XiSolver::step13() {
         profileMark("turbulence");
     }
     rhoFromThermo();
+    topoChanged_ = false;  // the mapped divrhoU served this step only
 }
 
 }  // namespace vela::solvers
