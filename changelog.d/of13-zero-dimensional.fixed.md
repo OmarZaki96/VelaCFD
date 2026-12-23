@@ -1,0 +1,1 @@
+- Compressible OpenFOAM Foundation cases with `adjustTimeStep` now set the time step by foamRun's rule (no `maxCo` default, growth at most `deltaTFactor`), as OpenFOAM 13 does.

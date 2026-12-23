@@ -17,7 +17,9 @@
 //  - -reconstruct joins the fields of the selected times like reconstructPar,
 //    again in their real form; the processor meshes must carry
 //    faceProcAddressing.
-// Refused: redistribution between processor counts, -region/-allRegions,
+//  - Without a mode flag, a decomposed case is redistributed to another
+//    processor count (see redistributeCounts).
+// Refused: -region/-allRegions,
 // clouds, decomposition methods other than simple/hierarchical/manual,
 // binary cases and patch types whose written form is not decoded.
 
@@ -41,7 +43,9 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/foam_hash.hpp"
+#include "vela/utilities/renumber_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -634,7 +638,78 @@ void decomposeLibraryForms(io::FieldData& f, const std::string& path, const Poly
     }
 }
 
-int runRedistributePar(const std::vector<std::string>& argv) {
+namespace {
+
+// Replace the `location` entry of a case file's header (the text before
+// the first closing brace).
+void relocate(const fs::path& file, const std::string& location) {
+    std::string text = io::readFileContents(file.string());
+    const std::size_t end = text.find('}');
+    const std::size_t at = text.find("location", 0);
+    if (end == std::string::npos || at == std::string::npos || at > end) return;
+    const std::size_t semi = text.find(';', at);
+    if (semi == std::string::npos || semi > end) return;
+    text.replace(at, semi + 1 - at, "location    \"" + location + "\";");
+    io::writeFileContents(file.string(), text, false);
+}
+
+// A mesh without cells with the undecomposed case's patches (redistributePar
+// writes one for every processor that held no mesh).
+void writeEmptyMesh(const PolyMesh& base, const io::MeshExtras& baseExtras, const fs::path& dir,
+                    const io::WriteOptions& wo) {
+    PolyMesh empty;
+    empty.faceOffsets = {0};
+    for (const Patch& p : base.patches) {
+        if (p.type == "processor" || p.type == "processorCyclic") continue;
+        Patch q;
+        q.name = p.name;
+        q.type = p.type;
+        empty.patches.push_back(q);
+    }
+    io::MeshExtras ex;
+    for (std::size_t q = 0; q < base.patches.size(); ++q)
+        if (base.patches[q].type != "processor" && base.patches[q].type != "processorCyclic")
+            ex.patches.push_back(baseExtras.patches[q]);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    io::writePolyMesh(empty, dir.string(), wo, &ex, "constant/polyMesh");
+    for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing", "boundaryProcAddressing"})
+        io::writeFileContents((dir / f).string(),
+                              io::fileHeader("labelList", "constant/polyMesh", f, wo) + "\n0()\n" + io::fileFooter(),
+                              wo.compress);
+}
+
+// Copy a directory tree, the copies' headers given `location` (files) or
+// `location`/<subdirectory> (files in subdirectories).
+void copyRelocated(const fs::path& from, const fs::path& to, const std::string& location) {
+    std::error_code ec;
+    fs::create_directories(to, ec);
+    for (const auto& e : fs::directory_iterator(from)) {
+        const fs::path dst = to / e.path().filename();
+        if (e.is_directory()) {
+            copyRelocated(e.path(), dst, location + "/" + e.path().filename().string());
+        } else {
+            fs::copy_file(e.path(), dst, fs::copy_options::overwrite_existing);
+            relocate(dst, location);
+        }
+    }
+}
+
+}  // namespace
+
+// Redistribution between processor counts (no -decompose/-reconstruct,
+// processor directories present): the fields of one time joined on the
+// undecomposed mesh (the processors' cellProcAddressing), then decomposed
+// with the (new) decomposeParDict. As v1912 (no -overwrite), the new
+// processor meshes and fields go to the next time (time + deltaT), each
+// processor that held no mesh gets an empty one in constant, and -cellDist
+// writes the wanted distribution as cellDist on the old processors at the
+// time read. The processor meshes are decomposePar's (cell, face and point
+// order differ from fvMeshDistribute's).
+int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
+                       bool cellDist);
+
+int redistributeParWork(const std::vector<std::string>& argv) {
     try {
         std::string caseDir = ".", time, dictFile;
         bool decompose = false, reconstruct = false, latest = false, cellDist = false, noZero = false, withZero = false,
@@ -688,8 +763,8 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         std::error_code ec;
         const bool haveProcs = fs::is_directory(root / "processor0", ec);
+        if (!decompose && !reconstruct && haveProcs) return redistributeCounts(root, dictFile, latest, time, cellDist);
         if (!decompose && !reconstruct) {
-            if (haveProcs) io::refuse(kTool, "redistributing between processor counts");
             // v1912 then decomposes into the next time without -overwrite and
             // writes empty meshes to the other processors' constant.
             io::refuse(kTool, "no processor directories without -decompose (decompose into a new time)");
@@ -798,6 +873,222 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela redistributePar):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
+}
+
+int runRedistributePar(const std::vector<std::string>& argv) {
+    // -parallel (mpirun -np <n>): the master does the work, the other
+    // processes wait for it.
+    const bool par = std::find(argv.begin(), argv.end(), "-parallel") != argv.end();
+    if (par) {
+        int argc0 = 0;
+        char** argv0 = nullptr;
+        if (parallel::init(argc0, argv0, true) && parallel::nRanks() > 1) {
+            int rc = 0;
+            if (parallel::myRank() == 0) rc = redistributeParWork(argv);
+            parallel::barrier();
+            return rc;
+        }
+    }
+    return redistributeParWork(argv);
+}
+
+int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
+                       bool cellDist) {
+    std::error_code ec;
+    int nOld = 0;
+    while (fs::is_directory(root / ("processor" + std::to_string(nOld)), ec)) ++nOld;
+    const io::ControlDict control = io::readControlDict(root.string());
+    const io::WriteOptions wo = control.writeOptions();
+    const fs::path dictPath = [&] {
+        if (dictFile.empty()) return fs::absolute(root / "system/decomposeParDict");
+        if (fs::exists(dictFile, ec)) return fs::absolute(fs::path(dictFile));
+        return fs::absolute(root / dictFile);
+    }();
+    const int nNew = io::readDictionary(dictPath.string()).get<int>("numberOfSubdomains");
+    // The time: as the solvers pick it (startFrom), -latestTime or -time,
+    // among processor0's times.
+    const std::string p0 = (root / "processor0").string();
+    const auto times = io::listTimes(p0);
+    std::string t = io::timeName(control.startTime, control);
+    double tv = control.startTime;
+    if (control.startFrom == "firstTime" || control.startFrom == "latestTime" || latest) {
+        const io::ControlDict c0 = control;
+        const auto st = io::startTimeDir(p0, c0);
+        t = st.name;
+        tv = st.value;
+    }
+    if (latest && !times.empty()) t = times.back().name, tv = times.back().value;
+    if (!time.empty()) {
+        const auto sel = selectTimeRanges(times, time);
+        if (!sel.empty()) t = sel.front().name, tv = sel.front().value;
+    }
+    for (int p = 0; p < nOld; ++p) {
+        const std::string inst = io::meshInstanceDir((root / ("processor" + std::to_string(p))).string(), "", t);
+        if (fs::path(inst).parent_path().filename() != "constant")
+            io::refuse(kTool, "redistributing processor meshes from a time directory (" + inst + ")");
+        if (fs::is_directory(root / ("processor" + std::to_string(p)) / t / "lagrangian", ec))
+            io::refuse(kTool, "clouds (lagrangian)");
+    }
+    std::cout << "Redistributing mesh region0 from " << nOld << " to " << nNew << " processors at time " << t << "\n\n";
+
+    // Scratch case: the undecomposed mesh and settings, the processors.
+    const fs::path tmp = root / ".velaRedistribute";
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(dir, e);
+        }
+    } cleanup{tmp};
+    // constant: the undecomposed mesh and the other files linked (what the
+    // decomposition writes there stays in the scratch case).
+    fs::create_directories(tmp / "constant");
+    for (const auto& e : fs::directory_iterator(root / "constant"))
+        if (e.is_directory())
+            fs::create_directory_symlink(fs::absolute(e.path()), tmp / "constant" / e.path().filename());
+        else
+            fs::create_symlink(fs::absolute(e.path()), tmp / "constant" / e.path().filename());
+    fs::copy(root / "system", tmp / "system", fs::copy_options::recursive);
+    const std::string controlText = io::readFileContents((root / "system/controlDict").string());
+    // Joined at full precision.
+    io::writeFileContents((tmp / "system/controlDict").string(),
+                          controlText + "\nwritePrecision 17;\nwriteFormat ascii;\nwriteCompression off;\n", false);
+    for (int p = 0; p < nOld; ++p)
+        fs::create_directory_symlink(fs::absolute(root / ("processor" + std::to_string(p))),
+                                     tmp / ("processor" + std::to_string(p)));
+    std::streambuf* out = std::cout.rdbuf();
+    std::ostringstream quiet;
+    std::cout.rdbuf(quiet.rdbuf());
+    int rc = runReconstructParWith({"-case", tmp.string(), "-time", t}, nullptr);
+    for (int p = 0; p < nOld; ++p) fs::remove(tmp / ("processor" + std::to_string(p)), ec);
+    io::writeFileContents((tmp / "system/controlDict").string(), controlText, false);
+    if (rc == 0)
+        rc = redistributeParWork(
+            {"-case", tmp.string(), "-decompose", "-time", t, "-decomposeParDict", dictPath.string(), "-cellDist"});
+    std::cout.rdbuf(out);
+    if (rc != 0) {
+        std::cerr << quiet.str();
+        return rc;
+    }
+
+    // fvMeshDistribute's cell order: each new processor's cells as they
+    // arrive, from the old processors in turn, each in its old order
+    // (decomposePar orders them by undecomposed cell). The cells renumbered
+    // so (renumberMesh, manual), which also places the pressure reference
+    // cell as v1912 does.
+    {
+        std::vector<int> oldProc(static_cast<std::size_t>(0));
+        std::vector<label> oldLocal;
+        for (int p = 0; p < nOld; ++p) {
+            const std::vector<label> ca = io::readSetLabels(
+                (root / ("processor" + std::to_string(p)) / "constant/polyMesh/cellProcAddressing").string());
+            for (std::size_t i = 0; i < ca.size(); ++i) {
+                const auto g = static_cast<std::size_t>(ca[i]);
+                if (g >= oldProc.size()) oldProc.resize(g + 1, -1), oldLocal.resize(g + 1, -1);
+                oldProc[g] = p;
+                oldLocal[g] = static_cast<label>(i);
+            }
+        }
+        const fs::path manualDict = fs::absolute(tmp / "renumberMeshDict-redistribute");
+        io::writeFileContents(manualDict.string(),
+                              "FoamFile { version 2.0; format ascii; class dictionary; object renumberMeshDict; }\n"
+                              "method manual;\nmanualCoeffs { dataFile \"velaCellOrder\"; }\nwriteMaps false;\n",
+                              false);
+        for (int n = 0; n < nNew; ++n) {
+            const fs::path pc = tmp / ("processor" + std::to_string(n));
+            const std::vector<label> ca = io::readSetLabels((pc / "constant/polyMesh/cellProcAddressing").string());
+            std::vector<label> order(ca.size());
+            for (std::size_t i = 0; i < ca.size(); ++i) order[i] = static_cast<label>(i);
+            auto key = [&](label i) {
+                const auto g = static_cast<std::size_t>(ca[static_cast<std::size_t>(i)]);
+                return std::make_pair(oldProc[g], oldLocal[g]);
+            };
+            std::stable_sort(order.begin(), order.end(), [&](label a, label b) { return key(a) < key(b); });
+            bool identity = true;
+            for (std::size_t i = 0; i < order.size() && identity; ++i) identity = order[i] == static_cast<label>(i);
+            if (identity) continue;
+            std::string body = std::to_string(order.size()) + "\n(\n";
+            for (const label c : order) body += std::to_string(c) + "\n";
+            body += ")\n";
+            io::writeFileContents((pc / "constant/velaCellOrder").string(),
+                                  io::fileHeader("labelList", "constant", "velaCellOrder", io::WriteOptions{}) + "\n" +
+                                      body + io::fileFooter(),
+                                  false);
+            fs::create_directory_symlink(fs::absolute(root / "system"), pc / "system");
+            std::cout.rdbuf(quiet.rdbuf());
+            const int r =
+                runRenumberMesh({"-case", pc.string(), "-overwrite", "-dict", manualDict.string(), "-processorCase"});
+            std::cout.rdbuf(out);
+            fs::remove(pc / "system", ec);
+            if (r != 0) {
+                std::cerr << quiet.str();
+                return r;
+            }
+        }
+    }
+
+    io::MeshExtras baseExtras;
+    const PolyMesh base = io::readPolyMesh(io::polyMeshDir(root.string()), &baseExtras, false);
+    const std::string tn = io::timeName(tv + control.deltaT, control);
+    for (int n = 0; n < nNew; ++n) {
+        const std::string pn = "processor" + std::to_string(n);
+        const fs::path from = tmp / pn;
+        copyRelocated(from / "constant/polyMesh", root / pn / tn / "polyMesh", tn + "/polyMesh");
+        for (const auto& e : fs::directory_iterator(from / t, ec)) {
+            if (e.is_directory()) continue;
+            const fs::path dst = root / pn / tn / e.path().filename();
+            fs::copy_file(e.path(), dst, fs::copy_options::overwrite_existing);
+            relocate(dst, tn);
+        }
+        if (n >= nOld) writeEmptyMesh(base, baseExtras, root / pn / "constant/polyMesh", wo);
+    }
+    if (cellDist) {
+        // The wanted processor of each cell, on the old processors.
+        const io::FieldData whole = io::readField((tmp / t / "cellDist").string(), nullptr, nullptr, base.nCells);
+        const std::vector<double> dist = whole.internalValues(static_cast<std::size_t>(base.nCells));
+        std::cout << "Writing wanted cell distribution to volScalarField cellDist for postprocessing purposes.\n\n";
+        for (int n = 0; n < std::max(nOld, nNew); ++n) {
+            const fs::path pd = root / ("processor" + std::to_string(n));
+            io::MeshExtras ex;
+            const PolyMesh pm = io::readPolyMesh((pd / "constant/polyMesh").string(), &ex, false);
+            std::vector<label> cellAddr;
+            if (pm.nCells > 0) cellAddr = io::readSetLabels((pd / "constant/polyMesh/cellProcAddressing").string());
+            std::vector<label> faceAddr;
+            if (pm.nFaces() > 0) faceAddr = io::readSetLabels((pd / "constant/polyMesh/faceProcAddressing").string());
+            io::FieldData f;
+            f.className = "volScalarField";
+            f.name = "cellDist";
+            f.nComponents = 1;
+            f.internalUniform = false;
+            for (label c = 0; c < pm.nCells; ++c) f.internal.push_back(dist[static_cast<std::size_t>(cellAddr[c])]);
+            for (const Patch& p : pm.patches) {
+                io::PatchFieldData pd2;
+                pd2.name = p.name;
+                pd2.type = p.type == "processor"               ? "processor"
+                           : io::isConstraintPatchType(p.type) ? p.type
+                                                               : "zeroGradient";
+                pd2.dict.setText("type", pd2.type);
+                if (p.type == "processor") {
+                    // The neighbouring processor's cell values.
+                    pd2.hasValue = true;
+                    pd2.valueUniform = false;
+                    for (label i = 0; i < p.size; ++i) {
+                        const label g = std::abs(faceAddr[p.start + i]) - 1;
+                        const label own = cellAddr[pm.owner[p.start + i]];
+                        const label other = base.owner[g] == own ? base.neighbour[g] : base.owner[g];
+                        pd2.value.push_back(dist[static_cast<std::size_t>(other)]);
+                    }
+                }
+                f.patches.push_back(std::move(pd2));
+            }
+            fs::create_directories(pd / t, ec);
+            io::writeField((pd / t / "cellDist").string(), f, t, wo);
+        }
+    }
+    std::cout << "Written redistributed mesh to \"" << tn << "\"\n\nEnd\n\n";
+    return 0;
 }
 
 }  // namespace vela::utilities
