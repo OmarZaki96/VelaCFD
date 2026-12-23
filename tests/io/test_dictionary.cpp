@@ -364,6 +364,48 @@ static void testCalcAndTemplates() {
     CHECK(throwsParseError([] { parseDictionary("a #includeConstraint other(x=1)\n", "e"); }, "#includeConstraint"));
 }
 
+// OpenFOAM 13 #includeFunc of a configuration file: found in the case's
+// system directory or under <etc>/caseDicts/functions, the arguments set
+// field/fields/objects and their keywords, "name" names the entry, the
+// #includeEtc runs after the arguments are set, unset fields become empty
+// and any other unset placeholder is an error (checked against OpenFOAM 13's
+// foamDictionary -expand on the tutorials).
+static void testIncludeFuncConfigFiles() {
+    TempDir tmp("dict_include_func");
+    writeText(tmp / "etc/caseDicts/functions/surfaceFieldValue/patchAverage",
+              "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n"
+              "#includeEtc \"caseDicts/functions/surfaceFieldValue/patchValue.cfg\"\n");
+    writeText(tmp / "etc/caseDicts/functions/surfaceFieldValue/patchValue.cfg",
+              "type surfaceFieldValue;\nregionType patch;\nname $patch;\nwriteControl timeStep;\n");
+    writeText(tmp / "etc/caseDicts/functions/fields/mag", "type mag;\nfield <fieldName>;\nexecuteControl writeTime;\n");
+    writeText(tmp / "etc/caseDicts/functions/surface/cut", "type surfaces;\npoint <point>;\nfields (<fieldNames>);\n");
+    writeText(tmp / "case/system/myProbe", "type probes;\nfields (<fieldNames>);\ncode #{ <vector> x; #};\n");
+    writeText(tmp / "case/system/functions",
+              "#includeFunc patchAverage(patch=inlet, fields=(p U))\n"
+              "#includeFunc patchAverage(name=outletMean, patch=outlet, T)\n"
+              "#includeFunc mag(U, executeControl=timeStep)\n"
+              "#includeFunc myProbe\n"
+              "#includeFuncIfPresent notAnywhere\n");
+    ParseOptions po;
+    po.caseDir = tmp / "case";
+    po.etcDirs = {tmp / "etc"};
+    const Dictionary d = readDictionary(tmp / "case/system/functions", po);
+    const Dictionary& a = d.subDict("patchAverage(patch=inlet,fields=(pU))");
+    CHECK(a.get<std::string>("type") == "surfaceFieldValue" && a.get<std::string>("patch") == "inlet");
+    CHECK(a.get<std::string>("name") == "inlet" && !a.found("field"));
+    CHECK(a.lookupStream("fields").size() == 4 && a.lookupStream("objects").size() == 4);
+    const Dictionary& o = d.subDict("outletMean");
+    CHECK(o.get<std::string>("field") == "T" && o.get<std::string>("patch") == "outlet");
+    const Dictionary& m = d.subDict("mag(U,executeControl=timeStep)");
+    CHECK(m.get<std::string>("field") == "U" && m.get<std::string>("executeControl") == "timeStep");
+    // A case-local file: unset fields become (); verbatim code is kept.
+    const Dictionary& p = d.subDict("myProbe");
+    CHECK(p.get<std::string>("type") == "probes" && p.lookupStream("fields").size() == 2);
+    CHECK(d.size() == 4);
+    writeText(tmp / "case/system/bad", "#includeFunc cut(fields=(p))\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/bad", po); }, "needs point"));
+}
+
 // keepVariables leaves $variables in values as written.
 static void testKeepVariables() {
     ParseOptions po;
@@ -474,6 +516,7 @@ static void run() {
     testWriteRoundTrip();
     testEval();
     testCalcAndTemplates();
+    testIncludeFuncConfigFiles();
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();

@@ -657,11 +657,13 @@ std::vector<std::string> availableTypes() {
                                   "mapFields",
                                   "PecletNo",
                                   "Q",
+                                  "Qdot (OpenFOAM 13)",
                                   "XiReactionRate",
                                   "abort",
                                   "add",
                                   "adjustTimeStepToChemistry",
                                   "age (OpenFOAM 13)",
+                                  "bXiProgress (OpenFOAM 13)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
@@ -730,6 +732,9 @@ std::vector<std::string> availableTypes() {
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "solverInfo",
+                                  "specieAdvectiveFlux (OpenFOAM 13)",
+                                  "specieDiffusiveFlux (OpenFOAM 13)",
+                                  "specieFlux (OpenFOAM 13)",
                                   "stabilityBlendingFactor",
                                   "streamLine",
                                   "streamFunction",
@@ -740,6 +745,7 @@ std::vector<std::string> availableTypes() {
                                   "surfaces",
                                   "systemCall",
                                   "thermoCoupleProbes",
+                                  "time (OpenFOAM 13)",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "turbulenceFields",
@@ -799,6 +805,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
+    if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
+    if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
+        return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
     if (type == "coded") return std::make_unique<CodedFunctionObject>(host, name, dict);
@@ -824,6 +834,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
+    if (type == "time") return std::make_unique<TimeInfo>(host, name, dict, true);
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);

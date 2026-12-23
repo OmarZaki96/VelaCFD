@@ -122,6 +122,8 @@ public:
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
     // The finite-rate chemistry (reacting solvers with the chemistry on).
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component solver (null without).
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }

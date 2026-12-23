@@ -307,6 +307,7 @@ public:
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());

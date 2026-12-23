@@ -653,6 +653,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
             if (thermo_->Y(i).name() == name) return &thermo_->Y(i);
     if (radiation_ && name == "qr") return &radiation_->qr();
     if (radiation_ && name == "G") return radiation_->G();
+    if (name == "Qdot" && Qdot_) return Qdot_.get();
     return nullptr;
 }
 

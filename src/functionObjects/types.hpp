@@ -1179,8 +1179,10 @@ public:
 
 class TimeInfo : public FunctionObject {
 public:
-    TimeInfo(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "timeInfo"; }
+    // foundation: OpenFOAM 13's "time" (file time.dat, a "# time" header,
+    // columns cpu and clock, values unformatted).
+    TimeInfo(Host& host, std::string name, const io::Dictionary& dict, bool foundation = false);
+    std::string type() const override { return foundation_ ? "time" : "timeInfo"; }
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
@@ -1191,6 +1193,7 @@ private:
     // perTimeStep: also the cpu and clock time since the previous row.
     bool perTimeStep_ = false;
     double cpuPrev_ = 0, clockPrev_ = 0;
+    bool foundation_ = false;
 };
 
 // phaseForces (reactingEulerFoam function objects): the interfacial force
@@ -2247,6 +2250,47 @@ public:
 private:
     std::unique_ptr<fv::volScalarField> St_, wdot_;
     io::DimensionSet dimsSt_{{0, 1, -1, 0, 0, 0, 0}}, dimsW_{{0, 0, -1, 0, 0, 0, 0}};
+};
+
+// OpenFOAM 13 specieFlux / specieAdvectiveFlux / specieDiffusiveFlux: the
+// flux of a specie per unit area (kg/m^2/s), registered and written as the
+// surface field <type>(<specie>): flux(phi, Yi, "div(phi,<schemesField>)")
+// /magSf and/or the diffusive flux j = -interpolate(DEff) snGrad(Yi).
+class SpecieFlux13 : public FunctionObject {
+public:
+    SpecieFlux13(Host& host, std::string name, const io::Dictionary& dict, std::string type);
+    ~SpecieFlux13() override;
+    std::string type() const override { return type_; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string type_, field_, schemesField_, resultName_;
+    std::unique_ptr<fv::surfaceScalarField> result_;
+    bool registered_ = false;
+};
+
+// OpenFOAM 13 bXiProgress: the volume average of 1 - b, written to
+// bXiProgress.dat at every write.
+class BXiProgress13 : public FunctionObject {
+public:
+    BXiProgress13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "bXiProgress"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool headerWritten_ = false;
+};
+
+// OpenFOAM 13 Qdot: the combustion model's heat-release rate (W/m^3),
+// written as the field Qdot.
+class Qdot13 : public FunctionObject {
+public:
+    Qdot13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "Qdot"; }
+    void execute() override {}
+    void write() override;
 };
 
 // extractEulerianParticles: particles of a phase crossing a faceZone,

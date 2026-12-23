@@ -467,8 +467,8 @@ void ContinuityError::write() {
 
 // ============================================================== timeInfo
 
-TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
+TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict, bool foundation)
+    : FunctionObject(host, std::move(name), dict), foundation_(foundation) {
     cpu0_ = cpuSeconds();
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     perTimeStep_ = dict.getOrDefault<bool>("perTimeStep", false);
@@ -477,6 +477,33 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
 void TimeInfo::execute() {}
 
 void TimeInfo::write() {
+    if (foundation_) {
+        DatFile& f = file("time");
+        if (!headerWritten_) {
+            f.header("time");
+            if (perTimeStep_)
+                f.columns({"cpu", "clock", "cpu/step", "clock/step"});
+            else
+                f.columns({"cpu", "clock"});
+            headerWritten_ = true;
+        }
+        const double wall =
+            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        f.time(host_.timeName());
+        // elapsedCpuTime (the process's, formatted) and elapsedClockTime
+        // (whole seconds, an integer).
+        const double cpu = cpuSeconds(), clock = std::floor(wall - wall0_);
+        f << cpu;
+        f.os() << '\t' << static_cast<long long>(clock);
+        if (perTimeStep_) {
+            f << cpu - cpuPrev_;
+            f.os() << '\t' << static_cast<long long>(clock - clockPrev_);
+            cpuPrev_ = cpu;
+            clockPrev_ = clock;
+        }
+        f.endRow();
+        return;
+    }
     DatFile& f = file("timeInfo");
     if (!headerWritten_) {
         if (perTimeStep_)

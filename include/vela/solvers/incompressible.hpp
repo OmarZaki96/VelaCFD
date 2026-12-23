@@ -737,6 +737,9 @@ protected:
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component mixture (the
+    // thermophysical transport's, the same for every specie); null without.
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,

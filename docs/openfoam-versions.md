@@ -350,7 +350,7 @@ Foundation files that are read:
   models are refused).
 - `system/functions`, used when the controlDict has no `functions` entry.
   `#includeFunc` lines (one line, or an argument list over several lines)
-  are skipped with a warning, as for v1912 cases.
+  are expanded as described under the `fieldAverage` entry below.
 - `system/setFieldsDict` in the Foundation form: `defaultValues { field
   value; }` and `zones { name { type box | sphere | cylinder | lookup;
   zoneType cell | face; ...; values { field value; } } }`, read by
@@ -948,10 +948,23 @@ OpenFOAM 13 after one step). Also read for these cases:
 - The `cylindrical` function object (`origin`, `axis`, `field`,
   `toCartesian`, `result`): writes `cylindrical(<field>)`, or with
   `toCartesian` the Cartesian field back.
-- `#includeFunc fieldAverage(<field>, ...)` is expanded to a fieldAverage of
-  the mean at write times, as OpenFOAM 13's template; other `#includeFunc`
-  templates still only write post-processing output and are skipped with a
-  warning.
+- `#includeFunc <name>(<args>)` reads the configuration file `<name>` from
+  the case's `system` directory, else from anywhere under
+  `$FOAM_ETC/caseDicts/functions` (OpenFOAM 13's readConfigFile): one field
+  argument sets `field`, any number set `fields` and `objects`, other
+  `key=value` arguments set that keyword, `name=` names the entry
+  (otherwise the call without blanks), unset `fields` become empty and any
+  other unset `<placeholder>` is an error. Function object types Vela does
+  not implement are then reported as ignored (an error under `-strict`).
+  Without an OpenFOAM etc directory, `fieldAverage(<field>, ...)` and
+  `scalarTransport(<field>)` use built-in copies of the templates and the
+  others are skipped with a warning. Checked against OpenFOAM 13's
+  `foamDictionary -expand` on all 93 tutorials with `#includeFunc`.
+- OpenFOAM 13's `Qdot` (the combustion model's heat-release rate field),
+  `specieFlux` / `specieAdvectiveFlux` / `specieDiffusiveFlux` (the surface
+  field `<type>(<specie>)`, kg/m^2/s: `flux(phi, Yi, div(phi,<schemesField>))
+  /magSf` and `-interpolate(DEff) snGrad(Yi)`), `bXiProgress` (volume
+  average of 1 - b) and `time` (cpu and clock time) function objects.
 - `#includeFunc adjustTimeStepToChemistry` (or the function object of that
   type) limits the time step of a reacting case with `adjustTimeStep` to
   the chemistry's smallest time scale. Compressible Foundation cases with
