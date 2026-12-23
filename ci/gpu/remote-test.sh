@@ -17,6 +17,7 @@ tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
 pkgs=""
 command -v ctest >/dev/null || pkgs="$pkgs cmake"
 command -v c++ >/dev/null || pkgs="$pkgs g++"
+command -v curl >/dev/null || pkgs="$pkgs curl ca-certificates"
 if [ -n "$pkgs" ]; then
   echo "== Installing$pkgs"
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
