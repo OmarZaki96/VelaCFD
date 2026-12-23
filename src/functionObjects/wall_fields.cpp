@@ -182,6 +182,10 @@ void WallFunctionObject::makeFields() {
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+        // OpenFOAM stores the field: a later function object (a sets or
+        // surfaces sample of wallHeatFlux) finds it when it runs.
+        const io::DimensionSet d = solvers::dimensions(1, 0, -3);
+        publish(*q_, &d);
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
     }
