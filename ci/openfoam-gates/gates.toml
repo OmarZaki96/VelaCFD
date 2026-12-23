@@ -682,6 +682,13 @@ script = "tests/io/foundation_reverse_burner_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationSteadyHeatTransfer"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_steady_heat_transfer_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFilmClouds"
 title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -753,7 +760,7 @@ estimate = 2
 
 [[gate]]
 name = "foundationShockFluid"
-title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms, moving mesh with a meshToMesh swap) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_shock_fluid_validation.sh"
 estimate = 1
@@ -1093,6 +1100,13 @@ title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
 shard = "compressible-2"
 script = "tests/multiphase/compressible_inter_iso_validation.sh"
 estimate = 10
+
+[[gate]]
+name = "hPolynomialV2412"
+title = "hPolynomial enthalpy reference through liquid evaporation (reactingParcelFoam, OpenFOAM v2412)"
+shard = "heat-b"
+script = "tests/lagrangian/hpolynomial_v2412_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "interIsoV2412"

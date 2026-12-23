@@ -71,7 +71,7 @@ prints the mapping:
 | `incompressibleDriftFlux` | `driftFluxFoam` |
 | `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam` |
 | `XiFluid` | `XiFoam` |
-| `shockFluid` | `rhoCentralFoam` |
+| `shockFluid` | `rhoCentralFoam` (`rhoCentralDyMFoam` with a dynamicMeshDict `mover`) |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 | `solidDisplacement` | `solidDisplacementFoam` (OpenFOAM 13 form, below) |
@@ -128,6 +128,35 @@ thermo's stored kappa and Cp (set when the thermo was last corrected). The
 energy equation updates the coupled wall temperatures before the
 `radiation` fvModel solves G (gate foundationReverseBurner: a coarse
 multiRegion/CHT/reverseBurner, 1e-8).
+
+Steady cases (`steadyState` ddt) run OpenFOAM 13's PIMPLE loop in SIMPLE
+mode, in `foamMultiRun` and in single-region `fluid` cases with gravity:
+one outer iteration of the same stages, `nCorrectors` pressure correctors
+(default 1), alphat predicted from the previous nut, rho = thermo rho
+relaxed (field `rho`) before the corrector, the closed-volume mass
+correction from the thermo's stored density, the pressure reference only
+for an incompressible gas, and K and the pressure work as in transient
+runs. Enthalpy and internal energy include OpenFOAM 13's equation-of-state departures
+(`rhoConst`, `Boussinesq`, `incompressiblePerfectGas`, `perfectFluid`,
+...), `compressible::alphatJayatillekeWallFunction` uses OpenFOAM 13's
+form, and `compressible::thermalBaffle1D<eConstSolidThermoPhysics>` (and
+`ePowerSolidThermoPhysics`) baffles take the solid's kappa only, finding
+the other side from the patch mapping when `samplePatch` is not given
+(`baffleActivated false` is refused). For a compressible gas in a closed
+room, OpenFOAM 13 sets no pressure reference, so its pressure level is
+arbitrary and only the flow can be compared (buoyantCavity,
+hotRadiationRoom). Regions that overlap in space (multiRegion/CHT/
+heatExchanger) couple through OpenFOAM 13's `interRegionHeatTransfer`
+(`interpolationMethod intersection`, `heatTransferCoefficientModel
+constant` with a uniform `htc` or constant/htc, `Av`/`AoV` uniform or a
+constant/ field; the weights are the overlap over each cell's volume, not
+normalised, and the master's htc*Av is scaled by its cell's overlapped
+fraction) and `interRegionPorosityForce` (DarcyForchheimer over the
+overlapped cells, scaled by the overlapped fraction). Other heat transfer
+coefficient models and interpolation methods are refused. Gate
+foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
+circuitBoardCooling and heatExchanger, 1e-8.
+
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -392,6 +421,13 @@ shockTube, forwardStep and LadenburgJet60psi tutorials):
   and totalPressure defaults); `transportCorrectionFinal` is read as
   v1912's `turbOnFinalIterOnly`; `Pr` under `sutherland` and `nut` in alphat
   wall functions are read and unused, as in OpenFOAM 13.
+- On a moving mesh (a `mover`, OpenFOAM 13's movingCone): the time step
+  comes from the fluxes of the previous step (built after its motion) and
+  is set before the mesh moves; the move evaluates no field, so a moving
+  wall keeps its values until U is next solved (v1912 corrects U on the
+  move); UEqn and EEqn are relaxed whenever a factor is given, also 1,
+  which still makes the matrix diagonally dominant (it matters on wedge
+  meshes). The meshToMesh topology changer swaps meshes as below.
 - With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
 
 ### solidDisplacement (OpenFOAM 13)
@@ -563,8 +599,8 @@ static tank with sub-cycled alpha and an MRF annulus):
 
 `topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
 `velocityLaplacian` or `velocityComponentLaplacian` mover runs in
-`incompressibleFluid` (serial, from time 0), as OpenFOAM 13's movingCone
-tutorial:
+`incompressibleFluid` and `shockFluid` (serial, from time 0), as OpenFOAM
+13's movingCone tutorials:
 
 - The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
   time (the run time, or with `repeat` / `cycle` the time folded back and
@@ -576,6 +612,10 @@ tutorial:
   Surface and point fields are not mapped: Uf is interpolated from the
   mapped U, the point velocity starts at zero and the old time levels are
   dropped. The first write after a swap writes the whole mesh.
+- `shockFluid` also maps the thermo's own fields (psi, mu, alpha, e) as
+  they are, not recomputed from the mapped temperature (the wave speeds of
+  the first step after the swap come from the mapped psi), and K, and
+  swaps before the step with the time step set from the old mesh's fluxes.
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 

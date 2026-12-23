@@ -874,7 +874,6 @@ protected:
     // CorrectPhi on the mass flux interpolate(rho) phi, divided back
     // afterwards (cavitatingDyMFoam).
     const fv::volScalarField* correctPhiRho_ = nullptr;
-    std::vector<scalar> meshPhiHost_;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
@@ -888,6 +887,11 @@ protected:
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
+
+    // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
+    // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
+    // values until U is next solved (shockFluid).
+    bool moveKeepsUBoundary_ = false;
 
     class SolverServices;
     class FunctionObjectHost;

@@ -714,6 +714,8 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     const bool hasG = fs::exists(caseDir + "/constant/g");
     if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
     if (module == "fluid" || module == "isothermalFluid") {
+        // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
+        if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
     }
@@ -757,7 +759,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "XiFluid") return "XiFoam";
     if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "film") return "film";
-    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "shockFluid") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "rhoCentralDyMFoam" : "rhoCentralFoam";
+    }
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
@@ -812,6 +823,7 @@ std::string applicationOf(const std::string& caseDir) {
             }
         }
         const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        if (steady) io::setFoundationSteadyCorrectors(true);
         io::setFoundationDialect(true);
         std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
         return app;
