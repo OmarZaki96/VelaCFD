@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <regex>
 #include <sstream>
@@ -38,7 +40,35 @@ using scalar = double;
 using label = int;
 using direction = unsigned char;
 using word = std::string;
-using fileName = std::string;
+// A path: a string with OpenFOAM's `/` join, name() and path().
+class fileName : public std::string {
+public:
+    using std::string::string;
+    fileName() = default;
+    fileName(const std::string& s) : std::string(s) {}
+    std::string name() const {
+        const auto p = rfind('/');
+        return p == npos ? std::string(*this) : substr(p + 1);
+    }
+    fileName path() const {
+        const auto p = rfind('/');
+        return p == npos ? fileName(".") : fileName(substr(0, p == 0 ? 1 : p));
+    }
+};
+inline fileName operator/(const std::string& a, const std::string& b) {
+    if (a.empty()) return fileName(b);
+    if (b.empty()) return fileName(a);
+    return fileName(a + "/" + b);
+}
+inline fileName operator/(const char* a, const std::string& b) { return std::string(a) / b; }
+inline fileName operator/(const std::string& a, const char* b) { return a / std::string(b); }
+inline bool mkDir(const fileName& d) {
+    std::error_code e;
+    std::filesystem::create_directories(std::filesystem::path(static_cast<const std::string&>(d)), e);
+    return !e;
+}
+inline bool isDir(const fileName& d) { return std::filesystem::is_directory(static_cast<const std::string&>(d)); }
+inline bool isFile(const fileName& f) { return std::filesystem::is_regular_file(static_cast<const std::string&>(f)); }
 using Switch = bool;
 
 constexpr scalar SMALL = 1e-15;
@@ -350,6 +380,18 @@ public:
     explicit Ostream(bool masterOnly) : masterOnly_(masterOnly) {}
     // A stream into `sink` (#codeStream's os), scalars at `precision` digits.
     Ostream(std::string* sink, int precision) : masterOnly_(false), sink_(sink), precision_(precision) {}
+    // A file (OFstream).
+    struct File {};
+    Ostream(File, const std::string& path)
+        : masterOnly_(false), file_(std::make_shared<std::ofstream>(path)), fileName_(path) {
+        if (!*file_) throw std::runtime_error("OFstream: cannot open " + path);
+    }
+    Ostream(const Ostream&) = delete;
+    Ostream& operator=(const Ostream&) = delete;
+    ~Ostream() {
+        if (file_) flush();
+    }
+    const std::string& name() const { return fileName_; }
     template <class T>
     Ostream& operator<<(const T& x) {
         put(x);
@@ -362,6 +404,11 @@ public:
         if (s.empty()) return;
         if (sink_) {
             *sink_ += s;
+            return;
+        }
+        if (file_) {
+            *file_ << s;
+            file_->flush();
             return;
         }
         if (VelaCodedContext* c = detail::context(); c && c->log) c->log(s.c_str());
@@ -380,13 +427,19 @@ private:
     std::string fmt(scalar s) const {
         char b[48];
         int p = precision_;
-        if (!sink_)
+        if (file_) {
+            // OpenFOAM's streams default to writePrecision digits.
+            if (VelaCodedContext* c = detail::context(); c && c->writePrecision > 0) p = c->writePrecision;
+        } else if (!sink_) {
             if (VelaCodedContext* c = detail::context(); c && c->infoPrecision > 0) p = c->infoPrecision;
+        }
         std::snprintf(b, sizeof b, "%.*g", p, s);
         return b;
     }
     bool masterOnly_;
     std::string* sink_ = nullptr;
+    std::shared_ptr<std::ofstream> file_;
+    std::string fileName_;
     int precision_ = 6;
     std::ostringstream buf_;
 };
@@ -399,6 +452,72 @@ inline Ostream& flush(Ostream& os) {
     os.flush();
     return os;
 }
+// OpenFOAM's OFstream: a file written as the code streams into it.
+class OFstream : public Ostream {
+public:
+    explicit OFstream(const fileName& path) : Ostream(Ostream::File{}, path) {}
+};
+
+// OpenFOAM's owning pointers and pointer lists.
+template <class T>
+class autoPtr {
+public:
+    autoPtr() = default;
+    autoPtr(T* p) : p_(p) {}
+    autoPtr& operator=(T* p) {
+        p_.reset(p);
+        return *this;
+    }
+    T& operator()() { return *check(); }
+    const T& operator()() const { return *check(); }
+    T* operator->() { return check(); }
+    const T* operator->() const { return check(); }
+    T& ref() { return *check(); }
+    bool valid() const { return p_ != nullptr; }
+    bool empty() const { return p_ == nullptr; }
+    void reset(T* p = nullptr) { p_.reset(p); }
+    void set(T* p) { p_.reset(p); }
+    void clear() { p_.reset(); }
+    T* ptr() { return p_.release(); }
+
+private:
+    T* check() const {
+        if (!p_) throw std::runtime_error("autoPtr: object not allocated");
+        return p_.get();
+    }
+    std::unique_ptr<T> p_;
+};
+template <class T>
+class PtrList {
+public:
+    PtrList() = default;
+    explicit PtrList(label n) { setSize(n); }
+    label size() const { return static_cast<label>(v_.size()); }
+    bool empty() const { return v_.empty(); }
+    void setSize(label n) { v_.resize(static_cast<std::size_t>(n)); }
+    void resize(label n) { setSize(n); }
+    void clear() { v_.clear(); }
+    bool set(label i) const { return v_.at(static_cast<std::size_t>(i)) != nullptr; }
+    T* set(label i, T* p) {
+        v_.at(static_cast<std::size_t>(i)).reset(p);
+        return p;
+    }
+    void append(T* p) { v_.emplace_back(p); }
+    T& operator[](label i) { return *at(i); }
+    const T& operator[](label i) const { return *at(i); }
+
+private:
+    T* at(label i) const {
+        T* p = v_.at(static_cast<std::size_t>(i)).get();
+        if (!p) throw std::runtime_error("PtrList: element " + std::to_string(i) + " not set");
+        return p;
+    }
+    std::vector<std::unique_ptr<T>> v_;
+};
+using wordList = std::vector<word>;
+using scalarList = std::vector<scalar>;
+using boolList = std::vector<bool>;
+
 inline Ostream Info(true);
 // Function-object logging (OpenFOAM's Log: Info when the object's `log` is on).
 #define Log \
@@ -779,6 +898,13 @@ public:
     scalar endTimeValue() const { return c_->endTime; }
     label timeIndex() const { return static_cast<label>(c_->timeIndex); }
     word timeName() const { return c_->timeName; }
+    // OpenFOAM 13's Time::name() (the time directory's name).
+    word name() const { return c_->timeName; }
+    // The case directory (OpenFOAM's globalPath / path; serial runs).
+    fileName globalPath() const { return c_->caseDir ? fileName(c_->caseDir) : fileName("."); }
+    fileName path() const { return globalPath(); }
+    fileName rootPath() const { return globalPath().path(); }
+    word caseName() const { return globalPath().name(); }
     // Function objects: the time step of the next step (OpenFOAM's
     // Time::setDeltaT, adjusted to the write times with
     // adjustableRunTime). Code calls it through const_cast<Time&>.
@@ -1318,6 +1444,80 @@ struct zeroGradientFvPatchField {
 
 // The mesh: cell centres and volumes, and for function objects the
 // boundary and the fields of the run.
+// A face field of the run (function objects): the values of all faces in
+// OpenFOAM's numbering (internal faces, then each patch's faces; zero on
+// empty patches). [facei] of an internal face as OpenFOAM; size() counts
+// the internal faces.
+class surfaceScalarField {
+public:
+    surfaceScalarField(Field<scalar> all, label nInternal, word name, const dimensionSet& d)
+        : all_(std::move(all)), nInternal_(nInternal), name_(std::move(name)), dims_(d) {}
+    const word& name() const { return name_; }
+    const dimensionSet& dimensions() const { return dims_; }
+    label size() const { return nInternal_; }
+    scalar operator[](label f) const { return all_[f]; }
+    const Field<scalar>& allFaces() const { return all_; }
+
+private:
+    Field<scalar> all_;
+    label nInternal_;
+    word name_;
+    dimensionSet dims_;
+};
+// OpenFOAM's slicedSurfaceScalarField, for its splice(): the values of all
+// faces in face order.
+class slicedSurfaceScalarField : public surfaceScalarField {
+public:
+    template <class... Rest>
+    slicedSurfaceScalarField(const IOobject&, const surfaceScalarField& f, const Rest&...) : surfaceScalarField(f) {}
+    Field<scalar> splice() const { return allFaces(); }
+};
+// constant/g (lookupObject<uniformDimensionedVectorField>("g")).
+class uniformDimensionedVectorField {
+public:
+    uniformDimensionedVectorField(word name, const vector& v) : name_(std::move(name)), v_(v) {}
+    const word& name() const { return name_; }
+    const vector& value() const { return v_; }
+    dimensionSet dimensions() const { return dimensionSet(0, 1, -2); }
+
+private:
+    word name_;
+    vector v_;
+};
+// A faceZone: its faces (OpenFOAM's face labels) and flipMap.
+class faceZone : public labelList {
+public:
+    faceZone(word name, labelList faces, boolList flip, label index)
+        : labelList(std::move(faces)), name_(std::move(name)), flip_(std::move(flip)), index_(index) {}
+    const word& name() const { return name_; }
+    label index() const { return index_; }
+    const boolList& flipMap() const { return flip_; }
+
+private:
+    word name_;
+    boolList flip_;
+    label index_;
+};
+class faceZoneMesh : public std::vector<faceZone> {
+public:
+    label findZoneID(const word& name) const {
+        for (std::size_t i = 0; i < size(); ++i)
+            if ((*this)[i].name() == name) return static_cast<label>(i);
+        return -1;
+    }
+    using std::vector<faceZone>::operator[];
+    const faceZone& operator[](const word& name) const {
+        const label i = findZoneID(name);
+        if (i < 0) throw std::runtime_error("faceZone " + name + " not found");
+        return std::vector<faceZone>::operator[](static_cast<std::size_t>(i));
+    }
+    wordList names() const {
+        wordList r;
+        for (const faceZone& z : *this) r.push_back(z.name());
+        return r;
+    }
+};
+
 class fvMesh {
 public:
     explicit fvMesh(const VelaCodedContext& c)
@@ -1331,6 +1531,15 @@ public:
             for (long k = c.cellZoneStart[z]; k < c.cellZoneStart[z + 1]; ++k)
                 cells.push_back(static_cast<label>(c.cellZoneCells[k]));
             cellZones_.emplace_back(c.cellZoneNames[z], std::move(cells), z);
+        }
+        for (int z = 0; z < c.nFaceZones; ++z) {
+            labelList faces;
+            boolList flip;
+            for (long k = c.faceZoneStart[z]; k < c.faceZoneStart[z + 1]; ++k) {
+                faces.push_back(static_cast<label>(c.faceZoneFaces[k]));
+                flip.push_back(c.faceZoneFlip[k] != 0);
+            }
+            faceZones_.emplace_back(c.faceZoneNames[z], std::move(faces), std::move(flip), z);
         }
         std::vector<Field<vector>> Cb;
         for (int i = 0; i < c.nPatches; ++i) {
@@ -1352,6 +1561,18 @@ public:
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
+    const faceZoneMesh& faceZones() const { return faceZones_; }
+    label nFaces() const { return static_cast<label>(c_->nAllFaces); }
+    label nInternalFaces() const { return static_cast<label>(c_->nInternalFaces); }
+    // Face areas in OpenFOAM's face numbering (function objects).
+    const surfaceScalarField& magSf() const {
+        if (!magSf_) {
+            if (!c_->magSfAll) throw std::runtime_error("magSf(): only in function objects");
+            magSf_ = std::make_shared<surfaceScalarField>(detail::readField<scalar>(c_->magSfAll, c_->nAllFaces),
+                                                          nInternalFaces(), "magSf", dimensionSet(0, 2, 0));
+        }
+        return *magSf_;
+    }
 
     template <class F>
     bool foundObject(const word& name) const {
@@ -1375,12 +1596,39 @@ public:
 private:
     template <class F>
     static word typeName() {
+        if constexpr (std::is_same_v<F, surfaceScalarField>) return "surfaceScalarField";
+        if constexpr (std::is_same_v<F, uniformDimensionedVectorField>) return "uniformDimensionedVectorField";
         return std::is_same_v<F, volScalarField> ? "volScalarField" : "volVectorField";
     }
     template <class F>
     F* find(const word& name) const {
+        if constexpr (std::is_same_v<F, surfaceScalarField> || std::is_same_v<F, uniformDimensionedVectorField>)
+            return findOther<F>(name);
+        else
+            return findVol<F>(name);
+    }
+    template <class F>
+    F* findOther(const word& name) const {
+        const word key = typeName<F>() + ":" + name;
+        for (auto& e : cache_)
+            if (e.first == key) return static_cast<F*>(e.second.get());
+        F* f = nullptr;
+        if constexpr (std::is_same_v<F, surfaceScalarField>) {
+            const double *faces = nullptr, *dims = nullptr;
+            if (!c_->surfaceField || !c_->surfaceField(c_->host, name.c_str(), 1, &faces, &dims)) return nullptr;
+            f = new F(detail::readField<scalar>(faces, c_->nAllFaces), nInternalFaces(), name, dimensionSet(dims));
+        } else {
+            if (name != "g" || !c_->g) return nullptr;
+            f = new F(name, vector(c_->g[0], c_->g[1], c_->g[2]));
+        }
+        cache_.emplace_back(key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }));
+        return f;
+    }
+    template <class F>
+    F* findVol(const word& name) const {
         static_assert(std::is_same_v<F, volScalarField> || std::is_same_v<F, volVectorField>,
-                      "VelaCFD coded function objects look up volScalarField and volVectorField only");
+                      "VelaCFD coded function objects look up volScalarField, volVectorField, "
+                      "surfaceScalarField and uniformDimensionedVectorField (g) only");
         using T = std::conditional_t<std::is_same_v<F, volScalarField>, scalar, vector>;
         const word key = typeName<F>() + ":" + name;
         for (auto& e : cache_)
@@ -1407,6 +1655,8 @@ private:
     polyBoundaryMesh boundaryMesh_;
     std::vector<fvPatch> boundary_;
     cellZoneMesh cellZones_;
+    faceZoneMesh faceZones_;
+    mutable std::shared_ptr<surfaceScalarField> magSf_;
     mutable std::vector<std::pair<word, std::shared_ptr<void>>> cache_;
 };
 
@@ -1540,6 +1790,23 @@ auto grad(const volField<T>& f) {
     for (int i = 0; i < c.nPatches; ++i) b.push_back(read(bnd + nr * c.patchStart[i], c.patchSize[i]));
     return volField<R>(read(cells, c.nCells), "grad(" + f.name() + ")", GeometricBoundaryField<R>(std::move(b)),
                        f.dimensions() / dimLength, f.meshPtr());
+}
+// Linear interpolation of a volume scalar field of the run to the faces
+// (OpenFOAM's fvc::interpolate with a linear interpolation scheme).
+inline surfaceScalarField interpolate(const volField<scalar>& f) {
+    VelaCodedContext& c = detail::foContext("fvc::interpolate");
+    const double *faces = nullptr, *dims = nullptr;
+    if (!c.surfaceField || !c.surfaceField(c.host, f.name().c_str(), 0, &faces, &dims))
+        throw std::runtime_error("fvc::interpolate: no field " + f.name() +
+                                 " in this run (fvc::interpolate takes fields of the run)");
+    return surfaceScalarField(detail::readField<scalar>(faces, c.nAllFaces), static_cast<label>(c.nInternalFaces),
+                              "interpolate(" + f.name() + ")", dimensionSet(dims));
+}
+// The volume integral over the domain (all processes).
+template <class T>
+dimensioned<T> domainIntegrate(const volField<T>& f) {
+    return dimensioned<T>("domainIntegrate(" + f.name() + ")", f.dimensions() * dimensionSet(0, 3, 0),
+                          gSum(f.mesh().V() * static_cast<const Field<T>&>(f)));
 }
 }  // namespace fvc
 
@@ -1773,6 +2040,15 @@ dimensioned<scalar> mag(const dimensioned<A>& a) {
 // Reductions with an operation object, as OpenFOAM's reduce(x, maxOp<T>()).
 template <class T>
 struct sumOp {};
+// OpenFOAM's Pstream: the master process writes the files.
+struct Pstream {
+    static bool master() {
+        VelaCodedContext* c = detail::context();
+        return !c || c->rank == 0;
+    }
+    static bool parRun() { return false; }
+};
+struct UPstream : Pstream {};
 template <class T>
 struct minOp {};
 template <class T>

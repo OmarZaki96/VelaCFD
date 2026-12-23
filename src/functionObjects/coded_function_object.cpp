@@ -9,6 +9,7 @@
 // step) and can write volume fields.
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -256,6 +257,20 @@ void CodedFunctionObject::updateGeometry() {
         zoneCells_.insert(zoneCells_.end(), z.labels.begin(), z.labels.end());
         zoneStart_.push_back(static_cast<long>(zoneCells_.size()));
     }
+    magSfAll_.resize(geo.faceAreas.size());
+    for (std::size_t f = 0; f < magSfAll_.size(); ++f) magSfAll_[f] = mag(geo.faceAreas[f]);
+    faceZoneNames_.clear();
+    faceZoneStart_.assign(1, 0);
+    faceZoneFaces_.clear();
+    faceZoneFlip_.clear();
+    for (const io::Zone& z : host_.caseRef().meshExtras().faceZones) {
+        faceZoneNames_.push_back(z.name);
+        for (std::size_t k = 0; k < z.labels.size(); ++k) {
+            faceZoneFaces_.push_back(z.labels[k]);
+            faceZoneFlip_.push_back(k < z.flipMap.size() && z.flipMap[k] ? 1 : 0);
+        }
+        faceZoneStart_.push_back(static_cast<long>(faceZoneFaces_.size()));
+    }
     geometryValid_ = true;
 }
 
@@ -356,6 +371,53 @@ int CodedFunctionObject::gradient(const char* name, int* nc, const double** cell
         return 1;
     }
     return 0;
+}
+
+int CodedFunctionObject::surfaceFieldCb(void* host, const char* name, int op, const double** faces,
+                                        const double** dims) {
+    return self(host)->surfaceField(name, op, faces, dims);
+}
+
+int CodedFunctionObject::surfaceField(const char* name, int op, const double** faces, const double** dims) {
+    // Values of the FvMesh faces moved to their polyMesh face (zero on the
+    // faces the FvMesh leaves out: empty patches).
+    const fv::FvContext& ctx = host_.context();
+    const std::vector<label>& poly = ctx.mesh().polyFaces();
+    const PolyMesh& pm = host_.polyMesh();
+    const std::vector<char> active = [&] {
+        std::vector<char> a(static_cast<std::size_t>(ctx.nFaces()), 1);
+        for (const Patch& p : ctx.patches())
+            if (p.type == "empty")
+                for (label k = 0; k < p.size; ++k) a[static_cast<std::size_t>(p.start + k)] = 0;
+        return a;
+    }();
+    auto toPoly = [&](const std::vector<scalar>& v) {
+        std::vector<double> r(static_cast<std::size_t>(pm.nFaces()), 0.0);
+        for (std::size_t f = 0; f < v.size() && f < poly.size(); ++f)
+            if (active[f] && poly[f] >= 0 && poly[f] < pm.nFaces()) r[static_cast<std::size_t>(poly[f])] = v[f];
+        return r;
+    };
+    std::vector<double> out;
+    io::DimensionSet d;
+    if (op == 0) {
+        const fv::volScalarField* f = scalarField(name);
+        if (!f) return 0;
+        out = toPoly(fv::fvc::interpolate(*f).toHost());
+        d = dimensionsOf(name);
+    } else {
+        const std::string n(name);
+        const fv::surfaceScalarField* sf = n == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(n);
+        if (!sf) return 0;
+        out = toPoly(sf->toHost());
+        d = host_.compressible() || n.rfind("rhoPhi", 0) == 0 ? io::DimensionSet{{1, 0, -1}}
+                                                              : io::DimensionSet{{0, 3, -1}};
+    }
+    std::vector<double> dv(d.exponents.begin(), d.exponents.end());
+    buffers_->store.push_back(std::move(out));
+    *faces = buffers_->store.back().data();
+    buffers_->store.push_back(std::move(dv));
+    *dims = buffers_->store.back().data();
+    return 1;
 }
 
 int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells, const double** boundary,
@@ -585,6 +647,36 @@ void CodedFunctionObject::call(int kind) {
     c.registerField = &CodedFunctionObject::registerFieldCb;
     c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
     c.gradField = &CodedFunctionObject::gradFieldCb;
+    c.surfaceField = &CodedFunctionObject::surfaceFieldCb;
+    c.nAllFaces = static_cast<long>(host_.polyMesh().nFaces());
+    c.nInternalFaces = static_cast<long>(host_.polyMesh().nInternalFaces());
+    c.magSfAll = magSfAll_.data();
+    std::vector<const char*> faceZoneNames;
+    for (const std::string& z : faceZoneNames_) faceZoneNames.push_back(z.c_str());
+    c.nFaceZones = static_cast<int>(faceZoneNames.size());
+    c.faceZoneNames = faceZoneNames.data();
+    c.faceZoneStart = faceZoneStart_.data();
+    c.faceZoneFaces = faceZoneFaces_.data();
+    c.faceZoneFlip = faceZoneFlip_.data();
+    if (caseDirAbs_.empty()) {
+        caseDirAbs_ = std::filesystem::absolute(host_.caseRef().dir()).lexically_normal().string();
+        while (caseDirAbs_.size() > 1 && caseDirAbs_.back() == '/') caseDirAbs_.pop_back();
+        const std::filesystem::path gp = std::filesystem::path(host_.caseRef().dir()) / "constant" / "g";
+        if (std::filesystem::exists(gp)) {
+            const io::Dictionary gd = io::readDictionary(gp.string());
+            const io::Entry* e = gd.findEntry("value");
+            if (e && e->isStream()) {
+                std::vector<double> v;
+                for (const auto& t : e->stream())
+                    if (t.isNumber()) v.push_back(t.number());
+                if (v.size() >= 3) g_.assign(v.end() - 3, v.end());
+            }
+        }
+    }
+    c.caseDir = caseDirAbs_.c_str();
+    c.rank = parallel::myRank();
+    c.writePrecision = host_.caseRef().control().writePrecision;
+    c.g = g_.empty() ? nullptr : g_.data();
     if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {

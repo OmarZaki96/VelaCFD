@@ -243,10 +243,10 @@ EntryFunction load(const Source& src, std::ostream& log) {
     const std::string flags = "-std=c++17 -O2 -fPIC -shared";
     const std::string constants = constantsHeaderText();
     const std::string key = hex(fnv1a(apiHeaderText + abiHeaderText + constants + source + cxx + flags));
-    // In a directory of its own under OpenFOAM's dynamicCode/<name>: its
-    // headers named like OpenFOAM's (volFields.H, ...) would otherwise be
-    // found by OpenFOAM's own compile of the case.
-    const fs::path dir = fs::path(src.caseDir) / "dynamicCode" / src.name / "vela";
+    // Outside OpenFOAM's dynamicCode/<name> (whose whole tree OpenFOAM's
+    // wmake links into lnInclude): headers named like OpenFOAM's
+    // (volFields.H, ...) there break OpenFOAM's own compile of the case.
+    const fs::path dir = fs::path(src.caseDir) / "dynamicCode" / "_vela" / src.name;
     const fs::path lib = dir / ("lib" + src.name + "_" + key + ".so");
     if (auto it = loaded.find(lib.string()); it != loaded.end()) return it->second;
 
@@ -291,7 +291,21 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "fvcGrad.H",
                               "tensor.H",
                               "symmTensor.H",
-                              "volFieldsFwd.H"})
+                              "volFieldsFwd.H",
+                              "OFstream.H",
+                              "IFstream.H",
+                              "PtrList.H",
+                              "autoPtr.H",
+                              "wordList.H",
+                              "scalarList.H",
+                              "Pstream.H",
+                              "surfaceInterpolate.H",
+                              "slicedSurfaceFields.H",
+                              "uniformDimensionedFields.H",
+                              "fvcVolumeIntegrate.H",
+                              "fvcDomainIntegrate.H",
+                              "faceZone.H",
+                              "fileName.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         for (const char* h : {"constants.H", "physicoChemicalConstants.H", "thermodynamicConstants.H",
                               "standardConstants.H", "fundamentalConstants.H"})

@@ -113,8 +113,9 @@ It can also set the next time step, as in the kivaTest tutorial:
 ## How it works
 
 - VelaCFD wraps `code` (with `codeInclude` and `localCode`) in a class and
-  writes it to `<case>/dynamicCode/<name>/vela/code.C` (a directory of its own, so
-  that OpenFOAM compiling the same case never picks up its headers), next to
+  writes it to `<case>/dynamicCode/_vela/<name>/code.C` (outside OpenFOAM's
+  `dynamicCode/<name>`, so that OpenFOAM compiling the same case never picks up
+  its headers), next to
   `vela_coded_api.H`, the interface the code compiles against.
 - The system C++ compiler compiles it (`VELA_CODED_CXX`, else `CXX`, else
   `c++`, with `-std=c++17 -O2`) into `lib<name>_<hash>.so`. The hash covers
@@ -167,6 +168,8 @@ the compiler's message and the path of the generated source.
 | Function-object log | `Log << ...` (as `Info` while the object's `log` is on) |
 | Tensors | `tensor` (`xx()`...`zz()`, `T()`), `symmTensor` (`symm`, `twoSymm`), `sphericalTensor` and `I`; outer product `vector*vector`, `sqr(vector)`, `tensor & vector`, `vector & tensor`, `tr`, `mag`/`magSqr` (OpenFOAM's order of terms), as values, fields and volume fields |
 | Gradients | function objects: `fvc::grad(field)` of a `volScalarField` or `volVectorField` of the run (include `fvcGrad.H`): the run computes it from the field's values in the run with fvSchemes' `grad(<name>)` scheme, boundary values corrected by the patch normal gradient, as OpenFOAM; changes the code made to its copy are not seen. `volScalarField::New(name, field)->write()` writes a result (OpenFOAM 13's mixerSRF `strainRate`) |
+| Files and lists | `OFstream` (a file written as the code streams into it; scalars at controlDict's writePrecision, as OpenFOAM), `autoPtr`, `PtrList`, `wordList`, `scalarList`, `fileName` with `/`, `mkDir`, `isDir`, `isFile`; `mesh().time().globalPath()` (the case directory), `time().name()`; `Pstream::master()`, `reduce(x, sumOp<scalar>())` |
+| Faces | function objects: `mesh().faceZones()` (by name or index: the zone's face labels and `flipMap()`), `mesh().magSf()`, `fvc::interpolate(field)` of a `volScalarField` of the run (linear), `lookupObject<surfaceScalarField>` of a face flux of the run (`phi`, OpenFOAM 13's `alphaPhi.<phase>` in incompressibleVoF), `slicedSurfaceScalarField(..., field, false).splice()` (all faces in OpenFOAM's numbering), `lookupObject<uniformDimensionedVectorField>("g")`, `fvc::domainIntegrate`; OpenFOAM 13's parshallFlume `flumeMonitor` runs as written |
 | OpenFOAM 13 | `$name` of the function object's dictionary in the code (as OpenFOAM 13: the exact value in `codeRead`, read back from 6-digit text elsewhere); `#include "constants.H"` (and `physicoChemicalConstants.H`, `thermodynamicConstants.H`, `standardConstants.H`) with the values the run uses; `codeFields`; `codeOptions` made of `-I` flags only is accepted silently |
 | Errors | `FatalErrorInFunction << ... << exit(FatalError)` stops the run with the message; `WarningInFunction` |
 | Headers | `codeInclude` may name common OpenFOAM headers (`fvCFD.H`, `volFields.H`, `surfaceFields.H`, `pointField.H`, `fvMesh.H`, ...): they map to the interface above |

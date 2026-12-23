@@ -2526,6 +2526,8 @@ private:
                                const char* patchType);
     int registerField(const char* name, int nc, const double* cells, const double* dims, const char* patchType);
     static int gradFieldCb(void* host, const char* name, int* nc, const double** cells, const double** boundary);
+    static int surfaceFieldCb(void* host, const char* name, int op, const double** faces, const double** dims);
+    int surfaceField(const char* name, int op, const double** faces, const double** dims);
     int gradient(const char* name, int* nc, const double** cells, const double** boundary);
     void releaseMesh() override;
 
@@ -2540,6 +2542,13 @@ private:
     std::vector<long> patchStart_, patchSize_;
     std::vector<std::string> zoneNames_;
     std::vector<long> zoneStart_, zoneCells_;
+    // OpenFOAM-numbered face data: magSf, faceZones; the case path; g.
+    std::vector<double> magSfAll_;
+    std::vector<std::string> faceZoneNames_;
+    std::vector<long> faceZoneStart_, faceZoneFaces_;
+    std::vector<char> faceZoneFlip_;
+    std::string caseDirAbs_;
+    std::vector<double> g_;
     // Fields the code stored (OpenFOAM's store()), published for the
     // function objects after this one.
     std::map<std::string, std::unique_ptr<fv::volScalarField>> storedScalars_;
