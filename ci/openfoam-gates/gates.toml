@@ -1123,6 +1123,13 @@ script = "tests/io/foundation_volume_blockage_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationInterfaceHeight"
+title = "OpenFOAM 13 interfaceHeight (cellPoint and cell, liquid false, eight locations) against stored OpenFOAM 13 output"
+shard = "heat-b"
+script = "tests/io/foundation_interface_height_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFunctions"
 title = "OpenFOAM 13 solver functions module (frozen incompressibleFluid, scalarTransport template, coded writeAndEnd) against stored OpenFOAM 13 results"
 shard = "heat-b"
