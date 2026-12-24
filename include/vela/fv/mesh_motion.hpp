@@ -77,13 +77,18 @@ class DrivenLinearMotion final : public SolidBodyMotionFunction {
 public:
     explicit DrivenLinearMotion(const io::Dictionary& d);
     RigidTransform transformation(double t) const override;
-    // Name of the published velocity followed.
+    // Name of the published velocity followed (v1912 CofGvelocity), empty
+    // when it follows a displacement.
     const std::string& velocityName() const { return velocityName_; }
+    // Name of the displacement followed (v2412 cOfGdisplacement), empty
+    // when it follows a velocity.
+    const std::string& displacementName() const { return displacementName_; }
     // Advance the displacement by velocity deltaT.
     void advance(const Vec3& velocity, double deltaT);
+    void setDisplacement(const Vec3& d) { displacement_ = d; }
 
 private:
-    std::string velocityName_;
+    std::string velocityName_, displacementName_;
     Vec3 normal_{};
     Vec3 displacement_{};
 };

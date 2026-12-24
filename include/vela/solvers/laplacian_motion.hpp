@@ -60,6 +60,9 @@ struct MotionSolveServices {
     std::function<void(label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& force,
                        Vec3& moment)>
         patchForce;
+    // The solver's gravity (constant/g), or null: OpenFOAM v2412's
+    // sixDoFRigidBodyDisplacement takes g from the database.
+    const Vec3* gravity = nullptr;
     double deltaT0 = 0;
 };
 

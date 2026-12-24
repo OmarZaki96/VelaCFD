@@ -121,6 +121,7 @@ void IncompressibleSolver::makeGh(bool log) {
         parallel_for(nc, VELA_LAMBDA(label c) { gi[c] = dot(g, v.m.C[c]) - ghRef; });
         parallel_for(nb, VELA_LAMBDA(label b) { gb[b] = dot(g, v.m.Cf[ni + b]) - ghRef; });
         parallel_for(nf, VELA_LAMBDA(label f) { gf[f] = dot(g, v.m.Cf[f]) - ghRef; });
+        ghAcceptorPasses(gi);
         if (ctx.nGhosts() > 0) gh_->updateGhosts();
     }
 }

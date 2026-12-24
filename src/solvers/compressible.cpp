@@ -8,14 +8,12 @@
 // for rho, and OpenFOAM's pressure limits. Every field operation is a device
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
-#include "vela/io/case.hpp"
-#include "vela/solvers/pimple_residual_control.hpp"
 #include "vela/solvers/compressible.hpp"
 
-#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -32,12 +30,15 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
 
 namespace vela::solvers {
 
@@ -957,13 +958,44 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
     }
 }
 
+namespace {
+// OpenFOAM v2412 overset mode (field results interpolated at the acceptors).
+bool v2412OversetCtx(const fv::FvContext& ctx) {
+    return io::v2412Dialect() && ctx.overset() && !ctx.overset()->solving();
+}
+// Overset patch faces take the (interpolated) value of their cell.
+template <class T>
+void oversetPatchCellValues(const fv::volVectorField& U, const T* cells, T* boundary) {
+    const fv::FvView v = U.context().view();
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const auto& pf = U.patchField(i);
+        if (pf.size() == 0 || pf.type() != "overset") continue;
+        const label start = pf.start();
+        parallel_for(
+            pf.size(), VELA_LAMBDA(label j) {
+                const label f = start + j;
+                boundary[f - v.m.nInternalFaces] = cells[v.m.owner[f]];
+            });
+    }
+}
+}  // namespace
+
 void CompressibleSolver::updateK() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const Vec3* uc = U_->internal().data();
     const Vec3* ub = U_->boundary().data();
     scalar* kc = K_->internal().data();
     scalar* kb = K_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = scalar(0.5) * dot(uc[c], uc[c]); });
+    if (v2412OversetCtx(*ctx_)) {
+        // v2412 overset: magSqr(U) and 0.5*... are each interpolated at
+        // the acceptors.
+        parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = dot(uc[c], uc[c]); });
+        ctx_->overset()->interpolate(kc);
+        parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = scalar(0.5) * kc[c]; });
+        ctx_->overset()->interpolate(kc);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = scalar(0.5) * dot(uc[c], uc[c]); });
+    }
     parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = scalar(0.5) * dot(ub[b], ub[b]); });
     // OpenFOAM's K = 0.5*magSqr(U) gives constraint patches (symmetry,
     // wedge, ...) their own values: for a scalar, the cell value.
@@ -1017,6 +1049,7 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
     // Reynolds-stress models: the model's rho-weighted stress term.
     if (turbulence_ && turbulence_->modelStress()) return turbulence_->divDevReff(U);
     const fv::FvContext& ctx = *ctx_;
+    const auto v2412Overset = [&] { return v2412OversetCtx(ctx); };
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     // rho*nuEff with nuEff = nut + mu/rho (laminar Stokes: nut = 0).
     fv::volScalarField muEff = scalarTemp(ctx, "(rho*nuEff)");
@@ -1041,6 +1074,20 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
         const scalar* hb = rhoThermo ? rhoThermo->boundary().data() : rb;
         parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * (tc ? tc[c] + mc[c] / hc[c] : mc[c] / hc[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * (tb ? tb[b] + mb[b] / hb[b] : mb[b] / hb[b]); });
+        if (v2412Overset()) {
+            // v2412 overset: mu/rho, nut + nu and rho*nuEff are each field
+            // results interpolated at the acceptors.
+            const fv::Overset& ov = *ctx.overset();
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mc[c] / hc[c]; });
+            ov.interpolate(oc);
+            if (tc) {
+                parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tc[c] + oc[c]; });
+                ov.interpolate(oc);
+            }
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * oc[c]; });
+            ov.interpolate(oc);
+            oversetPatchCellValues(U, muEff.internal().data(), ob);
+        }
         muEff.updateGhosts();
     }
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");
@@ -1052,13 +1099,27 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
         const scalar* mb = muEff.boundary().data();
         const Tensor* gi = gradU.internal().data();
         const Tensor* gb = gradU.boundary().data();
+        // v2412 overset: as IncompressibleMomentumTransport::divDevReff,
+        // two more passes on grad(U), one on the stress, whose overset
+        // patch value is then its cell value.
+        Array<Tensor> gPassed;
+        if (v2412Overset()) {
+            gPassed = gradU.internal().clone();
+            for (int pass = 0; pass < 2; ++pass) ctx.overset()->interpolate(gPassed.data());
+            gi = gPassed.data();
+        }
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
         const bool split = foundationStress_;
         parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(split ? scalar(1) : mi[c], gi[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
+        if (v2412Overset()) {
+            ctx.overset()->interpolate(ti);
+            oversetPatchCellValues(U, ti, tb);
+        }
     }
     auto divTau = foundationStress_ ? fv::fvc::div(muEff, tau) : fv::fvc::div(tau);
+    if (v2412Overset()) ctx.overset()->interpolate(divTau.internal().data());
     fv::fvVectorMatrix M =
         -fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
     M.addSource(divTau.internal(), 1);
@@ -1345,6 +1406,27 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     ob[b] = isE ? K + pb[b] / rb[b] : K;
                 });
         }
+        if (v2412OversetCtx(ctx)) {
+            // v2412 overset: magSqr(U), 0.5*() (and p/rho and the sum) are
+            // each interpolated at the acceptors.
+            const fv::Overset& ov = *ctx.overset();
+            const Vec3* uc = U_->internal().data();
+            const scalar* pc = pt_->internal().data();
+            const scalar* rc = rho_->internal().data();
+            scalar* oc = f.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = dot(uc[c], uc[c]); });
+            ov.interpolate(oc);
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = scalar(0.5) * oc[c]; });
+            ov.interpolate(oc);
+            if (isE) {
+                Array<scalar> q(nc);
+                scalar* qp = q.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { qp[c] = pc[c] / rc[c]; });
+                ov.interpolate(qp);
+                parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = oc[c] + qp[c]; });
+                ov.interpolate(oc);
+            }
+        }
         const fv::volScalarField divf = explicitConvection(*phi_, f, isE ? "div(phi,Ekp)" : "div(phi,K)");
         E.addSource(divf.internal(), -1);
     }
@@ -1354,7 +1436,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (nonUnityLewis) {
         addNonUnityLewisHeatFlux(E, lapKappaEffT);
     } else if (energyDiffusion_) {
-        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        // v2412 overset: alpha + alphat is a field result, interpolated at
+        // the acceptors.
+        if (alphat_ && v2412OversetCtx(ctx)) ctx.overset()->interpolate(alphaEff.internal().data());
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));
     }
@@ -2599,12 +2684,29 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
         thermo_->correctRho(dc, db, -big, big);
         return;
     }
-    parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
+    const fv::Overset* ov = ctx_->overset();
+    if (ov && !ov->solving() && io::v2412Dialect()) {
+        // v2412 overset: psi*p and the difference are field results, each
+        // interpolated at the acceptors.
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c]; });
+        ov->interpolate(o1);
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = o1[c] - qc[c]; });
+        ov->interpolate(o1);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
+    }
     parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b] - qb[b]; });
     if (clip)
         thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
     else
         thermo_->correctRho(dc, db, -big, big);
+    // v2412 overset: max(rho, rhoMin) and min(rho, rhoMax) are field results,
+    // each interpolated at the acceptors (rho += deltaRho is not).
+    if (clip && ov && !ov->solving() && io::v2412Dialect() && thermo_->rhoField()) {
+        fv::volScalarField& tr = *thermo_->rhoField();
+        ov->interpolate(tr.internal().data());
+        ov->interpolate(tr.internal().data());
+    }
 }
 
 void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
@@ -3119,6 +3221,8 @@ void CompressibleSolver::storeDivRhoU() {
         makeFluxRelative(phiAbs, -1);
     }
     divRhoU_ = fv::fvc::div(phiAbs).internal().clone();
+    // v2412 overset: the fvc::div result is interpolated at the acceptors.
+    if (v2412OversetCtx(*ctx_)) ctx_->overset()->interpolate(divRhoU_.data());
 }
 
 void CompressibleSolver::makeFluxRelative(fv::surfaceScalarField& phi, scalar sign) {
@@ -3151,15 +3255,19 @@ void CompressibleSolver::correctPhiAfterMotion() {
                 pf.size(), VELA_LAMBDA(label k) { ph[s0 + k] = rb[b0 + k] * dot(ub[b0 + k], v.m.Sf[s0 + k]); });
         }
     }
-    // pcorr: zero, fixed where p fixes its value, zero gradient elsewhere.
+    // pcorr: zero, fixed where p fixes its value (calculated included),
+    // zero gradient elsewhere. v2412 (overBuoyantPimpleDyMFoam) takes the
+    // thermodynamic pressure for p_rgh solvers too; OpenFOAM 13
+    // (isothermalFluid's moveMesh) takes p_rgh when there is buoyancy.
+    const fv::volScalarField& pt = pt_ && io::v2412Dialect() ? *pt_ : p;
     std::vector<fv::PatchFieldSpec<scalar>> specs(static_cast<std::size_t>(p.nPatches()));
     for (label i = 0; i < p.nPatches(); ++i) {
         specs[i].fieldName = "pcorr";
-        if (p.patchField(i).fixesValue()) {
+        if (pt.patchField(i).fixesValue()) {
             specs[i].type = "fixedValue";
             specs[i].value.assign(1, scalar(0));
         } else if (ctx.patches()[i].type == "overset") {
-            // overRhoPimpleDyMFoam: pcorr keeps p's overset patches.
+            // pcorr keeps p's overset patches (a constraint type).
             specs[i].type = "overset";
         } else {
             specs[i].type = "zeroGradient";
@@ -3189,8 +3297,10 @@ void CompressibleSolver::correctPhiAfterMotion() {
             scalar* D = E.ldu().diag().data();
             parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { D[c] += rDt * ps[c] * v.m.V[c]; });
         }
+        // fvc::div(phi) is surfaceIntegrate(phi), never interpolated.
         const fv::volScalarField divPhi = fv::fvc::div(*phi_);
         E.addSource(divPhi.internal(), -1);
+        E.setPlainSolve(!pcorrOversetRows_);
         E.addSource(divRhoU_, 1);
         logSolve(E.solve(linearSolver("pcorr")), false);
         if (nonOrth == nNonOrth) {
@@ -3202,7 +3312,7 @@ void CompressibleSolver::correctPhiAfterMotion() {
     }
 }
 
-void CompressibleSolver::correctRhoUf() {
+void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass) {
     const fv::FvView v = ctx_->view();
     fv::volVectorField rhoU(*ctx_, "(rho*U)", Vec3{}, "calculated");
     {
@@ -3214,6 +3324,7 @@ void CompressibleSolver::correctRhoUf() {
         Vec3* ob = rhoU.boundary().data();
         parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
         parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+        if (rhoUPass) rhoUPass(oc);
         rhoU.updateGhosts();
     }
     const auto ri = fv::fvc::interpolate(rhoU);

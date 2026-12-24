@@ -736,6 +736,7 @@ public:
     void Cp(Array<scalar>& cells, Array<scalar>& boundary) const;
     // heRhoThermo's density (null for hePsiThermo).
     const fv::volScalarField* rhoField() const { return rho_.get(); }
+    fv::volScalarField* rhoField() { return rho_.get(); }
 
     // Thermodynamic density: psi*p (hePsiThermo) or the stored rho
     // (heRhoThermo), cells and boundary faces, written into `rho`.
@@ -767,6 +768,8 @@ public:
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
+    // Cp/Cpv on cells (OpenFOAM CpByCpv()).
+    Array<scalar> CpByCpvCells() const;
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));

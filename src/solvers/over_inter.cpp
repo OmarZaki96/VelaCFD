@@ -24,8 +24,11 @@
 
 #include "overset_common.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -45,28 +48,8 @@ constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL (double)
 VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
 VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
-// Uf = fmo Uf + (1 - fmo) Ui on internal faces, Ui on boundary faces;
-// phi = Sf & Uf (zero on empty faces).
-void blendUfKernelOI(const fv::FvView v, const scalar* fmo, const Vec3* ui, Vec3* uf, scalar* phi) {
-    parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
-            if (v.active(f) == 0) {
-                uf[f] = Vec3{};
-                phi[f] = 0;
-                return;
-            }
-            const Vec3 u = f < v.m.nInternalFaces ? fmo[f] * uf[f] + (scalar(1) - fmo[f]) * ui[f] : ui[f];
-            uf[f] = u;
-            phi[f] = dot(v.m.Sf[f], u);
-        });
-}
-
 void scaleKernelOI(label n, const scalar* m, scalar* x) {
     parallel_for(n, VELA_LAMBDA(label i) { x[i] *= m[i]; });
-}
-
-void scaleVecKernelOI(label n, const scalar* m, Vec3* x) {
-    parallel_for(n, VELA_LAMBDA(label i) { x[i] = m[i] * x[i]; });
 }
 
 void shiftKernelOI(label n, scalar d, scalar* x) {
@@ -76,18 +59,6 @@ void shiftKernelOI(label n, scalar d, scalar* x) {
 // d += (rho V - rho0 V0)/(V dt): fvc::ddt(rho) (Euler) added to div(rhoPhi).
 void contErrKernelOI(const fv::FvView v, scalar rDt, const scalar* r, const scalar* r0, scalar* d) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { d[c] += rDt * (r[c] * v.m.V[c] - r0[c] * v.m.V0[c]) / v.m.V[c]; });
-}
-
-void courantSumKernelOI(const fv::FvView v, const scalar* phi, const scalar* fm, scalar* out) {
-    parallel_for(
-        v.m.nCells, VELA_LAMBDA(label c) {
-            scalar s = 0;
-            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
-                s += v.active(f) * absS(fm[f] * phi[f]);
-            }
-            out[c] = s;
-        });
 }
 
 void reciprocalKernelOI(label n, const scalar* a, scalar* r) {
@@ -168,6 +139,24 @@ void correctUKernelOI(label n, const scalar* cm, const Vec3* hb, const scalar* r
 
 OverInterSolver::OverInterSolver(const std::string& caseDir, std::ostream& log) : InterSolver(caseDir, log, true) {
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    v24_ = io::v2412Dialect();
+    if (v24_) {
+        // v2412's overInterDyMFoam never corrects phi after the motion
+        // (correctPhi is not read) and balances the fringe fluxes with its
+        // own oversetAdjustPhi (adjustZone: one zone, -1 all).
+        if (d) {
+            d->findEntry("correctPhi");
+            adjustFringe_ = d->getOrDefault<bool>("oversetAdjustPhi", false);
+            adjustZone_ = d->getOrDefault<label>("adjustZone", -1);
+            d->findEntry("oversetPatchErrOutput");
+            if (d->getOrDefault<bool>("massFluxInterpolation", false))
+                io::refuse("overset", "overInterDyMFoam: massFluxInterpolation is not supported yet");
+            if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false))
+                io::refuse("overset", "overInterDyMFoam: moveMeshOuterCorrectors is not supported");
+        }
+        if (!mrf_->empty()) io::refuse("MRF", "overInterDyMFoam: MRF zones are not supported yet");
+        return;
+    }
     if (d && d->getOrDefault<bool>("correctPhi", true))
         io::refuse("overset", "overInterDyMFoam: correctPhi is not supported yet (set correctPhi no)");
     if (!d || !d->findEntry("correctPhi"))
@@ -183,28 +172,11 @@ OverInterSolver::OverInterSolver(const std::string& caseDir, std::ostream& log) 
     if (!mrf_->empty()) io::refuse("MRF", "overInterDyMFoam: MRF zones are not supported yet");
 }
 
-Array<scalar> OverInterSolver::faceMask(const Array<scalar>& cellMask) const {
-    Array<scalar> fm(ctx_->nFaces());
-    detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
-    return fm;
-}
-
-void OverInterSolver::updateOverset() {
-    const fv::FvContext& ctx = *ctx_;
-    const fv::FvView v = ctx.view();
-    const label nc = ctx.nCells();
-    overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-    const overset::CellCellStencil& st = overset_->stencil();
-    log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    overset_->printAnalysis(log_);
-
-    // dynamicMotionSolverListFvMesh::update: U.correctBoundaryConditions()
-    // (interpolates U), then interpolateFields(): the registered volume
-    // fields (values only).
-    U_->correctBoundaryConditions();
+void OverInterSolver::interpolateOversetFields() {
+    const label nc = ctx_->nCells();
     const fv::Overset& ov = *overset_;
     ov.interpolate(U_->internal().data());
-    if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+    if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
     ov.interpolate(p_->internal().data());
     ov.interpolate(pStatic_->internal().data());
     ov.interpolate(alpha1_->internal().data());
@@ -213,57 +185,34 @@ void OverInterSolver::updateOverset() {
     // afterwards alpha.water_0 comes before alpha.water in the registry's
     // hash order, so alpha's first change of the step overwrites it with
     // the uninterpolated alpha.
-    if (firstOversetUpdate_) {
+    // v2412 interpolates every old level at each update.
+    if (firstOversetUpdate_ || v24_) {
         ov.interpolate(alphaOld_.data());
-        if (alphaStepOld_.size() == nc) ov.interpolate(alphaStepOld_.data());
+        if (alphaStepOld_.size() >= nc) ov.interpolate(alphaStepOld_.data());
     }
     firstOversetUpdate_ = false;
+    // v2412's interpolateFields() changes the cell values only (one pass);
+    // the other patches (the overset one: the cell value) are evaluated with
+    // the interpolated cells, without a second acceptor pass.
+    const auto refreshBoundary = [&](fv::VolField<scalar>& f) {
+        if (ov.suppressed(f.name())) {
+            f.correctBoundaryConditions();
+            return;
+        }
+        overset_->suppress(f.name());
+        f.correctBoundaryConditions();
+        overset_->unsuppress(f.name());
+    };
+    if (v24_) refreshBoundary(*alpha1_);
     ov.interpolate(alpha2_->internal().data());
+    if (v24_) refreshBoundary(*alpha2_);
     ov.interpolate(rho_->internal().data());
+    if (v24_) {
+        if (rho0_.size() >= nc) ov.interpolate(rho0_.data());
+        if (rho00_.size() >= nc) ov.interpolate(rho00_.data());
+    }
     ov.interpolate(nu_->internal().data());
     detail::interpolateModelFields(ov, *turbulence_, nc);
-
-    // gh and ghf on the moved mesh.
-    makeGh(false);
-
-    // setCellMask.H / setInterpolatedCells.H; the old mask is the previous
-    // step's (the current one at the first step).
-    Array<scalar> newMask(nc + ctx_->nGhosts());
-    detail::oversetCellMask(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
-                            interpolatedCells_.data());
-    cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
-    cellMask_ = std::move(newMask);
-    masksSet_ = true;
-
-    const Array<scalar> fmo = faceMask(cellMaskOld_);
-    const Array<scalar> fm = faceMask(cellMask_);
-    {
-        const auto Ui = fv::fvc::interpolate(*U_);
-        blendUfKernelOI(v, fmo.data(), Ui.values().data(), Uf_.data(), phi_->values().data());
-    }
-    correctMixture();
-    scaleKernelOI(ctx.nFaces(), fm.data(), phi_->values().data());
-    // U *= cellMask (cells, and the boundary values that accept assignment).
-    scaleVecKernelOI(nc, cellMask_.data(), U_->internal().data());
-    {
-        const std::vector<scalar> cm = cellMask_.toHost();
-        std::vector<Vec3> ub = U_->boundary().toHost();
-        const std::vector<label>& owner = polyMesh_->owner;
-        bool changed = false;
-        for (label i = 0; i < U_->nPatches(); ++i) {
-            const fv::PatchField<Vec3>& pf = U_->patchField(i);
-            if (!pf.assignable() || pf.isEmpty() || pf.coupled()) continue;
-            for (label k = 0; k < pf.size(); ++k) {
-                const scalar m = cm[static_cast<std::size_t>(owner[pf.start() + k])];
-                if (m == scalar(1)) continue;
-                ub[static_cast<std::size_t>(pf.boundaryStart() + k)] =
-                    m * ub[static_cast<std::size_t>(pf.boundaryStart() + k)];
-                changed = true;
-            }
-        }
-        if (changed) U_->boundary().assign(ub);
-    }
-    makeRelative(*phi_);
 }
 
 void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr) {
@@ -282,6 +231,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernelOI(nc, A.data(), rAU.internal().data());
+        // v2412: the 1/A result is interpolated as well.
+        if (v24_) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
     }
     const fv::surfaceScalarField rAUf = fv::fvc::interpolate(rAU);
@@ -295,6 +246,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         // faces of hole cells); U is zeroed there instead.
         hbyaKernelOI(v, rAU.internal().data(), rAU.boundary().data(), H.data(), HbyA.internal().data(),
                      HbyA.boundary().data());
+        // v2412: the rAU*H result is interpolated (then renamed HbyA).
+        if (v24_) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -302,11 +255,36 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernelOI(pf.size(), pf.boundaryStart(), ub, hbb);
         }
+        // v2412 overInterDyMFoam: HbyA starts as a copy of U and the
+        // constrained rAU*H is assigned to it, so U's own conditions take
+        // the assignment (inletOutlet keeps its inlet value where the flux
+        // enters). overInterPhaseChangeDyMFoam constructs it directly.
+        if (v24_ && !phaseChange_) {
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+                pf.assign(hbb, hbb);
+            }
+            // The overset patches (coupled, weights 1) carry the rAU*H
+            // result's interpolated cell values.
+            const Vec3* hi = HbyA.internal().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.size() == 0 || pf.type() != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        hbb[f - v.m.nInternalFaces] = hi[v.m.owner[f]];
+                    });
+            }
+        }
     }
 
     // phiHbyA = flux(HbyA) + faceMaskOld interpolate(rho rAU) ddtCorr(U, Uf).
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    if (ddtCorr) {
+    // v2412's overInterDyMFoam has no ddtCorr and no adjustPhi.
+    if (ddtCorr && !v24_) {
         if (schemes_.ddt("ddt(" + U.name() + ")").kind != fv::DdtScheme::Kind::Euler)
             io::refuse("overset", "overInterDyMFoam: ddtCorr is implemented for ddt(U) Euler only");
         fv::volScalarField rhoRAU(ctx, "(rho*rAU)", scalar(0), "calculated");
@@ -327,7 +305,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         ddtCorrKernelOI(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rhoRAUf.values().data(), fmo.data(),
                         fixMask.data(), scalar(1) / static_cast<scalar>(time_->deltaT()), phiHbyA.values().data());
     }
-    if (p.needReference()) {
+    // v2412: overInterPhaseChangeDyMFoam keeps adjustPhi.
+    if (p.needReference() && (!v24_ || phaseChange_)) {
         makeRelative(phiHbyA);
         adjustPhi(phiHbyA);
         makeRelative(phiHbyA, -1);
@@ -342,6 +321,7 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         scaleKernelOI(nf, fm.data(), phig.values().data());
     }
     phigKernelOI(v, rAUf.values().data(), phig.values().data(), phiHbyA.values().data());
+    if (v24_ && adjustFringe_) overset_->adjustPhiV2412(phiHbyA.values().data(), ctx.nInternalFaces(), adjustZone_);
 
     // constrainPressure (fixedFluxPressure).
     for (label i = 0; i < p.nPatches(); ++i) {
@@ -350,13 +330,25 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         fixedFluxGradKernelOI(v, mp->size(), mp->start(), mp->boundaryStart(), phiHbyA.values().data(),
                               U.boundary().data(), rAUf.values().data(), mp->refGrad().data());
     }
-    correctBoundaryKeepingFixedFluxValues(p);
+    {
+        // v2412's constrainPressure only sets the fixedFluxPressure
+        // gradients: p_rgh's acceptors keep their values (no extra pass).
+        const Array<scalar> keep = v24_ ? p.internal().clone() : Array<scalar>();
+        correctBoundaryKeepingFixedFluxValues(p);
+        if (v24_) {
+            if (keep.size() > 0)
+                mem::copyBackendToBackend(p.internal().data(), keep.data(), sizeof(scalar) * keep.size());
+            p.updateGhosts();
+        }
+    }
 
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf," + pName + ")");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradP) == divPhiHbyA.internal();
+        // overInterPhaseChangeDyMFoam: the mass transfer terms.
+        if (phaseChange_) addPRghSources(pEqn, nonOrth == 0);
         if (p.needReference()) {
             const scalar ref = cellValue(p, pRefCell_);  // collective
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
@@ -373,8 +365,25 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         fv::surfaceScalarField q(ctx, "(phig-flux)/rAUf");
         qKernelOI(v, phig.values().data(), fl.values().data(), rAUf.values().data(), q.values().data());
         const auto rec = fv::fvc::reconstruct(q);
-        correctUKernelOI(nc, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), rec.internal().data(),
-                         U.internal().data());
+        if (v24_) {
+            // cellMask*(HbyA + rAU*rec): one pass per operation.
+            Array<Vec3> z(nc);
+            Vec3* zp = z.data();
+            const scalar* ra = rAU.internal().data();
+            const scalar* cm = cellMask_.data();
+            const Vec3* hb = HbyA.internal().data();
+            const Vec3* rc = rec.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = ra[c] * rc[c]; });
+            overset_->interpolate(zp);
+            parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = hb[c] + zp[c]; });
+            overset_->interpolate(zp);
+            Vec3* u = U.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = cm[c] * zp[c]; });
+            overset_->interpolate(u);
+        } else {
+            correctUKernelOI(nc, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), rec.internal().data(),
+                             U.internal().data());
+        }
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     }
@@ -417,6 +426,15 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
     }
     // v1912 overInterDyMFoam sets the reference level on p_rgh, not on p:
     // p_rgh = pRefValue in the reference cell, p = p_rgh + rho gh.
+    // overInterPhaseChangeDyMFoam sets it on p (p_rgh = p - rho gh).
+    if (phaseChange_) {
+        if (v24_) {
+            phaseChangeStaticPressure();
+            return;
+        }
+        updateStaticPressure(true);
+        return;
+    }
     if (p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*p_, pRefCell_);
         shiftKernelOI(ctx_->nCells(), shift, p_->internal().data());
@@ -424,6 +442,60 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         if (ctx_->nGhosts() > 0) p_->updateGhosts();
     }
     updateStaticPressure(false);
+    if (v24_) {
+        // v2412: p == p_rgh + rho*gh; rho*gh and the sum are field results
+        // (one acceptor pass each).
+        const label nc = ctx_->nCells();
+        const fv::Overset& ov = *overset_;
+        scalar* pi = pStatic_->internal().data();
+        const scalar* qi = p_->internal().data();
+        const fv::volScalarField& rho = pRghDensity();
+        const scalar* ri = rho.internal().data();
+        const scalar* gi = gh_->internal().data();
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+        ov.interpolate(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + tp[i]; });
+        ov.interpolate(pi);
+        if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();
+    }
+}
+
+// v2412 overInterPhaseChangeDyMFoam: p == p_rgh + rho*gh; if needReference
+// { p += pRef - p[refCell]; p_rgh = p - rho*gh; }. rho*gh and the sum or
+// difference are field results (one acceptor pass each).
+void OverInterSolver::phaseChangeStaticPressure() {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const fv::Overset& ov = *overset_;
+    scalar* pi = pStatic_->internal().data();
+    scalar* pb = pStatic_->boundary().data();
+    scalar* qi = p_->internal().data();
+    scalar* qb = p_->boundary().data();
+    const fv::volScalarField& rho = pRghDensity();
+    const scalar* ri = rho.internal().data();
+    const scalar* rb = rho.boundary().data();
+    const scalar* gi = gh_->internal().data();
+    const scalar* gb = gh_->boundary().data();
+    Array<scalar> t(nc);
+    scalar* tp = t.data();
+    parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + tp[i]; });
+    ov.interpolate(pi);
+    parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i]; });
+    if (p_->needReference()) {
+        const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
+        parallel_for(nb, VELA_LAMBDA(label i) { pb[i] += shift; });
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+        ov.interpolate(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { qi[i] = pi[i] - tp[i]; });
+        ov.interpolate(qi);
+        parallel_for(nb, VELA_LAMBDA(label i) { qb[i] = pb[i] - rb[i] * gb[i]; });
+        if (ctx_->nGhosts() > 0) p_->updateGhosts();
+    }
+    if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();
 }
 
 void OverInterSolver::step() {
@@ -460,6 +532,7 @@ void OverInterSolver::step() {
             updateOverset();
             profileMark("mesh motion");
         }
+        if (v24_ && adjustFringe_) overset_->adjustPhiV2412(phi_->values().data(), ctx_->nInternalFaces(), adjustZone_);
         storePrevIter();
         solveAlpha(final);
         {
@@ -472,9 +545,12 @@ void OverInterSolver::step() {
         {
             const fv::volScalarField d = fv::fvc::div(*rhoPhi_);
             divRhoPhi_ = d.internal().clone();
+            // v2412: the sum is a field result too (fvc::div already had
+            // its pass).
             const fv::FvView v = ctx_->view();
             contErrKernelOI(v, scalar(1) / static_cast<scalar>(time_->deltaT()), rho_->internal().data(), rho0_.data(),
                             divRhoPhi_.data());
+            if (v24_) overset_->interpolate(divRhoPhi_.data());
             momentumSp_ = &divRhoPhi_;
         }
         auto UEqn = assembleUEqn(final);
@@ -496,8 +572,10 @@ void OverInterSolver::step() {
 bool OverInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                    Array<scalar>& divU) {
     const label nc = ctx_->nCells();
-    Sp = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
-    Su = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
+    Sp = Array<scalar>(nc);
+    Su = Array<scalar>(nc);
+    fillArray(Sp, nc, scalar(0));
+    fillArray(Su, nc, scalar(0));
     // divU = fvc::div(phiCN + meshPhi): the absolute flux, its
     // surfaceIntegrate field interpolated at the acceptor cells.
     fv::surfaceScalarField phiAbs(*ctx_, "phi+meshPhi");
@@ -505,66 +583,172 @@ bool OverInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<sc
     makeRelative(phiAbs, -1);
     const fv::volScalarField d = fv::fvc::div(phiAbs);
     divU = d.internal().clone();
+    if (v24_) {
+        // v2412 alphaSuSp.H: divU *= interpolatedCells*cellMask, the
+        // product a field result (interpolated at the acceptors, where it
+        // becomes the donors' share of calculated cells).
+        Array<scalar> m(nc);
+        scalar* mp = m.data();
+        const scalar* ic = interpolatedCells_.data();
+        const scalar* cm = cellMask_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { mp[c] = ic[c] * cm[c]; });
+        overset_->interpolate(mp);
+        scalar* du = divU.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { du[c] *= mp[c]; });
+    }
     return true;
 }
 
-Array<scalar> OverInterSolver::maskedFluxSum() const {
-    const Array<scalar> fm = faceMask(cellMask_);
-    Array<scalar> sumPhi(ctx_->nCells());
-    courantSumKernelOI(ctx_->view(), phi_->values().data(), fm.data(), sumPhi.data());
-    overset_->interpolate(sumPhi.data());
-    return sumPhi;
+namespace {
+// clamp01(alpha1) and 1 - it, each interpolated at the acceptors.
+void clampPassesOI(label nc, const scalar* a1, scalar* lp, scalar* op, const fv::Overset& ov) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar x = a1[c];
+            lp[c] = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
+        });
+    ov.interpolate(lp);
+    parallel_for(nc, VELA_LAMBDA(label c) { op[c] = scalar(1) - lp[c]; });
+    ov.interpolate(op);
+}
+}  // namespace
+
+void OverInterSolver::updateRho() {
+    InterSolver::updateRho();
+    if (!v24_ || !overset_ || overset_->solving()) return;
+    // rho == alpha1*rho1 + alpha2*rho2: one pass per product and the sum.
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    const scalar r1 = rho1_, r2 = rho2_;
+    Array<scalar> a(nc), b(nc);
+    scalar* ap = a.data();
+    scalar* bp = b.data();
+    const scalar* a1 = alpha1_->internal().data();
+    const scalar* a2 = alpha2_->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { ap[c] = a2[c] * r2; });
+    ov.interpolate(ap);
+    parallel_for(nc, VELA_LAMBDA(label c) { bp[c] = a1[c] * r1; });
+    ov.interpolate(bp);
+    scalar* r = rho_->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { r[c] = bp[c] + ap[c]; });
+    ov.interpolate(r);
+    if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
 
-void OverInterSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
-    const std::vector<scalar> s = maskedFluxSum().toHost();
-    const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
-    scalar sumS = 0, sumV = 0, mx = 0;
-    for (std::size_t c = 0; c < s.size(); ++c) {
-        sumS += s[c];
-        sumV += V[c];
-        mx = std::max(mx, s[c] / V[c]);
-    }
-    {
-        scalar sums[2] = {sumS, sumV};
-        parallel::sum(sums, 2);
-        sumS = sums[0];
-        sumV = sums[1];
-        mx = parallel::max(mx);
-    }
-    const scalar dt = static_cast<scalar>(time_->deltaT());
-    maxCo = scalar(0.5) * mx * dt;
-    meanCo = scalar(0.5) * (sumS / sumV) * dt;
+std::unique_ptr<fv::volScalarField> OverInterSolver::faceForceDensity() const {
+    if (!v24_ || !overset_ || overset_->solving()) return nullptr;
+    // v2412 pEqn: ghf*snGrad(cellMask*rho), the product a field result
+    // (interpolated, its overset patch the interpolated cells).
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    auto out = std::make_unique<fv::volScalarField>(ctx, "(cellMask*rho)", scalar(0), "calculated");
+    scalar* oi = out->internal().data();
+    scalar* ob = out->boundary().data();
+    const scalar* cm = cellMask_.data();
+    const scalar* ri = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = cm[c] * ri[c]; });
+    // cellMask is zero-gradient: its boundary values are the face cells'.
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cm[v.m.owner[v.m.nInternalFaces + b]] * rb[b]; });
+    overset_->interpolate(oi);
+    oversetPatchFromCells(*out);
+    if (ctx.nGhosts() > 0) out->updateGhosts();
+    return out;
 }
 
-void OverInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
-    // mixture.nearInterface() (0.01 <= alpha1 <= 0.99) times the sum.
-    const std::vector<scalar> s = maskedFluxSum().toHost();
-    const std::vector<scalar> a = alpha1_->internal().toHost();
-    const std::vector<scalar>& V = ctx_->mesh().hostGeometry().cellVolumes;
-    scalar sumS = 0, sumV = 0, mx = 0;
-    for (std::size_t c = 0; c < s.size(); ++c) {
-        const scalar near = (a[c] - scalar(0.01) >= 0 && scalar(0.99) - a[c] >= 0) ? scalar(1) : scalar(0);
-        sumS += near * s[c];
-        sumV += V[c];
-        mx = std::max(mx, near * s[c] / V[c]);
+void OverInterSolver::correctAlpha2() {
+    const bool passes = v24_ && overset_ && !overset_->solving();
+    // An assigned field result (the corrector's blend) brings its overset
+    // patch values along: those of the interpolated cells.
+    if (passes) oversetPatchFromCells(*alpha1_);
+    InterSolver::correctAlpha2();
+    if (!passes) return;
+    // (1-alpha1) is a field result: one pass, then its overset patch takes
+    // the interpolated cells.
+    overset_->interpolate(alpha2_->internal().data());
+    oversetPatchFromCells(*alpha2_);
+    if (ctx_->nGhosts() > 0) alpha2_->updateGhosts();
+}
+
+void OverInterSolver::blendAlphaCorrection(scalar* ai, const scalar* a10) {
+    if (!v24_ || !overset_ || overset_->solving()) {
+        InterSolver::blendAlphaCorrection(ai, a10);
+        return;
     }
-    {
-        scalar sums[2] = {sumS, sumV};
-        parallel::sum(sums, 2);
-        sumS = sums[0];
-        sumV = sums[1];
-        mx = parallel::max(mx);
-    }
-    const scalar dt = static_cast<scalar>(time_->deltaT());
-    maxCo = scalar(0.5) * mx * dt;
-    meanCo = scalar(0.5) * (sumS / sumV) * dt;
+    // 0.5*alpha10, 0.5*alpha1 and their sum, one pass each.
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    Array<scalar> h10(nc), h1(nc);
+    scalar* p10 = h10.data();
+    scalar* p1 = h1.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { p10[c] = scalar(0.5) * a10[c]; });
+    ov.interpolate(p10);
+    parallel_for(nc, VELA_LAMBDA(label c) { p1[c] = scalar(0.5) * ai[c]; });
+    ov.interpolate(p1);
+    parallel_for(nc, VELA_LAMBDA(label c) { ai[c] = p1[c] + p10[c]; });
+    ov.interpolate(ai);
+}
+
+void OverInterSolver::correctMixture() {
+    InterSolver::correctMixture();
+    if (!v24_ || !overset_ || overset_->solving()) return;
+    // incompressibleTwoPhaseMixture::calcNu, one pass per operation:
+    // limitedAlpha1 = clamp01(alpha1), rho = la*rho1 + (1 - la)*rho2,
+    // mu = clamp01(alpha1)*rho1*nu1 + (1 - clamp01(alpha1))*rho2*nu2,
+    // nu = mu/rho.
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    const scalar r1 = rho1_, r2 = rho2_, n1 = nu1_, n2 = nu2_;
+    const scalar* a1 = alpha1_->internal().data();
+    Array<scalar> la(nc), om(nc), t1(nc), t2(nc), rm(nc);
+    scalar* lp = la.data();
+    scalar* op = om.data();
+    scalar* p1 = t1.data();
+    scalar* p2 = t2.data();
+    scalar* rp = rm.data();
+    clampPassesOI(nc, a1, lp, op, ov);
+    parallel_for(nc, VELA_LAMBDA(label c) { p1[c] = op[c] * r2; });
+    ov.interpolate(p1);
+    parallel_for(nc, VELA_LAMBDA(label c) { p2[c] = lp[c] * r1; });
+    ov.interpolate(p2);
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = p2[c] + p1[c]; });
+    ov.interpolate(rp);
+    clampPassesOI(nc, a1, lp, op, ov);
+    parallel_for(nc, VELA_LAMBDA(label c) { p1[c] = op[c] * r2; });
+    ov.interpolate(p1);
+    parallel_for(nc, VELA_LAMBDA(label c) { p1[c] = p1[c] * n2; });
+    ov.interpolate(p1);
+    parallel_for(nc, VELA_LAMBDA(label c) { p2[c] = lp[c] * r1; });
+    ov.interpolate(p2);
+    parallel_for(nc, VELA_LAMBDA(label c) { p2[c] = p2[c] * n1; });
+    ov.interpolate(p2);
+    parallel_for(nc, VELA_LAMBDA(label c) { p2[c] = p2[c] + p1[c]; });
+    ov.interpolate(p2);
+    scalar* nu = nu_->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { nu[c] = p2[c] / rp[c]; });
+    ov.interpolate(nu);
+    if (ctx_->nGhosts() > 0) nu_->updateGhosts();
+    // Curvature: K = -div(nHatf) is not interpolated at the acceptors
+    // (surfaceIntegrate's result is not); sigma*K is (pRghFaceForce).
+}
+
+bool OverInterSolver::addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) {
+    if (!v24_ || !overset_ || overset_->solving()) return false;
+    oversetStresses(UEqn, gradU);
+    return true;
 }
 
 void OverInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     InterSolver::extraWriteData(data);
     detail::writeOversetFields(*ctx_, *overset_, data);
     if (lastRAU_) data.push_back(toFieldData(*lastRAU_, dimensions(-1, 3, 1)));
+}
+
+void OverInterSolver::ghAcceptorPasses(scalar* ghCells) {
+    if (!acceptorPasses()) return;
+    overset_->interpolate(ghCells);
+    overset_->interpolate(ghCells);
 }
 
 }  // namespace vela::solvers

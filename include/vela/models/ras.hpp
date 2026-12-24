@@ -807,6 +807,7 @@ public:
     // functions; S2 = 2|dev(symm(grad U))|^2.
     using KEpsilon::correctNut;
     void correctNut(const fv::volTensorField& gradU);
+    void oversetNut(const fv::Overset& ov, const Tensor* gradU);
 
 private:
     scalar A0_ = 4.0;

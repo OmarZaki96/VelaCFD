@@ -1583,6 +1583,17 @@ Array<scalar> FluidThermo::CpCells() const {
     return out;
 }
 
+Array<scalar> FluidThermo::CpByCpvCells() const {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells();
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    const scalar* pc = p_.internal().data();
+    const scalar* Tc = T_->internal().data();
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.CpByCpv(pc[c], Tc[c]); });
+    return out;
+}
+
 Array<scalar> FluidThermo::CpBoundary() const {
     const MixtureView mv = mixtureView();
     const label nb = ctx_.nBoundaryFaces();

@@ -382,6 +382,13 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     return true;
 }
 
+std::vector<scalar> FvMesh::hostCellVolumes() const {
+    if (!geometryStale_) return geometry_.cellVolumes;
+    std::vector<scalar> v = V_.toHost();
+    v.resize(static_cast<std::size_t>(nCells_));
+    return v;
+}
+
 std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
     const label n = cells.size();
     Array<Vec3> out(n);

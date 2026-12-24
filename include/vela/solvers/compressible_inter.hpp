@@ -40,8 +40,10 @@ public:
     // meshes, serial.
     // `region`: a compressibleVoF region of an OpenFOAM 13 foamMultiRun
     // case, driven by the multi-region solver through the stages below.
+    // overset: overCompressibleInterDyMFoam (OpenFOAM v2412), the static
+    // forms on a moving overset mesh (OverCompressibleInterSolver).
     CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false,
-                            bool isoAdvector = false, const std::string& region = {});
+                            bool isoAdvector = false, const std::string& region = {}, bool overset = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -120,6 +122,7 @@ public:
     // divU = div(absolute(phi)) (CorrectPhi's) and divUp =
     // div(absolute(phi), p) (TEqn's), on the old mesh.
     void storeDyMDivergences();
+    void dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const;
     // fvc::div(phi) inside the alpha sub-cycles: divided by the sub-cycle
     // volumes on a moving mesh.
     void divSubCycle(const fv::surfaceScalarField& phi, Array<scalar>& out) const;
@@ -176,13 +179,37 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return mu_.get(); }
     // The model forms nu = mu/rho itself, from the current density.
     const fv::volScalarField* laminarViscosityField() const override { return nullptr; }
     const fv::surfaceScalarField& turbulenceFlux() const override { return *rhoPhi_; }
 
-private:
+    // overCompressibleInterDyMFoam: the masked Courant numbers and the
+    // fields interpolated after the motion.
+    void courantNumber(scalar& mean, scalar& max) const override;
+    void alphaCourantNumber(scalar& mean, scalar& max) const override;
+    void interpolateOversetFields() override;
+
+public:  // (they hold extended device lambdas, which nvcc refuses in protected members)
+    // v2412 pEqn.H after the solve: U = cellMask*(HbyA + rAU*rec), one
+    // acceptor pass per operation (the plain sum without overset).
+    void correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,
+                                const fv::volVectorField& rec);
+    // v2412 pEqn.H head: rAU = 1.0/UEqn.A(), HbyA = constrainHbyA(rAU*H),
+    // phiHbyA = flux(HbyA) (no ddtCorr), phig = (surfaceTensionForce -
+    // ghf snGrad(rho)) faceMask rAUf |Sf|, constrainPressure.
+    PRghFluxes oversetPRghFluxes(fv::fvVectorMatrix& UEqn);
+    // v2412 overset passes: (alpha1*rho1 + alpha2*rho2)*gh, and pEqn's
+    // p = max(p_rgh + that, pMin), p_rgh = p - that.
+    // v2412 overset: alpha_i*thermo_i.alphaEff(alphat) with its acceptor
+    // passes (cells).
+    void phaseAlphaEffV24(const thermo::FluidThermo& th, const scalar* phaseAlpha, Array<scalar>& out) const;
+    void mixtureRhoGhV24(Array<scalar>& out) const;
+    void mixtureStaticPressureV24();
+
+protected:
     void readThermo();
 
     void createAlphat();
@@ -221,6 +248,9 @@ private:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // Rebuilt on a changed mesh: divU0 and divUp of the old mesh, mapped,
+    // used by the first step instead of the new mesh's.
+    bool mappedDivergences_ = false;
     // OpenFOAM Foundation compressibleVoF on a moving mesh.
     bool fdym_ = false;
     // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).
@@ -276,6 +306,14 @@ class CompressibleInterDyMSolver : public CompressibleInterSolver {
 public:
     CompressibleInterDyMSolver(const std::string& caseDir, std::ostream& log)
         : CompressibleInterSolver(caseDir, log, true) {}
+};
+
+// overCompressibleInterDyMFoam (OpenFOAM v2412): compressibleInterFoam's
+// static-mesh forms on a moving overset mesh (dynamicOversetFvMesh).
+class OverCompressibleInterSolver : public CompressibleInterSolver {
+public:
+    OverCompressibleInterSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, false, false, {}, true) {}
 };
 
 }  // namespace vela::solvers

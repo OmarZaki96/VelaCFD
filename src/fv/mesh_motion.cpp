@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -402,7 +404,9 @@ private:
 }  // namespace
 
 DrivenLinearMotion::DrivenLinearMotion(const io::Dictionary& d)
-    : velocityName_(d.get<std::string>("CofGvelocity")), normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
+    : velocityName_(d.found("cOfGdisplacement") ? std::string() : d.get<std::string>("CofGvelocity")),
+      displacementName_(d.found("cOfGdisplacement") ? d.get<std::string>("cOfGdisplacement") : std::string()),
+      normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
 
 void DrivenLinearMotion::advance(const Vec3& velocity, double deltaT) {
     const Vec3 v = velocity - normal_ * dot(velocity, normal_);
@@ -454,13 +458,13 @@ void MeshMotion::parseList(const io::Dictionary& sl, const PolyMesh& mesh, const
                 if (q->bodyMotion())
                     io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
                                                            "motion solvers is not supported yet");
-            if (part->solver_ != "sixDoFRigidBodyMotion")
+            if (part->solver_ != "sixDoFRigidBodyMotion" && part->solver_ != "rigidBodyMotion")
                 io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
             part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
         } else {
             io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
-                                          " in a list of motion solvers is not supported yet (solidBody "
-                                          "and sixDoFRigidBodyMotion are)");
+                                          " in a list of motion solvers is not supported yet (solidBody, "
+                                          "sixDoFRigidBodyMotion and rigidBodyMotion are)");
         }
         part->description_ = e->keyword() + ": " + part->description_ + " (" +
                              std::to_string(part->zonePoints_.size()) + " points)";
@@ -509,7 +513,20 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     io::notices().watch(dict, "constant/dynamicMeshDict");
     dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+    // staticOversetFvMesh: an overset mesh that does not move (the stencil
+    // is built once; the overset solver sets it up itself).
     if (type == "staticFvMesh") return nullptr;
+    if (type == "staticOversetFvMesh") {
+        // OpenFOAM ignores its motion solver entries too.
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) markAll(e->dict());
+            }
+        };
+        markAll(dict);
+        return nullptr;
+    }
     if (type == "dynamicMultiMotionSolverFvMesh") {
         // One motion solver per cellZone, applied in order to the zone's
         // points (a point in two zones takes the later solver's position).
@@ -741,7 +758,16 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
 
 std::vector<label> MeshMotion::readCellSet(const std::string& name, const std::string& where) const {
     namespace fs = std::filesystem;
-    const fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    // Decomposed runs: the processor's own set (decomposePar decomposes
+    // the sets; the case's set has undecomposed cell labels).
+    if (parallel::nRanks() > 1) {
+        f = fs::path(caseDir_) / ("processor" + std::to_string(parallel::myRank())) / "constant" / "polyMesh" / "sets" /
+            name;
+        if (!fs::exists(f))
+            io::refuse("dynamicMesh", where + "/cellSet: decomposed run without " + f.string() +
+                                          " (decompose the case with its sets, or select the cells with a cellZone)");
+    }
     if (!fs::exists(f)) throw std::runtime_error(where + "/cellSet: cannot find " + f.string());
     return io::readSetLabels(f.string());
 }

@@ -676,6 +676,7 @@ private:
         std::shared_ptr<SixDoFMotion> body;
         std::vector<Vec3> initialPoints;
         bool uncoupled = false;
+        bool gFromDict = false;  // sixDoF: g given in the condition
         double bodyTime = -1e300;
         std::string rhoName;
         double rhoInf = 1;
@@ -1166,6 +1167,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             if (!pd.dict.found("value"))
                 io::refuse("dynamicMesh", where + ": " + pp.type + " without a value (v1912 moves the body then)");
             pp.uncoupled = pp.type == "uncoupledSixDoFRigidBodyDisplacement";
+            pp.gFromDict = pd.dict.found("g");
             pp.body = std::make_shared<SixDoFMotion>(pd.dict, SixDoFMotion::BodyOnly{}, !pp.uncoupled);
             if (!pp.uncoupled) {
                 pp.rhoName = pd.dict.getOrDefault<std::string>("rho", "rho");
@@ -1734,6 +1736,10 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
                         throw std::runtime_error(pp.type + ": this solver gives no patch forces");
                     services_->patchForce(patchIndex(pp), pp.rhoName, pp.rhoInf, pp.body->momentPoint(), F, M);
                 }
+                // v2412 looks g up in the database when the condition does
+                // not give it (v1912: only the condition's own g).
+                if (io::v2412Dialect() && !pp.uncoupled && services_ && services_->gravity && !pp.gFromDict)
+                    pp.body->setGravity(*services_->gravity);
                 pp.body->solveBody(deltaT, F, M, firstIter);
                 for (std::size_t k = 0; k < pp.points.size(); ++k)
                     pp.value[k] = pp.body->transformInitial(pp.initialPoints[k]) - pp.initialPoints[k];

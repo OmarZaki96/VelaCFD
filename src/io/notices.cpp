@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <ostream>
 #include <set>
@@ -461,7 +462,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
-        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
+        const bool supported = (movingMesh && motionType) || (movingMesh && type == "staticOversetFvMesh") ||
+                               (refiningMesh && type == "dynamicRefineFvMesh") ||
                                (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse(

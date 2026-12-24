@@ -12,6 +12,8 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/models/ras.hpp"
 
 namespace vela::models {
@@ -70,10 +72,103 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
             nb[b] =
                 v.boundaryActive[b] != 0 ? realizableCmu(A0, gb[b], kb[b], eb[b]) * kb[b] * kb[b] / eb[b] : scalar(0);
         });
+    const fv::Overset* ov = nut_.context().overset();
+    if (io::v2412Dialect() && ov && !ov->solving()) oversetNut(*ov, gi);
     nutWallFunctions(k_);
     fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
+}
+
+// v2412 overset: every field operation of correctNut (S2 and magS from
+// grad(U), then rCmu and rCmu*sqr(k)/epsilon) is a field result whose
+// acceptor values are interpolated from the donors. An acceptor whose
+// stencil holds another acceptor sees that donor's value built from
+// interpolated inputs, so the passes are kept one per operation.
+void RealizableKE::oversetNut(const fv::Overset& ov, const Tensor* gi) {
+    const label nc = k_.context().nCells();
+    const scalar A0 = A0_;
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    Array<Tensor> ta(nc), S(nc);
+    Array<scalar> S2(nc), magS(nc), x(nc), y(nc), W(nc), As(nc), Us(nc), r(nc);
+    Tensor* tp = ta.data();
+    Tensor* sp = S.data();
+    scalar* s2 = S2.data();
+    scalar* ms = magS.data();
+    scalar* xp = x.data();
+    scalar* yp = y.data();
+    scalar* wp = W.data();
+    scalar* ap = As.data();
+    scalar* up = Us.data();
+    scalar* rp = r.data();
+    // S2 = 2*magSqr(devSymm(gradU)); magS = sqrt(S2)
+    parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::dev(detail::symm(gi[c])); });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label c) { s2[c] = magSqr(tp[c]); });
+    ov.interpolate(s2);
+    parallel_for(nc, VELA_LAMBDA(label c) { s2[c] = 2 * s2[c]; });
+    ov.interpolate(s2);
+    parallel_for(nc, VELA_LAMBDA(label c) { ms[c] = std::sqrt(s2[c]); });
+    ov.interpolate(ms);
+    // W = 2 sqrt(2) ((S&S)&&S)/(magS*S2 + small)
+    parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = detail::dev(detail::symm(gi[c])); });
+    ov.interpolate(sp);
+    parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::dot(sp[c], sp[c]); });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = detail::ddot(tp[c], sp[c]); });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = (2 * std::sqrt(scalar(2))) * xp[c]; });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = ms[c] * s2[c]; });
+    ov.interpolate(yp);
+    parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = yp[c] + detail::kSmall; });
+    ov.interpolate(yp);
+    parallel_for(nc, VELA_LAMBDA(label c) { wp[c] = xp[c] / yp[c]; });
+    ov.interpolate(wp);
+    // phis = (1/3) acos(clamp(sqrt(6) W, -1, 1)); As = sqrt(6) cos(phis)
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = std::sqrt(scalar(6)) * wp[c]; });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = minS(maxS(xp[c], scalar(-1)), scalar(1)); });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = std::acos(xp[c]); });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = (scalar(1) / scalar(3)) * xp[c]; });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { ap[c] = std::cos(xp[c]); });
+    ov.interpolate(ap);
+    parallel_for(nc, VELA_LAMBDA(label c) { ap[c] = std::sqrt(scalar(6)) * ap[c]; });
+    ov.interpolate(ap);
+    // Us = sqrt(S2/2 + magSqr(skew(gradU)))
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = s2[c] / scalar(2); });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::skew(gi[c]); });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = magSqr(tp[c]); });
+    ov.interpolate(yp);
+    parallel_for(nc, VELA_LAMBDA(label c) { up[c] = xp[c] + yp[c]; });
+    ov.interpolate(up);
+    parallel_for(nc, VELA_LAMBDA(label c) { up[c] = std::sqrt(up[c]); });
+    ov.interpolate(up);
+    // rCmu = 1/(A0 + As*Us*k/epsilon)
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = ap[c] * up[c]; });
+    ov.interpolate(rp);
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = rp[c] * ki[c]; });
+    ov.interpolate(rp);
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = rp[c] / ei[c]; });
+    ov.interpolate(rp);
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = A0 + rp[c]; });
+    ov.interpolate(rp);
+    parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = scalar(1) / rp[c]; });
+    ov.interpolate(rp);
+    // nut = rCmu*sqr(k)/epsilon
+    scalar* ni = nut_.internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = ki[c] * ki[c]; });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = rp[c] * xp[c]; });
+    ov.interpolate(xp);
+    parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = xp[c] / ei[c]; });
+    ov.interpolate(ni);
 }
 
 void RealizableKE::correct(bool finalIter) {

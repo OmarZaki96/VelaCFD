@@ -386,6 +386,9 @@ public:
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
     void makeGh(bool log = true);
+    // Overset v2412: gh = (g & C) - ghRef is two field results, each
+    // interpolated at the acceptors once the stencil exists.
+    virtual void ghAcceptorPasses(scalar* /*ghCells*/) {}
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();
@@ -820,6 +823,8 @@ protected:
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
+    // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.
+    std::map<std::string, Vec3> publishedDisplacements_;
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
@@ -1225,6 +1230,7 @@ public:
     void solveMomentumOverset(fv::fvVectorMatrix& UEqn, bool finalIter);
     // localMin(cellMask) on the faces.
     Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    Array<scalar> courantMaskV2412(const Array<scalar>& mask, const Array<scalar>& interp) const;
     // overPimpleDyMFoam's CourantNo.H: |phi| masked by localMin(cellMask);
     // the per-cell sum is a field whose boundary evaluation interpolates the
     // interpolated cells.
@@ -1237,6 +1243,10 @@ private:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
+    // v2412: cellMask.oldTime() is first asked for after the first step's
+    // setCellMask, so that step's old mask is the new one.
+    bool oldMaskIsNew_ = false;
+    bool courantStencilLive_ = true;
     bool adjustFringe_ = false;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
     // does at write times.
