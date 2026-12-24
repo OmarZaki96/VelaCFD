@@ -513,17 +513,27 @@ It matters on some steady cases. On the v2412 tutorial
 `heatTransfer/buoyantSimpleFoam/comfortHotRoom`, the first iteration solves
 k and epsilon from residual 1 with one PBiCGStab iteration (relTol 0.1).
 With the multicolour DILU that partial solution differs enough from
-OpenFOAM's to put the run in another steady state (after 3000 iterations, U
-max 1.78 or 0.90 instead of 0.756 and nut up to 16 times OpenFOAM's, with k
-and epsilon residuals stalled near 1e-3). With `sequentialDILU` for k and
-epsilon only, the run reaches v2412's state, as v2412 itself does
-decomposed on 4 ranks (gate `v2412ComfortHotRoom`).
+OpenFOAM's to send the run on a long detour: at the tutorial's end time
+(3000 iterations) it is still far from v2412's state (U max 1.78 instead of
+0.756, nut up to 16 times OpenFOAM's, k and epsilon residuals near 1e-3).
+It is not a second steady state. Run on, the multicolour order reaches
+v2412's state by about 6000 iterations, and v2412 itself, started from the
+multicolour run's iteration 3000, moves back at the same rate. Neither
+order meets the case's residualControl (1e-6) by iteration 3000. Vela then
+prints a notice at the end of the run that lists the fields above their
+targets, and which of them are no longer falling. With `sequentialDILU` for
+k and epsilon only, the run follows v2412's faster path and reaches its
+state within the 3000 iterations, as v2412 itself does decomposed on 4
+ranks (gate `v2412ComfortHotRoom`).
 
 It is not a general switch to OpenFOAM's results. In v1912's
 coalChemistryFoam case with local time stepping (the `coal` gate's `lts`
 case), `sequentialDILU` on the p solve makes the coal cloud's
 devolatilisation leave v1912's at the fourth iteration, while the
-multicolour order matches to 1e-12. The cause is not known yet.
+multicolour order matches to 1e-12. The clouds there are chaotic in
+round-off, in v1912 itself: a change of the initial T in its last digit
+changes the result the same way in 10 of 20 v1912 runs. Either order is
+then as close to OpenFOAM as OpenFOAM is to itself.
 
 ### Cached gradients (`cache`)
 
