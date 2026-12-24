@@ -594,7 +594,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // Newer releases let hConst/eConst set the sensible reference:
             // Hs = Cp (T - Tref) + Href (v2412 keys Tref, Href/Eref;
             // Foundation hsRef/esRef). Without Tref this stays v1912's
-            // Cp T (v2412's own default would be Tref = Tstd).
+            // Cp T; v2412 (from its controlDict banner) and the Foundation
+            // default Tref to Tstd.
             if ((thermo == "hConst" || thermo == "eConst") && td.found("Tref")) {
                 p.Tref = static_cast<scalar>(td.get<double>("Tref"));
                 const char* esi = h ? "Href" : "Eref";
@@ -602,14 +603,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.heRef = static_cast<scalar>(td.found(fnd) ? td.get<double>(fnd) : td.getOrDefault<double>(esi, 0.0));
             } else if ((thermo == "hConst" || thermo == "eConst") &&
                        (td.found("Href") || td.found("Eref") || td.found("hsRef") || td.found("esRef"))) {
-                if (!io::foundationDialect())
+                if (!io::foundationDialect() && !io::v2412Dialect())
                     throw std::runtime_error(td.sourceName() + ": " + thermo + ": a sensible reference needs Tref");
                 p.Tref = static_cast<scalar>(kTstd);
                 p.heRef = static_cast<scalar>(td.found(h ? "hsRef" : "esRef")
                                                   ? td.get<double>(h ? "hsRef" : "esRef")
                                                   : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
-            } else if ((thermo == "hConst" || thermo == "eConst") && io::foundationDialect()) {
-                // OpenFOAM Foundation: Tref defaults to Tstd.
+            } else if ((thermo == "hConst" || thermo == "eConst") && (io::foundationDialect() || io::v2412Dialect())) {
+                // OpenFOAM Foundation and v2412: Tref defaults to Tstd.
                 p.Tref = static_cast<scalar>(kTstd);
             }
             // hRefConst: Hs = Cp (T - Tref) + Href; eRefConst: Es = Cv (T -
@@ -1516,6 +1517,17 @@ void FluidThermo::updateEnergyJumps() {
     }
 }
 
+Array<scalar> FluidThermo::heFromBoundaryT() const {
+    const label nb = ctx_.nBoundaryFaces();
+    Array<scalar> out(nb);
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* o = out.data();
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { o[b] = tp.HE(pb[b], Tb[b]); });
+    return out;
+}
+
 void FluidThermo::updateEnergyBoundaries() {
     // Tw.evaluate() of every energy patch, then the energy coefficients.
     T_->correctBoundaryConditions();
@@ -1582,15 +1594,6 @@ void FluidThermo::updateEnergyBoundaries() {
                 mv, b0, mp.size(),
                 VELA_LAMBDA(label b, const ThermoProperties& tp) { rv[b - b0] = tp.HE(pb[b], Trv[b - b0]); });
         }
-        // OpenFOAM 13 Fourier, eddyDiffusivity and solid heat fluxes take
-        // their explicit (non-orthogonal) part from grad(T), with T's patch
-        // values just evaluated, and leave he's implicit part as a deferred
-        // correction: the face values of he follow the evaluated
-        // temperature (unityLewis models and v1912: grad(he) keeps the face
-        // values of he's last evaluation).
-        if (heFacesFromT_)
-            forThermoFaces(
-                mv, b0, mp.size(), VELA_LAMBDA(label b, const ThermoProperties& tp) { hb[b] = tp.HE(pb[b], Tb[b]); });
     }
 }
 

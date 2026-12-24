@@ -839,11 +839,11 @@ BuoyantSimpleSolver::BuoyantSimpleSolver(const std::string& caseDir, std::ostrea
 }
 
 void BuoyantSimpleSolver::iterate() {
-    clearSolverRecords();
     if (io::foundationSteadyCorrectors()) {
         // OpenFOAM 13's fluid module in SIMPLE mode: its stages (alphat
         // from nut, momentum, energy, nCorrectors pressure correctors,
         // turbulence).
+        clearSolverRecords();
         foundationTransportPredict(true);
         foundationMomentum(false);
         foundationEnergy(false);
@@ -851,16 +851,27 @@ void BuoyantSimpleSolver::iterate() {
         profileMark("pressure correction");
         return;
     }
+    iterateBeforePressure();
+    iteratePressure();
+}
+
+void BuoyantSimpleSolver::iterateBeforePressure() {
+    clearSolverRecords();
     const io::Dictionary& d = algorithmDict();
-    auto UEqn = assembleMomentumRho(false);
-    if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentumPRgh(*UEqn, false);
+    stageUEqn_ = assembleMomentumRho(false);
+    if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentumPRgh(*stageUEqn_, false);
     solveEnergy(false);
+}
+
+void BuoyantSimpleSolver::iteratePressure() {
+    const io::Dictionary& d = algorithmDict();
     PressureCorrectorOptions o;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    correctPressureBuoyant(*UEqn, o);
+    correctPressureBuoyant(*stageUEqn_, o);
     profileMark("pressure correction");
     correctTurbulence(false);
     profileMark("turbulence");
+    stageUEqn_.reset();
 }
 
 int BuoyantSimpleSolver::run() {
@@ -905,6 +916,8 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
     // OpenFOAM 13: the thermophysical transport's predict() sets alphat at
     // the start of the PIMPLE iteration (from the previous nut).
     alphatAtPredict_ = foundationStress_;
+    if (io::foundationDialect())
+        for (const std::string& name : io::foundationFvOptions(caseDir, region).parcelClouds) setUpParcelCloud(name);
 }
 
 void BuoyantSolver::foundationTransportPredict(bool firstOuter) {
@@ -922,18 +935,17 @@ void BuoyantPimpleSolver::beginStep() {
 }
 
 void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
+    outerCorrectorBeforePressure(final);
+    outerCorrectorPressure(final, turbulence);
+}
+
+void BuoyantPimpleSolver::outerCorrectorBeforePressure(bool final) {
     const io::Dictionary& d = algorithmDict();
-    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
-    PressureCorrectorOptions o;
-    o.transient = true;
-    o.reactingBuoyant = reacting_;
-    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     storePrevIterRho();
-    auto UEqn = assembleMomentumRho(final);
+    stageUEqn_ = assembleMomentumRho(final);
     if (momentumPredictor) {
-        solveMomentumPRgh(*UEqn, final);
+        solveMomentumPRgh(*stageUEqn_, final);
         updateK();
     }
     // YEqn.H; the energy keeps its own div(phi,he) scheme (reactingFoam's
@@ -948,14 +960,25 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
     solveEnergy(final);
     heConvectionWeights_ = nullptr;
     heConvectionScheme_ = nullptr;
+}
+
+void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
+    const io::Dictionary& d = algorithmDict();
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.reactingBuoyant = reacting_;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;
-        correctPressureBuoyant(*UEqn, o);
+        correctPressureBuoyant(*stageUEqn_, o);
         profileMark("pressure correction");
     }
     if (turbulence) correctTurbulence(final);
     profileMark("turbulence");
+    stageUEqn_.reset();
 }
 
 void BuoyantSolver::foundationMomentum(bool final) {
@@ -1005,10 +1028,18 @@ void BuoyantPimpleSolver::step() {
     const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 fluid: fvModels().correct() at the start of the first
+    // PIMPLE iteration, before rhoEqn (a parcel cloud with outerCorrectors
+    // off moves once per time step).
+    evolveParcelCloud();
     solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        // OpenFOAM 13 parcel::solve clears the carrier equations before
+        // cloud::solve, which returns at once after the first iteration
+        // (outerCorrectors off): the later iterations have no cloud source.
+        if (outer == 2) clearParcelCloudSource();
         foundationTransportPredict(outer == 1);
         outerCorrector(final, !turbFinalOnly || final);
     }
@@ -1042,7 +1073,10 @@ int BuoyantPimpleSolver::run() {
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
         ++nIterations_;
-        if (time_->writeTime()) writeFieldsRho();
+        if (time_->writeTime()) {
+            writeFieldsRho();
+            writeParcelCloud();
+        }
         logExecutionTime();
         executeFunctionObjects();
         if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;

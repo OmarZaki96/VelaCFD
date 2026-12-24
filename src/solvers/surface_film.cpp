@@ -1759,7 +1759,9 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     // ghost cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(rpm, im.rc->meshExtras());
     label haloOffset = 0;
-    if (procPatches.empty()) {
+    // (decomposed: every process takes the coupled path, whose set-up has
+    // collectives, also for a mesh, e.g. a region, with no processor patch)
+    if (procPatches.empty() && !parallel::active()) {
         im.rmesh = std::make_unique<FvMesh>(rpm);
     } else {
         const MeshGeometry rg = computeGeometry(rpm);

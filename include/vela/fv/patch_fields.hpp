@@ -295,6 +295,7 @@ protected:
     // and start from the file's value (initialValueFromFile): from now on,
     // until the first evaluation, snGrad comes from the coefficients.
     void markCoeffsSet() { fluxSeen_ = true; }
+    bool fluxSeen() const { return fluxSeen_; }
     // inletOutlet/outletInlet kinds (derived ones too: they call this
     // class's updateCoeffs, which marks the first flux update). Other kinds
     // keep a value-based snGrad: their derived conditions may never pass

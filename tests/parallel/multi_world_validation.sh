@@ -20,11 +20,18 @@
 #         (0..0.1 x 0.1..0.12, 10 x 2, T = 0.5 on its top), each slab
 #         coupled to the other and to its half of the top's bottom;
 #         DT 1e-4, 20 steps
+#   pairdb, triodb  the same with sampleDatabase true on every coupling and
+#         the syncObjects function object in each world (v2412's loose
+#         coupling through the database: each side sees the neighbour's
+#         values of the previous time step, its own before the first
+#         exchange)
 # T, gradTx, gradTy (trio) and flux must agree within 1e-8 of their largest
 # reference value; they agree to ~1e-15.
-# Must-fail controls: pair with the right world's DT changed by 1%, and trio
+# Must-fail controls: pair with the right world's DT changed by 1%, trio
 # with the top's lid temperature 0.505 instead of 0.5 (seen by the slabs
-# only through the couplings), must FAIL against the references.
+# only through the couplings), and pairdb without its syncObjects function
+# objects (no exchange: each side keeps its own values), must FAIL against
+# the references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 # MPIRUN overrides the launcher (default: mpirun --oversubscribe, plus
@@ -55,9 +62,11 @@ header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-# The mappedMixedField entry of a coupled patch: world, patch.
+# The mappedMixedField entry of a coupled patch: world, patch (DB=1: through
+# the database).
 mapped() {
     printf '{ type mappedMixedField; sampleMode nearestPatchFaceAMI; sampleWorld %s; sampleRegion region0; ' "$1"
+    if [ "${DB:-}" = 1 ]; then printf 'sampleDatabase true; '; fi
     printf 'samplePatch %s; offset (0 0 0); value uniform 0.5; ' "$2"
     printf 'refValue uniform 0.5; refGradient uniform 0; valueFraction uniform 1; }'
 }
@@ -74,6 +83,9 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $tEnd; deltaT 1;
 writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;
 timeFormat general; timePrecision 6;
 EOF
+      if [ "${DB:-}" = 1 ]; then
+          echo "functions { syncObjects { type syncObjects; libs (utilityFunctionObjects); } }"
+      fi
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
       cat <<'EOF'
@@ -189,10 +201,11 @@ EOF
     meshWorld "$d/top"
 }
 
-worldsOf() { [ "$1" = pair ] && echo "left right" || echo "slab1 slab2 top"; }
-endOf() { [ "$1" = pair ] && echo 5 || echo 20; }
+worldsOf() { case $1 in pair*) echo "left right" ;; *) echo "slab1 slab2 top" ;; esac; }
+endOf() { case $1 in pair*) echo 5 ;; *) echo 20 ;; esac; }
 # The pair is uniform in y (gradTy is round-off): its y gradient is left out.
-fieldsOf() { [ "$1" = pair ] && echo "T gradTx flux" || echo "T gradTx gradTy flux"; }
+fieldsOf() { case $1 in pair*) echo "T gradTx flux" ;; *) echo "T gradTx gradTy flux" ;; esac; }
+CASES="pair trio pairdb triodb"
 
 # run case-dir app...: every world of the case at once (mpirun -app).
 runWorlds() {
@@ -207,16 +220,21 @@ runWorlds() {
         { echo "$d: the multi-world run failed"; tail -30 "$d/log.run"; return 1; }
 }
 
-for name in pair trio; do
+for name in $CASES; do
     rm -rf "${WORK:?}/$name"
     mkdir -p "$WORK/$name"
-    if [ "$name" = pair ]; then makePair "$WORK/$name"; else makeTrio "$WORK/$name"; fi
+    db=""
+    case $name in *db) db=1 ;; esac
+    case $name in
+        pair*) DB=$db makePair "$WORK/$name" ;;
+        *) DB=$db makeTrio "$WORK/$name" ;;
+    esac
 done
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v laplacianFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
     rm -rf "${REF:?}"
-    for name in pair trio; do
+    for name in $CASES; do
         of="$WORK/${name}_v2412"
         rm -rf "${of:?}"
         cp -r "$WORK/$name" "$of"
@@ -241,16 +259,16 @@ compareCase() {  # label case-dir name
     [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
 }
 
-for name in pair trio; do
+for name in $CASES; do
     runWorlds "$WORK/$name" "$name" "$BUILD/vela" -strict || { fail=1; continue; }
     grep -q "World  : $(worldsOf "$name" | cut -d' ' -f1)" "$WORK/$name/log.run" ||
         { echo "$name: no world banner in the log"; fail=1; }
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
 
-# must-fail controls: name file sed-expression label
+# must-fail controls: name file sed-expression label [second file, same edit]
 control() {
-    local name=$1 file=$2 expr=$3 label=$4
+    local name=$1 file=$2 expr=$3 label=$4 file2=${5:-}
     local ctl=$WORK/${name}_control
     rm -rf "${ctl:?}"
     cp -r "$WORK/$name" "$ctl"
@@ -261,6 +279,7 @@ control() {
         echo "must-fail control ($label): the perturbation did not apply"; fail=1; return
     fi
     rm -f "$ctl/$file.orig"
+    if [ -n "$file2" ]; then sed -i "$expr" "$ctl/$file2"; fi
     runWorlds "$ctl" "$name" "$BUILD/vela" || { fail=1; return; }
     if compareCase "control ($label)" "$ctl" "$name" > "$ctl/compare.log" 2>&1; then
         cat "$ctl/compare.log"; echo "must-fail control ($label) PASSED: the comparison cannot see it"; fail=1
@@ -271,6 +290,7 @@ control() {
 control pair right/constant/transportProperties 's/^DT 0.004;/DT 0.00404;/' "right DT x 1.01"
 control trio top/0/T 's/lid { type fixedValue; value uniform 0.5; }/lid { type fixedValue; value uniform 0.505; }/' \
     "top lid T 0.5 -> 0.505"
+control pairdb left/system/controlDict '/syncObjects/d' "pairdb without syncObjects" right/system/controlDict
 
 [ $fail = 0 ] && echo "multi-world (v2412 mappedMixedField) validation: PASS" ||
     { echo "multi-world (v2412 mappedMixedField) validation: FAIL"; exit 1; }

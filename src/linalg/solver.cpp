@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/solver.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 #include "detail.hpp"
 #include "vela/core/distributed.hpp"
@@ -125,6 +128,8 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
 #endif
         return std::make_unique<MulticolorDILUPreconditioner>();
     }
+    if (p == "sequentialDIC" || p == "sequentialDILU")
+        return std::make_unique<SequentialDILUPreconditioner>(p == "sequentialDIC");
     if (p == "GAMG") return std::make_unique<GAMGPreconditioner>(c);
     (void)A;
     throw std::invalid_argument("Unknown preconditioner: " + p);
@@ -211,13 +216,108 @@ private:
 };
 }  // namespace
 
-std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+namespace {
+
+bool factorisationPreconditioner(const std::string& p) { return p == "DIC" || p == "DILU" || p == "FDIC"; }
+
+// The DIC/DILU fallback (SolverControls::sequentialFallback): VelaCFD's
+// DIC and DILU are multicolour, weaker than OpenFOAM's natural-order
+// factorisations, and on extreme meshes (thin sheared cells with a large
+// conductivity: the ice of windshieldDefrost) they can stall where
+// OpenFOAM's converge; GAMG does not rescue those either. A solve that
+// converges gives the same iterations and answer as before; one that stops
+// at maxIter is solved again from the same initial guess by the same
+// Krylov solver with OpenFOAM's sequential factorisation and the same
+// controls (what OpenFOAM itself does, so a deliberately low maxIter still
+// stops there), with one notice per entry. The cost when nothing stalls is
+// one copy of the initial guess per solve. The sequential sweeps run on
+// one thread (slow on GPUs, but only for these solves).
+class SequentialFallbackSolver final : public LinearSolver {
+public:
+    SequentialFallbackSolver(SolverControls c, std::unique_ptr<LinearSolver> primary)
+        : LinearSolver(std::move(c)), primary_(std::move(primary)) {}
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override {
+        Array<scalar>& x0 = guess(0, x.size());
+        copy(x0.span(), Span<const scalar>(x.data(), x.size()));
+        const SolverPerformance perf = primary_->solve(A, x, b);
+        if (!stalled(perf)) return perf;
+        copy(x, x0.cspan());
+        return retry(A, x, b, perf);
+    }
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override {
+        for (std::size_t d = 0; d < xs.size(); ++d)
+            copy(guess(d, xs[d].size()).span(), Span<const scalar>(xs[d].data(), xs[d].size()));
+        std::vector<SolverPerformance> perfs = primary_->solveComponents(A, diags, xs, bs);
+        for (std::size_t d = 0; d < perfs.size(); ++d) {
+            if (!stalled(perfs[d])) continue;
+            copy(A.diag(), diags[d]);
+            copy(xs[d], guesses_[d].cspan());
+            perfs[d] = retry(A, xs[d], bs[d], perfs[d]);
+        }
+        return perfs;
+    }
+
+private:
+    Array<scalar>& guess(std::size_t d, std::size_t n) {
+        if (guesses_.size() <= d) guesses_.resize(d + 1);
+        if (guesses_[d].size() != static_cast<label>(n)) guesses_[d] = Array<scalar>(static_cast<label>(n));
+        return guesses_[d];
+    }
+    bool stalled(const SolverPerformance& p) const {
+        return !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
+    }
+    SolverPerformance retry(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, const SolverPerformance& first) {
+        const std::string pre = factorisationPreconditioner(controls_.preconditioner)
+                                    ? controls_.preconditioner
+                                    : controls_.smallMeshPreconditioner;
+        if (!sequential_) {
+            SolverControls g = controls_;
+            g.preconditioner = pre == "DILU" ? "sequentialDILU" : "sequentialDIC";
+            g.smallMeshPreconditioner.clear();
+            g.gamgMinCells = 0;
+            g.autoPcgGamg = false;
+            g.sequentialFallback = false;
+            sequential_ = makeSolver(g);
+        }
+        SolverPerformance out = sequential_->solve(A, x, b);
+        io::notices().approximated(
+            controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
+            first.solverName + " stopped at maxIter " + std::to_string(static_cast<long long>(controls_.maxIter)) +
+                " without converging (VelaCFD's " + pre +
+                " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " + pre +
+                " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+        out.solverName = first.solverName;
+        return out;
+    }
+    std::unique_ptr<LinearSolver> primary_, sequential_;
+    std::vector<Array<scalar>> guesses_;
+};
+
+bool wantsSequentialFallback(const SolverControls& c) {
+    if (!c.sequentialFallback || c.coupled || c.maxIter <= 0) return false;
+    if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") return false;
+    const bool krylov =
+        c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR" || c.solver == "PBiCGStab" || c.solver == "PBiCG";
+    return krylov &&
+           (factorisationPreconditioner(c.preconditioner) || factorisationPreconditioner(c.smallMeshPreconditioner));
+}
+
+std::unique_ptr<LinearSolver> makeUnwrappedSolver(const SolverControls& c) {
     if (c.autoKrylovMinCells > 0 || c.autoWeightsMinCells > 0) return std::make_unique<AutoSelectSolver>(c);
     // Decomposed runs: small systems are gathered and solved as in a serial
     // run on every process (vela/linalg/gathered.hpp).
     if (dist::active() && dist::gatherHook() && gatherSolveCells() > 0)
         return std::make_unique<GatheredSolver>(c, makeOneSolver(c), makeOneSolver(c));
     return makeOneSolver(c);
+}
+
+}  // namespace
+
+std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+    if (wantsSequentialFallback(c)) return std::make_unique<SequentialFallbackSolver>(c, makeUnwrappedSolver(c));
+    return makeUnwrappedSolver(c);
 }
 
 }  // namespace vela::linalg

@@ -1,0 +1,59 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    location    "0";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   uniform 293;
+
+boundaryField
+{
+    inlet  { type uniformFixedValue; uniformValue table ((0 293) (1000 293)); value uniform 300; }
+    outlet { type inletOutlet; inletValue uniform 293; value uniform 293; }
+    floor
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            flux;
+        q               uniform 20;
+        value           uniform 293;
+        kappaMethod     fluidThermo;
+        kappa           none;
+        Qr              none;
+    }
+    heater
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            power;
+        Q               10;
+        value           uniform 293;
+        kappaMethod     fluidThermo;
+        kappa           none;
+        qr              none;
+    }
+    roof
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            coefficient;
+        h               uniform 8;
+        Ta              constant 280;
+        thicknessLayers (0.05 0.01);
+        kappaLayers     (0.5 0.2);
+        value           uniform 293;
+        kappaMethod     fluidThermo;
+        kappa           none;
+    }
+    sideWall { type zeroGradient; }
+}

@@ -127,6 +127,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           s.refiningMesh = !overset;
           s.movingRefinement = !overset;  // InterSolver itself (not its derived solvers)
           s.overset = overset;
+          s.acmiScale = !overset;
           return s;
       }()) {
     // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and
@@ -135,6 +136,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     foundationVoF_ = io::foundationCompressibleForms() &&
                      case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF";
     checkSupport();
+    setupAcmiScaling();
     readProperties();
     lazyRho0_ = foundationVoF_ && !io::caseOverlay();
     if (foundationVoF_) {
@@ -198,6 +200,17 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     resetProfileMark();
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+void InterSolver::setupAcmiScaling() {
+    auto s = std::make_unique<fv::AcmiScaling>(const_cast<FvMesh&>(ctx_->mesh()), *polyMesh_);
+    if (!s->active()) return;
+    if (meshDynamic()) io::refuse("cyclicACMI", "a cyclicACMI `scale` on a moving or refining mesh");
+    if (lts_) io::refuse("cyclicACMI", "a cyclicACMI `scale` with local time stepping");
+    // At the start time, before the fields are evaluated (OpenFOAM rescales
+    // at the first interpolation across the patch).
+    s->update(time_->value(), time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    acmiScaling_ = std::move(s);
 }
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
@@ -1946,6 +1959,15 @@ int InterSolver::run() {
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
+        // cyclicACMI scale: the faces at the new time, before the first
+        // interpolation across the patch (OpenFOAM's updateAreas).
+        if (acmiScaling_ && (nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_))
+            io::refuse("cyclicACMI",
+                       "a cyclicACMI `scale` with alpha sub-cycles (OpenFOAM rescales at every "
+                       "sub-cycle)");
+        if (acmiScaling_)
+            acmiScaling_->update(time_->value(), time_->deltaT(), time_->deltaT0(), time_->timeIndex(),
+                                 time_->timeName());
         if (refinement_) {
             log_ << "PIMPLE: iteration 1\n";
             beforeMeshRefinement();
