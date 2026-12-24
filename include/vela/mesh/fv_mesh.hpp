@@ -152,6 +152,11 @@ public:
     // Changes whenever the face addressing (owners, neighbours, coupled
     // faces) is built again; a move that keeps the faces keeps it.
     std::uint64_t topologyVersion() const { return topologyVersion_; }
+    // The cell centres (hostGeometry().cellCentres), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<Vec3> cellCentresHost() const;
+    // Changes whenever the geometry is computed again (a build or a move).
+    std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
@@ -214,6 +219,10 @@ public:
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
     // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
     void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
+    // Replaces the volumes and centres of the given cells, on the device and
+    // in the host geometry (static meshes; the ghost centres are kept), as
+    // OpenFOAM's cyclicACMIPolyPatch does after rescaling its faces.
+    void setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V, const std::vector<Vec3>& C);
     // Replaces the delta coefficients (deltaCoeffs and nonOrthDeltaCoeffs)
     // of faces start .. start+values.size()-1, on the device only (OpenFOAM
     // 13's filmFvPatch, whose deltaCoeffs follow the film thickness).
@@ -237,6 +246,7 @@ private:
     mutable MeshGeometry geometry_;
     mutable bool geometryStale_ = false;
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
+    std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;

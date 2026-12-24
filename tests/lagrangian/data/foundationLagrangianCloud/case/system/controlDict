@@ -1,0 +1,39 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+solver          incompressibleFluid;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         0.6;
+deltaT          0.002;
+writeControl    timeStep;
+writeInterval   150;
+purgeWrite      0;
+writeFormat     ascii;
+writePrecision  17;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable false;
+functions
+{
+    cloud { type kinematicParticleCloud; libs ("libLagrangianCloud.so"); executeControl timeStep; writeControl writeTime; }
+    cloudAge { type cloudAge; libs ("libLagrangianCloudFunctionObjects.so"); cloud cloud; }
+    cloudDistribution
+    {
+        type LagrangianDistribution; libs ("libLagrangianFunctionObjects.so");
+        Lagrangian cloud; fields (d U age); weightField d; nBins 20; setFormat raw; writeControl writeTime;
+    }
+    inletDistribution
+    {
+        type cloudSurfaceDistribution; libs ("libLagrangianCloudFunctionObjects.so");
+        cloud cloud; patch inlet; fields (d); nBins 20; setFormat raw; writeControl writeTime;
+    }
+    outletDistribution { $inletDistribution; patch outlet; fields (d U age); }
+    wallsDistribution { $inletDistribution; patch walls; fields (U); weightFields (d); nBins 10; }
+}

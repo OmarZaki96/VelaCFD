@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <limits>
+
 // Barycentric particle tracking on the tetrahedral decomposition of a
 // polyhedral mesh, as OpenFOAM v1912's particle class (written from its
 // documented algorithm):

@@ -107,6 +107,10 @@ public:
     // object's next action, such as the meshToMesh topology changer's next
     // mesh): with adjustableRunTime the step lands on it as on a write time.
     void setNextActionFunction(std::function<double(double)> f) { nextAction_ = std::move(f); }
+    // functionObject::adjustTimeStep that only shortens the step (v2412
+    // setTimeStepFaRegion): f(deltaT) is the step it asks for, applied
+    // once per time index when shorter.
+    void setDeltaTAdjuster(std::function<double(double)> f) { dtAdjuster_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -136,6 +140,8 @@ private:
     std::function<double(double)> dtFunction_;
     std::function<double(double)> nextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    std::function<double(double)> dtAdjuster_;
+    long long dtAdjusterIndex_ = -1;  // the time index the adjuster last cut the step at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
@@ -684,6 +690,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver rescales cyclicACMI faces by their v2412 `scale` at
+        // every time step (fv::AcmiScaling; interFoam).
+        bool acmiScale = false;
         // ... also a moving mesh (an OpenFOAM Foundation mover with the
         // refiner topology changer; validated: incompressibleVoF).
         bool movingRefinement = false;
@@ -711,10 +720,18 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Function objects with `region <name>`: the host of a region this
     // solver owns (a surface film), made on first use; null if none.
-    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& /*primary*/,
-                                                            const std::string& /*region*/) {
-        return nullptr;
+    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary, const std::string& region) {
+        return regionHostHook ? regionHostHook(primary, region) : nullptr;
     }
+    // The surface film's region name (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
+
+public:
+    // A multi-region solver's other regions (solid regions of
+    // chtMultiRegionFoam) for the function objects this solver runs.
+    std::function<functionObjects::Host*(functionObjects::Host&, const std::string&)> regionHostHook;
+
+protected:
     // porousSimpleFoam's porosityProperties zones (forces' porosity).
     virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
@@ -851,6 +868,8 @@ protected:
     // start step when read on a restart, with meshPhiCNStart_ two before)
     long long meshPhiCNHold_ = -1;
     bool meshPhiCNExists_ = false;
+    // OpenFOAM 13: meshPhi's old level exists (asked for once).
+    bool meshPhiOldSeen_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
     scalar meshPhiPsi_ = -1;  // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
@@ -926,6 +945,8 @@ protected:
     // (v1912 creates phi's old-old level there, and writes phi_0 from the
     // next step on), or 0 after a restart that read phi_0.
     long long cnCorrFirstAdvance_ = -1;
+    // OpenFOAM 13: the flux-correction ddt0 fields advance once per step.
+    long long cnCorrEvaluated_ = -1;
     bool cnCorrRestarted_ = false;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;

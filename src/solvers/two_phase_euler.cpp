@@ -28,6 +28,7 @@
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mules.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -2611,19 +2612,17 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             log_ << an << " volume fraction = " << num(s[0] / s[1]) << "  Min(" << an << ") = " << num(mn) << "  Max("
                  << an << ") = " << num(mx) << "\n";
         }
-        // alpha1 within [0, 1], alpha2 = 1 - alpha1. OpenFOAM v2412's
-        // reactingTwoPhaseEulerFoam clamps to [SMALL, 1 - SMALL] instead.
+        // alpha1 within [0, 1] (v2412 reactingTwoPhaseEulerFoam: [SMALL,
+        // 1 - SMALL]), alpha2 = 1 - alpha1.
         {
             const SW a = wr(alpha1);
             const SP a1 = rd(alpha1);
             Array<scalar> tb(ctx.nBoundaryFaces());
             const SW o = {alpha2.internal().data(), tb.data()};
-            const bool v2412 = reacting_ && !io::foundationDialect() && io::v2412Dialect();
-            const scalar lo = v2412 ? scalar(1e-15) : scalar(0);  // SMALL
-            const scalar hi = v2412 ? scalar(1) - scalar(1e-15) : scalar(1);
+            const scalar lo = reacting_ && io::v2412Dialect() ? kSmallValue : scalar(0);
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
-                    a(k, b) = minS(maxS(a(k, b), lo), hi);
+                    a(k, b) = minS(maxS(a(k, b), lo), scalar(1) - lo);
                     o(k, b) = scalar(1) - a1(k, b);
                 });
             assignBoundary(alpha2, tb);

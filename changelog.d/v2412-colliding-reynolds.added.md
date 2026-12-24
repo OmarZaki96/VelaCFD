@@ -1,0 +1,1 @@
+- The v2412 `ReynoldsNumber` and `WeberNumber` cloud functions also run on colliding clouds with `pairCollision` (the `icoUncoupledKinematicParcelFoam` hopper tutorials).

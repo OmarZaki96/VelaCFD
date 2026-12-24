@@ -406,12 +406,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
     // icoReactingMultiphaseInterFoam's phases: incompressible species with
     // constant or polynomial properties.
-    const bool icoForm =
-        constMultiComponent && mixture == "multiComponentMixture" &&
-        (transport == "const" || transport == "polynomial") && (thermo == "hConst" || thermo == "hPolynomial") &&
-        (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" || eos == "Boussinesq");
-    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep) &&
-        !icoForm)
+    const bool icoForm = constMultiComponent && mixture == "multiComponentMixture" &&
+                         (transport == "const" || transport == "polynomial") &&
+                         (thermo == "hConst" || thermo == "hPolynomial") &&
+                         (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
+                          eos == "Boussinesq");
+    if (multi && !gasForm && !(constForm && (mixture == "multiComponentMixture" || mixture == "reactingMixture")) &&
+        !(polyForm && !singleStep) && !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
                     "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "
@@ -572,8 +573,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // Newer releases let hConst/eConst set the sensible reference:
             // Hs = Cp (T - Tref) + Href (v2412 keys Tref, Href/Eref;
             // Foundation hsRef/esRef). Without Tref this stays v1912's
-            // Cp T, except in v2412 cases (io::v2412Dialect()), where Tref
-            // defaults to Tstd as in v2412.
+            // Cp T; v2412 (from its controlDict banner) and the Foundation
+            // default Tref to Tstd.
             if ((thermo == "hConst" || thermo == "eConst") && td.found("Tref")) {
                 p.Tref = static_cast<scalar>(td.get<double>("Tref"));
                 const char* esi = h ? "Href" : "Eref";
@@ -1490,6 +1491,17 @@ void FluidThermo::updateEnergyJumps() {
         parallel_for(hj->size(), VELA_LAMBDA(label k) { hjump[k] = mv.cell(m.owner[s0 + k]).HE(pb[b0 + k], Tj[k]); });
         hj->refreshNeighbourJump();
     }
+}
+
+Array<scalar> FluidThermo::heFromBoundaryT() const {
+    const label nb = ctx_.nBoundaryFaces();
+    Array<scalar> out(nb);
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* o = out.data();
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { o[b] = tp.HE(pb[b], Tb[b]); });
+    return out;
 }
 
 void FluidThermo::updateEnergyBoundaries() {

@@ -33,6 +33,9 @@
 # tolerance 1e-8 (temperatures relative to their change from 300 K).
 # Must-fail controls: Boussinesq beta 3e-3 -> 3.03e-3 (room), baffle qs
 # 100 -> 101 W/m^2 (board), htc 10 -> 10.1 (exchanger).
+# Also the residualControl stop of a steady foamMultiRun (OpenFOAM 13
+# pimpleMultiRegionControl: every region's fields, solids' e) on the board,
+# with the iteration OpenFOAM 13 stops at.
 #
 # The board and exchanger meshes (blockMesh, createZones,
 # extrudeToRegionMesh, createBaffles from the tutorials' dictionaries, mesh
@@ -680,6 +683,35 @@ if compareExchanger "$WORK/control3" > "$WORK/control3/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
 else
     echo "PASS must-fail control (htc 10 -> 10.1)"
+fi
+# Convergence: residualControl in every region (fluid U 0.1, h 0.05,
+# "(k|epsilon)" 0.1; solid e 0.01). OpenFOAM 13 stops the board after
+# iteration 4 ("PIMPLE solution converged in 4 iterations", time 4 written,
+# no 5); with the solid's e at 0.005 it runs all 5 (its e residual stays
+# above 0.0054): the control that the solids' residuals are checked.
+setUpResidualControl() {  # dir solid-e
+    setUpBoard "$1"
+    sed -i 's/^PIMPLE { momentumPredictor yes; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }/PIMPLE { momentumPredictor yes; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; residualControl { U 0.1; h 0.05; "(k|epsilon)" 0.1; } }/' \
+        "$1/system/fluid/fvSolution"
+    sed -i "s/^PIMPLE { nNonOrthogonalCorrectors 0; }/PIMPLE { nNonOrthogonalCorrectors 0; residualControl { e $2; } }/" \
+        "$1/system/baffle3D/fvSolution"
+    grep -q residualControl "$1/system/fluid/fvSolution" && grep -q residualControl "$1/system/baffle3D/fvSolution" ||
+        { echo "residualControl edit failed"; exit 1; }
+}
+setUpResidualControl "$WORK/converged" 0.01
+runBoard "$WORK/converged"
+if grep -q "PIMPLE solution converged in 4 iterations" "$WORK/converged/log.vela" &&
+    [ -d "$WORK/converged/4/fluid" ] && [ ! -d "$WORK/converged/5" ]; then
+    echo "PASS residualControl stop (iteration 4, as OpenFOAM 13)"
+else
+    echo "FAIL residualControl stop (OpenFOAM 13: converged in 4 iterations)"; fail=1
+fi
+setUpResidualControl "$WORK/control4" 0.005
+runBoard "$WORK/control4"
+if grep -q "solution converged" "$WORK/control4/log.vela" || [ ! -d "$WORK/control4/$END" ]; then
+    echo "must-fail control FAILED: stopped although the solid's e residual is above 0.005"; fail=1
+else
+    echo "PASS must-fail control (solid e 0.01 -> 0.005 runs all $END iterations)"
 fi
 [ "$fail" = 0 ] && echo "== foundation steady heat transfer validation: PASS" ||
     { echo "== foundation steady heat transfer validation: FAIL"; exit 1; }

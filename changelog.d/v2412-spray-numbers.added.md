@@ -1,0 +1,1 @@
+- OpenFOAM v2412 cloud functions of thermo, reacting and spray clouds: `ReynoldsNumber`, `WeberNumber`, `NusseltNumber` and `HeatTransferCoeff` (the sprayFoam aachenBomb tutorial's), and v2412's `RosinRammler` size distribution with `lambda`.
