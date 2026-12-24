@@ -1,0 +1,258 @@
+tutorial,status,reason
+XiFluid/1D,matches,
+XiFluid/engine2Valve2D,refused,The multiValveEngineState function object with crank-angle time is not supported yet.
+XiFluid/kivaTest,refused,The multiValveEngineState function object with crank-angle time is not supported yet.
+XiFluid/stratified,runs-open,Largest difference after one step: 1.466e-03 in phi
+compressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
+compressibleVoF/angledDuct,runs-open,Largest difference after one step: 7.457e-03 in k
+compressibleVoF/ballValve,refused,"Surface function objects on non-conformal couples stop the run (fix written, not merged)."
+compressibleVoF/climbingRod,runs,Only fluxes of 1e-21 at the open top differ (round-off).
+compressibleVoF/damBreak,matches,
+compressibleVoF/depthCharge2D,matches,
+compressibleVoF/depthCharge3D,matches,
+compressibleVoF/sloshingTank2D,matches,
+compressibleVoF/throttle,runs,OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16.
+fluid/BernardCells,matches,
+fluid/aerofoilNACA0012,matches,
+fluid/aerofoilNACA0012Steady,runs-open,Largest difference after one step: 1.920e-06 in nut
+fluid/angledDuct,matches,
+fluid/angledDuctExplicitFixedCoeff,matches,
+fluid/angledDuctLTS,matches,
+fluid/annularThermalMixer,matches,
+fluid/blockedChannel,matches,
+fluid/buoyantCavity,runs-open,Largest difference after one step: 3.038e+01 in p_rgh
+fluid/cavity,matches,
+fluid/decompressionTank/decompressionTank,matches,
+fluid/decompressionTank/decompressionTankFine,matches,
+fluid/externalCoupledCavity,refused,externalCoupled needs an external program on the other side of the file coupling.
+fluid/forwardStep,matches,
+fluid/helmholtzResonance,matches,
+fluid/helmholtzResonance/modelled,matches,
+fluid/helmholtzResonance/resolved,matches,
+fluid/hotRadiationRoom,runs-open,Largest difference after one step: 7.979e-03 in p_rgh
+fluid/hotRadiationRoomFvDOM,runs-open,Largest difference after one step: 8.186e-03 in p_rgh
+fluid/hotRoom,matches,
+fluid/hotRoomBoussinesq,matches,
+fluid/hotRoomBoussinesqSteady,matches,
+fluid/hotRoomComfort,matches,
+fluid/iglooWithFridges,matches,
+fluid/mixerVessel2DMRF,matches,
+fluid/nacaAirfoil,runs-open,Largest difference after one step: 1.219e-03 in nut
+fluid/pitzDaily,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+fluid/prism,matches,
+fluid/shockTube,matches,
+fluid/squareBend,matches,
+fluid/squareBendLiq,matches,
+fluid/squareBendLiqSteady,matches,
+fluid/stackPlume,runs,The cloud uses random numbers that differ from OpenFOAM 13; the flow matches (gated separately).
+incompressibleDenseParticleFluid/Goldschmidt,matches,
+incompressibleDenseParticleFluid/GoldschmidtMPPIC,matches,
+incompressibleDenseParticleFluid/column,runs-open,Largest difference after one step: 1.974e+00 in phi.air
+incompressibleDenseParticleFluid/cyclone,matches,
+incompressibleDenseParticleFluid/injectionChannel,matches,
+incompressibleDriftFlux/dahl,matches,
+incompressibleDriftFlux/mixerVessel2DMRF,matches,
+incompressibleDriftFlux/tank3D,matches,
+incompressibleFluid/T3A,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+incompressibleFluid/TJunction,runs,The cloud uses random numbers that differ from OpenFOAM 13.
+incompressibleFluid/TJunctionFan,matches,
+incompressibleFluid/airFoil2D,matches,
+incompressibleFluid/ballValve,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleFluid/blockedChannel,matches,
+incompressibleFluid/boxTurb16,matches,
+incompressibleFluid/cavity,matches,
+incompressibleFluid/cavityCoupledU,matches,
+incompressibleFluid/channel395,matches,
+incompressibleFluid/cylinder,not-a-case,Part of a multi-case tutorial.
+incompressibleFluid/ductSecondaryFlow,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+incompressibleFluid/elipsekkLOmega,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+incompressibleFluid/flowWithOpenBoundary,matches,
+incompressibleFluid/hopperParticles/hopperEmptying,matches,
+incompressibleFluid/hopperParticles/hopperInitialState,matches,
+incompressibleFluid/impeller,matches,
+incompressibleFluid/mixerSRF,matches,
+incompressibleFluid/mixerVessel2D,matches,
+incompressibleFluid/mixerVessel2DMRF,matches,
+incompressibleFluid/mixerVesselHorizontal2DParticles,matches,
+incompressibleFluid/motorBike/motorBike,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+incompressibleFluid/motorBikeSteady,matches,
+incompressibleFluid/movingCone,matches,
+incompressibleFluid/offsetCylinder,matches,
+incompressibleFluid/oscillatingInlet,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleFluid/pipeCyclic,matches,
+incompressibleFluid/pitzDaily,matches,
+incompressibleFluid/pitzDailyLES,matches,
+incompressibleFluid/pitzDailyLESDevelopedInlet,matches,
+incompressibleFluid/pitzDailyLTS,matches,
+incompressibleFluid/pitzDailyPulse,matches,
+incompressibleFluid/pitzDailyScalarTransport,matches,
+incompressibleFluid/pitzDailySteady,matches,
+incompressibleFluid/pitzDailySteadyExperimentalInlet,runs,"Two inlet faces differ: the mapped inlet data is nearly degenerate and VelaCFD takes the exact Delaunay triangulation, OpenFOAM 13 a tolerance-based one."
+incompressibleFluid/planarContraction,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleFluid/planarCouette,matches,
+incompressibleFluid/planarPoiseuille,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+incompressibleFluid/porousBlockage,matches,
+incompressibleFluid/propeller,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleFluid/roomResidenceTime,matches,
+incompressibleFluid/rotor2D,matches,
+incompressibleFluid/rotor2DSRF,matches,
+incompressibleFluid/rotorDisk,matches,
+incompressibleFluid/simpleRushtonMRF,matches,
+incompressibleFluid/simpleRushtonNCC,matches,
+incompressibleFluid/turbineSiting,matches,
+incompressibleFluid/venturiTube,matches,
+incompressibleFluid/waveSubSurface,matches,
+incompressibleFluid/windAroundBuildings,matches,
+incompressibleFluid/wingMotion/wingMotion2D_steady,matches,
+incompressibleFluid/wingMotion/wingMotion2D_transient,matches,
+incompressibleFluid/wingMotion/wingMotion_snappyHexMesh,mesh,
+incompressibleMultiphaseVoF/damBreak4phase,matches,
+incompressibleMultiphaseVoF/damBreak4phaseFineLaminar,matches,
+incompressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
+incompressibleMultiphaseVoF/mixerVessel2DMRF,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleVoF/DTCHull,runs-open,Wave and DTCHull cases are not compared closely yet.
+incompressibleVoF/DTCHullMoving,refused,The rigidBodyForces function object is not supported yet.
+incompressibleVoF/DTCHullWave,refused,Too slow to compare in the sweep (large mesh).
+incompressibleVoF/angledDuct,runs,OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16.
+incompressibleVoF/capillaryRise,matches,
+incompressibleVoF/cavitatingBullet,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleVoF/climbingRod,runs,Only fluxes of 1e-21 at the open top differ (round-off).
+incompressibleVoF/containerDischarge2D,matches,
+incompressibleVoF/damBreak3D,matches,
+incompressibleVoF/damBreakLaminar,matches,
+incompressibleVoF/floatingObject,matches,
+incompressibleVoF/floatingObjectWaves,matches,
+incompressibleVoF/forcedUpstreamWave,matches,
+incompressibleVoF/mixerVessel,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleVoF/mixerVessel2DMRF,matches,
+incompressibleVoF/mixerVesselHorizontal2D,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleVoF/nozzleFlow2D,matches,
+incompressibleVoF/parshallFlume,matches,
+incompressibleVoF/planingHullW3,refused,Too slow to compare in the sweep (large mesh).
+incompressibleVoF/propeller,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+incompressibleVoF/rotatingCube,refused,A mesh mover combined with the refiner topology changer is not supported yet.
+incompressibleVoF/sloshingCylinder,matches,
+incompressibleVoF/sloshingTank2D,matches,
+incompressibleVoF/sloshingTank2D3DoF,matches,
+incompressibleVoF/sloshingTank3D,matches,
+incompressibleVoF/sloshingTank3D3DoF,matches,
+incompressibleVoF/sloshingTank3D6DoF,matches,
+incompressibleVoF/testTubeMixer,matches,
+incompressibleVoF/trayedPipe,matches,
+incompressibleVoF/waterChannel,matches,
+incompressibleVoF/wave,runs-open,Wave and DTCHull cases are not compared closely yet.
+incompressibleVoF/wave3D,refused,Ran out of memory in the sweep container (large mesh).
+incompressibleVoF/weirOverflow,matches,
+isothermalFilm/rivuletPanel,matches,
+isothermalFluid/potentialFreeSurfaceMovingOscillatingBox,refused,This moving-mesh form is not supported yet.
+isothermalFluid/potentialFreeSurfaceOscillatingBox,refused,VelaCFD solves an energy equation that isothermalFluid does not have (fix in review).
+legacy/basic/financialFoam/europeanCall,matches,
+legacy/basic/laplacianFoam/flange,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+legacy/compressible/rhoPorousSimpleFoam/angledDuctExplicit,refused,The tutorial mesh could not be prepared in the sweep.
+legacy/compressible/rhoPorousSimpleFoam/angledDuctImplicit,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+legacy/electromagnetics/electrostaticFoam/chargedWire,matches,
+legacy/electromagnetics/mhdFoam/hartmann,matches,
+legacy/incompressible/adjointShapeOptimisationFoam/pitzDaily,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+legacy/incompressible/icoFoam/cavity/cavity,matches,
+legacy/incompressible/icoFoam/cavity/cavityClipped,matches,
+legacy/incompressible/icoFoam/cavity/cavityFine,matches,
+legacy/incompressible/icoFoam/cavity/cavityGrade,matches,
+legacy/incompressible/icoFoam/cavity/cavityHighRe,matches,
+legacy/incompressible/icoFoam/elbow,matches,
+legacy/incompressible/porousSimpleFoam/angledDuctExplicit,refused,The tutorial mesh could not be prepared in the sweep.
+legacy/incompressible/porousSimpleFoam/angledDuctImplicit,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+legacy/incompressible/shallowWaterFoam/squareBump,matches,
+legacy/lagrangian/dsmcFoam/freeSpacePeriodic,matches,
+legacy/lagrangian/dsmcFoam/freeSpaceStream,matches,
+legacy/lagrangian/dsmcFoam/supersonicCorner,matches,
+legacy/lagrangian/dsmcFoam/wedge15Ma5,matches,
+legacy/lagrangian/mdEquilibrationFoam/periodicCubeArgon,matches,
+legacy/lagrangian/mdEquilibrationFoam/periodicCubeWater,matches,
+legacy/lagrangian/mdFoam/nanoNozzle,matches,
+mesh/blockMesh/pipe,mesh,
+mesh/blockMesh/sphere,mesh,
+mesh/blockMesh/sphere7,mesh,
+mesh/blockMesh/sphere7ProjectedEdges,mesh,
+mesh/refineMesh/sector,mesh,
+mesh/snappyHexMesh/flange,mesh,
+mesh/snappyHexMesh/pipe,mesh,
+mesh/spiralPipe,mesh,
+movingMesh/SnakeRiverCanyon,matches,
+multiRegion/CHT/VoFcoolingCylinder2D,matches,
+multiRegion/CHT/circuitBoardCooling,matches,
+multiRegion/CHT/coolingCylinder2D,matches,
+multiRegion/CHT/coolingSphere,mesh,
+multiRegion/CHT/engine2Valve2D,matches,
+multiRegion/CHT/heatExchanger,matches,
+multiRegion/CHT/heatedDuct,matches,
+multiRegion/CHT/misalignedDuct,matches,
+multiRegion/CHT/multiphaseCoolingCylinder2D,refused,The multiphaseEuler module is not supported yet.
+multiRegion/CHT/notchedRoller,runs-open,Largest difference after one step: 7.961e-06 in fluid/nut
+multiRegion/CHT/reverseBurner,matches,
+multiRegion/CHT/shellAndTubeHeatExchanger,matches,
+multiRegion/CHT/wallBoiling,refused,The multiphaseEuler module is not supported yet.
+multiRegion/film/VoFToFilm,refused,VoF-to-film transfer is not supported yet.
+multiRegion/film/cylinder,matches,
+multiRegion/film/cylinderDripping,matches,
+multiRegion/film/cylinderVoF,refused,VoF-to-film transfer is not supported yet.
+multiRegion/film/hotBoxes,matches,
+multiRegion/film/rivuletBox,matches,
+multiRegion/film/rivuletPanel,matches,
+multiRegion/film/splashPanel,runs-open,Largest difference after one step: 1.239e-04 in film/alphaRhoPhi
+multicomponentFluid/DLR_A_LTS,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/aachenBomb,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/counterFlowFlame2D,matches,
+multicomponentFluid/counterFlowFlame2DLTS,matches,
+multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/counterFlowFlame2D_GRI,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/counterFlowFlame2D_GRI_TDAC,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/filter,matches,
+multicomponentFluid/lockExchange,coming,Matches OpenFOAM 13 with changes in review (PR 571).
+multicomponentFluid/membrane,matches,
+multicomponentFluid/nc7h16,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/parcelInBox,runs-open,Largest difference after one step: 6.111e-02 in phi
+multicomponentFluid/simplifiedSiwek,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/smallPoolFire2D,matches,
+multicomponentFluid/smallPoolFire3D,matches,
+multicomponentFluid/verticalChannel,matches,
+multicomponentFluid/verticalChannelLTS,matches,
+multicomponentFluid/verticalChannelSteady,matches,
+multiphaseEuler/Grossetete,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/LBend,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/aeratedStirredTankMRF,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bed,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/boilingBed,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumn,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnEvaporating,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnEvaporatingDissolving,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnEvaporatingReacting,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnIATE,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnLES,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubbleColumnLaminar,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/bubblePipe,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/damBreak4phase,runs-open,Largest difference after one step: 2.379e+00 in phi
+multiphaseEuler/fluidisedBed,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/fluidisedBedLaminar,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/hydrofoil,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/injection,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/mixerVessel2D,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/mixerVessel2DMRF,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/pipeBend,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/steamInjection,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/titaniaSynthesis,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/titaniaSynthesisSurface,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/wallBoilingIATE,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/wallBoilingPolydisperse,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/wallBoilingPolydisperseTwoGroups,refused,The multiphaseEuler module is not supported yet.
+potentialFoam/cylinder,matches,
+potentialFoam/pitzDaily,matches,
+shockFluid/LadenburgJet60psi,matches,
+shockFluid/biconic25-55Run35,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+shockFluid/diffuserIntake,coming,Matches OpenFOAM 13 with changes in review (PR 564).
+shockFluid/forwardStep,matches,
+shockFluid/movingCone,matches,
+shockFluid/obliqueShock,matches,
+shockFluid/shockTube,matches,
+shockFluid/wedge15Ma5,matches,
+solidDisplacement/beamEndLoad,matches,
+solidDisplacement/plateHole,matches,
