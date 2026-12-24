@@ -600,10 +600,10 @@ void testNaturalDIC() {
             SolverControls g;
             g.solver = "smoothSolver";
             g.smoother = sm;
-            g.tolerance = 1e-8;
+            g.tolerance = test::tol(1e-8, 1e-5);
             g.maxIter = 5000;
             SolverPerformance gp;
-            CHECK(solveAndCheck(*q, g, false, gp) < 1e-4);
+            CHECK(solveAndCheck(*q, g, false, gp) < test::tol(1e-4, 0.1));
             CHECK(gp.converged);
             gs[natural] = gp.nIterations;
             unsetenv("VELA_NATURAL_DIC");
