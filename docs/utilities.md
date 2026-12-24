@@ -501,7 +501,13 @@ field fields (collision records, `<type>FieldField`), whose lists are
 joined as written (`-0` written back as `0`, as OpenFOAM reads it as a
 label). `-lagrangianFields '(a b)'` reconstructs only the named cloud
 fields (coordinates and positions always); regular expressions are
-refused. DimensionedFields (`vol<Type>Field::Internal`) are written with
+refused, and the `\` a shell line continuation leaves inside a quoted
+list matches no field, as in v2412. Binary clouds are joined in v2412's
+binary layout; several clouds are reconstructed in directory order, and
+a cloud without particles (the referredParticleCloud of a parallel
+collision run) is written empty, as v2412 does (its coordinates and
+positions only with a collated or masterUncollated file handler). decomposePar splits the
+compact field fields too. DimensionedFields (`vol<Type>Field::Internal`) are written with
 one blank line after the dimensions, as v2412. Area fields are put in place by each
 processor's face and edge addressing (patch types fixedValue, calculated,
 zeroGradient, slip, inletOutlet, empty, symmetry). A collated case

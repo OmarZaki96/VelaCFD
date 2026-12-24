@@ -588,12 +588,17 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
                 const std::size_t e = std::min(v.find(' ', p), v.size());
                 if (e > p) {
                     std::string w = v.substr(p, e - p);
-                    if (w.find_first_of("\"'.*+?[]{}|^$\\") != std::string::npos)
+                    // (A shell line continuation inside the quotes leaves a
+                    // "\" word, which v2412 matches against no field.)
+                    const bool continuation = w.find_first_not_of('\\') == std::string::npos;
+                    if (!continuation && w.find_first_of("\"'.*+?[]{}|^$\\") != std::string::npos)
                         io::refuse(tool, "-lagrangianFields with a regular expression (" + w + ")");
-                    gLagrangianFields.push_back(w);
+                    if (!continuation) gLagrangianFields.push_back(w);
                 }
                 p = e;
             }
+            // (An empty selection selects no cloud field.)
+            if (gLagrangianFields.empty()) gLagrangianFields.push_back(std::string());
         } else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
@@ -1295,6 +1300,75 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
     }
 }
 
+// A CompactIOField (collision records, class <type>FieldField) as
+// written in ASCII: N ( <item> ... ), each item a list "n(...)" or a
+// uniform "n{...}"; the items, verbatim.
+std::vector<std::string> compactFieldItems(const fs::path& f, const char* tool) {
+    const std::string text = io::readFileContents(f.string());
+    std::size_t i = text.find("FoamFile");
+    if (i == std::string::npos) throw std::runtime_error(f.string() + ": no FoamFile header");
+    i = text.find('}', i);
+    auto skip = [&] {
+        for (;;) {
+            while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            if (text.compare(i, 2, "//") == 0) {
+                i = text.find('\n', i);
+                if (i == std::string::npos) i = text.size();
+            } else {
+                break;
+            }
+        }
+    };
+    ++i;
+    skip();
+    std::size_t j = i;
+    while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
+    if (j == i) throw std::runtime_error(f.string() + ": no list size");
+    const std::size_t n = std::stoul(text.substr(i, j - i));
+    i = j;
+    skip();
+    std::vector<std::string> items;
+    if (i < text.size() && text[i] == '{') io::refuse(tool, f.string() + ": a uniform list of cloud field lists");
+    if (i >= text.size() || text[i] != '(') throw std::runtime_error(f.string() + ": expected '('");
+    ++i;
+    for (std::size_t k = 0; k < n; ++k) {
+        skip();
+        const std::size_t b = i;
+        while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+        if (i >= text.size() || (text[i] != '(' && text[i] != '{'))
+            throw std::runtime_error(f.string() + ": item " + std::to_string(k) + " is not a list");
+        const char open = text[i], close = open == '(' ? ')' : '}';
+        int depth = 0;
+        for (; i < text.size(); ++i) {
+            if (text[i] == open) ++depth;
+            if (text[i] == close && --depth == 0) break;
+        }
+        if (i >= text.size()) throw std::runtime_error(f.string() + ": unterminated item");
+        ++i;
+        // (OpenFOAM reads "-0" as the label 0 and writes it back as 0.)
+        std::string item = text.substr(b, i - b);
+        for (std::size_t q = 0; q + 1 < item.size(); ++q) {
+            const auto numChar = [](char ch) {
+                return std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == '+';
+            };
+            if (item[q] == '-' && item[q + 1] == '0' && (q == 0 || !numChar(item[q - 1])) &&
+                (q + 2 >= item.size() || !numChar(item[q + 2])))
+                item.erase(q, 1);
+        }
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+// A CompactIOField's ASCII body as v2412 writes it: never uniform, one
+// item on one line, more one per line.
+std::string compactFieldText(const std::vector<std::string>& items) {
+    if (items.size() <= 1) return std::to_string(items.size()) + "(" + (items.empty() ? "" : items[0]) + ")";
+    std::string body = "\n" + std::to_string(items.size()) + "\n(\n";
+    for (const std::string& x : items) body += x + "\n";
+    return body + ")\n";
+}
+
 // UList::writeList of a cloud IOField: N{v} for equal items, short lists on
 // one line.
 std::string cloudListText(const std::vector<std::string>& items) {
@@ -1349,6 +1423,13 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
         std::vector<double> v;
     };
     std::vector<CloudField> cloudFields;
+    // Compact field fields (collision records, <type>FieldField): one list
+    // per particle, copied verbatim.
+    struct CompactField {
+        std::string name, cls;
+        std::vector<std::string> items;
+    };
+    std::vector<CompactField> compactFields;
     for (const auto& e : fs::directory_iterator(cloudDir)) {
         const std::string name = e.path().filename().string();
         if (!e.is_regular_file() || name == "coordinates" || name == "positions") continue;
@@ -1357,6 +1438,14 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
         if (!std::regex_search(text, m, std::regex(R"(class\s+([^;\s]+)\s*;)"))) continue;
         const std::string cls = m[1].str();
         const auto it = fieldClasses.find(cls);
+        if (it == fieldClasses.end() && cls.size() > 5 && cls.compare(cls.size() - 5, 5, "Field") == 0 &&
+            fieldClasses.count(cls.substr(0, cls.size() - 5))) {
+            if (!asciiHeader(e.path())) io::refuse(tool, "binary cloud files (" + e.path().string() + ")");
+            std::vector<std::string> items = compactFieldItems(e.path(), tool);
+            if (items.size() != n) throw std::runtime_error(e.path().string() + ": not one list per particle");
+            compactFields.push_back({name, cls, std::move(items)});
+            continue;
+        }
         if (it == fieldClasses.end()) {
             if (cls.rfind("Cloud<", 0) == 0) continue;
             io::refuse(tool, e.path().string() + ": cloud field class " + cls);
@@ -1421,6 +1510,14 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
             t += listText(items) + io::fileFooter();
             io::writeFileContents((out / f.name).string(), t, false);
         }
+        for (const CompactField& f : compactFields) {
+            std::vector<std::string> items;
+            items.reserve(picked.size());
+            for (std::size_t k : picked) items.push_back(f.items[k]);
+            io::writeFileContents((out / f.name).string(),
+                                  io::fileHeader(f.cls, loc, f.name, opts) + compactFieldText(items) + io::fileFooter(),
+                                  false);
+        }
     }
 }
 
@@ -1432,6 +1529,123 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
 // the cloud named on the first processor that has the cloud, by type
 // (label, scalar, vector, sphericalTensor, symmTensor, tensor), names
 // sorted, values concatenated over the processors. ASCII clouds only.
+#ifndef VELA_SINGLE_PRECISION
+// reconstructCloud2412 for a binary cloud: the particles joined in
+// processor order (cell, tet face and tet point renumbered as for ASCII),
+// positions from the joined coordinates, every field (and compact field
+// field) joined in the same order. A cloud without particles is written
+// empty, as v2412 does.
+bool reconstructBinaryCloud2412(const std::string& cloud, const PolyMesh& mesh,
+                                const std::vector<fs::path>& procCloudDirs,
+                                const std::vector<const PolyMesh*>& procMeshes,
+                                const std::vector<const std::vector<label>*>& cellAddr,
+                                const std::vector<const std::vector<label>*>& faceAddr,
+                                const std::map<std::string, std::string>& named, const fs::path& outDir,
+                                const std::string& loc, const io::WriteOptions& opts, const char* tool) {
+    std::error_code ec;
+    io::WriteOptions bo = opts;
+    bo.binary = true;
+    bo.compress = false;
+    const MeshGeometry geo = computeGeometry(mesh);
+    const lagrangian::TrackMesh tm(mesh, geo);
+    const lagrangian::TrackMeshView view = tm.hostView();
+    cloud::ListFile coords, positions;
+    bool haveCoords = false;
+    for (std::size_t p = 0; p < procCloudDirs.size(); ++p) {
+        const fs::path cf = procCloudDirs[p] / "coordinates";
+        if (!fs::exists(cf, ec)) continue;
+        const cloud::ListFile in = cloud::readList(cf.string());
+        if (in.kind != cloud::ListFile::Kind::coordinates || in.nScalar != 4 || in.nLabel != 3)
+            io::refuse(tool, cf.string() + ": coordinates not decoded");
+        if (!haveCoords) {
+            coords = cloud::emptyLike(in);
+            coords.cls = "Cloud<passivePositionParticle>";
+            positions = coords;
+            positions.kind = cloud::ListFile::Kind::positions;
+            positions.object = "positions";
+            positions.nScalar = 3;
+            positions.nLabel = 1;
+            haveCoords = true;
+        }
+        const PolyMesh& pm = *procMeshes[p];
+        for (std::size_t k = 0; k < in.size(); ++k) {
+            const label pc = static_cast<label>(in.l[3 * k]);
+            const label pf = static_cast<label>(in.l[3 * k + 1]);
+            label tp = static_cast<label>(in.l[3 * k + 2]);
+            if (pc < 0 || pf < 0 || pc >= pm.nCells || static_cast<std::size_t>(pf) >= faceAddr[p]->size())
+                io::refuse(tool, cf.string() + ": a particle outside the processor mesh");
+            const label c = (*cellAddr[p])[static_cast<std::size_t>(pc)];
+            const label fa = (*faceAddr[p])[static_cast<std::size_t>(pf)];
+            const label f = (fa < 0 ? -fa : fa) - 1;
+            const bool procOwn = pm.owner[static_cast<std::size_t>(pf)] == pc;
+            const bool own = mesh.owner[static_cast<std::size_t>(f)] == c;
+            if (own != procOwn) tp = mesh.faceSize(f) - 1 - tp;
+            lagrangian::TrackState st;
+            st.y.a = in.s[4 * k];
+            st.y.b = in.s[4 * k + 1];
+            st.y.c = in.s[4 * k + 2];
+            st.y.d = in.s[4 * k + 3];
+            st.cell = c;
+            st.tetFace = f;
+            st.tetPt = tp;
+            const Vec3 x = lagrangian::position(view, st);
+            for (int j = 0; j < 4; ++j) coords.s.push_back(in.s[4 * k + static_cast<std::size_t>(j)]);
+            coords.l.insert(coords.l.end(),
+                            {static_cast<long long>(c), static_cast<long long>(f), static_cast<long long>(tp)});
+            positions.s.insert(positions.s.end(), {x.x, x.y, x.z});
+            positions.l.push_back(static_cast<long long>(c));
+        }
+    }
+    if (!haveCoords) return false;
+    std::cout << "Reconstructing lagrangian fields for cloud " << cloud << "\n\n";
+    fs::create_directories(outDir);
+    coords.object = "coordinates";
+    // (IOPosition writes only a cloud with particles; v2412's uncollated
+    // handler then skips the file, its master-writing handlers do not.)
+    const bool skipEmpty = coords.size() == 0 && io::fileHandler::settings().kind == io::fileHandler::Kind::uncollated;
+    if (!skipEmpty) {
+        cloud::writeList((outDir / "coordinates").string(), coords, loc, bo);
+        cloud::writeList((outDir / "positions").string(), positions, loc, bo);
+    }
+    static const char* types[] = {"labelField",           "scalarField",     "vectorField",
+                                  "sphericalTensorField", "symmTensorField", "tensorField"};
+    for (const char* type : types) {
+        for (const bool compact : {false, true}) {
+            bool any = false;
+            for (const auto& [name, cls] : named) {
+                const bool isCompact = cls == std::string(type) + "Field" || cls == std::string(type) + "CompactField";
+                if (compact ? !isCompact : cls != type) continue;
+                if (!gLagrangianFields.empty() &&
+                    std::find(gLagrangianFields.begin(), gLagrangianFields.end(), name) == gLagrangianFields.end())
+                    continue;
+                if (!any)
+                    std::cout << "    Reconstructing lagrangian " << type << (compact ? "CompactFields" : "s")
+                              << "\n\n";
+                any = true;
+                std::cout << "        " << name << "\n";
+                cloud::ListFile out;
+                bool started = false;
+                for (const fs::path& d : procCloudDirs) {
+                    const fs::path f = d / name;
+                    if (!fs::exists(f, ec)) continue;
+                    const cloud::ListFile in = cloud::readList(f.string());
+                    if (!started) {
+                        out = cloud::emptyLike(in);
+                        started = true;
+                    }
+                    for (std::size_t k = 0; k < in.size(); ++k) cloud::appendElement(out, in, k);
+                }
+                if (!started) continue;
+                out.object = name;
+                cloud::writeList((outDir / name).string(), out, loc, bo);
+            }
+            if (any) std::cout << "\n";
+        }
+    }
+    return true;
+}
+#endif
+
 bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const std::vector<fs::path>& procCloudDirs,
                           const std::vector<const PolyMesh*>& procMeshes,
                           const std::vector<const std::vector<label>*>& cellAddr,
@@ -1473,7 +1687,8 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
             const std::string cls = classOf(e.path());
             if (cls.empty() || cls.rfind("Cloud<", 0) == 0) continue;
             bool known = false;
-            for (const auto& fc : fieldClasses) known = known || fc.first == cls || fc.first + "Field" == cls;
+            for (const auto& fc : fieldClasses)
+                known = known || fc.first == cls || fc.first + "Field" == cls || fc.first + "CompactField" == cls;
             if (!known) io::refuse(tool, e.path().string() + ": cloud field class " + cls);
             named[name] = cls;
         }
@@ -1481,65 +1696,20 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
         break;
     }
     if (!found) return false;
-    // A CompactIOField (collision records, class <type>FieldField) as
-    // written in ASCII: N ( <item> ... ), each item a list "n(...)" or a
-    // uniform "n{...}"; the items, verbatim.
-    const auto fieldFieldItems = [&](const fs::path& f) {
-        const std::string text = io::readFileContents(f.string());
-        std::size_t i = text.find("FoamFile");
-        if (i == std::string::npos) throw std::runtime_error(f.string() + ": no FoamFile header");
-        i = text.find('}', i);
-        auto skip = [&] {
-            for (;;) {
-                while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
-                if (text.compare(i, 2, "//") == 0) {
-                    i = text.find('\n', i);
-                    if (i == std::string::npos) i = text.size();
-                } else {
-                    break;
-                }
+    // Binary clouds: read and written with the cloud file library (v2412's
+    // binary layout is v1912's).
+    {
+        fs::path first;
+        for (const fs::path& d : procCloudDirs)
+            if (fs::exists(d / "coordinates", ec)) {
+                first = d / "coordinates";
+                break;
             }
-        };
-        ++i;
-        skip();
-        std::size_t j = i;
-        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
-        if (j == i) throw std::runtime_error(f.string() + ": no list size");
-        const std::size_t n = std::stoul(text.substr(i, j - i));
-        i = j;
-        skip();
-        std::vector<std::string> items;
-        if (i < text.size() && text[i] == '{') io::refuse(tool, f.string() + ": a uniform list of cloud field lists");
-        if (i >= text.size() || text[i] != '(') throw std::runtime_error(f.string() + ": expected '('");
-        ++i;
-        for (std::size_t k = 0; k < n; ++k) {
-            skip();
-            const std::size_t b = i;
-            while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
-            if (i >= text.size() || (text[i] != '(' && text[i] != '{'))
-                throw std::runtime_error(f.string() + ": item " + std::to_string(k) + " is not a list");
-            const char open = text[i], close = open == '(' ? ')' : '}';
-            int depth = 0;
-            for (; i < text.size(); ++i) {
-                if (text[i] == open) ++depth;
-                if (text[i] == close && --depth == 0) break;
-            }
-            if (i >= text.size()) throw std::runtime_error(f.string() + ": unterminated item");
-            ++i;
-            // (OpenFOAM reads "-0" as the label 0 and writes it back as 0.)
-            std::string item = text.substr(b, i - b);
-            for (std::size_t q = 0; q + 1 < item.size(); ++q) {
-                const auto numChar = [](char ch) {
-                    return std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == '+';
-                };
-                if (item[q] == '-' && item[q + 1] == '0' && (q == 0 || !numChar(item[q - 1])) &&
-                    (q + 2 >= item.size() || !numChar(item[q + 2])))
-                    item.erase(q, 1);
-            }
-            items.push_back(std::move(item));
-        }
-        return items;
-    };
+        if (!first.empty() && !asciiHeader(first))
+            return reconstructBinaryCloud2412(cloud, mesh, procCloudDirs, procMeshes, cellAddr, faceAddr, named, outDir,
+                                              loc, opts, tool);
+    }
+    const auto fieldFieldItems = [&](const fs::path& f) { return compactFieldItems(f, tool); };
     const auto num = [&](double x) {
         std::string s;
         io::appendScalar(s, x, opts.precision);
@@ -1623,15 +1793,7 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                 if (!asciiHeader(f)) io::refuse(tool, "binary cloud files (" + f.string() + ")");
                 for (std::string& x : fieldFieldItems(f)) items.push_back(std::move(x));
             }
-            // (A list of lists is never written uniform; one item stays on one line.)
-            std::string body;
-            if (items.size() <= 1) {
-                body = std::to_string(items.size()) + "(" + (items.empty() ? "" : items[0]) + ")";
-            } else {
-                body = "\n" + std::to_string(items.size()) + "\n(\n";
-                for (const std::string& x : items) body += x + "\n";
-                body += ")\n";
-            }
+            const std::string body = compactFieldText(items);
             io::writeFileContents((outDir / name).string(),
                                   io::fileHeader(c, loc, name, opts) + body + io::fileFooter(), false);
         }
@@ -4738,7 +4900,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
             }
             std::size_t esiFv = 0, esiPoint = 0;
-            std::set<std::string> esiClouds;
+            std::vector<std::string> esiClouds;  // (in directory order, as v2412)
             if (esi24r) {
                 // What v2412 reconstructs that is not done here.
                 for (int p = 0; p < nProcs; ++p) {
@@ -4751,12 +4913,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (fs::is_directory(lag, ec))
                         for (const auto& e : fs::directory_iterator(lag, ec))
                             if (e.is_directory(ec)) {
-                                if (!a.noLagrangian) esiClouds.insert(e.path().filename().string());
+                                const std::string cn = e.path().filename().string();
+                                if (!a.noLagrangian &&
+                                    std::find(esiClouds.begin(), esiClouds.end(), cn) == esiClouds.end())
+                                    esiClouds.push_back(cn);
                                 if (fs::exists(pm / "points", ec))
                                     io::refuse(tool, "lagrangian clouds on a moved mesh at time " + t);
                             }
                 }
-                if (esiClouds.size() > 1) io::refuse(tool, "more than one lagrangian cloud at time " + t);
                 if (!rdir.empty() && fs::is_directory(pt / "finite-area", ec))
                     for (const auto& e : fs::directory_iterator(pt / "finite-area", ec))
                         if (e.is_regular_file(ec) && !fieldClass(e.path().string()).empty())
@@ -5358,7 +5522,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         ca.push_back(&procs[up].cellAddr);
                         fa.push_back(&procs[up].faceAddr);
                     }
-                    cloudDone =
+                    cloudDone |=
                         reconstructCloud2412(c, mesh, dirs, pms, ca, fa, tdir / "lagrangian" / c,
                                              (fs::path(t) / rdir / "lagrangian" / c).generic_string(), opts, tool);
                 }

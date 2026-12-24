@@ -15,6 +15,10 @@
 #   all      reconstructPar: the cloud files, the DimensionedFields, the log
 #   select   then reconstructPar -lagrangianFields '(d collisionRecordsWallPRel)'
 #            on a fresh copy: only those (and the coordinates) are written
+#   binary   the "all" case with writeFormat binary and the processor clouds
+#            rewritten in v2412's binary layout (clouds_to_binary2412.py),
+#            plus a second cloud without particles (as parallel collision
+#            runs leave a referredParticleCloud): both written in binary
 # Must-fail control: the select run without -lagrangianFields must FAIL
 # (it writes every field).
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -134,21 +138,27 @@ recon() {  # case, args...
 # from the first time on.
 FILES="lagrangian/kinematicCloud/coordinates lagrangian/kinematicCloud/positions lagrangian/kinematicCloud/d
 lagrangian/kinematicCloud/origId lagrangian/kinematicCloud/U lagrangian/kinematicCloud/collisionRecordsPairAccessed
-lagrangian/kinematicCloud/collisionRecordsWallPRel UCoeff UTrans"
+lagrangian/kinematicCloud/collisionRecordsWallPRel UCoeff UTrans lagrangian/referredParticleCloud/coordinates
+lagrangian/referredParticleCloud/positions lagrangian/referredParticleCloud/d
+lagrangian/referredParticleCloud/collisionRecordsPairAccessed"
 listing() { (cd "$1/0.1" && find . -type f | grep -v '^./uniform' | sort); }
 logbody() { sed -n '/^Time = /,$p' "$1/log.reconstructPar"; }
 
-rm -rf "$WORK/all" "$WORK/select" "$WORK/control"
+rm -rf "$WORK/all" "$WORK/select" "$WORK/control" "$WORK/binary"
 make_case "$WORK/all"
 cp -r "$WORK/all" "$WORK/select"
 cp -r "$WORK/all" "$WORK/control"
+cp -r "$WORK/all" "$WORK/binary"
+sed -i 's/^writeFormat ascii;/writeFormat binary;/' "$WORK/binary/system/controlDict"
+python3 "$HERE/clouds_to_binary2412.py" "$WORK/binary"
+recon "$WORK/binary"
 recon "$WORK/all"
 recon "$WORK/select" -lagrangianFields '(d collisionRecordsWallPRel)'
 recon "$WORK/control"
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
-    rm -rf "$REF"; mkdir -p "$REF/all" "$REF/select"
-    for m in all select; do
+    rm -rf "$REF"; mkdir -p "$REF/all" "$REF/select" "$REF/binary"
+    for m in all select binary; do
         for f in $FILES; do
             [ -f "$WORK/$m/0.1/$f" ] && sed -n '/^FoamFile/,$p' "$WORK/$m/0.1/$f" | gzip -9n > "$REF/$m/$(echo $f | tr / _).gz"
         done
@@ -174,8 +184,9 @@ compare() {  # case dir, mode -> 0 when identical
 fail=0
 compare "$WORK/all" all || fail=1
 compare "$WORK/select" select || fail=1
+compare "$WORK/binary" binary || fail=1
 [ $fail = 0 ] || { echo "reconstruct_par_clouds2412_validation.sh: FAIL"; exit 1; }
-echo "all and select match v2412"
+echo "all, select and binary match v2412"
 if compare "$WORK/control" select > /dev/null; then
     echo "FAIL: the control (no -lagrangianFields) matched the select reference"; exit 1
 fi
