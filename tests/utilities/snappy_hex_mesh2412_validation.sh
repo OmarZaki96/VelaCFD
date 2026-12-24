@@ -30,7 +30,8 @@
 # the closure-face .vtp; case paths in the log masked) and "hole" (the same
 # with a wider hole: closure faces with inner frozen points that the buffer
 # layers skip, so an exposed face takes the nearest patch) and "track"
-# (explicit feature edges on mesh faces: v2412's particle tracking).
+# (explicit feature edges on mesh faces: v2412's particle tracking) and
+# "curv" (a cylinder with curvatureLevel: curvature-based levels).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -99,6 +100,19 @@ addLayers false;'
         # of insidePoints (one outside the ball, one inside: both regions).
         surf='ball { level (2 2); faceZone ballFaces; cellZone ballCells; cellZoneInside insidePoint;
               insidePoints ((0.61 0.63 0.57) (0.03 0.02 0.01)); }'
+        steps='castellatedMesh true;
+snap false;
+addLayers false;'
+        free=false
+    elif [ "$zone" = curv ]; then
+        # "curv": castellation only; a cylinder STL with curvatureLevel:
+        # v2412 sets each triangle's level from the measured surface
+        # curvature (zeroed around the sharp rims) and refines the cells
+        # holding triangle centres (small-feature curvature refinement).
+        ball='ball { type triSurfaceMesh; file "cyl.stl"; }'
+        mkdir -p "$d/constant/triSurface"
+        python3 "$HERE/make_snappy2412_cylinder.py" "$d/constant/triSurface/cyl.stl"
+        surf='ball { level (0 0); curvatureLevel (10 0 3 -1); }'
         steps='castellatedMesh true;
 snap false;
 addLayers false;'
@@ -282,7 +296,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -293,18 +307,19 @@ make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
 make_case "$WORK/track" 0.42 track
+make_case "$WORK/curv" 0.42 curv
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -334,7 +349,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

@@ -50,6 +50,7 @@
 #include <unordered_set>
 
 #include "vela/utilities/block_mesh.hpp"
+#include "vela/utilities/surface_feature_extract.hpp"
 
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_constants.hpp"
@@ -73,6 +74,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
+#include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/linalg/solver.hpp"
@@ -1036,6 +1038,9 @@ struct RefRegion {
     int gapMode = GAP_MIXED;  // extendedGapMode
     label blockLevel = std::numeric_limits<label>::max();
     bool addBufferLayers = true;  // v2412 castellatedBufferLayer meshes
+    // v2412 curvatureLevel (cells per radius, min level, max level,
+    // ignore level): refinementSurfaces::extendedCurvatureLevel.
+    std::array<label, 4> curv{0, 0, 0, -1};
 };
 
 // volumeType("gapMode", dict, MIXED).
@@ -1935,6 +1940,66 @@ bool convexFace(double minConcaveCos, const std::vector<Vec3>& pts, const std::v
 
 // OpenFOAM 13 builds its search trees in the deterministic extend(1e-4)
 // box (v1912: a random one).
+// v2412 polyMesh::cellTree (built once per mesh) and its findInside: the
+// points' bounds inflated at random (seed 261782) by 1e-4 of the span and
+// by ROOTVSMALL; levels 8, leaf 10, duplicity 5; the inside test on the
+// cell tets. Points on faces shared by cells take the first cell holding
+// them in the octree leaf (not always the lowest-numbered one).
+struct CellTree2412 {
+    const PolyMesh& mesh;
+    const MeshGeometry& g;
+    const std::vector<std::vector<label> >& cells;
+    const std::vector<label>& base;
+    octree::Tree tree;
+    std::vector<octree::Box> cellBb;
+    CellTree2412(const PolyMesh& m, const MeshGeometry& geo, const std::vector<std::vector<label> >& cf,
+                 const std::vector<label>& bp)
+        : mesh(m), g(geo), cells(cf), base(bp) {
+        if (mesh.nCells == 0 || mesh.points.empty()) return;
+        octree::Box bb{mesh.points[0], mesh.points[0]};
+        for (const Vec3& q : mesh.points) {
+            bb.min = Vec3{std::min(bb.min.x, q.x), std::min(bb.min.y, q.y), std::min(bb.min.z, q.z)};
+            bb.max = Vec3{std::max(bb.max.x, q.x), std::max(bb.max.y, q.y), std::max(bb.max.z, q.z)};
+        }
+        {
+            lagrangian::CloudRandom rnd(261782);
+            Vec3 span = bb.max - bb.min;
+            const double minSpan = 1e-4 * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+            span = Vec3{std::max(span.x, minSpan), std::max(span.y, minSpan), std::max(span.z, minSpan)};
+            const double a0 = rnd.sample01(), a1 = rnd.sample01(), a2 = rnd.sample01();
+            const double b0 = rnd.sample01(), b1 = rnd.sample01(), b2 = rnd.sample01();
+            const double rvs = 1.0e-150;  // ROOTVSMALL
+            bb.min = Vec3{bb.min.x - 1e-4 * a0 * span.x - rvs, bb.min.y - 1e-4 * a1 * span.y - rvs,
+                          bb.min.z - 1e-4 * a2 * span.z - rvs};
+            bb.max = Vec3{bb.max.x + 1e-4 * b0 * span.x + rvs, bb.max.y + 1e-4 * b1 * span.y + rvs,
+                          bb.max.z + 1e-4 * b2 * span.z + rvs};
+        }
+        cellBb.resize(static_cast<std::size_t>(mesh.nCells));
+        for (label c = 0; c < mesh.nCells; ++c) {
+            octree::Box cb{Vec3{1e300, 1e300, 1e300}, Vec3{-1e300, -1e300, -1e300}};
+            for (label f : cells[static_cast<std::size_t>(c)])
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    const Vec3& q = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                    cb.min = Vec3{std::min(cb.min.x, q.x), std::min(cb.min.y, q.y), std::min(cb.min.z, q.z)};
+                    cb.max = Vec3{std::max(cb.max.x, q.x), std::max(cb.max.y, q.y), std::max(cb.max.z, q.z)};
+                }
+            cellBb[static_cast<std::size_t>(c)] = cb;
+        }
+        tree.build(
+            bb, mesh.nCells,
+            [&](label c, const octree::Box& box) {
+                const octree::Box& cb = cellBb[static_cast<std::size_t>(c)];
+                return cb.max.x >= box.min.x && cb.min.x <= box.max.x && cb.max.y >= box.min.y &&
+                       cb.min.y <= box.max.y && cb.max.z >= box.min.z && cb.min.z <= box.max.z;
+            },
+            8, 10, 5.0);
+    }
+    label findInside(const Vec3& p) const {
+        if (mesh.nCells == 0) return -1;
+        return tree.findInside(p, [&](label c) { return quality::pointInCellTets(mesh, g, cells, base, c, p); });
+    }
+};
+
 bool& of13Mode() {
     static bool on = false;
     return on;
@@ -5329,7 +5394,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const bool esiBuffer = !of13 && io::esiVersion() >= 2412;
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
-                        !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints")))
+                        !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints" ||
+                                        k->keyword() == "curvatureLevel")))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -5361,8 +5427,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (gd.getOrDefault<label>("gapLevelIncrement", 0) != 0)
                         io::refuse(kTool, "refinementSurfaces with gapLevelIncrement");
                 };
+                // v2412 curvatureLevel (n minLevel maxLevel ignoreLevel), n > 0.
+                auto readCurv = [&](const io::Dictionary& cd, const std::string& what, RefRegion& r) {
+                    if (!cd.found("curvatureLevel")) return;
+                    const std::vector<double> c = cd.get<std::vector<double> >("curvatureLevel");
+                    if (c.size() != 4)
+                        fatal("curvatureLevel of refinement surface " + what + " should be (n min max ignore)");
+                    for (std::size_t k = 0; k < 4; ++k) r.curv[k] = static_cast<label>(c[k]);
+                    if (r.curv[0] <= 0) fatal("Illegal curvatureLevel specification for surface " + what);
+                };
                 RefRegion base;
                 readLevel(d, rs.name, base);
+                if (esiBuffer) readCurv(d, rs.name, base);
                 readPatchInfo(d, base);
                 readGap(d, rs.name, base);
                 if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
@@ -5452,11 +5528,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             if (k->keyword() != "level" && k->keyword() != "patchInfo" && k->keyword() != "gapLevel" &&
                                 k->keyword() != "gapMode" && k->keyword() != "blockLevel" &&
                                 k->keyword() != "gapLevelIncrement" && k->keyword() != "status" &&  // not read by v1912
-                                !(esiBuffer && k->keyword() == "addBufferLayers"))
+                                !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "curvatureLevel")))
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
                         readGap(rd, rs.name + " " + rname, rr);
+                        if (esiBuffer) readCurv(rd, rs.name, rr);
                         if (esiBuffer && rd.found("addBufferLayers"))
                             rr.addBufferLayers = rd.get<bool>("addBufferLayers");
                         if (rd.found("blockLevel")) rr.blockLevel = rd.get<label>("blockLevel");
@@ -6790,12 +6867,119 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         std::cout << "Calculated surface intersections in = " << timer.increment() << " s\n\n";
         printMeshInfo("Initial mesh");
-        // (v2412: curvature-based surface levels; no surface sets
-        // curvatureLevel, as other keys are refused.)
-        if (io::v2412Dialect())
-            std::cout << "Setting refinement level of surface to be consistent with curvature.\nChecked curvature "
-                         "refinement in = "
-                      << timer.increment() << " s\n\n";
+        // v2412 refinementSurfaces::setCurvatureMinLevelFields: on
+        // triSurfaces with a curvatureLevel (max level > 0) each triangle's
+        // level is raised to log2(n * level0Edge * curvature), rounded, if
+        // within the max level; curvature measured per point
+        // (triSurfaceTools::curvatures), zeroed around sharp edges and where
+        // above the ignore level's size, max over the triangle's points.
+        if (io::v2412Dialect()) {
+            std::cout << "Setting refinement level of surface to be consistent with curvature.\n";
+            const double featAngleC = refineDict.get<double>("resolveFeatureAngle");
+            const double cosAngle = featAngleC < 0 || featAngleC > 180
+                                        ? -fk::great()
+                                        : std::cos(featAngleC * 3.14159265358979323846 / 180.0);
+            const double level0Len = hexPtr->level0Edge();
+            for (const RefSurface& rs : surfaces) {
+                label maxCurv = 0;
+                for (const RefRegion& rr : rs.regions) maxCurv = std::max(maxCurv, rr.curv[2]);
+                Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
+                if (maxCurv <= 0 || sh.type != "triSurface") continue;
+                const std::size_t nT = sh.tf.size(), nP = sh.tp.size();
+                std::vector<label> minLevelField(nT), surfMax(nT), nCurvCells(nT), curvIgnore(nT);
+                for (std::size_t t = 0; t < nT; ++t) {
+                    const RefRegion& rr = rs.regions[static_cast<std::size_t>(sh.treg[t])];
+                    curvIgnore[t] = rr.curv[3];
+                    nCurvCells[t] = rr.curv[0];
+                    surfMax[t] = rr.curv[2];
+                    minLevelField[t] = rr.minLevel;
+                    if (sh.levelField.size() > t) minLevelField[t] = std::max(minLevelField[t], sh.levelField[t]);
+                }
+                std::vector<std::array<double, 3> > pts(nP);
+                for (std::size_t q = 0; q < nP; ++q) pts[q] = {sh.tp[q].x, sh.tp[q].y, sh.tp[q].z};
+                std::vector<std::array<int, 3> > tris(nT);
+                for (std::size_t t = 0; t < nT; ++t)
+                    tris[t] = {static_cast<int>(sh.tf[t][0]), static_cast<int>(sh.tf[t][1]),
+                               static_cast<int>(sh.tf[t][2])};
+                std::vector<double> curv = triSurfaceCurvatures(pts, tris, "curvatureLevel of " + rs.name);
+                // Sharp edges (two faces, normals below cosAngle): their
+                // points and the points of every triangle using one.
+                auto unitNormal = [&](std::size_t t) {
+                    const auto& f = sh.tf[t];
+                    const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
+                    const Vec3 c =
+                        crossV(sh.tp[static_cast<std::size_t>(f[1])] - a, sh.tp[static_cast<std::size_t>(f[2])] - a);
+                    const Vec3 nn{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
+                    const double mg = std::sqrt(dotV(nn, nn));
+                    return mg < fk::rootVSmall() ? Vec3{} : Vec3{nn.x / mg, nn.y / mg, nn.z / mg};
+                };
+                auto edgeDir = [&](std::size_t t, label a, label b) {
+                    const auto& f = sh.tf[t];
+                    for (int k = 0; k < 3; ++k) {
+                        if (f[static_cast<std::size_t>(k)] == a && f[static_cast<std::size_t>((k + 1) % 3)] == b)
+                            return 1;
+                        if (f[static_cast<std::size_t>(k)] == b && f[static_cast<std::size_t>((k + 1) % 3)] == a)
+                            return -1;
+                    }
+                    return 0;
+                };
+                std::map<std::pair<label, label>, std::vector<std::size_t> > edgeFaces;
+                for (std::size_t t = 0; t < nT; ++t)
+                    for (int k = 0; k < 3; ++k) {
+                        label a = sh.tf[t][static_cast<std::size_t>(k)],
+                              b = sh.tf[t][static_cast<std::size_t>((k + 1) % 3)];
+                        if (a > b) std::swap(a, b);
+                        edgeFaces[{a, b}].push_back(t);
+                    }
+                std::vector<char> sharp(nP, 0);
+                for (const auto& [e, ef] : edgeFaces) {
+                    if (ef.size() != 2) continue;
+                    const Vec3 n0 = unitNormal(ef[0]);
+                    Vec3 n1 = unitNormal(ef[1]);
+                    const int d0 = edgeDir(ef[0], e.first, e.second), d1 = edgeDir(ef[1], e.first, e.second);
+                    if (d0 && ((d0 > 0) == (d1 > 0))) n1 = Vec3{-n1.x, -n1.y, -n1.z};
+                    if (dotV(n0, n1) < cosAngle)
+                        sharp[static_cast<std::size_t>(e.first)] = sharp[static_cast<std::size_t>(e.second)] = 1;
+                }
+                {
+                    const std::vector<char> old = sharp;
+                    std::fill(sharp.begin(), sharp.end(), 0);
+                    for (const auto& f : sh.tf)
+                        for (label q : f)
+                            if (old[static_cast<std::size_t>(q)]) {
+                                for (label r : f) sharp[static_cast<std::size_t>(r)] = 1;
+                                break;
+                            }
+                }
+                for (std::size_t q = 0; q < nP; ++q)
+                    if (sharp[q]) curv[q] = 0.0;
+                // The ignore level: points above the curvature of its cell size.
+                std::vector<double> pointMinCurv(nP, fk::vGreat());
+                for (std::size_t t = 0; t < nT; ++t) {
+                    const label lv = curvIgnore[t];
+                    if (lv < 0) continue;
+                    const double invLength = 1.0 / (level0Len / double(2 << lv));
+                    for (label q : sh.tf[t])
+                        pointMinCurv[static_cast<std::size_t>(q)] =
+                            std::min(pointMinCurv[static_cast<std::size_t>(q)], invLength);
+                }
+                for (std::size_t q = 0; q < nP; ++q)
+                    if (pointMinCurv[q] < curv[q]) curv[q] = 0.0;
+                for (std::size_t t = 0; t < nT; ++t) {
+                    const auto& f = sh.tf[t];
+                    const double cc =
+                        std::max(curv[static_cast<std::size_t>(f[0])],
+                                 std::max(curv[static_cast<std::size_t>(f[1])], curv[static_cast<std::size_t>(f[2])]));
+                    if (cc > fk::small() && nCurvCells[t] > 0) {
+                        const double r = 1.0 / cc;
+                        const label l = static_cast<label>(std::round(std::log2(nCurvCells[t] * level0Len / r)));
+                        if (l > minLevelField[t] && l <= surfMax[t]) minLevelField[t] = l;
+                    }
+                }
+                sh.levelField = minLevelField;
+            }
+            std::cout << "Checked curvature refinement in = " << timer.increment() << " s\n\n";
+        }
 
         std::cout << "\nAdding patches for surface regions\n----------------------------------\n\n";
         std::cout << std::left << std::setw(6) << "Patch" << std::setw(20) << "Type" << std::setw(30) << "Region"
@@ -7848,6 +8032,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             surfMaxGap = std::max(surfMaxGap, m);
         }
         const double gapPlanarCos = std::cos(planarAngle * 3.14159265358979323846 / 180.0);
+        // max(surfaces.maxCurvatureLevel()) (v2412 curvatureLevel).
+        label curvMaxLevel = 0;
+        for (const RefSurface& rs : surfaces)
+            for (const RefRegion& rr : rs.regions) curvMaxLevel = std::max(curvMaxLevel, rr.curv[2]);
         auto globalRegionOf = [&](label si, const LineHit& h) {
             const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
             return rs.firstRegion + hitRegion(shapes[static_cast<std::size_t>(rs.geom)], h);
@@ -8745,17 +8933,55 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // snappyRefineDriver::smallFeatureRefine
             auto smallFeatureRefine = [&](label maxIter) {
-                if (std::max(surfMaxGap, shellMaxGap) <= 0 && !(surfMaxGap > 0 || shellMaxGap > 0)) return;
+                if (surfMaxGap <= 0 && shellMaxGap <= 0 && curvMaxLevel <= 0) return;
                 for (label iter = 0; iter < maxIter; ++iter) {
                     std::cout << "\nSmall surface feature refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
                     if (mesh.nCells >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
-                    } else if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
-                        const label nGap = markSmallFeatureRefinement(flags);
+                    } else {
+                        label nGap = 0;
+                        if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0)
+                            nGap = markSmallFeatureRefinement(flags);
                         std::cout << "Marked for refinement due to close opposite surfaces       : " << nGap
                                   << " cells.\n";
+                        if (curvMaxLevel > 0) {
+                            // meshRefinement::markSurfaceFieldRefinement: the
+                            // cell holding a triangle centre, if below the
+                            // triangle's level (the count printed is all cells
+                            // marked so far, as v2412).
+                            const MeshGeometry g = computeGeometry(mesh);
+                            const auto cellsF = quality::cellFaces(mesh);
+                            const auto basePts = quality::faceBasePoints(mesh, g);
+                            const auto& cl = curCellLevel();
+                            const CellTree2412 cellTree(mesh, g, cellsF, basePts);
+                            label nMarked = nGap, nCurv = 0;
+                            for (const RefSurface& rs : surfaces) {
+                                const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
+                                if (sh.type != "triSurface" || sh.levelField.size() != sh.tf.size()) {
+                                    std::cout << "** no minLevelField\n";
+                                    continue;
+                                }
+                                for (std::size_t t = 0; t < sh.tf.size(); ++t) {
+                                    const auto& f = sh.tf[t];
+                                    const Vec3 ctr = (1.0 / 3.0) * (sh.tp[static_cast<std::size_t>(f[0])] +
+                                                                    sh.tp[static_cast<std::size_t>(f[1])] +
+                                                                    sh.tp[static_cast<std::size_t>(f[2])]);
+                                    const label c = cellTree.findInside(ctr);
+                                    if (c != -1 && !flags[static_cast<std::size_t>(c)] &&
+                                        sh.levelField[t] > cl[static_cast<std::size_t>(c)]) {
+                                        flags[static_cast<std::size_t>(c)] = 1;
+                                        ++nMarked;
+                                        ++nCurv;
+                                    }
+                                }
+                                std::cout << "For surface " << sh.ioName << " found " << nMarked
+                                          << " cells containing cached refinement field\n";
+                            }
+                            std::cout << "Marked for refinement due to curvature                     : " << nCurv
+                                      << " cells.\n";
+                        }
                     }
                     unmarkLimitShells(flags);
                     hex.consistentRefinement(flags);
@@ -8769,7 +8995,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // Initial automatic gap-level refinement (gaps smaller than the
             // cell size).
-            if (surfMaxGap > 0 || shellMaxGap > 0) {
+            if (surfMaxGap > 0 || shellMaxGap > 0 || curvMaxLevel > 0) {
                 surfaceOnlyRefine(20);
                 smallFeatureRefine(100);
             }
