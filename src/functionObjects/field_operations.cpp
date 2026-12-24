@@ -861,9 +861,9 @@ void TurbulenceFields::execute() {
                     }
                 }
             }
-            host_.functionObjectDimensions["turbulenceProperties:" + it.field] = it.dims;
             host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
                                                                                    &it.tensorBoundary};
+            host_.functionObjectDimensions["turbulenceProperties:" + it.field] = it.dims;
             continue;
         }
         if (it.field == "fd" || it.field == "LESRegion") {
@@ -1025,12 +1025,14 @@ void PecletNo::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
+    // "all <mesh region>" (region0, or the region of a multi-region case).
+    const std::string meshRegion = host.regionName().empty() ? "region0" : host.regionName();
     if (!dict.found("regionType") && dict.found("cellZone")) {
         // OpenFOAM 13 fvCellSet: cellZone <name>, "all" for every cell.
         selection_ = dict.get<std::string>("cellZone");
-        region_ = selection_ == "all" ? "all region0" : "cellZone " + selection_;
+        region_ = selection_ == "all" ? "all " + meshRegion : "cellZone " + selection_;
     } else if (regionType == "all") {
-        region_ = "all region0";
+        region_ = "all " + meshRegion;
     } else if (regionType == "cellZone") {
         region_ = "cellZone " + dict.get<std::string>("name");
     } else {
@@ -1046,6 +1048,10 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    // OpenFOAM v2412's postOperation (none, mag, sqrt): only the default.
+    if (const std::string post = dict.getOrDefault<std::string>("postOperation", "none"); post != "none") {
+        throw std::runtime_error(dict.path() + ": postOperation " + post + " is not supported yet (none)");
+    }
     // OpenFOAM v1912's initialise() ends its (otherwise empty) report with
     // two newlines.
     if (log_) {
@@ -1065,7 +1071,7 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
 }
 
 void VolFieldValue::setCells() {
-    if (region_ == "all region0") {
+    if (region_.rfind("all ", 0) == 0) {
         cells_.resize(static_cast<std::size_t>(host_.context().mesh().nCells()));
         std::iota(cells_.begin(), cells_.end(), 0);
         return;

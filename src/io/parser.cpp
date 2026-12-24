@@ -1686,7 +1686,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             return;
         }
         if (d == "includeConstraint") lx.error("unsupported #includeConstraint" + rest);
-        if (!opts_.foundation && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+        if (!opts_.foundation && !foundationDialect() && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
