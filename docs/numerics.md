@@ -685,6 +685,16 @@ These change iteration counts slightly but not the converged solution:
    precision, so the answer still meets the tolerance; iteration counts
    are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
    default and ignored in single-precision builds.
+   GAMG solvers and GAMG preconditioners with the same hierarchy settings
+   (smoother, sweeps, agglomeration, coarsest level, mixed precision) on
+   the same matrix structure, such as `p_rgh`, `p_rghFinal` and `pcorr`,
+   share one hierarchy: each solve updates it from its own matrix and
+   starts its V-cycles from zero, so the results are unchanged and the
+   coarse matrices and work vectors are kept once (on a 353k-cell
+   interFoam wave case, 1.13 GB peak instead of 1.44 GB together with the
+   cuts below). `VELA_GAMG_SHARE=0` gives every solver its own. Levels
+   smoothed by DIC alone keep no colour-ordered copy of their
+   coefficients, which only Gauss-Seidel sweeps read.
    `krylovAcceleration yes;` in a GAMG solver entry (or
    `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
    extension that solves symmetric matrices with PCG preconditioned by
