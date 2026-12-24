@@ -128,6 +128,52 @@ std::string& functionsOverride();
 std::string& functionsDictFile();
 }  // namespace
 
+namespace {
+std::string& startTimeOverride();
+// OpenFOAM Time::setControls: when no time directory has the start time's
+// name at timePrecision (a restart from a time written with more digits,
+// such as 1.361537399996853 at precision 12), the precision is raised to
+// one that names an existing directory, so the run's later times are named
+// with as many digits. The precisions are tried from maxPrecision
+// (3 - log10(SMALL) = 18) down; ESI's loop stops once a lower precision
+// gives the same name and so keeps the highest matching one, OpenFOAM 13's
+// tries them all and keeps the lowest.
+// (The v1912 binaries keep timePrecision and then fail to read the fields,
+// so v1912 cases keep it too.)
+void raiseStartTimePrecision(ControlDict& c, const std::string& caseDir) {
+    if (!foundationDialect() && !v2412Dialect()) return;
+    if (!startTimeOverride().empty()) return;
+    const std::vector<TimeDir> times = listTimes(caseDir);
+    if (times.empty()) return;
+    double t = 0;
+    if (c.startFrom == "startTime")
+        t = c.startTime;
+    else if (c.startFrom == "firstTime")
+        t = times.front().value;
+    else if (c.startFrom == "latestTime")
+        t = times.back().value;
+    else
+        return;
+    const auto exists = [&](const std::string& name) {
+        for (const TimeDir& d : times)
+            if (d.name == name) return true;
+        return false;
+    };
+    std::string previous = timeName(t, c);
+    if (exists(previous)) return;
+    constexpr int maxPrecision = 18;
+    const bool foundation = foundationDialect();
+    int required = -1;
+    for (int p = maxPrecision; p > c.timePrecision; --p) {
+        std::string name = timeName(t, c.timeFormat, p);
+        if (!foundation && name == previous) break;
+        if (exists(name)) required = p;
+        previous = std::move(name);
+    }
+    if (required > 0) c.timePrecision = required;
+}
+}  // namespace
+
 ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
@@ -196,6 +242,7 @@ ControlDict readControlDict(const std::string& caseDir) {
     notices().watch(c.dict, c.dict.sourceName(), controlDictRules);
     if (c.writeFormat != "ascii" && c.writeFormat != "binary")
         throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");
+    raiseStartTimePrecision(c, caseDir);
     return c;
 }
 
