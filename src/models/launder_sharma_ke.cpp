@@ -44,9 +44,36 @@ LaunderSharmaKE::LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& c
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
 
-void LaunderSharmaKE::validate() { correctNutLS(); }
+void LaunderSharmaKE::validate() {
+    // OpenFOAM 13 bounds k and epsilon when it constructs the model.
+    if (foundation_) bound(k_, kMin_);
+    correctNutLS();
+}
+
+void LaunderSharmaKE::boundEpsilonLS() {
+    const fv::FvView v = k_.context().view();
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    scalar* ei = epsilon_.internal().data();
+    scalar* eb = epsilon_.boundary().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            const scalar b = Cmu * (ki[c] * ki[c]) / (nutMax * (vc ? vc[c] : nu0));
+            if (ei[c] < b) ei[c] = b;
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label f) {
+            if (v.boundaryActive[f] == 0) return;
+            const scalar b = Cmu * (kb[f] * kb[f]) / (nutMax * (vf ? vf[f] : nu0));
+            if (eb[f] < b) eb[f] = b;
+        });
+}
 
 void LaunderSharmaKE::correctNutLS() {
+    if (foundation_) boundEpsilonLS();
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_, nu0 = nu_;
     const scalar* vc = nuCells();
@@ -176,7 +203,10 @@ void LaunderSharmaKE::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_)
+            boundEpsilonLS();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

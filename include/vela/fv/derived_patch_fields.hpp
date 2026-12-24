@@ -163,6 +163,76 @@ private:
     Array<scalar> sum_, part_;
 };
 
+// OpenFOAM 13's specieTransfer conditions (multicomponentFluid membrane):
+// semiPermeableBaffleMassFraction sets mixed coefficients so that
+// convection and diffusion together carry the specie flux phiYp through
+// the face, phiYp = magSf/(1/c + 1/(DEff deltaCoeffs) + 1/(DEff
+// deltaCoeffs)_nbr) (Yc - Yc_nbr) (mass fractions; computed once per time
+// step); specieTransferVelocity is a fixed value whose normal component
+// carries sum_i phiYp_i (inflow: fixed value, outflow: fixed gradient in
+// convection), and specieTransferTemperature (calculated temperature) sets
+// the energy's mixed coefficients from sum_i phiYp_i hei.
+class SpecieTransferMassFraction13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferMassFraction13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad: always from the coefficients (the inert
+    // specie, never solved, keeps its constructed ones: zero).
+    bool snGradFromValue() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The specie mass flux through each face (device, patch size), from
+    // the cell values Y of its field; computed at the first call of a time
+    // step.
+    const Array<scalar>& phiYp(const scalar* Y) const;
+
+private:
+    scalar c_ = 0;
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<label> nbrFaces_;  // mesh face of the neighbour patch, per face
+    mutable Array<scalar> phiYp_;
+    mutable double phiYpTime_ = 0;
+    mutable bool phiYpSet_ = false;
+};
+
+class SpecieTransferVelocity13PatchField : public MixedPatchField<Vec3> {
+public:
+    SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // sum_i phiYp_i (device, patch size).
+    Array<scalar> phip() const;
+
+private:
+    const scalar* flux() const;
+    std::string phiName_ = "phi", rhoName_ = "rho";
+};
+
+class SpecieTransferTemperature13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferTemperature13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // Calculated: the thermo sets the values from the energy.
+    bool fixesValue() const override { return false; }
+    bool assignable() const override { return true; }
+    // calculated: snGrad = (value - cell) deltaCoeffs.
+    bool snGradFromValue() const override { return true; }
+    bool snGradZero() const override { return false; }
+    void assign(const scalar* values, scalar* boundary) const override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    // The energy's mixed coefficients (device, patch size), set by
+    // updateCoeffs.
+    const Array<scalar>& heValueFraction() const { return heVf_; }
+    const Array<scalar>& heRefValue() const { return heRv_; }
+    const Array<scalar>& heRefGrad() const { return heRg_; }
+
+private:
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<scalar> heVf_, heRv_, heRg_;
+};
+
 // mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
 // the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
 // when phi is a mass flux). The coupled region's solver provides the flux
@@ -577,6 +647,17 @@ private:
 // lowerBound, 1 if above upperBound, the cell value otherwise; elsewhere
 // zero gradient. OpenFOAM's mixed condition with refValue and valueFraction
 // set in updateCoeffs. Keywords: lowerBound, upperBound, phi (default phi).
+// OpenFOAM 13 interfaceCompression (alpha): fixed value, set at each update
+// to pos0(alpha_P - 0.5) from the face cells (0 or 1, so the face flux of
+// a phase at a wall is either all or nothing).
+class InterfaceCompressionPatchField : public MixedPatchField<scalar> {
+public:
+    InterfaceCompressionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    bool fixesValue() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
 public:
     VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
@@ -1048,11 +1129,15 @@ class FixedMeanPatchField : public MixedPatchField<T> {
 public:
     FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
     bool initialValueFromFile() const override { return true; }
+    // fixedMean without a "value" entry is evaluated at construction
+    // (OpenFOAM 13; v1912 requires the entry).
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     std::unique_ptr<Function1<T>> meanValue_;
     scalar area_ = 0;
     bool outletInlet_ = false;
+    bool evaluateAtStart_ = false;
 };
 
 // uniformFixedGradient: fixed gradient uniformGradient(t), a Function1 of
@@ -1601,10 +1686,19 @@ public:
     bool fluidOutput() const { return fluidOutput_; }
     bool userReference() const { return userRef_; }
     scalar Tref() const { return Tref_; }
+    // OpenFOAM 13's own coupling settings (the condition exchanges its
+    // values itself, before the energy equation): commsDir, file,
+    // initByExternal and log; commsDir() is empty without them.
+    const std::string& commsDir() const { return commsDir_; }
+    const std::string& file() const { return file_; }
+    bool initByExternal() const { return initByExternal_; }
+    bool logExchange() const { return logExchange_; }
 
 private:
     bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
     scalar Tref_ = 0;
+    std::string commsDir_, file_;
+    bool initByExternal_ = false, logExchange_ = false;
 };
 
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);

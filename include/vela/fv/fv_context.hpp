@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -127,7 +128,10 @@ public:
         deltaT0_ = deltaT0;
         timeIndex_ = index;
         timeName_ = std::move(name);
+        timeStepSet_ = true;
     }
+    // Whether the solver passes its time step (setTimeStep) at all.
+    bool hasTimeStep() const { return timeStepSet_; }
     double deltaT() const { return deltaT_; }
     double deltaT0() const { return deltaT0_; }
     long long timeIndex() const { return timeIndex_; }
@@ -241,6 +245,14 @@ public:
     void add(const VolField<Tensor>& f);
     void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
+    // OpenFOAM 13 fvModel sources (<model><field>Su, cell values only):
+    // writeObjects writes them as OpenFOAM 13 does, "tmp<name>" of class
+    // vol<Type>Field::Internal, with these dimension exponents.
+    void setModelSource(const std::string& name, const std::array<double, 7>& dims) { modelSources_[name] = dims; }
+    const std::array<double, 7>* modelSource(const std::string& name) const {
+        const auto it = modelSources_.find(name);
+        return it == modelSources_.end() ? nullptr : &it->second;
+    }
 
     // Null if no field of that name and type is registered.
     const VolField<scalar>* scalarField(const std::string& name) const;
@@ -302,6 +314,17 @@ public:
     using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
     void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
     const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
+    // Named boundary arrays (all boundary faces) of the solver's
+    // thermophysical transport, for OpenFOAM 13's specieTransfer conditions:
+    // "DEff" (specie diffusivity), "alphaEff", "kappaEff", and "hei"/"hsi"
+    // (arg = specie index: the specie's energy and sensible enthalpy at the
+    // boundary p and T). Null if the solver does not provide the name.
+    using BoundaryArrayFn = std::function<Array<scalar>(label arg)>;
+    void setBoundaryArray(const std::string& name, BoundaryArrayFn f) { boundaryArrays_[name] = std::move(f); }
+    const BoundaryArrayFn* boundaryArray(const std::string& name) const {
+        const auto it = boundaryArrays_.find(name);
+        return it == boundaryArrays_.end() ? nullptr : &it->second;
+    }
 
     // Shared objects by name (null if absent).
     std::shared_ptr<RegistryObject> object(const std::string& name) const {
@@ -337,7 +360,9 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
+    std::map<std::string, BoundaryArrayFn> boundaryArrays_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    bool timeStepSet_ = false;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
     double turbulenceNu_ = 0;
@@ -359,6 +384,7 @@ private:
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
+    std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
     std::map<std::string, const VolField<SymmTensor>*> symmTensors_;

@@ -499,6 +499,11 @@ void IcoReactingMultiphaseInterSolver::initIcoFields() {
     rho0_ = rho_->internal().clone();
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
     ctx_->registry().add(*rhoPhi_);
+    // kappaMethod fluidThermo (externalWallHeatFluxTemperature,
+    // lumpedMassWallTemperature): OpenFOAM v2412 finds the
+    // multiphaseInterSystem and takes its kappaEff(patchi) =
+    // kappa(patchi) + Cp mut(patchi)/Prt, the TEqn's kappaEff on the faces.
+    ctx_->registry().setBoundaryKappaEff([this] { return boundaryKappaEff(); });
     makeGh();
     updateStaticPressure(true);
     updateViscosity();
@@ -1456,6 +1461,22 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransfer() {
     return src;
 }
 
+Array<scalar> IcoReactingMultiphaseInterSolver::boundaryKappaEff() const {
+    Array<scalar> kc, kb, cc, cb;
+    mixtureSum(Property::kappa, kc, kb);
+    mixtureSum(Property::Cp, cc, cb);
+    const fv::volScalarField* nut = turbulence_ ? turbulence_->findField("nut") : nullptr;
+    if (nut) {
+        scalar* o = kb.data();
+        const scalar* c = cb.data();
+        const scalar* r = rho_->boundary().data();
+        const scalar* t = nut->boundary().data();
+        const scalar Prt = Prt_;
+        parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { o[b] = o[b] + c[b] * (r[b] * t[b]) / Prt; });
+    }
+    return kb;
+}
+
 void IcoReactingMultiphaseInterSolver::solveTemperature(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1548,8 +1569,10 @@ void IcoReactingMultiphaseInterSolver::solveTemperature(bool finalIter) {
     }
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", T.name(), finalIter);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+    // The solve evaluates T's boundary; OpenFOAM's TEqn.H does not evaluate
+    // it again, so conditions whose coefficients depend on T (a coded
+    // externalWallHeatFluxTemperature h) keep this step's update.
     logSolve(M.solve(linearSolver(finalIter ? "TFinal" : "T")));
-    T.correctBoundaryConditions();
     correctThermo();
     logScalarRange("min/max(T) = ", T, ", ");
     profileMark("energy");

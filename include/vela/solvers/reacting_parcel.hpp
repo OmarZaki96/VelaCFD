@@ -62,6 +62,7 @@ public:
     void sprayStep();
     // simpleReactingParcelFoam's iteration (SimpleReactingParcelSolver).
     void simpleStep();
+    void foundationSimpleStep();
     // coalChemistryFoam's time step (CoalChemistrySolver).
     void coalStep();
     // The clouds' rhoEff (rhoEffLagrangian), pDyn = 0.5 rho |U|^2, and the

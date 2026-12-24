@@ -243,10 +243,10 @@ void qrKernel(label n, label start, label bstart, const FvMeshView m, const scal
 // Sh = Ru - fvm::Sp(4 Rp T^3/Cpv, he) - Rp T^3 (T - 4 he/Cpv), Ru = a G - E,
 // Rp = 4 e sigma (right-hand side; the implicit part goes on the diagonal).
 // Per-cell a (also used as e), and E, when given (greyMeanAbsorptionEmission);
-// Cpv of the local mixture.
+// Cpv of the local mixture (OpenFOAM 13: as of the last thermo correct).
 void shKernel(fv::fvScalarMatrix& E, thermo::FluidThermo::MixtureView mv, const scalar* p, const scalar* T,
               const scalar* G, scalar a, scalar e, scalar Ecoeff, scalar sigma, const scalar* aC = nullptr,
-              const scalar* EC = nullptr) {
+              const scalar* EC = nullptr, const scalar* storedCpv = nullptr) {
     const fv::FvView v = E.context().view();
     scalar* diag = E.ldu().diag().data();
     scalar* src = E.source().data();
@@ -256,7 +256,7 @@ void shKernel(fv::fvScalarMatrix& E, thermo::FluidThermo::MixtureView mv, const 
             const scalar ac = aC ? aC[c] : a;
             const scalar Rp = scalar(4) * (aC ? aC[c] : e) * sigma;
             const scalar Ec = EC ? EC[c] : Ecoeff;
-            const scalar Cpv = mv.cell(c).Cpv(p[c], T[c]);
+            const scalar Cpv = storedCpv ? storedCpv[c] : mv.cell(c).Cpv(p[c], T[c]);
             const scalar T3 = T[c] * (T[c] * T[c]);
             const scalar V = v.m.V[c];
             diag[c] += V * (scalar(4) * Rp * T3 / Cpv);
@@ -332,11 +332,11 @@ public:
         if (greyMean_) {
             greyMeanA(th, ctx_.nCells(), W_, gm_, aSh_.data());
             shKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), G_->internal().data(), a_,
-                     e_, E_, sigma_, aSh_.data(), emission());
+                     e_, E_, sigma_, aSh_.data(), emission(), th.storedCpv().empty() ? nullptr : th.storedCpv().data());
             return;
         }
         shKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), G_->internal().data(), a_, e_,
-                 E_, sigma_);
+                 E_, sigma_, nullptr, nullptr, th.storedCpv().empty() ? nullptr : th.storedCpv().data());
     }
     std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out;
@@ -734,6 +734,11 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
             const double theta = (2 * n - 1) * dTheta / 2.0;
             for (int m = 1; m <= 4 * nPhi; ++m) add(theta, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
         }
+    } else if (nD == 2 && io::foundationDialect()) {
+        // OpenFOAM 13 (2-D): the 3-D formulas with one polar division
+        // (dTheta = pi, theta = pi/2): each ray's solid angle is 2 dPhi.
+        const double dTheta = pi, dPhi = pi / (2.0 * nPhi);
+        for (int m = 1; m <= 4 * nPhi; ++m) add(dTheta / 2.0, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
     } else {
         // 2-D: rays in the x-y plane, each with the solid angle dPhi.
         const double dPhi = pi / (2.0 * nPhi), theta = pi / 2.0;
@@ -973,14 +978,15 @@ void bandSourceKernel(label n, scalar* Ru, scalar* Rp, const scalar* a, const sc
 // per cell (less E per cell when EC is given: greyMeanAbsorptionEmission's
 // emission follows the current heat release); Cpv of the local mixture.
 void shCellKernel(fv::fvScalarMatrix& E, thermo::FluidThermo::MixtureView mv, const scalar* p, const scalar* T,
-                  const scalar* Ru, const scalar* Rp, const scalar* EC = nullptr) {
+                  const scalar* Ru, const scalar* Rp, const scalar* EC = nullptr,
+                  const scalar* storedCpv = nullptr) {
     const fv::FvView v = E.context().view();
     scalar* diag = E.ldu().diag().data();
     scalar* src = E.source().data();
     const scalar* he = E.psi().internal().data();
     parallel_for(
         E.context().nCells(), VELA_LAMBDA(label c) {
-            const scalar Cpv = mv.cell(c).Cpv(p[c], T[c]);
+            const scalar Cpv = storedCpv ? storedCpv[c] : mv.cell(c).Cpv(p[c], T[c]);
             const scalar T3 = T[c] * (T[c] * T[c]);
             const scalar V = v.m.V[c];
             diag[c] += V * (scalar(4) * Rp[c] * T3 / Cpv);
@@ -1031,11 +1037,11 @@ public:
             bandRpKernel(ctx_.nCells(), th.T().internal().data(), aPtrs_.data(), bandLim_.data(),
                          static_cast<int>(nLambda_), sigma_, planckX_.data(), planckF_.data(), RpBand_.data());
             shCellKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), Ru_.data(),
-                         RpBand_.data(), emission(-1));
+                         RpBand_.data(), emission(-1), th.storedCpv().empty() ? nullptr : th.storedCpv().data());
             return;
         }
         shCellKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), Ru_.data(), Rp_.data(),
-                     greyMean_ ? emission() : nullptr);
+                     greyMean_ ? emission() : nullptr, th.storedCpv().empty() ? nullptr : th.storedCpv().data());
     }
     std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out;
@@ -3074,8 +3080,38 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     if (!io::fileExists(file)) return nullptr;
     static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(file, c.parseOptions())));
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 names: greyMeanCombustion is v1912's
+        // greyMeanAbsorptionEmission (with EhrrCoeff Qdot), and the
+        // mixtureFraction soot model v1912's mixtureFractionSoot.
+        io::Dictionary& fd = *keep.back();
+        const auto rename = [&](const char* key, const char* from, const char* to, const char* fromCoeffs,
+                                const char* toCoeffs) {
+            if (fd.getOrDefault<std::string>(key, "") != from) return;
+            fd.setText(key, to);
+            if (const io::Dictionary* cd = fd.findDict(fromCoeffs)) fd.set(toCoeffs, io::Dictionary(*cd));
+        };
+        rename("absorptionEmissionModel", "greyMeanCombustion", "greyMeanAbsorptionEmission",
+               "greyMeanCombustionCoeffs", "greyMeanAbsorptionEmissionCoeffs");
+        rename("sootModel", "mixtureFraction", "mixtureFractionSoot<gasHThermoPhysics>", "mixtureFractionCoeffs",
+               "mixtureFractionSootCoeffs");
+    }
     const io::Dictionary& d = *keep.back();
-    const bool on = d.getOrDefault<bool>("radiation", true);
+    // OpenFOAM 13 never reads the switch: the radiation fvModel alone turns
+    // the model on, so `radiation off;` there still radiates and a case
+    // without the fvModel does not.
+    const bool switchOn = d.getOrDefault<bool>("radiation", true);
+    bool on = switchOn;
+    if (io::foundationDialect()) {
+        on = false;
+        const std::string models = c.constantDir() + "/fvModels";
+        if (io::fileExists(models)) {
+            const io::Dictionary m = io::readDictionary(models, c.parseOptions());
+            for (const std::string& k : m.keys())
+                if (const io::Dictionary* e = m.findDict(k); e && e->getOrDefault<std::string>("type", "") == "radiation")
+                    on = true;
+        }
+    }
     std::string model = "none";
     d.readIfPresent("radiationModel", model);
     if (!on || model == "none") {

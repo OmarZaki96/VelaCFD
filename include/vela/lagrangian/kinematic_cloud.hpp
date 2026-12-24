@@ -392,6 +392,14 @@ public:
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
+    // OpenFOAM 13 cloud-function fields after the last evolve, for function
+    // objects: <cloud>:alpha (volumeFraction, cell values) and
+    // <cloud>:<numberFlux|volumeFlux|massFlux> (PolyMesh face values).
+    // False when the cloud has no such function (or nothing yet).
+    bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    std::vector<std::string> cloudFunctionFaceFields() const;
+    std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
     // species (names, per-specie properties, cell mass fractions). The
@@ -724,6 +732,13 @@ private:
         std::shared_ptr<Distribution13> dist13;
         double massFlowRate13 = 0;
         label patchStart13 = 0;
+        // v2412 patchInjection velocityType: 0 fixedValue (U0), 1 patchValue
+        // (the carrier's boundary value on the injection face), 2
+        // zeroGradient (its value in the face's cell); the patch's first
+        // boundary face.
+        int velocityType = 0;
+        label patchBoundaryStart = 0;
+        label lastFace = -1;
         std::vector<double> sumFaceArea13;
         std::vector<double> sumProcArea13;
         std::vector<std::vector<double>> sumFaceTriArea13;
@@ -824,6 +839,7 @@ private:
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    void injectSteadyFoundationPatch(Injector& in, HostParcels& hn);
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
@@ -851,7 +867,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell, bool sFirst = false);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false);
     void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
@@ -962,6 +978,8 @@ private:
     const Array<Vec3>* gradkc_ = nullptr;
     bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
+    // OpenFOAM 13: the cloud generator and its standard normal (dispersion).
+    Array<Random13> rnd13Device_;
     // Spray breakup child parcels (ReitzKHRT): the records a move writes
     // (parent, state and properties at the breakup), and the children
     // created during injection moves (they join the cloud unmoved, before

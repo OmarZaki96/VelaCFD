@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include "detail.hpp"
@@ -12,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/preconditioners.hpp"
+#include "vela/linalg/solver.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::linalg {
@@ -162,6 +164,31 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
     updateHalos(A, C);
     const LduMatrixView M = A.view();
     const label n = A.nCells();
+#if defined(VELA_ENABLE_CUDA)
+    // GPU builds (the smoothSolver's sequential fallback only): the same
+    // sweep on one device thread.
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            bool act[maxComponents] = {};
+            for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
+            for (label i = 0; i < n; ++i) {
+                const label c = forward ? i : n - 1 - i;
+                scalar s[maxComponents];
+                for (int d = 0; d < maxComponents; ++d) s[d] = 0;
+                for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                    const scalar a = M.rowCoeff(k);
+                    const label j = M.addr.rowCols[k];
+                    for (int d = 0; d < C.n; ++d) {
+                        if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                    }
+                }
+                for (int d = 0; d < C.n; ++d) {
+                    if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+                }
+            }
+        });
+    return;
+#endif
     bool act[maxComponents] = {};
     for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
     if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0) {
@@ -835,8 +862,13 @@ void pcgUpdate(label n, scalar* px, scalar* pr, const scalar* pw, const scalar* 
         &st->sum);
 }
 
-void componentFinish(ComponentStatus* st, int nc, label nSweeps, const detail::Convergence& cv,
-                     const LoopControl& ctl) {
+// A Gauss-Seidel solve whose residual exceeds this multiple of its initial
+// one (or is not finite) is diverging: with the natural-order fallback on
+// (SmoothSolver::gsSolve) it stops there instead of sweeping to maxIter.
+constexpr scalar gsDivergedFactor = 1000;
+
+void componentFinish(ComponentStatus* st, int nc, label nSweeps, const detail::Convergence& cv, const LoopControl& ctl,
+                     bool stopDiverging) {
     parallel_for(
         1, VELA_LAMBDA(label) {
             ComponentStatus& s = *st;
@@ -845,6 +877,10 @@ void componentFinish(ComponentStatus* st, int nc, label nSweeps, const detail::C
                 if (!s.active[d]) continue;
                 s.finalResidual[d] = s.sums.v[d] / s.normFactor[d];
                 s.nIterations[d] += nSweeps;
+                if (stopDiverging && !(s.finalResidual[d] <= gsDivergedFactor * s.initialResidual[d])) {
+                    s.active[d] = 0;
+                    continue;
+                }
                 s.active[d] = cv.more(s.nIterations[d], s.finalResidual[d], s.initialResidual[d]) ? 1 : 0;
                 more = more || s.active[d];
             }
@@ -1307,7 +1343,7 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
         std::vector<scalar> nfs;
         initComponents(A, {A.diag()}, {x}, {b}, nfs, perfs);
         if (controls_.minIter > 0 || !perfs[0].checkConvergence(controls_.tolerance, controls_.relTol)) {
-            gsIterate(A, {A.diag()}, {x}, {b}, nfs, perfs);
+            gsSolve(nullptr, A, {A.diag()}, {x}, {b}, nfs, perfs);
         }
         perfs[0].converged = perfs[0].checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs[0];
@@ -1328,7 +1364,7 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         if (!jacobi) {
             std::vector<SolverPerformance> perfs{perf};
-            gsIterate(A, {A.diag()}, {x}, {b}, {nf}, perfs);
+            gsSolve(nullptr, A, {A.diag()}, {x}, {b}, {nf}, perfs);
             return perfs[0];
         }
         do {
@@ -1367,7 +1403,7 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     if (!dist::active()) {
         initComponents(A, diags, xs, bs, nf, perfs);
         copy(A.diag(), diags[nc - 1]);  // as the per-component loop leaves it
-        gsIterate(A, diags, xs, bs, nf, perfs);
+        gsSolve(&A, A, diags, xs, bs, nf, perfs);
         for (SolverPerformance& perf : perfs)
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs;
@@ -1381,9 +1417,106 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
         perf.initialResidual = residualSumMag(A, r, cspan(xs[d]), bs[d]) / nf[d];
         perf.finalResidual = perf.initialResidual;
     }
-    gsIterate(A, diags, xs, bs, nf, perfs);
+    gsSolve(&A, A, diags, xs, bs, nf, perfs);
     for (SolverPerformance& perf : perfs) perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perfs;
+}
+
+// VelaCFD's Gauss-Seidel sweeps run in colour order (GPU parallel), which
+// on a matrix that is not diagonally dominant (convection at Courant
+// numbers above 1, linear schemes) can diverge where OpenFOAM's natural
+// order converges: the refined rhoPimpleFoam cavity's Ux at step 18 went
+// to 1e25 in 1000 sweeps (OpenFOAM: 15). A solve that converges, or stops
+// at maxIter with a smaller residual than it started with, is unchanged.
+// One whose residual grows gsDivergedFactor above its initial one (it
+// stops there), or that stops at maxIter above it, is solved again from the
+// same initial guess with PBiCGStab and DILU (parallel on a GPU, with the
+// stalled-DILU fallback to sequentialDILU) and the same tolerances; only if
+// that diverges too, with OpenFOAM's natural-order Gauss-Seidel sweeps (one
+// thread). The entry then keeps the replacement for the rest of the run,
+// with one notice (VELA_DIC_SEQUENTIAL_FALLBACK=0: never). The cost when
+// nothing diverges is one copy of each initial guess.
+namespace {
+bool gsDiverged(const SolverPerformance& p, label maxIter) {
+    if (p.converged || p.singular) return false;
+    return !(p.finalResidual <= gsDivergedFactor * p.initialResidual) ||
+           (p.nIterations >= maxIter && !(p.finalResidual <= p.initialResidual));
+}
+}  // namespace
+
+void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                           const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                           const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    const int nc = static_cast<int>(xs.size());
+    bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
+    if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
+#if !defined(VELA_ENABLE_CUDA)
+    if (naturalDICRequested()) fallback = false;  // already natural order
+#endif
+    // Components with their own diagonal need a matrix whose diagonal can be
+    // set (solveComponents); otherwise only the matrix's own diagonal.
+    bool settable = mutableA != nullptr;
+    for (int d = 0; d < nc && !settable; ++d) settable = diags[d].data() == A.diag().data();
+    if (!fallback || !settable || replacement_ == Replacement::natural) {
+        gsIterate(A, diags, xs, bs, nf, perfs, replacement_ == Replacement::natural && fallback && settable);
+        return;
+    }
+    if (static_cast<int>(guesses_.size()) < nc) guesses_.resize(nc);
+    for (int d = 0; d < nc; ++d) {
+        Array<scalar>& g = guesses_[d];
+        if (g.size() != static_cast<label>(xs[d].size())) g = Array<scalar>(static_cast<label>(xs[d].size()));
+        copy(g.span(), Span<const scalar>(xs[d].data(), xs[d].size()));
+    }
+    std::vector<bool> redo(nc, replacement_ == Replacement::krylov);
+    if (replacement_ == Replacement::none) {
+        std::vector<SolverPerformance> initial = perfs;
+        gsIterate(A, diags, xs, bs, nf, perfs, false, true);
+        for (int d = 0; d < nc; ++d) {
+            if (!gsDiverged(perfs[d], controls_.maxIter)) continue;
+            redo[d] = true;
+            perfs[d] = initial[d];
+        }
+    }
+    bool any = false;
+    for (int d = 0; d < nc; ++d) any = any || redo[d];
+    if (!any) return;
+    if (!krylov_) {
+        SolverControls k = controls_;
+        k.solver = "PBiCGStab";
+        k.preconditioner = "DILU";
+        k.smoother.clear();
+        k.smallMeshPreconditioner.clear();
+        k.nSweeps = 0;
+        krylov_ = makeSolver(k);
+    }
+    const Replacement before = replacement_;
+    for (int d = 0; d < nc; ++d) {
+        if (!redo[d]) continue;
+        if (diags[d].data() != A.diag().data()) copy(mutableA->diag(), diags[d]);
+        copy(xs[d], guesses_[d].cspan());
+        SolverPerformance q = krylov_->solve(A, xs[d], bs[d]);
+        if (replacement_ == Replacement::none) replacement_ = Replacement::krylov;
+        if (gsDiverged(q, controls_.maxIter)) {
+            // Last resort: OpenFOAM's natural-order sweeps.
+            copy(xs[d], guesses_[d].cspan());
+            std::vector<SolverPerformance> one{perfs[d]};
+            gsIterate(A, {diags[d]}, {xs[d]}, {bs[d]}, {nf[d]}, one, true);
+            q = one[0];
+            replacement_ = Replacement::natural;
+        }
+        q.solverName = perfs[d].solverName;
+        perfs[d] = q;
+    }
+    if (nc > 1 && mutableA && diags[nc - 1].data() != A.diag().data()) copy(mutableA->diag(), diags[nc - 1]);
+    if (replacement_ != before) {
+        io::notices().approximated(
+            controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
+            "smoothSolver " + controls_.smoother +
+                " diverged (VelaCFD's Gauss-Seidel sweeps run in colour order): this entry's solves are repeated " +
+                (replacement_ == Replacement::natural ? std::string("in OpenFOAM's natural cell order (one thread)")
+                                                      : std::string("with PBiCGStab and DILU, same tolerances")) +
+                " (VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+    }
 }
 
 // Gauss-Seidel iterations of up to three systems sharing A's off-diagonal
@@ -1392,7 +1525,8 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
 // the device. perfs holds the initial residuals on entry.
 void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                              const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool forceNatural,
+                             bool stopDiverging) {
     const int nc = static_cast<int>(xs.size());
     const std::string& sm = controls_.smoother;
     const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
@@ -1428,9 +1562,9 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const Coloring& col = A.addressing().coloring();
     const scalar* ev = A.sweepValues();
 #if defined(VELA_ENABLE_CUDA)
-    const bool natural = false;
+    const bool natural = forceNatural;
 #else
-    const bool natural = naturalDICRequested();
+    const bool natural = forceNatural || naturalDICRequested();
 #endif
     const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
@@ -1449,14 +1583,16 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
         }
         gatherComponents(n, col.cells.data(), C, B);
     }
-    std::vector<const void*> key{st,
-                                 &A.addressing(),
-                                 M.diag,
-                                 M.upper,
-                                 M.lower,
-                                 ev,
-                                 reinterpret_cast<const void*>(std::size_t(nc)),
-                                 permute ? perm_.data() : nullptr};
+    std::vector<const void*> key{
+        st,
+        &A.addressing(),
+        M.diag,
+        M.upper,
+        M.lower,
+        ev,
+        reinterpret_cast<const void*>(std::size_t(nc)),
+        permute ? perm_.data() : nullptr,
+        reinterpret_cast<const void*>(std::size_t((natural ? 2 : 1) + (stopDiverging ? 4 : 0)))};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         if (natural) {
@@ -1484,7 +1620,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
             }
             residualMagsComponents(A, C, &st->sums);
         }
-        componentFinish(st, nc, nSweeps, cv, ctl);
+        componentFinish(st, nc, nSweeps, cv, ctl, stopDiverging);
     });
     if (permute) scatterComponents(n, col.cells.data(), B, C);
     ComponentStatus s;
@@ -1499,6 +1635,72 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
 }  // namespace vela::linalg
 
 namespace vela::linalg {
+
+// ---------------------------------------------------------- PBiCG
+
+PBiCG::PBiCG(SolverControls c) : LinearSolver(std::move(c)) {}
+PBiCG::~PBiCG() = default;
+
+SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    if (A.addressing().hasInterfaces()) {
+        if (!coupled_) coupled_ = std::make_unique<PBiCGStab>(controls_);
+        return coupled_->solve(A, x, b);
+    }
+    const label n = A.nCells();
+    SolverPerformance perf;
+    perf.solverName = controls_.preconditioner + "PBiCG";
+    for (Array<scalar>* a : {&rA_, &rT_, &wA_, &wT_, &pA_, &pT_}) ensureSize(*a, n);
+    Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(),
+                 pT = pT_.span();
+    // A x, A^T x; rA = b - A x, rT = b - A^T x
+    A.Amul(wA, cspan(x));
+    A.Tmul(wT, cspan(x));
+    copy(rA, b);
+    axpy(rA, -1, cspan(wA));
+    copy(rT, b);
+    axpy(rT, -1, cspan(wT));
+    const scalar nf = normFactor(A, cspan(x), b, cspan(wA), pA);
+    scalar r0 = sumMag(cspan(rA));
+    globalSumInPlace(&r0);
+    perf.initialResidual = perf.finalResidual = r0 / nf;
+    if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
+        if (!precon_) precon_ = makePreconditioner(controls_, A);
+        precon_->update(A);
+        scalar wArT = scalar(1e20);
+        do {
+            const scalar wArTold = wArT;
+            precon_->precondition(wA, cspan(rA));
+            precon_->preconditionT(wT, cspan(rT));
+            wArT = gdot(cspan(wA), cspan(rT));
+            if (perf.nIterations == 0) {
+                copy(pA, cspan(wA));
+                copy(pT, cspan(wT));
+            } else {
+                const scalar beta = wArT / wArTold;
+                xpby(pA, cspan(wA), beta);
+                xpby(pT, cspan(wT), beta);
+            }
+            A.Amul(wA, cspan(pA));
+            A.Tmul(wT, cspan(pT));
+            const scalar wApT = gdot(cspan(wA), cspan(pT));
+            if (std::abs(wApT) / nf < detail::vSmall) {
+                perf.singular = true;
+                break;
+            }
+            const scalar alpha = wArT / wApT;
+            axpy(x, alpha, cspan(pA));
+            axpy(rA, -alpha, cspan(wA));
+            axpy(rT, -alpha, cspan(wT));
+            scalar r = sumMag(cspan(rA));
+            globalSumInPlace(&r);
+            perf.finalResidual = r / nf;
+        } while (
+            (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
+    }
+    perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perf;
+}
 
 SolverPerformance PBiCCCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     return solveCoupled(A, {x}, {b}).at(0);

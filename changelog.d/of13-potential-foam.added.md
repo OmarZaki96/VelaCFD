@@ -1,0 +1,1 @@
+- OpenFOAM 13 potentialFoam cases run as OpenFOAM 13 does: `-functionObjects` is accepted and phi is always written; coded function objects can call `boundaryMesh().findIndex`; blockMesh reads the OpenFOAM 13 `arc <a> <b> <angle> (<axis>)` edge form, helical arcs included (potentialFoam/cylinder now matches OpenFOAM 13 exactly).

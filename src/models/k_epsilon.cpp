@@ -428,6 +428,20 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             }
             o[c] = maxS(r, psiMin);
         });
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 forces (==) every patch, fixed values included, to
+        // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
+        // values already clipped.
+        parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+        const label* fc = v.m.owner + v.m.nInternalFaces;
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar x = pb[b];
+                pb[b] = maxS(maxS(x, x <= 0 ? pi[fc[b]] : x), psiMin);
+            });
+        for (label i = 0; i < psi.nPatches(); ++i) fixPatchValues(psi, i);
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
     if (io::foundationDialect()) {
         // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.

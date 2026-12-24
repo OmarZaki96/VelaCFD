@@ -139,7 +139,8 @@ namespace {
 std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
     const std::string& s = c.solver;
     if (s == "PCG" || s == "PPCG" || s == "PPCR") return std::make_unique<PCG>(c);
-    if (s == "PBiCGStab" || s == "PBiCG") return std::make_unique<PBiCGStab>(c);
+    if (s == "PBiCGStab") return std::make_unique<PBiCGStab>(c);
+    if (s == "PBiCG") return std::make_unique<PBiCG>(c);
     if (s == "smoothSolver") return std::make_unique<SmoothSolver>(c);
     if (s == "PBiCCCG") return std::make_unique<PBiCCCG>(c);
     if (s == "GAMG") {

@@ -236,10 +236,9 @@ protected:
     virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
-    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
-    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
-        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
-    }
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it);
+    // OpenFOAM 13 also registers the phase-fraction flux as alphaPhi.<phase>.
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }

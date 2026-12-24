@@ -363,6 +363,7 @@ bool knownLibraries(const Entry& e) {
                                                     "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
+                                                    "specieTransfer",  // OpenFOAM 13 membrane conditions
                                                     "liquidPropertiesFvPatchFields",
                                                     "atmosphericModels",
                                                     "incompressibleTurbulenceModels",

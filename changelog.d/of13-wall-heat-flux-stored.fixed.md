@@ -1,0 +1,1 @@
+- The `wallHeatFlux` function object now stores its field from the start, so a later `sets` function object that samples `wallHeatFlux` finds it, as in OpenFOAM.

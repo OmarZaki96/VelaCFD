@@ -87,6 +87,47 @@ make_case "$WORK/cut3" 3 3 true "(-1.9 -1.9 -1.9)"
 check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
+# A closed body with a hole (sphere_gapClosure; 20 triangles missing): it is
+# closed, so the body stays solid (it vanished before: the inside/outside
+# parity leaked through the hole).
+make_case "$WORK/hole3" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 - "$WORK/hole3/constant/triSurface/sphere.obj" <<'EOF'
+import math, sys
+L = open(sys.argv[1]).read().split('\n')
+V = [list(map(float, l.split()[1:])) for l in L if l.startswith('v ')]
+def centre(l):
+    i = [int(x) - 1 for x in l.split()[1:]]
+    return [sum(V[j][k] for j in i) / 3 for k in range(3)]
+# The 20 triangles nearest the first point (edges 0.069): a hole two edges across.
+open(sys.argv[1], 'w').write('\n'.join(l for l in L if not (l.startswith('f ') and math.dist(centre(l), V[0]) < 0.124)))
+EOF
+check cutCells_holedBody "$WORK/hole3" 1e-3 pass 0
+grep -q "^Gaps closed: 1 holes" "$WORK/hole3/log.mesh" || { echo "FAIL cutCells_holedBody: hole not reported closed"; fail=1; }
+# CAD-export defects: every tenth triangle split a hair (1e-9 of an edge)
+# from a corner, so its neighbour across that edge does not share the new
+# corner (a T-junction). Repaired on reading (corners merged, slivers
+# dropped); the body vanished before (its parts had free edges everywhere).
+make_case "$WORK/tjun3" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 - "$WORK/tjun3/constant/triSurface/sphere.obj" <<'EOF'
+import sys
+L = open(sys.argv[1]).read().split('\n')
+V = [l for l in L if l.startswith('v ')]
+F = [l for l in L if l.startswith('f ')]
+P = [list(map(float, l.split()[1:])) for l in V]
+out = []
+for k, l in enumerate(F):
+    a, b, c = l.split()[1:]
+    if k % 10:
+        out.append(l)
+        continue
+    pa, pb = P[int(a) - 1], P[int(b) - 1]
+    P.append([pa[i] + 1e-9 * (pb[i] - pa[i]) for i in range(3)])
+    m = str(len(P))
+    out += ['f %s %s %s' % (a, m, c), 'f %s %s %s' % (m, b, c)]
+open(sys.argv[1], 'w').write('\n'.join(['v %.17g %.17g %.17g' % tuple(p) for p in P] + out) + '\n')
+EOF
+check cutCells_cadDefects "$WORK/tjun3" 1e-3 pass 0
+grep -q "repaired: .* collapsed triangles dropped" "$WORK/tjun3/log.mesh" || { echo "FAIL cutCells_cadDefects: no repair reported"; fail=1; }
 # Box-shaped (non-cubic) background cells, as turbineSiting's blockMesh:
 # meshed as cubes in stretched coordinates, same checks.
 make_case "$WORK/box3" 3 3 true "(-1.9 -1.9 -1.9)"

@@ -1,0 +1,3 @@
+- OpenFOAM 13 `#includeModel` and `#includeConstraint` of a configuration file (the case's `constant/` or `system/`, then `etc/caseDicts/fvModels` or `fvConstraints`) are expanded as OpenFOAM 13 expands them. Before, such a model was dropped with only a parser warning, so a case like moodyChart ran without its source. A name that matches no file is now an error.
+- OpenFOAM 13 `semiImplicitSource` takes a Function1 of time (coded, table, ...) for `explicit` and `implicit`, and an fvModel's `selectionMode cellZone` keeps its `cellZone`.
+- A steady OpenFOAM 13 run with `nOuterCorrectors` above 1 now says (approximated) that VelaCFD does one outer iteration per time step.
