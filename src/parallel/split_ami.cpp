@@ -241,6 +241,12 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
         // The periodic cyclic's halves (patches 2 and 3) only give the
         // transform: no couplings of their own.
         const Couplings pc = buildCouplings(pm, pg, std::vector<char>{0, 0, 1, 1});
+        if (!pc.donorTransform.empty())
+            io::refuse("cyclicPeriodicAMI",
+                       "a v2412 cyclicPeriodicAMI with a rotational periodic patch split between processors");
+        if (!pc.rawWeightGhosts.empty())
+            io::refuse("cyclicPeriodicAMI",
+                       "a v2412 cyclicPeriodicAMI (weights not normalised) split between processors");
         // The stored number of periodic transforms, as on the whole pair.
         for (int h = 0; h < 2; ++h) {
             const PatchCoupling& from = pm.patches[static_cast<std::size_t>(h)].coupling;

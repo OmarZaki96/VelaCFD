@@ -29,16 +29,24 @@
 #                       nutUSpaldingWallFunction, LUST)
 #   throttle3D          the 3-D LES tutorial (walls front and back, 3-D
 #                       refinement) on a 2-cell-deep, once-refined mesh
+#   throttleDyM         cavitatingDyMFoam: the RAS case translating at
+#                       (5 2 0) m/s (solidBody linearMotion), from the liquid
+#                       start (no cavity: with one, the pressure next to its
+#                       edges still differs, see docs/multiphase.md), 3 steps
+#   throttleDyMLaminar  the same, laminar, 2 correctors, 2 steps
 # The uniform start fields make the tutorials' limited schemes (limitedLinear,
 # vanLeer) flip on round-off from the second step in OpenFOAM itself, so rho
 # and U are convected with linear (LUST kept in the LES case). The linear
 # solvers are converged to round-off (fixed sweep counts for the smoothers).
 # U, p, rho, phi, alpha.vapour and the turbulence fields are compared to
 # 1e-9 of their largest reference values; the codes agree to about 3e-13.
+# The moving-mesh cases also compare meshPhi and Uf; there p agrees to
+# ~2e-10 (rho's round-off divided by the liquid compressibility).
 # VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with pSat raised by 0.1% in
-# the VelaCFD copy, and must FAIL. A determinism gate runs throttle twice
+# the VelaCFD copy (the moving-mesh cases: the mesh speed raised by 1%), and
+# must FAIL. A determinism gate runs throttle twice
 # with binary output and requires identical bytes; its control changes
 # rholSat by one unit in the last place and requires different bytes (one
 # ULP of pSat is below the round-off of the densities it enters).
@@ -109,7 +117,8 @@ sed -i 's/ 10) simpleGrading/ 2) simpleGrading/' "$MESH3D/system/blockMeshDict"
 
 # makeCase dst tutorial endTime: the tutorial on the mesh, seeded, with the
 # solvers converged to round-off and fixed 1e-9 s steps.
-makeCase() {  # case tutorial endTime [mesh case, default $MESH]
+# A fifth argument noseed skips the seeded vapour box.
+makeCase() {  # case tutorial endTime [mesh case, default $MESH] [noseed]
     local c=$1
     rm -rf "$c"
     mkdir -p "$c"
@@ -129,13 +138,15 @@ makeCase() {  # case tutorial endTime [mesh case, default $MESH]
     fd -entry writeFormat -set ascii "$c/system/controlDict"
     local smooth='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 60; }'
     fd -entry solvers -set "{ \"rho.*\" $smooth; \"(U|k|omega).*\" $smooth;
-        \"p.*\" { solver PCG; preconditioner DIC; tolerance 1e-30; relTol 0; maxIter 300; } }" \
+        \"p.*\" { solver PCG; preconditioner DIC; tolerance 1e-30; relTol 0; maxIter 300; }
+        \"pcorr.*\" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 20000; } }" \
         "$c/system/fvSolution"
     fd -entry 'divSchemes/div(phi,rho)' -set 'Gauss linear' "$c/system/fvSchemes"
     [ "$2" = RAS/throttle ] && for f in 'div(rhoPhi,U)' 'div(phi,k)' 'div(phi,omega)'; do
         fd -entry "divSchemes/$f" -set 'Gauss linear' "$c/system/fvSchemes"
     done
     fd -entry internalField -set 'uniform (20 0 0)' "$c/0/U"
+    [ "${5:-}" = noseed ] && return 0
     cat > "$c/system/setFieldsDict" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
 defaultFieldValues ( );
@@ -205,6 +216,30 @@ c="$WORK/throttle3D"
 makeCase "$c" LES/throttle3D 3e-09 "$MESH3D"
 cases+=("throttle3D 3e-09 LES")
 
+# cavitatingDyMFoam: the whole mesh translating (solidBody linearMotion),
+# from the liquid start (no cavity).
+translate() {  # case-dir
+    fd -entry application -set cavitatingDyMFoam "$1/system/controlDict"
+    cat > "$1/constant/dynamicMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction linearMotion;
+velocity (5 2 0);
+EOF
+}
+c="$WORK/throttleDyM"
+makeCase "$c" RAS/throttle 3e-09 "$MESH" noseed
+translate "$c"
+cases+=("throttleDyM 3e-09 RAS cavitatingDyMFoam")
+
+c="$WORK/throttleDyMLaminar"
+makeCase "$c" RAS/throttle 2e-09 "$MESH" noseed
+translate "$c"
+fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"
+fd -entry PIMPLE/nCorrectors -set 2 "$c/system/fvSolution"
+cases+=("throttleDyMLaminar 2e-09 laminar cavitatingDyMFoam")
+
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0
@@ -213,35 +248,48 @@ vela() {  # case-dir log-file
 }
 pSatUp='s/^pSat\( *\)4500;/pSat\14504.5;/'
 for entry in "${cases[@]}"; do
-    read -r name tEnd kind <<<"$entry"
+    read -r name tEnd kind app tol <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
-    fields="U p rho phi alpha.vapour k nut"
+    app=${app:-$APP}
+    tol=${tol:-$t}
+    fields="U p rho phi alpha.vapour"
+    [ "$kind" != laminar ] && fields="$fields k nut"
     [ "$kind" = RAS ] && fields="$fields omega"
+    [ "$app" != "$APP" ] && fields="$fields meshPhi Uf"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    (cd "$c" && of $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
-    echo "== $name (t = $tEnd, tolerance $t)"
-    python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$t" $fields || fail=1
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
+    echo "== $name (t = $tEnd, tolerance $tol)"
+    python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$tol" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
-    b=$(grep -E "^deltaT|^Time =" "$c/log.$APP" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.$app" || true)
     if [ "$a" = "$b" ]; then
-        echo "  time steps: identical ($(grep -c "^Time =" "$c/log.$APP"))"
+        echo "  time steps: identical ($(grep -c "^Time =" "$c/log.$app"))"
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    # Must-fail control: pSat x 1.001.
-    sed -i "$pSatUp" "${v}_control/constant/thermodynamicProperties"
-    if ! grep -q "4504.5" "${v}_control/constant/thermodynamicProperties"; then
+    # Must-fail control: pSat x 1.001 (moving mesh: the mesh speed x 1.01,
+    # since a liquid start hardly feels pSat).
+    if [ "$app" = "$APP" ]; then
+        what="a 0.1% pSat change"
+        sed -i "$pSatUp" "${v}_control/constant/thermodynamicProperties"
+        grep -q "4504.5" "${v}_control/constant/thermodynamicProperties" || what=""
+    else
+        what="a 1% mesh speed change"
+        sed -i 's/^velocity (5 2 0);/velocity (5.05 2.02 0);/' "${v}_control/constant/dynamicMeshDict"
+        grep -q "5.05 2.02" "${v}_control/constant/dynamicMeshDict" || what=""
+    fi
+    if [ -z "$what" ]; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$t" $fields > "${v}_control/compare.txt"; then
-        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% pSat change"
+    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$tol" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see $what"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"

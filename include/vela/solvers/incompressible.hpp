@@ -53,6 +53,7 @@ struct ImplicitPackingData;
 namespace vela::solvers {
 
 class LaplacianMotion;
+struct MotionSolveServices;
 class InterfaceTracking;
 class BodyMotion;
 struct MeshRefinement;
@@ -600,6 +601,8 @@ public:
     // check on the current points. True if the mesh changed: run() must
     // return (the solver is rebuilt as for adaptive refinement).
     bool changeLayerTopology();
+    // The services of the mesh motion solvers (moving_mesh.cpp).
+    MotionSolveServices motionServices(bool logSolves);
     // Writes the changed mesh (polyMesh, points0) at write times.
     void writeLayerMesh() const;
 
@@ -866,7 +869,11 @@ protected:
     // interPhaseChangeDyMFoam: the divergence of the step-start absolute
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
-    std::vector<scalar> meshPhiHost_;
+    // CorrectPhi logs the continuity errors (off for cavitatingDyMFoam).
+    bool correctPhiContinuityErrs_ = true;
+    // CorrectPhi on the mass flux interpolate(rho) phi, divided back
+    // afterwards (cavitatingDyMFoam).
+    const fv::volScalarField* correctPhiRho_ = nullptr;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
@@ -880,6 +887,11 @@ protected:
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
+
+    // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
+    // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
+    // values until U is next solved (shockFluid).
+    bool moveKeepsUBoundary_ = false;
 
     class SolverServices;
     class FunctionObjectHost;

@@ -71,6 +71,8 @@ struct InterpScheme {
     // ...01 variants (limitedLinear01 etc., OpenFOAM's Limited01Limiter):
     // upwind on faces whose upwind/downwind values leave [0, 1].
     bool bounded01 = false;
+    // skewCorrected <scheme>: plus OpenFOAM's skewness correction.
+    bool skewCorrected = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     std::shared_ptr<const DesHybridScheme> des;  // DEShybrid: its schemes and coefficients
     std::shared_ptr<const LocalBlendedScheme> local;  // localBlended: its two schemes

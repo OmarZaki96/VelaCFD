@@ -16,11 +16,13 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -254,6 +256,9 @@ inline Ostream& flush(Ostream& os) {
     return os;
 }
 inline Ostream Info(true);
+// Function-object logging (OpenFOAM's Log: Info when the object's `log` is on).
+#define Log \
+    if (this->log) ::Foam::Info
 inline Ostream Pout(false);
 inline Ostream Warning(true);
 
@@ -320,6 +325,9 @@ public:
     Field(label n, const T& v) : v_(static_cast<std::size_t>(n), v) {}
     Field(label n, Foam::zero) : v_(static_cast<std::size_t>(n), zeroValue()) {}
     Field(std::initializer_list<T> l) : v_(l) {}
+    // Patch type names (fvPatchField<T>::zeroGradientType() etc.).
+    static word calculatedType() { return "calculated"; }
+    static word zeroGradientType() { return "zeroGradient"; }
 
     label size() const { return static_cast<label>(v_.size()); }
     bool empty() const { return v_.empty(); }
@@ -844,6 +852,9 @@ public:
     dimensioned(word name, const T& v) : name_(std::move(name)), value_(v) {}
     // An unnamed dimensionless value.
     explicit dimensioned(const T& v) : name_("constant"), value_(v) {}
+    // An unnamed value with dimensions (named by its value, as OpenFOAM).
+    dimensioned(const dimensionSet& d, const T& v) : name_("constant"), dims_(d), value_(v) {}
+    dimensioned(const dimensionSet& d, Foam::zero) : name_("0"), dims_(d), value_(Field<T>(1, Foam::zero{})[0]) {}
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
     const T& value() const { return value_; }
@@ -923,6 +934,12 @@ public:
     // the given type (calculated or zeroGradient).
     volField(const IOobject& io, const fvMesh& mesh, const dimensionSet& d,
              const word& patchType = "calculated");
+
+    // volField::New: a new field on the mesh (OpenFOAM's tmp factory).
+    static tmp<volField> New(const word& name, const fvMesh& mesh, const dimensioned<T>& v,
+                             const word& patchType = "calculated");
+    static tmp<volField> New(const word& name, const fvMesh& mesh, const dimensionSet& d,
+                             const word& patchType = "calculated");
 
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
@@ -1031,6 +1048,34 @@ private:
     std::vector<polyPatch> p_;
 };
 
+// A word or (quoted) regular expression (OpenFOAM's wordRe) and a list of
+// them (wordRes): a regular expression matches whole names.
+class wordRe : public word {
+public:
+    wordRe() = default;
+    wordRe(const word& w, bool regex = false) : word(w), regex_(regex) {}
+    wordRe(const char* w) : word(w) {}
+    bool isPattern() const { return regex_; }
+    bool match(const word& name) const { return regex_ ? std::regex_match(name, std::regex(*this)) : name == *this; }
+
+private:
+    bool regex_ = false;
+};
+class wordRes : public std::vector<wordRe> {
+public:
+    using std::vector<wordRe>::vector;
+    label size() const { return static_cast<label>(std::vector<wordRe>::size()); }
+    void resize(label n) { std::vector<wordRe>::resize(static_cast<std::size_t>(n)); }
+    wordRe& operator[](label i) { return at(static_cast<std::size_t>(i)); }
+    const wordRe& operator[](label i) const { return at(static_cast<std::size_t>(i)); }
+    bool match(const word& name) const {
+        for (const wordRe& w : *this)
+            if (w.match(name)) return true;
+        return false;
+    }
+    bool operator()(const word& name) const { return match(name); }
+};
+
 // A cell zone (OpenFOAM's cellZone): its cells, name and index in the
 // mesh's cellZones.
 class cellZone : public labelList {
@@ -1060,6 +1105,23 @@ public:
         for (const cellZone& z : *this) n.push_back(z.name());
         return n;
     }
+    // The cells of the zones whose names match, in increasing order
+    // (OpenFOAM's ZoneMesh::selection, a bitSet).
+    labelList selection(const wordRes& matcher) const {
+        std::vector<char> on;
+        for (const cellZone& z : *this) {
+            if (!matcher.match(z.name())) continue;
+            for (label c : z) {
+                if (c >= static_cast<label>(on.size())) on.resize(static_cast<std::size_t>(c) + 1, 0);
+                on[static_cast<std::size_t>(c)] = 1;
+            }
+        }
+        labelList r;
+        for (std::size_t c = 0; c < on.size(); ++c)
+            if (on[c]) r.push_back(static_cast<label>(c));
+        return r;
+    }
+    labelList selection(const word& name) const { return selection(wordRes{wordRe(name)}); }
 };
 
 // Addressed elements of a field (OpenFOAM's UIndirectList).
@@ -1205,6 +1267,17 @@ volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<
 }
 
 template <class T>
+tmp<volField<T>> volField<T>::New(const word& name, const fvMesh& mesh, const dimensioned<T>& v,
+                                  const word& patchType) {
+    return tmp<volField<T>>(volField<T>(IOobject(name), mesh, v, patchType));
+}
+template <class T>
+tmp<volField<T>> volField<T>::New(const word& name, const fvMesh& mesh, const dimensionSet& d,
+                                  const word& patchType) {
+    return tmp<volField<T>>(volField<T>(IOobject(name), mesh, d, patchType));
+}
+
+template <class T>
 volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensionSet& d, const word& patchType)
     : volField(io, mesh, dimensioned<T>(io.name(), d, Field<T>(1, Foam::zero{})[0])) {
     patchType_ = patchType;
@@ -1239,7 +1312,10 @@ bool volField<T>::write() const {
     std::vector<double> cells(static_cast<std::size_t>(nc * c.nCells));
     detail::writeField(cells.data(), static_cast<const Field<T>&>(*this));
     const std::vector<double> bnd = detail::flatBoundary(c, boundary_, name_);
-    return c.writeField(c.host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e, runField_ ? 1 : 0) != 0;
+    // mode: 1 a field of the run, 2 zeroGradient patches (evaluated by the
+    // run), 0 calculated patches with the code's values.
+    const int mode = runField_ ? 1 : patchType_ == "zeroGradient" ? 2 : 0;
+    return c.writeField(c.host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e, mode) != 0;
 }
 
 template <class T>
@@ -1556,8 +1632,18 @@ protected:
 // word, Switch and vector entries).
 class dictionary {
 public:
-    explicit dictionary(const VelaCodedContext& c) : c_(&c) {}
-    bool found(const word& key) const { return text(key) != nullptr; }
+    explicit dictionary(const VelaCodedContext& c, word scope = "") : c_(&c), scope_(std::move(scope)) {}
+    bool found(const word& key) const { return text(key) != nullptr || isDict(key); }
+    bool isDict(const word& key) const {
+        return c_->dictEntry && c_->dictEntry(c_->host, (scope_ + key + "/").c_str()) != nullptr;
+    }
+    // A sub-dictionary (entries looked up under it), or this dictionary.
+    dictionary optionalSubDict(const word& key) const { return isDict(key) ? dictionary(*c_, scope_ + key + "/") : *this; }
+    dictionary subDict(const word& key) const {
+        if (!isDict(key)) throw std::runtime_error("keyword " + key + " is not a sub-dictionary");
+        return dictionary(*c_, scope_ + key + "/");
+    }
+    dictionary subOrEmptyDict(const word& key) const { return dictionary(*c_, scope_ + key + "/"); }
     template <class T>
     T get(const word& key) const {
         const char* t = text(key);
@@ -1585,7 +1671,9 @@ public:
     }
 
 private:
-    const char* text(const word& key) const { return c_->dictEntry ? c_->dictEntry(c_->host, key.c_str()) : nullptr; }
+    const char* text(const word& key) const {
+        return c_->dictEntry ? c_->dictEntry(c_->host, (scope_ + key).c_str()) : nullptr;
+    }
     template <class T>
     static T parse(const word& key, const std::string& t) {
         auto bad = [&]() { return std::runtime_error("entry " + key + ": cannot read \"" + t + "\""); };
@@ -1611,6 +1699,33 @@ private:
                 throw bad();
             }
             return vector(number(a), number(b), number(c));
+        } else if constexpr (std::is_same_v<T, wordRes>) {
+            // ( a "b.*" ... ): quoted entries are regular expressions.
+            wordRes r;
+            std::size_t i = t.find('(');
+            if (i == std::string::npos) throw bad();
+            for (++i; i < t.size();) {
+                const char ch = t[i];
+                if (std::isspace(static_cast<unsigned char>(ch))) {
+                    ++i;
+                } else if (ch == ')') {
+                    return r;
+                } else if (ch == '"') {
+                    const std::size_t e = t.find('"', i + 1);
+                    if (e == std::string::npos) throw bad();
+                    r.emplace_back(t.substr(i + 1, e - i - 1), true);
+                    i = e + 1;
+                } else {
+                    std::size_t e = i;
+                    while (e < t.size() && !std::isspace(static_cast<unsigned char>(t[e])) && t[e] != ')') ++e;
+                    r.emplace_back(t.substr(i, e - i), false);
+                    i = e;
+                }
+            }
+            throw bad();
+        } else if constexpr (std::is_same_v<T, wordRe>) {
+            if (t.size() >= 2 && t.front() == '"' && t.back() == '"') return wordRe(t.substr(1, t.size() - 2), true);
+            return wordRe(t, false);
         } else if constexpr (std::is_arithmetic_v<T>) {
             return static_cast<T>(number(t));
         } else {
@@ -1620,6 +1735,7 @@ private:
         }
     }
     const VelaCodedContext* c_;
+    word scope_;
 };
 
 // Base of a coded function object: mesh(), time_ and name() as in
@@ -1631,6 +1747,10 @@ public:
     virtual ~codedFunctionObjectBase() = default;
     const fvMesh& mesh() const { return *mesh_; }
     word name() const { return c_->patchName ? c_->patchName : ""; }
+    // The codeContext sub-dictionary (empty when absent).
+    dictionary codeContext() const { return dictionary(*c_, "codeContext/"); }
+    // Function objects log (OpenFOAM's `log` switch, on by default).
+    bool log = true;
     // New mesh, fields and time for each call.
     void refresh(VelaCodedContext& c) {
         c_ = &c;

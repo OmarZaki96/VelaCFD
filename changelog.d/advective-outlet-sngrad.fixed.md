@@ -1,1 +1,0 @@
-- Advective and waveTransmissive outlets: the boundary gradient of the field (the explicit viscous stress of the momentum equation) now uses the condition's freshly updated snGrad, as OpenFOAM does, instead of the face values of the last evaluation. pisoFoam runs with an advective outlet were up to 1e-5 off OpenFOAM from the first step; they now match to round-off.

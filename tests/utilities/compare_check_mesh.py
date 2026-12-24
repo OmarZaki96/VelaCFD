@@ -9,8 +9,10 @@ The reports must have the same lines from "Create mesh" on (banner and
 timing lines ignored). Numbers agree to 1e-5 relative (6 printed digits);
 quantities that are pure round-off (openness, skewness and coupled point
 mismatch below 1e-10) only have to stay below 1e-10 on both sides. Sets
-must hold the same labels (OpenFOAM writes some in hash order).
+must hold the same labels in the same (hash-table) order; sets are
+gzipped (name.gz) when the case has writeCompression on.
 """
+import gzip
 import os
 import re
 import sys
@@ -33,11 +35,11 @@ def same_number(p, q, line):
 
 
 def labels(path):
-    text = open(path).read()
+    text = gzip.open(path, "rt").read() if path.endswith(".gz") else open(path).read()
     text = text[text.index("}", text.index("FoamFile")) + 1 :]
     text = re.sub(r"//.*", "", text)
     numbers = re.findall(r"\d+", text)
-    return sorted(int(n) for n in numbers[1:])
+    return [int(n) for n in numbers[1:]]
 
 
 def main():

@@ -1,1 +1,0 @@
-- OpenFOAM v2412 `TomiyamaDrag` particle force, `FreezeParticles` cloud function and kinematicParcelFoam's `solvePrimaryRegion`: the particleDrag tutorial runs and matches v2412.

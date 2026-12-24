@@ -129,4 +129,9 @@ private:
     bool haveLs_ = false;
 };
 
+// face::sweptVol (centre fan) and the face centre and area normal, as the
+// finite-area path computes them.
+scalar itFaceSweptVol(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, const std::vector<label>& f);
+void itFaceGeometry(const std::vector<Vec3>& p, const std::vector<label>& f, Vec3& centre, Vec3& areaNormal);
+
 }  // namespace vela::solvers
