@@ -67,7 +67,7 @@ refinementRegions
 layers { "wrapped_.*" { nLayers 3; firstLayerThickness 0.005; expansionRatio 1.3; } }
 ```
 
-`vela delaunayMesh` writes 2.54M cells in 3.3 minutes on one core. The
+`vela delaunayMesh` writes 2.56M cells in 73 s on one core. The
 layers keep their full 2 cm thickness everywhere, and checkMesh passes.
 The mesher names the box patches `domain_<side>` and makes every patch
 a wall. Rename the box patches and set the open sides to `patch` in
@@ -89,12 +89,12 @@ wake sheds, so Cd swings within the band shown.
 
 | Mesh of the wrapped parts | Cells | Mesh time | Cd | Band |
 |---|---|---|---|---|
-| `delaunayMesh`, tetrahedra + 3 prism layers | 2.54M | 3.3 min | 1.006 | 0.97 to 1.05 |
+| `delaunayMesh`, tetrahedra + 3 prism layers | 2.56M | 73 s | 1.022 | 0.98 to 1.09 |
 | `polyHexcoreMesh`, surface level 3 (6.25 cm) | 156k | 3 s | 0.963 | 0.92 to 1.05 |
 | `polyHexcoreMesh`, surface level 4 (3.1 cm) | 883k | 30 s | 0.990 | 0.91 to 1.05 |
 
-The tetrahedral result is within 1.6% of the finer poly-hexcore mesh,
-and well inside the swing of either.
+The tetrahedral result is within 3.2% of the finer poly-hexcore mesh,
+inside the swing of either.
 
 ## What this shows, and its limits
 

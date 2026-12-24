@@ -65,8 +65,11 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
    almost flat. Of each kept tetrahedron with a dihedral angle below
    `minDihedral` (default 10 degrees), the interior point added last is
    removed and the tetrahedralisation is redone, while that removes fewer
-   points each time (ten times at most). Moving such points at random, or
-   away from the sliver, gave more slivers than it removed.
+   points each time (ten times at most), and only while a pass still
+   finds at least a tenth of the first pass's points: the few slivers
+   left after that are cheaper for the flips below, and each pass costs a
+   full tetrahedralisation. Moving such points at random, or away from
+   the sliver, gave more slivers than it removed.
 6. **Flips and smoothing.** The kept tetrahedra are then improved
    without changing the boundary: an interior edge shared by 3 to 7
    tetrahedra is removed (its ring triangulated by dynamic programming
@@ -121,6 +124,10 @@ With more than one file, patches are named `<file stem>_<region>`.
   angle 8.2 degrees; median tetrahedron edge 0.024 near the sphere,
   0.045 in the wake and 0.085 far away. The gate checks a refined case
   too.
+- The gate's box and sphere at cell size 0.04: 1.95M tetrahedra in 49 s
+  (98 s before the sliver passes stopped early and the cavity faces
+  were paired by a hash table), checkMesh passes, smallest dihedral
+  angle 15.1 degrees.
 - Five layers (3 mm first, ratio 1.25) on the sphere, cell size 0.04
   near it: 62k prisms and 709k tetrahedra in 48 s, checkMesh passes,
   volume exact, smallest tetrahedron dihedral angle 15 degrees.
@@ -135,8 +142,8 @@ With more than one file, patches are named `<file stem>_<region>`.
   4.2), all where the box's faces meet.
 - Flow check ([example-messy-cad.md](example-messy-cad.md)): the same
   wrapped parts in a 20 x 13 x 6 m wind tunnel with 3 prism layers give
-  2.54M cells in 3.3 min (checkMesh passes), and simpleFoam's drag within
-  1.6% of poly-hexcore's on the same wrap.
+  2.56M cells in 73 s (checkMesh passes), and simpleFoam's drag within
+  3.2% of poly-hexcore's on the same wrap, inside the wake's swing.
 - The wrapped motorBike (cell size 2 cm near it) gives 3.43M cells in
   8.5 min and checkMesh passes, but it does not solve yet. Without
   layers, slanted wall cells on a crumpled patch of the wrap make the run
@@ -155,4 +162,4 @@ refine that far. It keeps splitting while it makes progress: it stops
 after 20 rounds without fewer missing pieces, or 120 rounds in all. Cells
 closed in on all sides by walls (a pocket between parts) are dropped,
 because the pressure equation has no handle on them. One core; the repeated tetrahedralisation is most of the
-time (about 3 s per 140k points).
+time (about 11 s per rebuild at 340k points).
