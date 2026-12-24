@@ -18,6 +18,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -150,7 +151,12 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
     const int nEmpty = int(e[0]) + int(e[1]) + int(e[2]);
     std::vector<scalar> d(geom.cellVolumes.size());
     if (nEmpty == 0) {
-        for (std::size_t c = 0; c < d.size(); ++c) d[c] = deltaCoeff * std::cbrt(geom.cellVolumes[c]);
+        // v1912 takes cbrt(V), OpenFOAM 13 pow(V, 1.0/3.0) (they differ in
+        // the last bit).
+        const bool of13 = io::foundationDialect();
+        for (std::size_t c = 0; c < d.size(); ++c)
+            d[c] =
+                deltaCoeff * (of13 ? std::pow(geom.cellVolumes[c], scalar(1.0 / 3.0)) : std::cbrt(geom.cellVolumes[c]));
     } else if (nEmpty == 1) {
         // 2-D: sqrt(V/thickness), with the thickness the span of the mesh
         // in the empty direction.

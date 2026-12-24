@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/case.hpp"
 
-#include "vela/io/file_handler.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -17,6 +15,7 @@
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -871,8 +870,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
 // ---- Case ------------------------------------------------------------------------------------
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
-    dataDir_ =
-        parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
+    dataDir_ = parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
     parse_.caseDir = dir_;
     notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);
@@ -945,7 +943,7 @@ void Case::reloadSystem() {
                 a->set("SIMPLErho", sr->stream());
             }
         }
-        // compressibleVoF and incompressibleVoF read the Foundation alpha
+        // compressibleVoF, incompressibleDriftFlux and incompressibleVoF read the Foundation alpha
         // controls and interfaceCompression scheme themselves
         // (twoPhaseSolver's MULES and interfaceCompressionNew).
         std::string module = control_.dict.getOrDefault<std::string>("solver", "");
@@ -953,7 +951,8 @@ void Case::reloadSystem() {
         if (const Dictionary* rs = control_.dict.findDict("regionSolvers"); rs && !region_.empty())
             module = rs->getOrDefault<std::string>(region_, module);
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
-        if (module != "compressibleVoF" && (module != "incompressibleVoF" || !foundationCompressibleForms()))
+        if (module != "compressibleVoF" && module != "incompressibleDriftFlux" &&
+            (module != "incompressibleVoF" || !foundationCompressibleForms()))
             translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant

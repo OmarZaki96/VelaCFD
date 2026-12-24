@@ -29,9 +29,12 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 
 #include "field_files.hpp"
@@ -41,6 +44,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
+#include "vela/lagrangian/tracking.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 
@@ -200,6 +205,169 @@ Selection parseFields(const std::string& text) {
     return s;
 }
 
+// OpenFOAM 13 (Foundation) clouds: positions holds the barycentric
+// coordinates (class IOPosition) and there is no coordinates file.
+bool foundationCloud(const fs::path& dir) {
+    if (!fs::exists(dir / "positions") || fs::exists(dir / "coordinates")) return false;
+    std::ifstream in(dir / "positions");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return std::regex_search(text, std::regex("class\\s+IOPosition\\s*;"));
+}
+
+std::string fileClass(const fs::path& file) {
+    std::ifstream in(file);
+    std::string line;
+    std::smatch m;
+    static const std::regex re("^\\s*class\\s+([A-Za-z0-9_]+)\\s*;");
+    for (int k = 0; k < 40 && std::getline(in, line); ++k)
+        if (std::regex_search(line, m, re)) return m[1];
+    return "";
+}
+
+// One entry of a lagrangian field list, re-printed: numbers at the target's
+// precision (labels as read), lists as "(a b)", sized lists as "N(...)" and
+// uniform lists as "N{x}".
+struct ItemReader {
+    const std::vector<std::string>& tok;
+    std::size_t i;
+    bool labels;
+    int prec;
+    std::string number(const std::string& t) const {
+        if (labels) return t;
+        // OpenFOAM reads an integer token as a label: "-0" becomes 0.
+        if (t.find_first_not_of("+-0123456789") == std::string::npos)
+            return lagrangian::cloudNumber(double(std::stoll(t)), prec);
+        return lagrangian::cloudNumber(lagrangian::readOfScalar(t), prec);
+    }
+    std::string group() {
+        std::string out = "(";
+        ++i;  // "("
+        bool first = true;
+        while (tok.at(i) != ")") {
+            out += (first ? "" : " ") + item();
+            first = false;
+        }
+        ++i;
+        return out + ")";
+    }
+    std::string item() {
+        const std::string& t = tok.at(i);
+        if (t == "(") return group();
+        if (i + 1 < tok.size() && (tok[i + 1] == "(" || tok[i + 1] == "{")) {
+            const std::string size = t;  // a sized inner list
+            ++i;
+            if (tok[i] == "(") return size + group();
+            ++i;  // "{"
+            const std::string x = item();
+            ++i;  // "}"
+            return size + "{" + x + "}";
+        }
+        ++i;
+        return number(t);
+    }
+};
+
+std::vector<std::string> readCloudItems(const fs::path& file, bool labels, int prec, std::size_t& n) {
+    const auto tok = lagrangian::cloudListTokens(file.string());
+    ItemReader r{tok, 0, labels, prec};
+    n = static_cast<std::size_t>(std::stoll(tok.at(r.i++)));
+    std::vector<std::string> items;
+    if (tok.at(r.i) == "{") {
+        ++r.i;
+        items.assign(n, r.item());
+        return items;
+    }
+    ++r.i;  // "("
+    while (items.size() < n) items.push_back(r.item());
+    return items;
+}
+
+// OpenFOAM 13 mapFieldsPar mapClouds: every parcel goes to the first
+// target cell overlapping its source cell that holds it in a tet, is
+// located there from the cell centre (tracking::locate) and keeps every
+// lagrangian field as it is.
+void mapClouds13(const MeshData& S, const MeshData& T, const MeshOverlaps& co, const fs::path& sdir,
+                 const fs::path& tdir, const std::string& tTimeName, int prec) {
+    std::vector<std::string> clouds;
+    for (const auto& e : fs::directory_iterator(sdir / "lagrangian"))
+        if (e.is_directory()) clouds.push_back(e.path().filename().string());
+    std::sort(clouds.begin(), clouds.end());
+    const lagrangian::TrackMesh Sm(S.mesh, S.geo), Tm(T.mesh, T.geo);
+    const lagrangian::TrackMeshView Sv = Sm.hostView(), Tv = Tm.hostView();
+    for (const std::string& cloud : clouds) {
+        const fs::path in = sdir / "lagrangian" / cloud, out = tdir / "lagrangian" / cloud;
+        std::cout << "\nMapping cloud \"" << cloud << "\"\n";
+        // positions: N ( (a b c d) cell tetFace tetPt ... )
+        const auto tok = lagrangian::cloudListTokens((in / "positions").string());
+        const std::size_t n = static_cast<std::size_t>(std::stoll(tok.at(0)));
+        if (n > 0 && tok.at(1) != "(") io::refuse(kTool, (in / "positions").string() + ": a uniform positions list");
+        std::cout << "    read " << n << " parcels from source mesh.\n";
+        std::vector<std::string> mapped;
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t b = 2 + 9 * k;
+            lagrangian::TrackState s;
+            if (tok.size() < b + 9 || tok[b] != "(" || tok[b + 5] != ")")
+                throw std::runtime_error((in / "positions").string() + ": cannot read entry " + std::to_string(k));
+            auto num = [&](std::size_t j) { return scalar(lagrangian::readOfScalar(tok[b + j])); };
+            s.y = lagrangian::Bary{num(1), num(2), num(3), num(4)};
+            s.cell = static_cast<label>(std::stol(tok[b + 6]));
+            s.tetFace = static_cast<label>(std::stol(tok[b + 7]));
+            s.tetPt = static_cast<label>(std::stol(tok[b + 8]));
+            if (s.cell < 0 || s.cell >= S.mesh.nCells)
+                throw std::runtime_error((in / "positions").string() + ": cannot read entry " + std::to_string(k));
+            const Vec3 p = lagrangian::position(Sv, s);
+            bool done = false;
+            for (label j = co.offsets[s.cell]; j < co.offsets[s.cell + 1] && !done; ++j) {
+                bool onBoundary = false, inCell = false;
+                const lagrangian::TrackState t = lagrangian::locate13(Tm, Tv, p, co.items[j], onBoundary, &inCell);
+                if (!inCell) continue;
+                mapped.push_back("(" + lagrangian::cloudNumber(t.y.a, prec) + " " +
+                                 lagrangian::cloudNumber(t.y.b, prec) + " " + lagrangian::cloudNumber(t.y.c, prec) +
+                                 " " + lagrangian::cloudNumber(t.y.d, prec) + ") " + std::to_string(t.cell) + " " +
+                                 std::to_string(t.tetFace) + " " + std::to_string(t.tetPt));
+                done = true;
+            }
+            // OpenFOAM then drops the parcel but still writes every field
+            // in full (files that disagree with positions).
+            if (!done)
+                io::refuse(kTool, (in / "positions").string() + ": parcel " + std::to_string(k) +
+                                      " lies in no target cell overlapping its source cell (OpenFOAM drops it but "
+                                      "keeps its field values)");
+        }
+        std::cout << "    mapped " << mapped.size() << " parcels to the target mesh.\n";
+        fs::create_directories(out);
+        const std::string loc = tTimeName + "/lagrangian/" + cloud;
+        lagrangian::writeCloudList((out / "positions").string(), "IOPosition", loc, "positions", mapped);
+        // Fields: label, scalar, vector, sphericalTensor, symmTensor,
+        // tensor; each as Field then FieldField, by name.
+        std::map<std::string, std::vector<std::string>> byClass;
+        for (const auto& e : fs::directory_iterator(in)) {
+            const std::string name = e.path().filename().string();
+            if (!e.is_regular_file() || name == "positions") continue;
+            byClass[fileClass(e.path())].push_back(name);
+        }
+        for (const char* type : {"label", "scalar", "vector", "sphericalTensor", "symmTensor", "tensor"})
+            for (const std::string& suffix : {std::string("Field"), std::string("FieldField")}) {
+                const std::string cls = std::string(type) + suffix;
+                auto it = byClass.find(cls);
+                if (it == byClass.end()) continue;
+                std::sort(it->second.begin(), it->second.end());
+                for (const std::string& f : it->second) {
+                    std::cout << "    mapping lagrangian field " << f << "\n";
+                    std::size_t m = 0;
+                    const auto items = readCloudItems(in / f, std::string(type) == "label", prec, m);
+                    if (m != n)
+                        throw std::runtime_error((in / f).string() + ": " + std::to_string(m) + " entries, " +
+                                                 std::to_string(n) + " parcels");
+                    if (n) lagrangian::writeCloudList((out / f).string(), cls, loc, f, items, suffix == "Field");
+                }
+            }
+        for (const auto& [cls, names] : byClass)
+            if (cls.size() < 5 || cls.compare(cls.size() - 5, 5, "Field") != 0)
+                io::refuse(kTool, (in / names.front()).string() + ": lagrangian file of class " + cls);
+    }
+}
+
 struct Args {
     std::string caseDir = ".", source, sourceTime, mapMethod = "cellVolumeWeight", patchMapMethod;
     bool consistent = false, subtract = false, noLagrangian = false;
@@ -268,10 +436,19 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
             io::refuse(kTool, "-mapMethod " + a.mapMethod + " (only cellVolumeWeight is supported)");
         if (!a.patchMapMethod.empty() && a.patchMapMethod != "faceAreaWeightAMI")
             io::refuse(kTool, "-patchMapMethod " + a.patchMapMethod + " (only faceAreaWeightAMI is supported)");
-        if (!a.consistent)
-            io::refuse(kTool,
-                       "mapping without -consistent (system/mapFieldsDict patchMap and cuttingPatches) is not "
-                       "supported yet; pass -consistent when the source and target have the same patches");
+        // Without -consistent only an empty patchMap and cuttingPatches
+        // (no patch values mapped) and no field of the source in the target
+        // (checked below) are supported.
+        if (!a.consistent) {
+            std::ifstream in(fs::path(a.caseDir) / "system" / "mapFieldsDict");
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            text = std::regex_replace(text, std::regex("//[^\n]*"), "");
+            if (!in || !std::regex_search(text, std::regex("\\bpatchMap\\s*\\(\\s*\\)\\s*;")) ||
+                !std::regex_search(text, std::regex("\\bcuttingPatches\\s*\\(\\s*\\)\\s*;")))
+                io::refuse(kTool,
+                           "mapping without -consistent with a system/mapFieldsDict patchMap or cuttingPatches is "
+                           "not supported yet; pass -consistent when the source and target have the same patches");
+        }
         const Selection select = a.haveFields ? parseFields(a.fields) : Selection{};
 
         // OpenFOAM takes the source case relative to the working directory.
@@ -311,7 +488,9 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
         const MeshData S = readMesh(src.string());
         const MeshData T = readMesh(a.caseDir);
         std::cout << "Source mesh size: " << S.mesh.nCells << "\tTarget mesh size: " << T.mesh.nCells << "\n\n";
-        std::cout << "\nConsistently creating and mapping fields for time " << sTime.name << "\n\n";
+        std::cout << "\n"
+                  << (a.consistent ? "Consistently creating" : "Creating") << " and mapping fields for time "
+                  << sTime.name << "\n\n";
 
         auto refuseCoupled = [&](const Patch& p, const std::string& which) {
             if (p.type == "processor" || p.type == "processorCyclic")
@@ -340,7 +519,7 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
         std::vector<label> tgtOf(S.mesh.patches.size(), -1);
         std::vector<label> srcOf(T.mesh.patches.size(), -1);
         std::vector<Weights> pw(S.mesh.patches.size());
-        for (std::size_t q = 0; q < S.mesh.patches.size(); ++q) {
+        for (std::size_t q = 0; q < S.mesh.patches.size() && a.consistent; ++q) {
             const Patch& sp = S.mesh.patches[q];
             label t = -1;
             for (std::size_t r = 0; r < T.mesh.patches.size(); ++r)
@@ -381,21 +560,32 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
         }
         for (std::size_t r = 0; r < T.mesh.patches.size(); ++r) {
             const Patch& tp = T.mesh.patches[r];
-            if (srcOf[r] < 0 && tp.type != "empty" && tp.size > 0)
+            if (a.consistent && srcOf[r] < 0 && tp.type != "empty" && tp.size > 0)
                 io::refuse(kTool, "target patch " + tp.name +
                                       " is not a patch of the source (OpenFOAM v1912 writes uninitialised values)");
         }
 
         const io::WriteOptions wo = tgtControl.writeOptions();
         const fs::path sdir = src / sTime.name, tdir = fs::path(a.caseDir) / tTime.name;
-        if (fs::exists(sdir / "lagrangian") && !a.noLagrangian)
-            io::refuse(kTool, (sdir / "lagrangian").string() + ": mapping clouds (pass -noLagrangian)");
+        const bool clouds = fs::exists(sdir / "lagrangian") && !a.noLagrangian;
+        if (clouds)
+            for (const auto& e : fs::directory_iterator(sdir / "lagrangian"))
+                if (e.is_directory() && !foundationCloud(e.path()))
+                    io::refuse(kTool, e.path().string() +
+                                          ": mapping clouds in the OpenFOAM v1912 format (pass -noLagrangian)");
 
         // Fields by type (scalar, vector, sphericalTensor, symmTensor,
         // tensor), each by name.
         std::vector<std::pair<std::string, std::string>> todo;
         for (const auto& [name, cls] : fieldsIn(sdir, true))
-            if (typeRank(cls) >= 0 && select.matches(name)) todo.emplace_back(name, cls);
+            if (typeRank(cls) >= 0 && select.matches(name)) {
+                if (!a.consistent) {
+                    if (fs::exists(tdir / name))
+                        io::refuse(kTool, name + ": mapping fields without -consistent is not supported yet");
+                    continue;
+                }
+                todo.emplace_back(name, cls);
+            }
         std::stable_sort(todo.begin(), todo.end(),
                          [](const auto& x, const auto& y) { return typeRank(x.second) < typeRank(y.second); });
 
@@ -517,6 +707,8 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
             }
             io::writeField(tpath, tf, tTime.name, wo);
         }
+
+        if (clouds) mapClouds13(S, T, co, sdir, tdir, tTime.name, wo.precision);
 
         // Surface and point fields of the target time are not mapped.
         for (const auto& [name, cls] : fieldsIn(tdir, true)) {

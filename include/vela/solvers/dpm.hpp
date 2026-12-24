@@ -45,6 +45,12 @@ public:
     void cloudSources();
     std::unique_ptr<fv::fvVectorMatrix> assembleUcEqn(bool finalOuter);
     void correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner);
+    // OpenFOAM 13 incompressibleDenseParticleFluid: the cloud drag as an
+    // implicit coefficient Dc and an explicit force Fd, with the face form
+    // phid = flux(Fd)/(Dcf + small).
+    void dragFields13();
+    void momentumPredictor13(fv::fvVectorMatrix& UcEqn, bool finalOuter);
+    void correctPressure13(fv::fvVectorMatrix& UcEqn, bool finalInner);
     void continuityErrorsDPM();
     // mesh.update() and the cloud's tracking geometry, point interpolation
     // and wall velocities on the moved mesh.
@@ -95,6 +101,10 @@ private:
     std::unique_ptr<fv::surfaceScalarField> phicForces_;
     std::unique_ptr<fv::volScalarField> rAUc_;
     std::unique_ptr<fv::surfaceScalarField> rAUcf_;
+    bool of13_ = false;
+    std::unique_ptr<fv::volVectorField> Fd13_;
+    std::unique_ptr<fv::volScalarField> Dc13_;
+    std::unique_ptr<fv::surfaceScalarField> Dcf13_, phid13_;
     Array<scalar> V_;
 
     MeshGeometry polyGeometry_;
