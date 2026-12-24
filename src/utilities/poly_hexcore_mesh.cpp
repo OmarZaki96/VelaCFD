@@ -667,8 +667,11 @@ public:
     TriangleGrid(const std::vector<Triangle>& tris, const D3& lo, const D3& hi, double cell) : tris_(tris), lo_(lo) {
         for (int k = 0; k < 3; ++k) n_[k] = std::max(1, static_cast<int>(std::ceil((hi[k] - lo[k]) / cell)));
         h_ = cell;
-        bins_.resize(static_cast<std::size_t>(n_[0]) * static_cast<std::size_t>(n_[1]) *
-                     static_cast<std::size_t>(n_[2]));
+        // Only the bins a triangle meets are stored (a dense list per bin
+        // over the domain took 24 bytes a bin: 240 MB on motorBike, twice
+        // over with layers): (bin, triangle) pairs, sorted by bin into one
+        // list, and a hash table from bin to its range.
+        std::vector<std::pair<std::uint64_t, int>> pairs;
         for (std::size_t t = 0; t < tris.size(); ++t) {
             // Triangles more than a bin beyond the grid are never found.
             bool beyond = false;
@@ -698,8 +701,32 @@ public:
                             }
                             if (!triBoxOverlap(ql, qh, tris[t].p[0], tris[t].p[1], tris[t].p[2])) continue;
                         }
-                        bins_[bin(i, j, k)].push_back(static_cast<int>(t));
+                        pairs.emplace_back(bin(i, j, k), static_cast<int>(t));
                     }
+        }
+        std::stable_sort(pairs.begin(), pairs.end(),
+                         [](const auto& x, const auto& y) { return x.first < y.first; });
+        tri_.resize(pairs.size());
+        std::size_t nKeys = 0;
+        for (std::size_t q = 0; q < pairs.size(); ++q) {
+            tri_[q] = pairs[q].second;
+            nKeys += q == 0 || pairs[q].first != pairs[q - 1].first;
+        }
+        std::size_t cap = 16;
+        while (cap < 2 * nKeys) cap *= 2;
+        mask_ = cap - 1;
+        key_.assign(cap, kEmpty);
+        begin_.assign(cap, 0);
+        end_.assign(cap, 0);
+        for (std::size_t q = 0; q < pairs.size();) {
+            std::size_t r = q;
+            while (r < pairs.size() && pairs[r].first == pairs[q].first) ++r;
+            std::size_t h = slot(pairs[q].first);
+            while (key_[h] != kEmpty) h = (h + 1) & mask_;
+            key_[h] = pairs[q].first;
+            begin_[h] = q;
+            end_[h] = r;
+            q = r;
         }
     }
     // Triangles overlapping the box, in increasing order. Safe to call
@@ -711,7 +738,15 @@ public:
         for (int k = a[2]; k <= b[2]; ++k)
             for (int j = a[1]; j <= b[1]; ++j)
                 for (int i = a[0]; i <= b[0]; ++i)
-                    for (int t : bins_[bin(i, j, k)]) out.push_back(t);
+                {
+                    const std::uint64_t key = bin(i, j, k);
+                    for (std::size_t h = slot(key); key_[h] != kEmpty; h = (h + 1) & mask_)
+                        if (key_[h] == key) {
+                            out.insert(out.end(), tri_.begin() + static_cast<std::ptrdiff_t>(begin_[h]),
+                                       tri_.begin() + static_cast<std::ptrdiff_t>(end_[h]));
+                            break;
+                        }
+                }
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());
         std::size_t n = 0;
@@ -736,6 +771,10 @@ public:
     }
 
 private:
+    static constexpr std::uint64_t kEmpty = ~std::uint64_t{0};
+    std::size_t slot(std::uint64_t key) const {
+        return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ULL) >> 17) & mask_;
+    }
     std::size_t bin(int i, int j, int k) const {
         return static_cast<std::size_t>(i) +
                static_cast<std::size_t>(n_[0]) *
@@ -751,7 +790,10 @@ private:
     D3 lo_;
     double h_ = 1;
     std::array<int, 3> n_{};
-    std::vector<std::vector<int>> bins_;
+    std::vector<int> tri_;  // triangles of every stored bin, bin after bin
+    std::vector<std::uint64_t> key_;
+    std::vector<std::size_t> begin_, end_;
+    std::size_t mask_ = 0;
 };
 
 struct RefinementBox {
@@ -992,7 +1034,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     auto stage = [&](const char* name) {
         if (!timing) return;
         const auto t = std::chrono::steady_clock::now();
-        std::cerr << "  [cut cells] " << name << " " << std::chrono::duration<double>(t - tPrev).count() << " s\n";
+        long rssKb = 0;  // resident memory (Linux)
+        if (std::FILE* f = std::fopen("/proc/self/status", "r")) {
+            char line[256];
+            while (std::fgets(line, sizeof line, f))
+                if (std::sscanf(line, "VmRSS: %ld", &rssKb) == 1) break;
+            std::fclose(f);
+        }
+        std::cerr << "  [cut cells] " << name << " " << std::chrono::duration<double>(t - tPrev).count() << " s, "
+                  << rssKb / 1024 << " MB resident\n";
         tPrev = t;
     };
     using mesher::Lattice;

@@ -429,6 +429,24 @@ by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
 
+### Meshing time and memory
+
+motorBike (simpleFoam tutorial levels, layers on), background cubes of 1,
+0.8 and 0.5 m. snappyHexMesh is OpenFOAM v1912's, serial; poly-hexcore
+on 1 and 4 CPU threads; peak resident memory (2026-12-24):
+
+| Background | snappyHexMesh cells | time | memory | poly-hexcore cells | time (1 / 4 threads) | memory (1 / 4 threads) |
+|---|---|---|---|---|---|---|
+| 1 m | 354k | 195 s | 0.79 GB | 435k | 31 / 25 s | 0.84 / 0.88 GB |
+| 0.8 m | 599k | 391 s | 1.22 GB | 719k | 49 / 40 s | 1.20 / 1.26 GB |
+| 0.5 m | 1.89M | 1481 s | 3.58 GB | 2.19M | 132 / 108 s | 2.80 / 3.01 GB |
+
+Poly-hexcore meshes 6 to 11 times faster on one thread and needs about
+the same memory per cell (1.3-1.9 kB). Most of its time is the cut-cell
+and layer stages, which run on one thread, so more threads help little.
+`VELA_PHC_TIMING=1` prints each cut-cell stage's time and resident
+memory.
+
 ### Matching snappyHexMesh's accuracy
 
 motorBike (simpleFoam tutorial, velaSimple 300 iterations on 4 CPU
