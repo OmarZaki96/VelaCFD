@@ -920,6 +920,20 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationPotentialFreeSurface"
+title = "OpenFOAM 13 potential free surface (isothermalFluid, static and moving box) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_potential_free_surface_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "foundationRigidBodyVoF"
+title = "OpenFOAM 13 floating box (incompressibleVoF, rigidBodyMotion, rigidBodyForces, rigidBodyState) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_rigid_body_vof_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"

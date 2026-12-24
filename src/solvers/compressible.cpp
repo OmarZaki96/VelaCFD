@@ -249,6 +249,15 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
     // its pressure work div(phi, p/rho).
     foundationStress_ = foundationPressureWork_ = io::foundationCompressibleForms();
+    // OpenFOAM 13 isothermalFluid: no energy equation (thermophysicalPredictor
+    // is thermo.correct()).
+    if (io::foundationDialect() && region.empty()) {
+        try {
+            isothermal_ = io::readDictionary(caseDir + "/system/controlDict")
+                              .getOrDefault<std::string>("solver", "") == "isothermalFluid";
+        } catch (const std::exception&) {
+        }
+    }
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -1300,6 +1309,10 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
 // ============================================================== energy
 
 void CompressibleSolver::solveEnergy(bool finalIter) {
+    if (isothermal_) {
+        thermo_->correct();
+        return;
+    }
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();

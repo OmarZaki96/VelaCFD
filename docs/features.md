@@ -26,8 +26,8 @@ fields (`tests/`).
 | `boundaryFoam` | steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar) | [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh), [`solvers/les_tutorials_validation.sh`](../tests/solvers/les_tutorials_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `buoyantBoussinesqPimpleFoam` | transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES) | [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`solvers/restart_validation.sh`](../tests/solvers/restart_validation.sh) |
 | `buoyantBoussinesqSimpleFoam` | steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES) | [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh) |
-| `buoyantPimpleFoam` | transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`functionObjects/hydrostatic_validation.sh`](../tests/functionObjects/hydrostatic_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 6 more |
-| `buoyantSimpleFoam` | steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`heatTransfer/solar_validation.sh`](../tests/heatTransfer/solar_validation.sh) and 3 more |
+| `buoyantPimpleFoam` | transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`functionObjects/hydrostatic_validation.sh`](../tests/functionObjects/hydrostatic_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 7 more |
+| `buoyantSimpleFoam` | steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`heatTransfer/solar_validation.sh`](../tests/heatTransfer/solar_validation.sh) and 4 more |
 | `cavitatingDyMFoam` | cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh) | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `cavitatingFoam` | transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `chemFoam` | single-cell chemistry at constant pressure or volume (initialConditions) | [`combustion/chem_validation.sh`](../tests/combustion/chem_validation.sh) |
@@ -364,6 +364,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `compressible::thermalBaffle1D<eConstSolidThermoPhysics>` | OpenFOAM 13 names of the same baffles |
 | `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` | temperature, compressible fluid solvers |
 | `compressible::thermalBaffle1D<hPowerSolidThermoPhysics>` | temperature, compressible fluid solvers |
+| `compressible::thermalShell` | OpenFOAM v2412 |
 | `compressible::turbulentTemperatureCoupledBaffleMixed` | multi-region cases |
 | `compressible::turbulentTemperatureRadCoupledMixed` | multi-region cases |
 | `compressible::turbulentTemperatureTwoPhaseRadCoupledMixed` | chtMultiRegionTwoPhaseEulerFoam cases |

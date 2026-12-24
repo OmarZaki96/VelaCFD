@@ -1126,6 +1126,31 @@ std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras
     return g.faces;
 }
 
+io::Zone generateFaceZone(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& dict,
+                          const std::string& name, const std::string& caseDir) {
+    // generatedZoneSet::read with a zone type: zoneType added to the copy;
+    // the zone keeps its flips and orientation.
+    const MeshGeometry geo = computeGeometry(mesh);
+    io::MeshExtras ex = extras;
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &ex;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    io::Dictionary d = dict;
+    if (!d.found("zoneType")) d.setText("zoneType", "face");
+    const std::string zoneName = d.getOrDefault<std::string>("name", name);
+    const ZoneSet zs = generate(name, d, d.get<std::string>("type"), c);
+    if (!zs.faces) throw std::runtime_error(dict.path() + ": not a face zone");
+    return io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented};
+}
+
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                          const std::string& caseDir, const std::string& dictPath) {
     const MeshGeometry geo = computeGeometry(mesh);

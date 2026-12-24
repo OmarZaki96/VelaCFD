@@ -5,7 +5,6 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -389,7 +388,8 @@ const std::vector<Application> applications = {
     {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
      "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
-     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects (-functionObjects), "
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects "
+     "(-functionObjects), "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
@@ -834,8 +834,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         try {
             const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
             for (const io::Entry* e : fm.entries())
-                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" &&
-                    type == "heRhoThermo")
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && type == "heRhoThermo")
                     return steady ? "simpleReactingParcelFoam" : "reactingParcelFoam";
         } catch (const std::exception&) {
         }
@@ -846,8 +845,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
             try {
                 const io::Dictionary cp = io::readDictionary(caseDir + "/constant/combustionProperties");
                 const std::string m = cp.getOrDefault<std::string>("combustionModel", "none");
-                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")
-                    return "fireFoam";
+                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion") return "fireFoam";
             } catch (const std::exception&) {
             }
         }

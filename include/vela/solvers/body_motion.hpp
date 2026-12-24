@@ -108,6 +108,22 @@ public:
         std::array<double, 9> orientation{};
     };
     virtual bool sixDoFState(SixDoFState& /*out*/) const { return false; }
+    // rigidBodyMotion: the current origin of the named body's frame
+    // (OpenFOAM's rigidBodyMotion::X0(body).r()); false for other motions or
+    // an unknown body.
+    virtual bool bodyOrigin(const std::string& /*body*/, Vec3& /*out*/) const { return false; }
+    // rigidBodyMotion: the state OpenFOAM 13's rigidBodyState function
+    // object reports for each moving body, in body order: the origin of the
+    // body frame, the rotation E from global to body axes (row-major,
+    // OpenFOAM's X0(body).E()), and the angular velocity and the velocity of
+    // the origin in global axes (OpenFOAM's v(body, Zero)). False for other
+    // motions.
+    struct BodyState {
+        std::string name;
+        std::array<double, 3> origin{}, omega{}, velocity{};
+        std::array<double, 9> E{};
+    };
+    virtual bool bodyStates(std::vector<BodyState>& /*out*/) const { return false; }
 };
 
 }  // namespace vela::solvers
