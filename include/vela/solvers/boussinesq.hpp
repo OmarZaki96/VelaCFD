@@ -43,6 +43,9 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rhok_; }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    // -postProcess: T (and alphat, p where written) of each time; rhok
+    // follows T.
+    void reloadExtraFields(const std::string& t) override;
     const io::Dictionary& algorithmDict() const;
 
     scalar beta_ = 0, TRef_ = 0, Pr_ = 1, Prt_ = 1;

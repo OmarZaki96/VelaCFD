@@ -1,0 +1,1 @@
+- `vela -postProcess` on buoyantBoussinesqSimpleFoam/PimpleFoam cases now reads `T` (and `alphat`, `p`) of every processed time; before, all times after the first were evaluated with the first time's temperature.
