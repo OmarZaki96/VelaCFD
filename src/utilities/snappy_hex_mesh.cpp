@@ -5543,7 +5543,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // refinementSurfaces ignores region keys that match no region.
                 surfaces.push_back(rs);
             }
-            if (!unused.empty()) io::refuse(kTool, "refinementSurfaces entries that name no geometry");
+            if (!unused.empty()) {
+                // v2412 warns about them (refinementSurfaces.C line 523).
+                if (of13 || !io::v2412Dialect() || !dictPath.empty())
+                    io::refuse(kTool, "refinementSurfaces entries that name no geometry");
+                const int a = dictStartLine(*sd), b = dictEndLine(*sd);
+                std::cerr << "--> FOAM Warning : \n";
+                std::cout << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
+                             "const Foam::dictionary&, Foam::label, bool)\n    in file "
+                             "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
+                             "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
+                          << (a < 0   ? std::string()
+                              : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
+                                      : " at line " + std::to_string(a))
+                          << "\n    Not all entries in refinementSurfaces dictionary were used. The following entries "
+                             "were not used : "
+                          << unused.size() << "(";
+                bool firstName = true;
+                for (const std::string& n : unused) {  // (sortedToc)
+                    std::cout << (firstName ? "" : " ") << n;
+                    firstName = false;
+                }
+                std::cout << ")\n";
+            }
         }
         label nGlobalRegions = 0;
         for (RefSurface& rs : surfaces) {
@@ -5931,7 +5953,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Vec3& b = sh.tp[static_cast<std::size_t>(f[1])];
                 const Vec3& c = sh.tp[static_cast<std::size_t>(f[2])];
                 const Vec3 ctr = (1.0 / 3.0) * (a + b + c);  // triFace::centre
-                minLevelField[t] = rs.regions[static_cast<std::size_t>(sh.treg[t])].minLevel;
+                // v2412: the region of the triangle NEAREST to the centre
+                // (within the bounding sphere), which on overlapping or
+                // touching surfaces need not be the triangle itself.
+                label regT = static_cast<label>(t);
+                if (!of13Mode()) {
+                    double r2 = 0.0;
+                    for (label q : f) {
+                        const Vec3 d = ctr - sh.tp[static_cast<std::size_t>(q)];
+                        r2 = std::max(r2, dotV(d, d));
+                    }
+                    const LineHit nh = nearestOnShape(sh, ctr, r2 + 1e-30);
+                    if (nh.hit) regT = nh.index;
+                }
+                minLevelField[t] =
+                    rs.regions[static_cast<std::size_t>(sh.treg[static_cast<std::size_t>(regT)])].minLevel;
                 shellLevel[t] = shellLevelAt(ctr, minLevelField[t]);
             }
             std::vector<label> minPointLevel(sh.tp.size(), std::numeric_limits<label>::max());
@@ -17869,7 +17905,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::WriteOptions o = wo;
                 o.binary = false;
                 fs::create_directories(outDir / "sets");
-                std::string s = io::fileHeader("faceSet", location0 + "/sets", "wrongFaces", o);
+                // (v2412: the header keeps the case's format, the labels as text.)
+                io::WriteOptions ho = o;
+                if (!of13Mode() && io::v2412Dialect()) ho.binary = wo.binary;
+                std::string s = io::fileHeader("faceSet", location0 + "/sets", "wrongFaces", ho);
                 s += labelListText(labels);
                 s += io::fileFooter();
                 io::writeFileContents((outDir / "sets" / "wrongFaces").string(), s, false);
