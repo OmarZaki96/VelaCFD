@@ -1,0 +1,557 @@
+tutorial,status,reason
+DNS/dnsFoam/boxTurb16,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+IO/cavity_parProfiling,matches,
+IO/fileHandler,matches,
+IO/fileHandler/machineA/fileHandler,matches,
+IO/systemCall,matches,
+basic/chtMultiRegionFoam/2DImplicitCyclic,matches,
+basic/laplacianFoam/flange,matches,
+basic/laplacianFoam/implicitAMI-nonblocking,matches,
+basic/laplacianFoam/multiWorld1/common,matches,
+basic/laplacianFoam/multiWorld1/left,matches,
+basic/laplacianFoam/multiWorld1/right,matches,
+basic/laplacianFoam/multiWorld2/common,matches,
+basic/laplacianFoam/multiWorld2/slab1,matches,
+basic/laplacianFoam/multiWorld2/slab2,matches,
+basic/laplacianFoam/multiWorld2/slab3,matches,
+basic/laplacianFoam/multiWorld2/slab4,matches,
+basic/laplacianFoam/multiWorld2/top,matches,
+basic/laplacianFoam/twoBlocks-processorAgglom,matches,
+basic/overLaplacianDyMFoam/heatTransfer,matches,
+basic/overLaplacianDyMFoam/heatTransferFluxConservation1D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+basic/overPotentialFoam/cylinder/cylinderAndBackground,matches,
+basic/overPotentialFoam/cylinder/cylinderMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+basic/potentialFoam/cylinder,matches,
+basic/potentialFoam/pitzDaily,matches,
+basic/scalarTransportFoam/movingSource,matches,
+basic/scalarTransportFoam/pitzDaily,matches,
+basic/scalarTransportFoam/pitzDaily-stepFunction,matches,
+basic/simpleFoam/implicitAMI,matches,
+combustion/PDRFoam/flamePropagationWithObstacles,matches,
+combustion/PDRFoam/pipeLattice,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+combustion/XiDyMFoam/annularCombustorTurbine,runs,Runs with VelaCFD's own mesher; meshes differ by design.
+combustion/XiDyMFoam/oscillatingCylinder,matches,
+combustion/XiEngineFoam/kivaTest,matches,
+combustion/XiFoam/RAS/moriyoshiHomogeneous,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+combustion/XiFoam/RAS/moriyoshiHomogeneousHydrogen,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+combustion/XiFoam/RAS/moriyoshiHomogeneousPart2,matches,
+combustion/XiFoam/RAS/moriyoshiHomogeneousPart2/moriyoshiHomogeneous,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+combustion/chemFoam/gri,matches,
+combustion/chemFoam/h2,matches,
+combustion/chemFoam/ic8h18,matches,
+combustion/chemFoam/ic8h18_TDAC,matches,
+combustion/chemFoam/nc7h16,matches,
+combustion/coldEngineFoam/freePiston,matches,
+combustion/fireFoam/LES/compartmentFire,matches,
+combustion/fireFoam/LES/flameSpreadWaterSuppressionPanel,matches,
+combustion/fireFoam/LES/oppositeBurningPanels,matches,
+combustion/fireFoam/LES/simplePMMApanel,matches,
+combustion/fireFoam/LES/smallPoolFire2D,matches,
+combustion/fireFoam/LES/smallPoolFire3D,matches,
+combustion/reactingFoam/RAS/DLR_A_LTS,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+combustion/reactingFoam/RAS/SandiaD_LTS,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+combustion/reactingFoam/RAS/chokedNozzle,matches,
+combustion/reactingFoam/RAS/membrane,matches,
+combustion/reactingFoam/laminar/counterFlowFlame2D,matches,
+combustion/reactingFoam/laminar/counterFlowFlame2DLTS,matches,
+combustion/reactingFoam/laminar/counterFlowFlame2DLTS_GRI_TDAC,matches,
+combustion/reactingFoam/laminar/counterFlowFlame2D_GRI,matches,
+combustion/reactingFoam/laminar/counterFlowFlame2D_GRI_TDAC,matches,
+combustion/rhoReactingFoam/groundAbsorption,matches,
+compressible/acousticFoam/obliqueAirJet/main,runs-open,Runs; the difference from OpenFOAM is still being investigated.
+compressible/acousticFoam/obliqueAirJet/precursor,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+compressible/overRhoPimpleDyMFoam/twoSimpleRotors,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+compressible/overRhoSimpleFoam/hotCylinder/cylinderAndBackground,openfoam-fails,OpenFOAM v2412 rejects the tutorial's DILU preconditioner on a symmetric matrix.
+compressible/overRhoSimpleFoam/hotCylinder/cylinderMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+compressible/rhoCentralFoam/LadenburgJet60psi,matches,
+compressible/rhoCentralFoam/biconic25-55Run35,openfoam-fails,OpenFOAM v2412's wedge-plane alignment check stops the run.
+compressible/rhoCentralFoam/forwardStep,matches,
+compressible/rhoCentralFoam/movingCone,matches,
+compressible/rhoCentralFoam/obliqueShock,matches,
+compressible/rhoCentralFoam/shockTube,matches,
+compressible/rhoCentralFoam/wedge15Ma5,matches,
+compressible/rhoPimpleAdiabaticFoam/rutlandVortex2D,matches,
+compressible/rhoPimpleFoam/LES/pitzDaily,matches,
+compressible/rhoPimpleFoam/RAS/TJunction,matches,
+compressible/rhoPimpleFoam/RAS/TJunctionAverage,matches,
+compressible/rhoPimpleFoam/RAS/aerofoilNACA0012,matches,
+compressible/rhoPimpleFoam/RAS/angledDuct,matches,
+compressible/rhoPimpleFoam/RAS/angledDuctLTS,matches,
+compressible/rhoPimpleFoam/RAS/annularThermalMixer,matches,
+compressible/rhoPimpleFoam/RAS/cavity,matches,
+compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq,refused-next,Support is written and matches OpenFOAM; waiting for review.
+compressible/rhoPimpleFoam/RAS/mixerVessel2D,matches,
+compressible/rhoPimpleFoam/RAS/squareBendLiq,matches,
+compressible/rhoPimpleFoam/laminar/helmholtzResonance,matches,
+compressible/rhoPimpleFoam/laminar/helmholtzResonance/modelled,matches,
+compressible/rhoPimpleFoam/laminar/helmholtzResonance/resolved,matches,
+compressible/rhoPimpleFoam/laminar/sineWaveDamping,matches,
+compressible/rhoPorousSimpleFoam/angledDuct/explicit,matches,
+compressible/rhoPorousSimpleFoam/angledDuct/implicit,matches,
+compressible/rhoSimpleFoam/aerofoilNACA0012,matches,
+compressible/rhoSimpleFoam/angledDuctExplicitFixedCoeff,matches,
+compressible/rhoSimpleFoam/gasMixing/injectorPipe,matches,
+compressible/rhoSimpleFoam/squareBend,refused-next,Support is written and matches OpenFOAM; waiting for review.
+compressible/rhoSimpleFoam/squareBendLiq,refused-next,Support is written and matches OpenFOAM; waiting for review.
+compressible/rhoSimpleFoam/squareBendLiqNoNewtonian,matches,
+compressible/sonicDyMFoam/movingCone,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+compressible/sonicFoam/RAS/nacaAirfoil,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+compressible/sonicFoam/RAS/prism,matches,
+compressible/sonicFoam/laminar/forwardStep,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+compressible/sonicFoam/laminar/shockTube,matches,
+compressible/sonicLiquidFoam/decompressionTank,matches,
+compressible/sonicLiquidFoam/decompressionTankFine,matches,
+discreteMethods/dsmcFoam/freeSpacePeriodic,matches,
+discreteMethods/dsmcFoam/freeSpaceStream,matches,
+discreteMethods/dsmcFoam/supersonicCorner,matches,
+discreteMethods/dsmcFoam/wedge15Ma5,matches,
+discreteMethods/molecularDynamics/mdEquilibrationFoam/periodicCubeArgon,matches,
+discreteMethods/molecularDynamics/mdEquilibrationFoam/periodicCubeWater,matches,
+discreteMethods/molecularDynamics/mdFoam/nanoNozzle,matches,
+electromagnetics/electrostaticFoam/chargedWire,matches,
+electromagnetics/mhdFoam/hartmann,matches,
+financial/financialFoam/europeanCall,matches,
+finiteArea/liquidFilmFoam/cylinder,matches,
+finiteArea/sphereSurfactantFoam/sphereTransport,matches,
+finiteArea/surfactantFoam/planeTransport,matches,
+heatTransfer/buoyantBoussinesqPimpleFoam/BenardCells,matches,
+heatTransfer/buoyantBoussinesqPimpleFoam/hotRoom,matches,
+heatTransfer/buoyantBoussinesqSimpleFoam/hotRoom,matches,
+heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges,matches,
+heatTransfer/buoyantPimpleFoam/hotRoom,matches,
+heatTransfer/buoyantPimpleFoam/hotRoomWithThermalShell,matches,
+heatTransfer/buoyantPimpleFoam/thermocoupleTestCase,matches,
+heatTransfer/buoyantSimpleFoam/buoyantCavity,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+heatTransfer/buoyantSimpleFoam/circuitBoardCooling,matches,
+heatTransfer/buoyantSimpleFoam/comfortHotRoom,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+heatTransfer/buoyantSimpleFoam/hotRadiationRoom,matches,
+heatTransfer/buoyantSimpleFoam/hotRadiationRoomFvDOM,matches,
+heatTransfer/buoyantSimpleFoam/roomWithThickCeiling,matches,
+heatTransfer/buoyantSimpleFoam/simpleCarSolarPanel,matches,
+heatTransfer/chtMultiRegionFoam/externalCoupledHeater,matches,
+heatTransfer/chtMultiRegionFoam/externalSolarLoad,matches,
+heatTransfer/chtMultiRegionFoam/multiRegionHeater,matches,
+heatTransfer/chtMultiRegionFoam/reverseBurner,matches,
+heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater,matches,
+heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeaterImplicit,matches,
+heatTransfer/chtMultiRegionFoam/windshieldCondensation,matches,
+heatTransfer/chtMultiRegionFoam/windshieldDefrost,matches,
+heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet,matches-next,
+heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater,matches,
+heatTransfer/chtMultiRegionSimpleFoam/heatExchanger,matches,
+heatTransfer/chtMultiRegionSimpleFoam/jouleHeatingSolid,matches,
+heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation,matches,
+heatTransfer/chtMultiRegionTwoPhaseEulerFoam/solidQuenching2D,matches,
+heatTransfer/overBuoyantPimpleDyMFoam/movingBox,matches,
+heatTransfer/solidFoam/movingCone,matches,
+incompressible/SRFPimpleFoam/rotor2D,matches,
+incompressible/SRFSimpleFoam/mixer,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/motorBike,not-checked,Did not finish within the time limit of the comparison run.
+incompressible/adjointOptimisationFoam/sensitivityMaps/naca0012/laminar/drag,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/naca0012/laminar/lift,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/naca0012/laminar/moment,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/naca0012/turbulent/liftFullSetup,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/naca0012/turbulent/liftMinimumSetup,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/sbend/laminar,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/sbend/turbulent/highRe,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/sbend/turbulent/lowRe/multiPoint,matches,
+incompressible/adjointOptimisationFoam/sensitivityMaps/sbend/turbulent/lowRe/singlePoint,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/fork-uneven/flowRate,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/fork-uneven/flowRatePartition,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/fork-uneven/uniformityPatch,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/motorBike,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+incompressible/adjointOptimisationFoam/shapeOptimisation/naca0012/kOmegaSST/lift,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/naca0012/laminar/drag/primalAdjoint,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/naca0012/laminar/lift/opt/constraintProjection,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/naca0012/laminar/moment/primalAdjoint,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/naca0012/laminar/multipleConstraints,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/laminar/opt/constrained/SQP,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS-transformBox,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/laminar/opt/unconstrained/losses/SD,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/laminar/opt/unconstrained/uniformityCellZone,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-continuation,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-oneGo,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/multiPoint,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op1,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op2,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/opt/powerDissipation,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/primalAdjoint,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/SA/primalAdjointFullSetup,matches,
+incompressible/adjointOptimisationFoam/shapeOptimisation/sbend/turbulent/kOmegaSST/opt,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x/reEval,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x_massConstr,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x_massConstr/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-30-70,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-30-70/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-50-50,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-50-50/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-70-30,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-70-30/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity-SQP,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity-SQP-extraVars/reEval,openfoam-fails,OpenFOAM v2412 cannot set a pressure reference cell when this re-evaluation runs on its own.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity-SQP/reEval,openfoam-fails,OpenFOAM v2412 cannot set a pressure reference cell when this re-evaluation runs on its own.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity/reEval,openfoam-fails,OpenFOAM v2412 cannot set a pressure reference cell when this re-evaluation runs on its own.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass/reEval,openfoam-fails,OpenFOAM v2412 cannot set a pressure reference cell when this re-evaluation runs on its own.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/3DBox/losses/reEval,openfoam-fails,OpenFOAM v2412 cannot set a pressure reference cell when this re-evaluation runs on its own.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_05x_NB_01,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_05x_NB_01/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_10x_NB_01,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_10x_NB_01/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_10x_NB_02/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_20x_NB_01,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_20x_NB_01/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/losses-massConstr,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/losses-massConstr/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/losses/reEval,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/uniformity-losses/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses-massConstr,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses-massConstr/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/uniformity-losses,matches,
+incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/uniformity-losses/reEval,not-a-case,Re-evaluates the result of another tutorial's optimisation; checked with that tutorial.
+incompressible/adjointShapeOptimizationFoam/pitzDaily,matches,
+incompressible/boundaryFoam/steadyBoundaryLayer/setups.orig/common,matches,
+incompressible/icoFoam/cavity/cavity,matches,
+incompressible/icoFoam/cavity/cavityClipped,matches,
+incompressible/icoFoam/cavity/cavityFine,matches,
+incompressible/icoFoam/cavity/cavityGrade,matches,
+incompressible/icoFoam/cavity/cavityHighRe,matches,
+incompressible/icoFoam/cavityMappingTest,matches,
+incompressible/icoFoam/elbow,matches,
+incompressible/lumpedPointMotion/bridge/steady,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/lumpedPointMotion/building/steady,matches,
+incompressible/nonNewtonianIcoFoam/offsetCylinder,matches,
+incompressible/overPimpleDyMFoam/cylinder/cylinderAndBackground,matches,
+incompressible/overPimpleDyMFoam/cylinder/cylinderMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+incompressible/overPimpleDyMFoam/rotatingSquare,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/overPimpleDyMFoam/simpleRotor,matches,
+incompressible/overPimpleDyMFoam/twoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/overSimpleFoam/aeroFoil/aeroFoil_overset,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/overSimpleFoam/aeroFoil/aeroFoil_snappyHexMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+incompressible/overSimpleFoam/aeroFoil/background_overset,matches,
+incompressible/overSimpleFoam/aeroFoil/background_snappyHexMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+incompressible/pimpleFoam/LES/NACA4412,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+incompressible/pimpleFoam/LES/decayIsoTurb,matches,
+incompressible/pimpleFoam/LES/periodicHill/steadyState,matches,
+incompressible/pimpleFoam/LES/periodicHill/transient,matches,
+incompressible/pimpleFoam/LES/periodicPlaneChannel,matches,
+incompressible/pimpleFoam/LES/planeChannel/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase,matches-next,
+incompressible/pimpleFoam/LES/surfaceMountedCube/initChannel,matches,
+incompressible/pimpleFoam/LES/vortexShed,matches,
+incompressible/pimpleFoam/LES/wallMountedHump/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/pimpleFoam/RAS/TJunction,matches,
+incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTransport,matches,
+incompressible/pimpleFoam/RAS/TJunctionFan,matches,
+incompressible/pimpleFoam/RAS/TJunctionSwitching,matches,
+incompressible/pimpleFoam/RAS/axialTurbine_rotating_oneBlade,matches,
+incompressible/pimpleFoam/RAS/ellipsekkLOmega,matches,
+incompressible/pimpleFoam/RAS/oscillatingInletACMI2D,matches,
+incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D,matches,
+incompressible/pimpleFoam/RAS/pitzDaily,matches,
+incompressible/pimpleFoam/RAS/propeller,matches,
+incompressible/pimpleFoam/RAS/rotatingFanInRoom,matches,
+incompressible/pimpleFoam/RAS/wingMotion/wingMotion2D_pimpleFoam,matches,
+incompressible/pimpleFoam/RAS/wingMotion/wingMotion2D_simpleFoam,matches,
+incompressible/pimpleFoam/RAS/wingMotion/wingMotion_snappyHexMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+incompressible/pimpleFoam/laminar/contactAngleCavity,matches,
+incompressible/pimpleFoam/laminar/contaminatedDroplet2D,matches,
+incompressible/pimpleFoam/laminar/cylinder2D,matches,
+incompressible/pimpleFoam/laminar/filmPanel0,matches,
+incompressible/pimpleFoam/laminar/inclinedPlaneFilm,matches,
+incompressible/pimpleFoam/laminar/mixerVesselAMI2D/mixerVesselAMI2D,matches,
+incompressible/pimpleFoam/laminar/mixerVesselAMI2D/mixerVesselAMI2D-topologyChange,refused,Not supported yet (dynamicMesh): constant/dynamicMeshDict selects a moving or changing mesh (dynamicMotionSolverFvMeshAMI)
+incompressible/pimpleFoam/laminar/movingCone,matches,
+incompressible/pimpleFoam/laminar/planarContraction,matches,
+incompressible/pimpleFoam/laminar/planarPoiseuille/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/pimpleFoam/laminar/sloshing2D,matches,
+incompressible/pisoFoam/LES/motorBike/motorBike,matches,
+incompressible/pisoFoam/LES/pitzDaily,matches,
+incompressible/pisoFoam/LES/pitzDailyMapped,matches,
+incompressible/pisoFoam/RAS/cavity,matches,
+incompressible/pisoFoam/RAS/cavityCoupledU,matches,
+incompressible/pisoFoam/laminar/porousBlockage,matches,
+incompressible/porousSimpleFoam/angledDuct/explicit,matches,
+incompressible/porousSimpleFoam/angledDuct/implicit,matches,
+incompressible/porousSimpleFoam/straightDuctImplicit,matches,
+incompressible/shallowWaterFoam/squareBump,matches,
+incompressible/simpleFoam/T3A,matches,
+incompressible/simpleFoam/airFoil2D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/simpleFoam/backwardFacingStep2D,matches,
+incompressible/simpleFoam/bump2D/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/simpleFoam/mixerVessel2D,matches,
+incompressible/simpleFoam/motorBike,matches-next,
+incompressible/simpleFoam/pipeCyclic,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+incompressible/simpleFoam/pitzDaily,matches,
+incompressible/simpleFoam/pitzDailyExptInlet,matches,
+incompressible/simpleFoam/pitzDaily_fused,matches,
+incompressible/simpleFoam/rotatingCylinders,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+incompressible/simpleFoam/rotorDisk,matches,
+incompressible/simpleFoam/simpleCar,matches,
+incompressible/simpleFoam/squareBend,matches,
+incompressible/simpleFoam/turbineSiting,matches-next,
+incompressible/simpleFoam/turbulentFlatPlate/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+incompressible/simpleFoam/windAroundBuildings,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+lagrangian/DPMFoam/Goldschmidt,matches,
+lagrangian/MPPICDyMFoam/column,matches,
+lagrangian/MPPICDyMFoam/denseRotor2DAMI,matches,
+lagrangian/MPPICFoam/Goldschmidt,matches,
+lagrangian/MPPICFoam/column,matches,
+lagrangian/MPPICFoam/cyclone,matches,
+lagrangian/MPPICFoam/injectionChannel,matches,
+lagrangian/coalChemistryFoam/simplifiedSiwek,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+lagrangian/icoUncoupledKinematicParcelDyMFoam/mixerVesselAMI2D,matches,
+lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperEmptying,matches,
+lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState,matches,
+lagrangian/kinematicParcelFoam/drippingChair,runs,"Runs; too large to compare beyond the first steps, which match."
+lagrangian/kinematicParcelFoam/particleDrag/parcelInBox,matches,
+lagrangian/kinematicParcelFoam/pitzDailyWithSprinklers,matches,
+lagrangian/kinematicParcelFoam/spinningDisk,refused-next,Support is written and matches OpenFOAM; waiting for review.
+lagrangian/reactingHeterogenousParcelFoam/rectangularDuct,matches,
+lagrangian/reactingParcelFoam/airRecirculationRoom/steady,matches,
+lagrangian/reactingParcelFoam/airRecirculationRoom/transient,matches-next,
+lagrangian/reactingParcelFoam/counterFlowFlame2DLTS,matches,
+lagrangian/reactingParcelFoam/cylinder,matches,
+lagrangian/reactingParcelFoam/filter,matches,
+lagrangian/reactingParcelFoam/hotBoxes,matches,
+lagrangian/reactingParcelFoam/liquidFilmStepWithSprinklers,matches,
+lagrangian/reactingParcelFoam/movingInjectorBox,matches,
+lagrangian/reactingParcelFoam/parcelInBox,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+lagrangian/reactingParcelFoam/rectangularChannel,matches,
+lagrangian/reactingParcelFoam/recycleParticles,matches,
+lagrangian/reactingParcelFoam/rivuletPanel,matches,
+lagrangian/reactingParcelFoam/splashPanel,matches,
+lagrangian/reactingParcelFoam/splashPanelFilm,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+lagrangian/reactingParcelFoam/verticalChannel,matches,
+lagrangian/reactingParcelFoam/verticalChannelLTS,openfoam-fails,OpenFOAM v2412 stops at the first time step.
+lagrangian/simpleReactingParcelFoam/verticalChannel,matches,
+lagrangian/sprayFoam/aachenBomb,refused-next,Support is written and matches OpenFOAM; waiting for review.
+lagrangian/uncoupledKinematicParcelDyMFoam/rotor2DAMI,matches,
+mesh/PDRblockMesh/box0,matches,
+mesh/blockMesh/mergePairs,matches,
+mesh/blockMesh/pipe,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/blockMesh/sphere,matches,
+mesh/blockMesh/sphere7,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/blockMesh/sphere7ProjectedEdges,matches,
+mesh/blockMesh/spheroid7Projected,matches,
+mesh/blockMesh/spheroidProjected,matches,
+mesh/createPatch/TJunctionSwitching_createPatch,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/TJunctionSwitching_createPatch/bottom,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/TJunctionSwitching_createPatch/central,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/TJunctionSwitching_createPatch/inlet,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/TJunctionSwitching_createPatch/top,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/multiRegionHeater_autoPatch,matches,
+mesh/extrudeMesh/faceZoneExtrusion,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/extrudeMesh/polyline,matches,
+mesh/foamyHexMesh/blob,runs,Runs with VelaCFD's own mesher; meshes differ by design.
+mesh/foamyHexMesh/flange,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+mesh/foamyHexMesh/mixerVessel,openfoam-fails,"OpenFOAM v2412's foamyHexMesh crashes, so the tutorial has no mesh."
+mesh/foamyHexMesh/simpleShapes,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+mesh/foamyQuadMesh/OpenCFD,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+mesh/foamyQuadMesh/jaggedBoundary,runs,Runs with VelaCFD's own mesher; meshes differ by design.
+mesh/foamyQuadMesh/square,runs,Runs with VelaCFD's own mesher; meshes differ by design.
+mesh/moveDynamicMesh/SnakeRiverCanyon,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+mesh/moveDynamicMesh/badMove,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/bendJunction,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/faceZoneBlock,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/relativeMotion/box2D_moveDynamicMesh,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/twistingColumn,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/parallel/cavity,matches,
+mesh/parallel/filter,matches,
+mesh/polyDualMesh/missingCorner,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/refineMesh/refineFieldDirs,refused,"Not supported yet (application): refineMesh is not supported yet. Supported: icoUncoupledKinematicParcelDyMFoam, uncoupledKinemat"
+mesh/snappyHexMesh/addLayersToFaceZone,matches,
+mesh/snappyHexMesh/aerofoilNACA0012_directionalRefinement,matches,
+mesh/snappyHexMesh/airfoilWithLayers,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+mesh/snappyHexMesh/block_with_curvature,matches,
+mesh/snappyHexMesh/distributedTriSurfaceMesh,not-checked,Too large to compare on the test machine.
+mesh/snappyHexMesh/flange,matches,
+mesh/snappyHexMesh/gap_detection,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/snappyHexMesh/insidePoints,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/snappyHexMesh/motorBike_leakDetection,matches-next,
+mesh/snappyHexMesh/opposite_walls,matches,
+mesh/snappyHexMesh/rotated_block,matches-next,
+mesh/snappyHexMesh/sphere_gapClosure,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/snappyHexMesh/sphere_multiRegion,matches,
+mesh/stitchMesh/simple-cube1,matches,
+multiphase/MPPICInterFoam/twoPhasePachuka,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
+multiphase/cavitatingFoam/LES/throttle,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/cavitatingFoam/LES/throttle3D,matches,
+multiphase/cavitatingFoam/RAS/throttle,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/compressibleInterDyMFoam/laminar/sloshingTank2D,matches,
+multiphase/compressibleInterDyMFoam/laminar/sphereDrop,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/compressibleInterFoam/laminar/climbingRod,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/compressibleInterFoam/laminar/depthCharge2D,matches,
+multiphase/compressibleInterFoam/laminar/depthCharge3D,matches,
+multiphase/compressibleInterFoam/laminar/waterCooler/fluid,matches,
+multiphase/compressibleInterFoam/laminar/waterCooler/solid,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/compressibleInterIsoFoam/laminar/climbingRod,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/compressibleInterIsoFoam/laminar/depthCharge2D,matches,
+multiphase/compressibleInterIsoFoam/laminar/depthCharge3D,matches,
+multiphase/compressibleMultiphaseInterFoam/laminar/damBreak4phase,matches,
+multiphase/driftFluxFoam/RAS/dahl,matches,
+multiphase/driftFluxFoam/RAS/mixerVessel2D,matches,
+multiphase/driftFluxFoam/RAS/tank3D,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/icoReactingMultiphaseInterFoam/evaporationMultiComponent,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent,matches,
+multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D,matches,
+multiphase/icoReactingMultiphaseInterFoam/oxideFormation,matches,
+multiphase/icoReactingMultiphaseInterFoam/poolEvaporation,refused,"Not supported yet (externalWallHeatFluxTemperature): patch left: supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only"
+multiphase/icoReactingMultiphaseInterFoam/poolEvaporationMultiComponent,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/icoReactingMultiphaseInterFoam/solidMelting2D,matches,
+multiphase/interCondensatingEvaporatingFoam/condensatingVessel,matches,
+multiphase/interFoam/LES/nozzleFlow2D,matches,
+multiphase/interFoam/RAS/DTCHull,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/RAS/DTCHullMoving,matches,
+multiphase/interFoam/RAS/angledDuct,matches,
+multiphase/interFoam/RAS/damBreak/damBreak,matches,
+multiphase/interFoam/RAS/damBreakLeakage,matches,
+multiphase/interFoam/RAS/damBreakPorousBaffle,matches,
+multiphase/interFoam/RAS/electrostaticDeposition,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/RAS/floatingObject,runs-open,Runs; the difference from OpenFOAM is still being investigated.
+multiphase/interFoam/RAS/mixerVesselAMI,matches,
+multiphase/interFoam/RAS/motorBike,matches,
+multiphase/interFoam/RAS/waterChannel,matches,
+multiphase/interFoam/RAS/weirOverflow,matches,
+multiphase/interFoam/laminar/capillaryRise,matches,
+multiphase/interFoam/laminar/damBreak/damBreak,matches,
+multiphase/interFoam/laminar/damBreakPermeable,matches,
+multiphase/interFoam/laminar/damBreakWithObstacle,matches,
+multiphase/interFoam/laminar/mixerVessel2D,matches,
+multiphase/interFoam/laminar/oscillatingBox,matches,
+multiphase/interFoam/laminar/sloshingCylinder,matches,
+multiphase/interFoam/laminar/sloshingTank2D,matches,
+multiphase/interFoam/laminar/sloshingTank2D3DoF,matches,
+multiphase/interFoam/laminar/sloshingTank3D,matches,
+multiphase/interFoam/laminar/sloshingTank3D3DoF,matches,
+multiphase/interFoam/laminar/sloshingTank3D6DoF,matches,
+multiphase/interFoam/laminar/testTubeMixer,matches,
+multiphase/interFoam/laminar/vofToLagrangian/eulerianInjection,matches,
+multiphase/interFoam/laminar/vofToLagrangian/lagrangianDistributionInjection,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interFoam/laminar/vofToLagrangian/lagrangianParticleInjection,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interFoam/laminar/waves/cnoidal,matches,
+multiphase/interFoam/laminar/waves/irregularMultiDirection,matches,
+multiphase/interFoam/laminar/waves/mangroveInteraction,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/laminar/waves/solitary,openfoam-fails,OpenFOAM v2412's Boussinesq solitary wave model hits a floating-point exception at the first wave update.
+multiphase/interFoam/laminar/waves/solitaryGrimshaw,openfoam-fails,OpenFOAM v2412's Grimshaw wave model hits a floating-point exception at the first wave update.
+multiphase/interFoam/laminar/waves/solitaryMcCowan,openfoam-fails,"The McCowan wave model's Newton iterations diverge, in OpenFOAM v2412 and in VelaCFD alike."
+multiphase/interFoam/laminar/waves/stokesI,matches,
+multiphase/interFoam/laminar/waves/stokesII,matches,
+multiphase/interFoam/laminar/waves/stokesV,openfoam-fails,OpenFOAM v2412's StokesV wave model hits a floating-point exception at the first wave update.
+multiphase/interFoam/laminar/waves/streamFunction,matches,
+multiphase/interFoam/laminar/waves/waveMakerFlap,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/laminar/waves/waveMakerMultiPaddleFlap,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/laminar/waves/waveMakerMultiPaddlePiston,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/laminar/waves/waveMakerPiston,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interFoam/laminar/waves/waveMakerSolitary,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interIsoFoam/damBreak,matches,
+multiphase/interIsoFoam/damBreakWithObstacle,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interIsoFoam/discInConstantFlow,matches,
+multiphase/interIsoFoam/discInConstantFlowCyclicBCs,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interIsoFoam/discInConstantPorousFlow,matches,
+multiphase/interIsoFoam/discInReversedVortexFlow,matches,
+multiphase/interIsoFoam/iobasin,matches,
+multiphase/interIsoFoam/notchedDiscInSolidBodyRotation,matches,
+multiphase/interIsoFoam/sloshingTank2D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interIsoFoam/sphereInReversedVortexFlow,matches,
+multiphase/interIsoFoam/standingWave,matches,
+multiphase/interIsoFoam/waveExampleStreamFunction,matches,
+multiphase/interIsoFoam/weirOverflow,matches,
+multiphase/interMixingFoam/laminar/damBreak,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/interPhaseChangeDyMFoam/propeller,matches,
+multiphase/interPhaseChangeFoam/cavitatingBullet,matches,
+multiphase/multiphaseEulerFoam/bubbleColumn,matches,
+multiphase/multiphaseEulerFoam/damBreak4phase,matches,
+multiphase/multiphaseEulerFoam/damBreak4phaseFine,matches,
+multiphase/multiphaseEulerFoam/mixerVessel2D,matches,
+multiphase/multiphaseInterFoam/laminar/damBreak4phase,matches,
+multiphase/multiphaseInterFoam/laminar/damBreak4phaseFine,matches,
+multiphase/multiphaseInterFoam/laminar/mixerVessel2D,matches,
+multiphase/overCompressibleInterDyMFoam/compressibleTwoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/floatingBody/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/floatingBody/floatingBody,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/floatingBodyWithSpring/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/floatingBodyWithSpring/floatingBody,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/rigidBodyHull/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/rigidBodyHull/overset-1,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/rigidBodyHull/overset-2,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/simpleRotor,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterDyMFoam/twoSimpleRotors,matches-next,
+multiphase/overInterDyMFoam/twoSquaresOutDomain,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overInterPhaseChangeDyMFoam/twoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/potentialFreeSurfaceDyMFoam/oscillatingBox,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/potentialFreeSurfaceFoam/oscillatingBox,matches,
+multiphase/reactingMultiphaseEulerFoam/RAS/wallBoiling1D_2phase,matches,
+multiphase/reactingMultiphaseEulerFoam/RAS/wallBoiling1D_3phase,matches,
+multiphase/reactingMultiphaseEulerFoam/laminar/bubbleColumn,matches,
+multiphase/reactingMultiphaseEulerFoam/laminar/mixerVessel2D,matches,
+multiphase/reactingTwoPhaseEulerFoam/LES/bubbleColumn,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/LBend,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumn,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnEvaporatingReacting,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnPolydisperse,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/fluidisedBed,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/wallBoiling,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/wallBoiling1D,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/wallBoilingIATE,matches,
+multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn,matches,
+multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating,matches,
+multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporatingDissolving,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnIATE,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/laminar/fluidisedBed,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/laminar/injection,matches,
+multiphase/reactingTwoPhaseEulerFoam/laminar/mixerVessel2D,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/laminar/steamInjection,openfoam-fails,"OpenFOAM v2412's setTimeStep function object needs adjustTimeStep, which the tutorial leaves off."
+multiphase/twoLiquidMixingFoam/lockExchange,matches,
+multiphase/twoPhaseEulerFoam/LES/bubbleColumn,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/RAS/bubbleColumn,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/RAS/fluidisedBed,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/laminar/bubbleColumn,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/laminar/fluidisedBed,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+multiphase/twoPhaseEulerFoam/laminar/injection,matches,
+multiphase/twoPhaseEulerFoam/laminar/mixerVessel2D,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+preProcessing/PDRsetFields/simplePipeCage,matches,
+preProcessing/createZeroDirectory/cavity,matches,
+preProcessing/createZeroDirectory/motorBike,runs-open,Runs; the difference from OpenFOAM is still being investigated.
+preProcessing/createZeroDirectory/snappyMultiRegionHeater,matches,
+preProcessing/decompositionConstraints/geometric,matches,
+stressAnalysis/solidDisplacementFoam/plateHole,matches,
+stressAnalysis/solidEquilibriumDisplacementFoam/beamEndLoad,matches,
+verificationAndValidation/atmosphericModels/atmDownstreamDevelopment/setups.orig/common,matches,
+verificationAndValidation/atmosphericModels/atmFlatTerrain/precursor/setups.orig/common,matches,
+verificationAndValidation/atmosphericModels/atmFlatTerrain/successor/setups.orig/common,matches,
+verificationAndValidation/atmosphericModels/atmForestStability/setups.orig/common,matches,
+verificationAndValidation/multiphase/StefanProblem/results/icoReactingMultiphaseInterFoam,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+verificationAndValidation/multiphase/StefanProblem/results/interCondensatingEvaporatingFoam,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
+verificationAndValidation/multiphase/StefanProblem/setups.orig/icoReactingMultiphaseInterFoam,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+verificationAndValidation/multiphase/StefanProblem/setups.orig/interCondensatingEvaporatingFoam,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+verificationAndValidation/multiphase/StefanProblem/setups/icoReactingMultiphaseInterFoam,matches,
+verificationAndValidation/multiphase/StefanProblem/setups/interCondensatingEvaporatingFoam,not-checked,Did not finish within the time limit of the comparison run.
+verificationAndValidation/multiphase/interIsoFoam/porousDamBreak,runs-open,Runs; the difference from OpenFOAM is still being investigated.
+verificationAndValidation/schemes/divergenceExample,matches,
+verificationAndValidation/schemes/nonOrthogonalChannel/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+verificationAndValidation/turbulenceModels/planeChannel/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
+verificationAndValidation/turbulentInflow/oneCellThickPlaneChannel/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.

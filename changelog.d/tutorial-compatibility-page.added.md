@@ -1,0 +1,1 @@
+- `docs/tutorial-compatibility.md` lists every OpenFOAM v1912 and v2412 tutorial with whether VelaCFD matches it, runs it or refuses it, and the reason in plain words, generated from `docs/data/tutorials-*.csv` by `ci/docs/tutorial_compatibility.py` (CI checks it is current). OpenFOAM 13 has a placeholder until its recount is done.
