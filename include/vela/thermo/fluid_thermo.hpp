@@ -54,8 +54,16 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
-    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4 };
-    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3, WLF = 4, liquidTransport = 5 };
+    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4, hTabulated = 5 };
+    enum Transport : int {
+        constTransport = 0,
+        sutherland = 1,
+        constIso = 2,
+        polynomial = 3,
+        WLF = 4,
+        liquidTransport = 5,
+        tabulatedTransport = 6
+    };
     enum EquationOfState : int {
         perfectGas = 0,
         rhoConst = 1,
@@ -66,7 +74,8 @@ struct ThermoProperties {
         Boussinesq = 6,
         adiabaticPerfectFluid = 7,
         PengRobinsonGas = 8,
-        liquid = 9
+        liquid = 9,
+        icoTabulated = 10
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
 
@@ -165,6 +174,53 @@ struct ThermoProperties {
     // OpenFOAM Foundation (0) has es = hs.
     int liquidEsPv = 0;
 
+    // OpenFOAM's nonUniformTable (icoTabulated rho, hTabulated Cp, tabulated
+    // mu and kappa): the temperatures of table k in tabT[k] (at most kPoly
+    // rows), its values in rhoC, CpC, muC or kappaC; hTabulated keeps the
+    // integral of Cp at the rows in hC (zero at Tstd). tabDT: 0.9 times the
+    // smallest row spacing, the step of OpenFOAM's jump table.
+    enum Table : int { tabRho = 0, tabCp = 1, tabMu = 2, tabKappa = 3 };
+    scalar tabT[4][kPoly] = {};
+    int tabN[4] = {0, 0, 0, 0};
+    scalar tabDT[4] = {0, 0, 0, 0};
+    // nonUniformTable::index: the jump-table entry of T's slot (the last row
+    // below the slot's start), then one row on if T is past the next one.
+    VELA_HD int tabIndex(int k, scalar T) const {
+        const scalar* x = tabT[k];
+        const int n = tabN[k];
+        const scalar Tmin = x[0], Tmax = x[n - 1], dT = tabDT[k];
+        scalar nd = 0;
+        if (T > Tmin && T < Tmax) {
+            nd = (T - Tmin) / dT;
+        } else if (T > Tmax) {
+            nd = (Tmax - Tmin) / dT;
+        }
+        const long j = static_cast<long>(nd);
+        const scalar Tj = Tmin + static_cast<scalar>(j) * dT;
+        int i = 0;
+        for (int m = 1; m <= n - 2; ++m)
+            if (Tj > x[m]) i = m;
+        if (i < n - 1 && T > x[i + 1]) ++i;
+        return i < n - 2 ? i : n - 2;  // past the last row OpenFOAM reads beyond its table
+    }
+    // nonUniformTable::f: linear in the row's interval (extrapolated past the
+    // ends).
+    VELA_HD scalar tabF(int k, const scalar* y, scalar T) const {
+        const int i = tabIndex(k, T);
+        const scalar Ti = tabT[k][i];
+        const scalar lambda = (T - Ti) / (tabT[k][i + 1] - Ti);
+        return y[i] + lambda * (y[i + 1] - y[i]);
+    }
+    // integratedNonUniformTable::intfdT of the Cp table.
+    VELA_HD scalar tabIntCp(scalar T) const {
+        const int i = tabIndex(tabCp, T);
+        const scalar Ti = tabT[tabCp][i];
+        const scalar fi = CpC[i];
+        const scalar dT = T - Ti;
+        const scalar lambda = dT / (tabT[tabCp][i + 1] - Ti);
+        return hC[i] + (fi + scalar(0.5) * lambda * (CpC[i + 1] - fi)) * dT;
+    }
+
     // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
     // multiplication (OpenFOAM's Polynomial::value).
     template <int N>
@@ -231,6 +287,7 @@ struct ThermoProperties {
             if (eos == incompressiblePerfectGas) return (p - pRef) / rho(p, T);
             if (eos == perfectFluid) return p / rho(p, T) - scalar(1e5) / rho(scalar(1e5), T);
         }
+        if (eos == icoTabulated) return p / rho(p, T);
         if (eos != PengRobinsonGas) return scalar(0);
         const scalar Pr_ = p / Pc;
         const scalar Tr_ = T / Tc;
@@ -284,6 +341,7 @@ struct ThermoProperties {
         if (eos == rPolynomial) return scalar(1) / (C[0] + (C[1] + C[2] * T - C[4] * p) * T - C[3] * p);
         if (eos == liquid) return nsrds(rhoC, T);
         if (eos == icoPolynomial) return poly(rhoC, T);
+        if (eos == icoTabulated) return tabF(tabRho, rhoC, T);
         if (eos == Boussinesq) return rho0 * (scalar(1) - beta * (T - T0));
         if (eos == PengRobinsonGas) return p / (prZ(p, T) * R * T);
         if (eos == adiabaticPerfectFluid) return rho0 * std::pow((p + Beos) / (p0 + Beos), scalar(1) / gammaEos);
@@ -321,15 +379,17 @@ struct ThermoProperties {
         return capacity == hConst           ? c + eosCp(p, T)
                : capacity == liquidCapacity ? nsrds(CpC, T)
                : capacity == janaf          ? janafCp(T) + eosCp(p, T)
-               : capacity == hPolynomial ? poly(CpC, T) + eosCp(p, T)
-                                         : c + CpMCv(p, T);
+               : capacity == hPolynomial    ? poly(CpC, T) + eosCp(p, T)
+               : capacity == hTabulated     ? tabF(tabCp, CpC, T) + eosCp(p, T)
+                                            : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
         return capacity == hConst           ? (c * (T - Tref) + heRef) + eosH(p, T)
                : capacity == liquidCapacity ? nsrds(hC, T) - Hf
                : capacity == janaf          ? (janafHa(T) + eosH(p, T)) - janafHc()
-               : capacity == hPolynomial ? (poly(hC, T) + eosH(p, T)) - Hf
-                                         : (c * (T - Tref) + heRef) + p / rho(p, T);
+               : capacity == hPolynomial    ? (poly(hC, T) + eosH(p, T)) - Hf
+               : capacity == hTabulated     ? tabIntCp(T) + eosH(p, T)
+                                            : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
         // OpenFOAM Foundation's liquidProperties: es = hs; v1912's: hs - p/rho.
@@ -366,6 +426,7 @@ struct ThermoProperties {
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
         if (transport == constIso) return scalar(0);
         if (transport == polynomial) return poly(muC, T);
+        if (transport == tabulatedTransport) return tabF(tabMu, muC, T);
         if (transport == liquidTransport) return nsrds(muC, T);
         if (transport == WLF) return mu0 * std::exp(-C1 * (T - Tr) / (C2 + T - Tr));
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
@@ -373,6 +434,7 @@ struct ThermoProperties {
     VELA_HD scalar kappa(scalar p, scalar T) const {
         if (transport == constIso) return kappa0;
         if (transport == polynomial) return poly(kappaC, T);
+        if (transport == tabulatedTransport) return tabF(tabKappa, kappaC, T);
         if (transport == liquidTransport) return nsrds(kappaC, T);
         if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);

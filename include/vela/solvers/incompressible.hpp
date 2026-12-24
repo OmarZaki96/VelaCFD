@@ -844,6 +844,9 @@ protected:
     // A face velocity Uf kept on a static mesh too (v2412
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
+    // The p_rgh flux correction on a moving mesh takes the old relative
+    // flux (fvc::ddtCorr(U, phi)), not the old Uf (fvc::ddtCorr(U, phi, Uf)).
+    bool ddtCorrOldPhiOnMovingMesh_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's

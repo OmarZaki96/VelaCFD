@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "vela/fv/iso_advection.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
@@ -89,8 +90,28 @@ public:
     // from T.oldTime() and returns the source V sum(dmdtNet (L - dCp Tstd))
     // of the temperature equation's right-hand side, per cell.
     Array<scalar> heatTransfer();
-    // Lee's mass transfer rate of model m (cells and boundary faces).
+    // OpenFOAM v2412's MassTransferPhaseSystem::heatTransfer(T): per pair
+    // - fvm::Sp(Sp L, T) - Su L with the models' linearisations KSp, KSu at
+    // the current T, L from the sign of the step's net dmdt. Returns the
+    // source V Su L of the right-hand side and sets diag to V Sp L, the
+    // coefficient the left-hand side gains.
+    Array<scalar> heatTransferV2412(Array<scalar>& diag);
+    // v2412 correctMassSources(T): every model's dmdt = Kexp(T) at the start
+    // of the step (kineticGasEvaporation: also its htc interfaceArea).
+    void correctMassSourcesV2412();
+    // One pass of multiphaseSystem::solveAlphas over dt (nSub > 1: v1912's
+    // sub-cycled explicit solve inside it).
+    void solveAlphasPass(scalar dt, label nSub);
+    // After a mesh motion: the ghost values of the phase and mixture fields.
+    void refreshGhostsAfterMotion();
+    // Lee's mass transfer rate of model m (cells and boundary faces) from the
+    // temperature T (cells, boundary faces).
     void leeRate(std::size_t m, Array<scalar>& cells, Array<scalar>& boundary) const;
+    void leeRate(std::size_t m, const Array<scalar>& T, const Array<scalar>& TB, Array<scalar>& cells,
+                 Array<scalar>& boundary) const;
+    // kineticGasEvaporation: interfaceArea (cutCellIso of the point
+    // interpolated alpha_from at isoAlpha, |isoface area|/V) and htc.
+    void kineticInterface(std::size_t m);
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
     fv::surfaceScalarField pRghFaceForce() const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
@@ -140,10 +161,15 @@ private:
         Array<scalar> Su, Sp;
         bool moving() const { return kind == Kind::pureMoving || kind == Kind::multiComponentMoving; }
     };
-    // A mass transfer model (Lee), ordered from -> to.
+    // A mass transfer model (Lee or, OpenFOAM v2412,
+    // kineticGasEvaporation), ordered from -> to.
     struct MassTransfer {
         label from = -1, to = -1;
+        bool kinetic = false;
+        bool includeVolChange = true;
         scalar C = 0, Tactivate = 0, alphaMin = 0;
+        scalar isoAlpha = scalar(0.5), Mv = 0;  // kineticGasEvaporation
+        Array<scalar> htcArea;                  // its htc interfaceArea per cell
         std::string species;  // transferSpecie ("none": no species)
         scalar L = 0;         // Hc(from) - Hc(to) of the specie
         std::unique_ptr<fv::volScalarField> dmdt;
@@ -162,6 +188,10 @@ private:
     std::vector<std::pair<label, label>> totalPairs_;
     std::map<std::pair<std::string, std::string>, scalar> cAlphas_;
     std::vector<MassTransfer> massTransfer_;
+    // The v2412 cutCellIso of kineticGasEvaporation (made when needed;
+    // follows the mesh motion).
+    std::unique_ptr<fv::IsoAdvection> isoCut_;
+    label isoCutTimeIndex_ = -1;
     std::vector<Porous> porous_;
     scalar Prt_ = 1;
     label nAlphaCorrectors_ = 1;
