@@ -131,6 +131,9 @@ private:
     bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
+    // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
+    bool foamMultiRunConverged(const std::vector<Region*>& order);
+    std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute

@@ -18,6 +18,11 @@
 # zero on every non-coupled patch, the outlet included): the inlet face
 # values and the cell velocities and pressures.
 # Must-fail control: turbulentBL with exponent 0.15.
+# Decomposed: the case without profiles (refused in decomposed runs) on 4
+# processors split along x (simple 4 1 1), so 3 of them hold no inlet face
+# but still join meanVelocity's global area sum (a rank that skipped it hung
+# the run), compared after reconstructPar with the same case run serially.
+# Must-fail control: meanVelocity 0.1001. Skipped when mpirun is missing.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -202,6 +207,51 @@ if check "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the profile exponent"; fail=1
 else
     echo "PASS must-fail control (exponent 1/7 -> 0.15)"
+fi
+
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+# flatInlets dir [meanVelocity]: the case without profiles (decomposed
+# profiles are refused), lbl at the given mean velocity.
+flatInlets() {
+    setUp "$1" 0.14285714285714285
+    sed -i -e 's/ profile { type turbulentBL; exponent 0.14285714285714285; }/ value uniform (0 0 0);/' \
+        -e "s/meanVelocity 0.1; profile laminarBL;/meanVelocity ${2:-0.1}; value uniform (0 0 0);/" "$1/0/U"
+    grep -q "meanVelocity ${2:-0.1}; value" "$1/0/U" || { echo "flatInlets: edit failed"; exit 1; }
+}
+runParallel() {  # dir
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 4; method simple; simpleCoeffs { n (4 1 1); }'
+    } > "$1/system/decomposeParDict"
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 timeout 300 $MPIRUN -np 4 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "decomposed run failed or hung: $1"; tail -5 "$1/log.vela" 2>/dev/null; return 1; }
+}
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed: SKIPPED (mpirun not found)"
+else
+    # 4 processors split along x: 3 hold no inlet face but must still join
+    # meanVelocity's global area sum (a rank that skipped it hung the run).
+    # Compared with the same case run serially.
+    flatInlets "$WORK/flat"
+    runVela "$WORK/flat"
+    flatInlets "$WORK/par4"
+    if runParallel "$WORK/par4" && python3 "$FIELDS" "$WORK/par4/$END" "$WORK/flat/$END" "$TOL" U p; then
+        echo "PASS decomposed meanVelocity (4 processors, 3 without inlet faces) = serial"
+    else
+        echo "FAIL decomposed meanVelocity"; fail=1
+    fi
+    flatInlets "$WORK/par4control" 0.1001
+    if runParallel "$WORK/par4control" &&
+        ! python3 "$FIELDS" "$WORK/par4control/$END" "$WORK/flat/$END" "$TOL" U p > "$WORK/par4control/compare.log" 2>&1; then
+        echo "PASS must-fail control (decomposed, meanVelocity 0.1 -> 0.1001)"
+    else
+        echo "must-fail control (decomposed) PASSED or did not run"; fail=1
+    fi
 fi
 
 [ "$fail" = 0 ] && echo "== foundation inlet profile validation: PASS" || { echo "== foundation inlet profile validation: FAIL"; exit 1; }

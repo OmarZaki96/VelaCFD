@@ -268,6 +268,7 @@ void IncompressibleSolver::setupMeshMotion() {
         meshPhiOld_ = meshPhi_.clone();
         meshPhiCNStart_ = meshPhiCNHold_ = -1;
         meshPhiCNExists_ = false;
+        meshPhiOldSeen_ = false;
         // A restart: meshPhiCN_0 is read as a DDt0Field (full off-centring
         // at once, not advanced in the start step).
         if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_)) {
@@ -275,6 +276,7 @@ void IncompressibleSolver::setupMeshMotion() {
             meshPhiCNHold_ = time_->timeIndex();
             meshPhiCNStart_ = meshPhiCNHold_ - 2;
             meshPhiCNExists_ = true;
+            meshPhiOldSeen_ = true;
         }
     }
     // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
@@ -343,10 +345,18 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
         scalar* m0 = meshPhiCN0_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
     } else if (ti != meshPhiCNHold_) {
-        // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0
+        // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0;
+        // OpenFOAM 13 once per step (the assignment updates the field's
+        // time index), v1912 at every call.
+        if (io::foundationDialect()) meshPhiCNHold_ = ti;
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
-        const scalar* po = meshPhiOld_.data();
+        // OpenFOAM 13 keeps meshPhi's old level only once it has been asked
+        // for: the first evaluation (the step after creation) creates it as
+        // a copy of the current mesh flux. v1912 stores it at every move.
+        const bool lazyOld = io::foundationDialect() && !meshPhiOldSeen_;
+        meshPhiOldSeen_ = true;
+        const scalar* po = lazyOld ? meshPhi_.data() : meshPhiOld_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = c0 * po[f] - oc * m0[f]; });
     }
     // coef meshPhi - ocCoeff meshPhiCN_0
@@ -421,7 +431,10 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
             mp->refValue().assign(v);
             continue;
         }
-        if (!mp || mp->type() != "movingWallVelocity") continue;
+        // OpenFOAM 13 noSlip on a moving mesh: n Un, the mesh-flux velocity
+        // normal to the wall (v1912: zero).
+        const bool noSlip = mp && io::foundationDialect() && mp->type() == "noSlip";
+        if (!mp || (mp->type() != "movingWallVelocity" && !noSlip)) continue;
         any = true;
         if (mp->size() == 0) continue;
         // On the device, where the moved mesh's geometry is (the same
@@ -429,8 +442,8 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
         const FvMeshView v = mesh_->view();
         Array<Vec3>& up = mp->refValue();
         movingWallVelocity(v.Cf, mesh_->oldFaceCentresDevice().data(), v.Sf, ddtMeshPhi().data(), mp->start(),
-                           mp->size(), static_cast<scalar>(dt), atRest, up.data());
-        if (!atRest && stitchedOriginalPatch(i)) stitchedWallVelocity(i, dt, up);
+                           mp->size(), static_cast<scalar>(dt), atRest || noSlip, up.data());
+        if (!atRest && !noSlip && stitchedOriginalPatch(i)) stitchedWallVelocity(i, dt, up);
     }
     return any;
 }

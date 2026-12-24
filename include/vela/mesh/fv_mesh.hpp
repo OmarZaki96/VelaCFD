@@ -160,6 +160,11 @@ public:
     // Changes whenever the face addressing (owners, neighbours, coupled
     // faces) is built again; a move that keeps the faces keeps it.
     std::uint64_t topologyVersion() const { return topologyVersion_; }
+    // The cell centres (hostGeometry().cellCentres), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<Vec3> cellCentresHost() const;
+    // Changes whenever the geometry is computed again (a build or a move).
+    std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
@@ -249,6 +254,7 @@ private:
     mutable MeshGeometry geometry_;
     mutable bool geometryStale_ = false;
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
+    std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;
