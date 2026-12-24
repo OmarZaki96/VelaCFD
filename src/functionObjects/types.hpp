@@ -358,6 +358,7 @@ private:
     void computeYPlus();
     void computeWallShearStress();
     void computeWallHeatFlux();
+    void reportWallHeatFlux();
     // Compressible solvers: the wall kinematic viscosity mu/rho and the
     // effective dynamic viscosity mu + rho nut, per boundary face.
     void wallViscosities(std::vector<scalar>& nuW, std::vector<scalar>& muEff) const;
@@ -372,6 +373,9 @@ private:
     std::string qrName_ = "qr";
     bool writeFields_ = true;  // wallShearStress writeFields (OpenFOAM v2412)
     bool headerWritten_ = false;
+    // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
+    // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
+    bool multiphase_ = false;
 };
 
 // The cell of each point on this processor: -1 if another processor holds
@@ -2271,18 +2275,22 @@ public:
 
 // heatTransferCoeff: q / (Tref - Tw) on the selected patches, q the wall
 // heat flux, Tref a fixed TRef or the wall cell's T (compressible solvers).
+// multiphaseInterHtcModel (OpenFOAM v2412, icoReactingMultiphaseInterFoam):
+// the same with q = kappaEff snGrad(T) + qr from the phase mixture and
+// q / (Tref - Tw + ROOTVSMALL), as multiphaseInterHtcModel(T).
 class HeatTransferCoeff : public FunctionObject {
 public:
-    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "heatTransferCoeff"; }
+    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict, bool multiphase = false);
+    std::string type() const override { return multiphase_ ? "multiphaseInterHtcModel" : "heatTransferCoeff"; }
     void execute() override;
     void write() override;
 
 private:
     std::string result_;
     std::vector<label> patches_;
-    bool fixedReference_ = false;
+    bool fixedReference_ = false, multiphase_ = false;
     double TRef_ = 0;
+    std::string qrName_ = "qr";
     std::unique_ptr<fv::volScalarField> htc_, q_;
     io::DimensionSet dims_{{1, 0, -3, -1, 0, 0, 0}};
 };
