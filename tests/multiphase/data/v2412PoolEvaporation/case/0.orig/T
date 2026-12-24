@@ -1,0 +1,70 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    location    "0.orig";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+internalField   uniform 373;
+boundaryField
+{
+    left
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            coefficient;
+        Ta              constant 300;
+        h
+        {
+            type        coded;
+            code
+            #{
+                const auto& T = patch_.boundaryMesh().mesh().lookupObject<volScalarField>("T");
+                const scalarField Tp(T.boundaryField()[patch_.index()]);
+                return tmp<scalarField>::New(20.0 + 0.5*(Tp - 300.0));
+            #};
+        }
+        thicknessLayers (0.002);
+        kappaLayers     (15);
+        kappaMethod     fluidThermo;
+        value           $internalField;
+    }
+    right
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            power;
+        Q               constant -2;
+        kappaMethod     fluidThermo;
+        value           $internalField;
+    }
+    bottom
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            flux;
+        q               uniform 4e4;
+        kappaMethod     fluidThermo;
+        value           $internalField;
+    }
+    top
+    {
+        type            inletOutlet;
+        inletValue      uniform 373;
+        value           uniform 373;
+    }
+    frontAndBack
+    {
+        type            zeroGradient;
+    }
+}
+
+// ************************************************************************* //

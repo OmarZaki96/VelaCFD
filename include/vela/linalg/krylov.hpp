@@ -100,7 +100,19 @@ public:
 private:
     void gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool forceNatural = false,
+                   bool stopDiverging = false);
+    // Gauss-Seidel solves whose colour-order sweeps diverge are solved again
+    // with PBiCGStab and DILU, or in OpenFOAM's natural cell order (see
+    // gsSolve). mutableA: the matrix, if its diagonal may be set to a
+    // component's own (solveComponents), else null.
+    void gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                 const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                 const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+    enum class Replacement { none, krylov, natural };
+    Replacement replacement_ = Replacement::none;
+    std::unique_ptr<LinearSolver> krylov_;
+    std::vector<Array<scalar>> guesses_;
     Array<scalar> r_, tmp_;
     Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;
