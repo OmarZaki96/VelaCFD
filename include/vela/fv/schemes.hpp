@@ -102,6 +102,12 @@ struct DesHybridScheme {
 
 struct LocalBlendedScheme {
     InterpScheme scheme1, scheme2;
+    // cellCoBlended Co1 scheme1 Co2 scheme2: the factor of scheme1 is
+    // 1 - clamp((Co_f - Co1)/(Co2 - Co1), 0, 1), Co_f the linear face
+    // interpolate of the cell Courant number 0.5 dt sum|phi|/V (a mass flux
+    // divided by interpolate(rho) first), instead of a registered field.
+    bool cellCo = false;
+    scalar Co1 = 0, Co2 = 0;
 };
 
 inline bool InterpScheme::needsGrad() const {

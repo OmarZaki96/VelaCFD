@@ -130,6 +130,7 @@ public:
     ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
+    void write() override;
     std::vector<io::FieldData> writeData() const override;
     const fv::volScalarField& field() const { return *s_; }
 
@@ -141,6 +142,10 @@ private:
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
     bool registered_ = false;  // s_ is in the field registry
+    // OpenFOAM v2412 (v2412 banner): the object writes s itself after
+    // executing, and the corrector loop stops below tol_ (default 1).
+    bool v2412Write_ = false;
+    scalar tol_ = 1;
     // Two-phase form (phase keyword): the phase fraction field and the
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
@@ -358,6 +363,7 @@ private:
     void computeYPlus();
     void computeWallShearStress();
     void computeWallHeatFlux();
+    void reportWallHeatFlux();
     // Compressible solvers: the wall kinematic viscosity mu/rho and the
     // effective dynamic viscosity mu + rho nut, per boundary face.
     void wallViscosities(std::vector<scalar>& nuW, std::vector<scalar>& muEff) const;
@@ -372,6 +378,9 @@ private:
     std::string qrName_ = "qr";
     bool writeFields_ = true;  // wallShearStress writeFields (OpenFOAM v2412)
     bool headerWritten_ = false;
+    // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
+    // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
+    bool multiphase_ = false;
 };
 
 // The cell of each point on this processor: -1 if another processor holds
@@ -978,6 +987,31 @@ private:
     std::vector<Set> sets_;
 };
 
+// interfaceHeight in OpenFOAM 13's form: at each location, a lineCellFace
+// set along gravity through the whole mesh; the integral of alpha
+// (cellPoint by default) along it gives the interface height above the
+// boundary (hB) and above the location (hL), and the interface position.
+// postProcessing/<name>/<start>/height.dat and position.dat, written at the
+// start and at every write.
+class InterfaceHeightOF13 : public FunctionObject {
+public:
+    InterfaceHeightOF13(Host& host, std::string name, const io::Dictionary& dict);
+    ~InterfaceHeightOF13() override;
+    std::string type() const override { return "interfaceHeight"; }
+    void execute() override {}
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    struct Cache;
+    std::string alpha_, interp_;
+    bool liquid_ = true;
+    std::vector<Vec3> locations_;
+    Vec3 g_{};
+    std::unique_ptr<DatFile> height_, position_;
+    std::unique_ptr<Cache> cache_;
+};
+
 // streamlines in OpenFOAM 13's form: particles seeded on a set are tracked
 // forward and/or backward through the tetrahedral decomposition along the
 // cellPoint-interpolated velocity, sampling the fields at every step, and
@@ -1032,6 +1066,8 @@ public:
     std::string type() const override { return "surfaces"; }
     void execute() override {}
     void write() override;
+    // OpenFOAM 13 sampledSurfaces writes at the start too (executeAtStart).
+    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     // A surface's writer: the function object's surfaceFormat, or the
@@ -1068,6 +1104,11 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
+        // OpenFOAM 13 isoSurface: cutPolyIsoSurface of the iso field's
+        // volPointInterpolation (as cutPlane), within isoZone if set.
+        bool iso13 = false;
+        std::vector<double> isoValues13;
+        std::string isoZone13;
         long long generation = 0;          // iso geometry version (ensight series)
         std::vector<Vec3> geomPoints;      // vtk: the surface's points
         std::vector<label> conn, offsets;  // vtk: its polygons
@@ -1903,6 +1944,21 @@ public:
     void execute() override {}
 };
 
+// OpenFOAM 13 fluidMaxDeltaT: the time step limited by a maxCo and a
+// maxDeltaT given as Function1s of time (user time: crank-angle degrees
+// under an engine userTime), min(maxDeltaT(t), maxCo(t)/Co dt).
+class FluidMaxDeltaT : public FunctionObject {
+public:
+    FluidMaxDeltaT(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fluidMaxDeltaT"; }
+    void execute() override {}
+    double maxDeltaT(double t, double co, double dt) const override;
+
+private:
+    std::shared_ptr<fv::Function1<scalar>> maxCo_, maxDeltaT_;
+    double scale_ = 1;
+};
+
 // fieldCoordinateSystemTransform: vector fields in the axes of
 // `coordinateSystem` (scalars copied), as <field>:Transformed.
 class FieldCoordinateSystemTransform : public FunctionObject {
@@ -2271,18 +2327,22 @@ public:
 
 // heatTransferCoeff: q / (Tref - Tw) on the selected patches, q the wall
 // heat flux, Tref a fixed TRef or the wall cell's T (compressible solvers).
+// multiphaseInterHtcModel (OpenFOAM v2412, icoReactingMultiphaseInterFoam):
+// the same with q = kappaEff snGrad(T) + qr from the phase mixture and
+// q / (Tref - Tw + ROOTVSMALL), as multiphaseInterHtcModel(T).
 class HeatTransferCoeff : public FunctionObject {
 public:
-    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "heatTransferCoeff"; }
+    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict, bool multiphase = false);
+    std::string type() const override { return multiphase_ ? "multiphaseInterHtcModel" : "heatTransferCoeff"; }
     void execute() override;
     void write() override;
 
 private:
     std::string result_;
     std::vector<label> patches_;
-    bool fixedReference_ = false;
+    bool fixedReference_ = false, multiphase_ = false;
     double TRef_ = 0;
+    std::string qrName_ = "qr";
     std::unique_ptr<fv::volScalarField> htc_, q_;
     io::DimensionSet dims_{{1, 0, -3, -1, 0, 0, 0}};
 };

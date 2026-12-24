@@ -47,6 +47,7 @@ def toks(path):
     with op(path, 'rb') as f:
         s, lists = unbinary(f.read())
     s = re.sub(r'^# Wavefront OBJ file written [^\n]*', ' ', s, flags=re.M)  # timestamp
+    s = re.sub(r'^surface written [^\n]*', ' ', s, flags=re.M)  # VTK surface timestamp
     s = re.sub(r'/\*.*?\*/', ' ', s, flags=re.S)
     s = re.sub(r'//[^\n]*', ' ', s)
     s = re.sub(r'FoamFile\s*\{[^}]*\}', ' ', s, count=1)

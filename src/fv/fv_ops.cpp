@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 
@@ -149,7 +150,7 @@ void lsGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
 }
 
 template <class T>
-void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradType<T>* g) {
+void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, scalar small, GradType<T>* g) {
     constexpr int nc = FieldTraits<T>::nComponents;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -191,9 +192,11 @@ void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradTyp
                 const T ext = dotGrad(v.m.Cf[f] - v.m.C[c], G);
                 for (int d = 0; d < nc; ++d) {
                     const scalar e = FieldTraits<T>::cmpt(ext, d);
-                    if (e > mx[d] + scalar(1e-300))
+                    // cellLimitedGrad::limitFaceCmpt (minmod): extrapolations
+                    // within small of zero are not limited
+                    if (e > small)
                         lim[d] = minS(lim[d], mx[d] / e);
-                    else if (e < mn[d] - scalar(1e-300))
+                    else if (e < -small)
                         lim[d] = minS(lim[d], mn[d] / e);
                 }
             }
@@ -723,6 +726,51 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
         });
 }
 
+// cellCoBlended's factor of scheme1 (LocalBlendedScheme::cellCo).
+SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceScalarField& phi,
+                                          const LocalBlendedScheme& d) {
+    const FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    Array<scalar> magU(nf);
+    scalar* pm = magU.data();
+    const scalar* pphi = phi.values().data();
+    if (ctx.registry().massFlux(phi.name())) {
+        const VolField<scalar>* rho = ctx.registry().scalarField("rho");
+        if (!rho) throw std::runtime_error("cellCoBlended: mass flux " + phi.name() + " without a density field rho");
+        const SurfaceField<scalar> rhof = fvc::interpolate(*rho);
+        const scalar* pr = rhof.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { pm[f] = std::abs(pphi[f] / pr[f]); });
+    } else {
+        parallel_for(nf, VELA_LAMBDA(label f) { pm[f] = std::abs(pphi[f]); });
+    }
+    // fvc::surfaceSum(mag(phi)) / V * 0.5 deltaT.
+    auto Co = derivedField<scalar>(ctx, "Co");
+    scalar* pc = Co.internal().data();
+    if (!ctx.registry().hasTimeStep())
+        throw std::runtime_error(
+            "cellCoBlended scheme: not available in this solver (no time step reaches the schemes)");
+    const scalar half = scalar(0.5) * ctx.registry().deltaT();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar sum = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                sum += f < v.m.nInternalFaces ? pm[f] : v.boundaryActive[f - v.m.nInternalFaces] * pm[f];
+            }
+            pc[c] = sum / v.m.V[c] * half;
+        });
+    Co.correctBoundaryConditions();
+    SurfaceField<scalar> f = fvc::interpolate(Co);
+    scalar* pf = f.values().data();
+    const scalar Co1 = d.Co1, dCo = d.Co2 - d.Co1;
+    parallel_for(
+        nf, VELA_LAMBDA(label i) {
+            const scalar r = (pf[i] - Co1) / dCo;
+            pf[i] = scalar(1) - (r > 1 ? scalar(1) : (r < 0 ? scalar(0) : r));
+        });
+    return f;
+}
+
 // localBlended: f scheme1 + (1 - f) scheme2 in weights and explicit
 // corrections, f the registered face field <field>BlendingFactor (OpenFOAM
 // v1912 looks it up at every use and fails when it is missing).
@@ -732,7 +780,9 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
     const LocalBlendedScheme& d = *s.local;
     const FvContext& ctx = vf.context();
     const std::string bfName = vf.name() + "BlendingFactor";
-    const SurfaceField<scalar>* bf = ctx.registry().surfaceScalar(bfName);
+    std::optional<SurfaceField<scalar>> coFactor;
+    if (d.cellCo) coFactor.emplace(cellCoBlendingFactor(ctx, phi, d));
+    const SurfaceField<scalar>* bf = coFactor ? &*coFactor : ctx.registry().surfaceScalar(bfName);
     if (!bf)
         throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
                                  " not found (it is made by a stabilityBlendingFactor function object with result " +
@@ -1525,7 +1575,12 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
-        cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
+        // the ESI versions (FLT_EPSILON / 1e-6 in single precision).
+        const scalar small = io::foundationDialect()
+                                 ? std::numeric_limits<scalar>::epsilon()
+                                 : (sizeof(scalar) == sizeof(double) ? scalar(1e-15) : scalar(1e-6));
+        cellLimitKernel(v, vi, vb, s.limitCoeff, small, g.internal().data());
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
@@ -2293,7 +2348,11 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // one unless the restart's <field>_0 was read. (A registry without a time
     // index, 0: backward once two levels exist.)
     const long long ti = psi.context().registry().timeIndex();
-    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
+    // OpenFOAM 13: Euler only for the field's first ddt of the first step
+    // (see VolField::markBackwardDdt).
+    const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
+    if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

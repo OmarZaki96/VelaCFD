@@ -2192,6 +2192,20 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0.5) * dot(U(k, b), U(k, b)); });
 }
 
+bool TwoPhaseEulerSolver::k2412() const { return reacting_ && !io::foundationDialect() && io::v2412Dialect(); }
+
+void TwoPhaseEulerSolver::createK2412(int i) {
+    // The first use of K in a v2412 run: built from the current U, boundary
+    // included; its old level (fvc::ddt) is this K until the next step.
+    if (k2412Created_.size() < static_cast<std::size_t>(nPhases()))
+        k2412Created_.resize(static_cast<std::size_t>(nPhases()), false);
+    if (k2412Created_[static_cast<std::size_t>(i)]) return;
+    updateKineticEnergy(i);
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    ph.K0 = ph.K->internal().clone();
+    k2412Created_[static_cast<std::size_t>(i)] = true;
+}
+
 void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec3>* u0Override) {
     // DDtU = (ddt(U) + div(phi, U)) - div(phi) U (zero for stationary phases)
     Phase& ph = phases_[static_cast<std::size_t>(i)];
@@ -3178,6 +3192,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         // transfer when there is one): stateful conditions (relaxed wall
         // temperatures) must not update twice.
         if (!heUpdated[static_cast<std::size_t>(i)]) updatePhaseEnergyBoundaries(i);
+        if (k2412()) createK2412(i);
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
         auto M = std::make_unique<fv::fvScalarMatrix>(
             fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs));
@@ -3198,16 +3213,19 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* k = ph.K->internal().data();
             // reactingEulerFoam rebuilds K after each corrector, so its old
             // level is K itself.
-            const scalar* k0 = reacting_ ? k : ph.K0.data();
+            const scalar* k0 = reacting_ && !k2412() ? k : ph.K0.data();
             const scalar* dk = divK.internal().data();
             const scalar* dpp = divP.internal().data();
             const scalar* p = pStatic_->internal().data();
             // p ddt(alpha1) in both phases' equations (as OpenFOAM v1912's
-            // twoPhaseEulerFoam); reactingEulerFoam uses the phase's own.
-            const Phase& pw = reacting_ ? ph : phases_[0];
+            // twoPhaseEulerFoam); reactingEulerFoam and v2412's
+            // twoPhaseEulerFoam use the phase's own.
+            const bool ownAlpha = reacting_ || (!io::foundationDialect() && io::v2412Dialect());
+            const Phase& pw = ownAlpha ? ph : phases_[0];
             const scalar* b1 = pw.alpha->internal().data();
             const scalar* b10 = pw.alpha0.data();
             const scalar pwL = reacting_ ? ph.pressureWorkAlphaLimit : scalar(0);
+            const bool pw2412 = reacting_ && !io::foundationDialect() && io::v2412Dialect();
             // Enthalpy: - alpha dpdt. reactingEulerFoam: when the phase's
             // thermo has dpdt (filtered in the same way); twoPhaseEulerFoam
             // shares one dpdt field, computed when either thermo has dpdt.
@@ -3240,13 +3258,13 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                         // reactingEulerFoam's K is a new field at every
                         // use: its old and old-old levels are copies of it.
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sk.rDtCoef0, sk.oc, a0, r0, k0, a00, r00,
-                                                        reacting_ ? k : ph.K00.use(ph.K0));
+                                                        reacting_ && !k2412() ? k : ph.K00.use(ph.K0));
                     dk0 = z.c.data();
                 }
                 if (!enthalpy) {
                     // ddt(alpha1) (twoPhaseEulerFoam) or the phase's own
                     // ddt(alpha) (reactingEulerFoam).
-                    Phase& p1 = reacting_ ? ph : phases_[0];
+                    Phase& p1 = ownAlpha ? ph : phases_[0];
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
                     sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
                     if (sa.evaluate)
@@ -3279,7 +3297,9 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     }
                     scalar ddtA = (da0 ? sa.rDtCoef : rDt[c]) * (b1[c] - b10[c]);
                     if (da0) ddtA -= sa.oc * da0[c];
-                    scalar pw = dpp[c] + p[c] * ddtA;
+                    // OpenFOAM v2412's reactingEulerFoam: (ddt(alpha) -
+                    // contErr/rho) p.
+                    scalar pw = pw2412 ? dpp[c] + (ddtA - ce[c] / r[c]) * p[c] : dpp[c] + p[c] * ddtA;
                     // filterPressureWork: max(alpha - L, 0)/max(alpha - L, L).
                     if (pwL > 0) pw = (maxS(a[c] - pwL, scalar(0)) / maxS(a[c] - pwL, pwL)) * pw;
                     S[c] -= V * pw;

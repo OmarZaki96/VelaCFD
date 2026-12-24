@@ -1,0 +1,1 @@
+- Foundation cases with chemistry ran v1912's concentration-based chemistry (the burning reverseBurner gas was 4 % off in CO2 after 20 steps). OpenFOAM 13's `ode` chemistry solver and the TDAC method are now refused instead of running the v1912 way, and the chemistry no longer needs v1912's `equilibriumRateLimiter` keyword.

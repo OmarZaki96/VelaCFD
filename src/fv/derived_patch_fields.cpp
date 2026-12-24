@@ -717,12 +717,13 @@ PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFi
     }
     return s;
 }
-// OpenFOAM's dynamicPressure conditions: the value, else p0.
+
+// OpenFOAM 13 dynamicPressure: without a value the patch starts at p0.
 PatchFieldSpec<scalar> valueOrP0Spec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
-    if (s.value.empty() && ctx.patches()[patchi].size > 0)
-        s.value = readPatchValues<scalar>(d, d.found("value") ? "value" : "p0", ctx.patches()[patchi].size);
-    return s;
+    if (s.value.empty() && ctx.patches()[patchi].size > 0 && !d.found("value") && d.found("p0"))
+        s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+    return needValueSpec(ctx, patchi, std::move(s), type);
 }
 }  // namespace
 
@@ -886,6 +887,33 @@ void VariableHeightFlowRatePatchField::updateCoeffs(const PatchUpdateArgs& args)
     variableHeightKernel(ctx_.mesh().view(), size_, start_, patchFlux(args, fluxName_),
                          static_cast<const scalar*>(args.internal), lower_, upper_, refValue().data(),
                          valueFraction().data());
+    markCoeffsSet();
+}
+
+// ------------------------------------ interfaceCompression (OpenFOAM 13)
+namespace {
+PatchFieldSpec<scalar> interfaceCompressionSpec(PatchFieldSpec<scalar> s) {
+    // fixedValue: the file's value until the first update.
+    s.refValue = s.value.empty() ? std::vector<scalar>{scalar(0)} : s.value;
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(1)};
+    return s;
+}
+
+void interfaceCompressionKernel(const FvMeshView m, label n, label start, const scalar* internal, scalar* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) { rv[i] = internal[m.owner[start + i]] - scalar(0.5) >= 0 ? scalar(1) : scalar(0); });
+}
+}  // namespace
+
+InterfaceCompressionPatchField::InterfaceCompressionPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, interfaceCompressionSpec(spec), spec.type) {}
+
+void InterfaceCompressionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0 || !args.internal) return;
+    interfaceCompressionKernel(ctx_.mesh().view(), size_, start_, static_cast<const scalar*>(args.internal),
+                               refValue().data());
     markCoeffsSet();
 }
 

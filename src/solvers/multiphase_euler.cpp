@@ -25,6 +25,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mules.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -141,12 +142,21 @@ std::uint32_t lookup3(const std::string& s, std::uint32_t seed) {
 }
 
 constexpr std::uint32_t kBuckets = 128;
-// Symmetric hash (sigmas, compression, drag): h(a) + h(b).
+// Symmetric hash (sigmas, compression, drag). v1912: h(a) + h(b). v2412
+// chains the two names, the greater one last: h(max, seed h(min)).
 std::uint32_t bucketSymm(const std::string& a, const std::string& b) {
+    if (io::v2412Dialect()) {
+        const bool swap = b < a;
+        const std::string& lo = swap ? b : a;
+        const std::string& hi = swap ? a : b;
+        return lookup3(hi, lookup3(lo, 0)) & (kBuckets - 1);
+    }
     return (lookup3(a, 0) + lookup3(b, 0)) & (kBuckets - 1);
 }
-// Ordered hash (virtual mass): h(a, seed h(b)).
+// Ordered hash (virtual mass). v1912: h(a, seed h(b)); v2412 chains the
+// names in order: h(b, seed h(a)).
 std::uint32_t bucketOrdered(const std::string& a, const std::string& b) {
+    if (io::v2412Dialect()) return lookup3(b, lookup3(a, 0)) & (kBuckets - 1);
     return lookup3(a, lookup3(b, 0)) & (kBuckets - 1);
 }
 
@@ -504,6 +514,10 @@ void MultiphaseEulerSolver::readTransportProperties() {
         for (std::size_t k = e; k > s; --k) dragCoeffOrder_.push_back(static_cast<int>(k - 1));
         s = e;
     }
+
+    // The tutorials set maxAlphaCo, which multiphaseEulerFoam never reads
+    // (its time-step control has maxCo only) and OpenFOAM does not report.
+    (void)case_.control().dict.findEntry("maxAlphaCo");
 
     slamDampCoeff_ = tp.findEntry("slamDampCoeff") ? entryValue(tp, "slamDampCoeff") : scalar(1);
     if (tp.findEntry("maxSlamVelocity")) {
