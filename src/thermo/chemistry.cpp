@@ -179,7 +179,8 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
             s.maxGrowth = static_cast<int>(tab.getOrDefault<label>("maxGrowth", big));
             s.checkEntireTreeInterval = tab.getOrDefault<label>("checkEntireTreeInterval", big);
             const double leafs = static_cast<double>(s.maxNLeafs);
-            s.maxDepthFactor = tab.getOrDefault<double>("maxDepthFactor", (leafs - 1) / (std::log(leafs) / std::log(2.0)));
+            s.maxDepthFactor =
+                tab.getOrDefault<double>("maxDepthFactor", (leafs - 1) / (std::log(leafs) / std::log(2.0)));
             s.minBalanceThreshold = static_cast<label>(tab.getOrDefault<double>("minBalanceThreshold", 0.1 * leafs));
             s.growPoints = tab.getOrDefault<bool>("growPoints", true);
             s.maxNumNewDim = static_cast<int>(tab.getOrDefault<label>("maxNumNewDim", 0));
@@ -620,7 +621,8 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
                 for (int i = 0; i < 5; ++i) d.x[i] = static_cast<scalar>(F.get<double>(names[i]));
             }
             d.eff = static_cast<int>(mech.efficiencies.size());
-            const std::vector<scalar> e = readEfficiencies(flat ? r : r.subDict("thirdBodyEfficiencies"), species, where);
+            const std::vector<scalar> e =
+                readEfficiencies(flat ? r : r.subDict("thirdBodyEfficiencies"), species, where);
             mech.efficiencies.insert(mech.efficiencies.end(), e.begin(), e.end());
         } else if (rate == "LangmuirHinshelwoodReaction" && !d.nonEquilibrium) {
             // v1912 LangmuirHinshelwoodReactionRate: coeffs is a list of
@@ -2123,7 +2125,9 @@ VELA_HD inline scalar simpleRate13(int rate, const ArrheniusCoeffs& k, const sca
     }
 }
 
-VELA_HD inline bool isFallOff13(int rate) { return rate >= ReactionData::Lindemann && rate <= ReactionData::ChemActSRI && rate != ReactionData::Infinite; }
+VELA_HD inline bool isFallOff13(int rate) {
+    return rate >= ReactionData::Lindemann && rate <= ReactionData::ChemActSRI && rate != ReactionData::Infinite;
+}
 
 // The forward rate constant and dkf/dT (OpenFOAM 13 operator() and ddT).
 VELA_HD inline scalar kf13(const MechView& m, const ReactionData& R, scalar T, SV c, scalar* ddT) {
@@ -2171,9 +2175,8 @@ VELA_HD inline scalar kr13(const MechView& m, const ReactionData& R, scalar kf, 
 // d(ln Kc)/dT of the reaction thermo (species::thermo::dKcdTbyKc).
 VELA_HD inline scalar dKcdTbyKc13(const MechView& m, const ReactionData& R, scalar T) {
     const scalar* a = T < R.Tcommon ? R.lo : R.hi;
-    const scalar s =
-        (((a[4] / scalar(4.0) * T + a[3] / scalar(3.0)) * T + a[2] / scalar(2.0)) * T + a[1]) * T + a[0] * std::log(T) +
-        a[6];
+    const scalar s = (((a[4] / scalar(4.0) * T + a[3] / scalar(3.0)) * T + a[2] / scalar(2.0)) * T + a[1]) * T +
+                     a[0] * std::log(T) + a[6];
     const scalar gStd =
         (a[0] * (1 - std::log(T)) -
          (((a[4] / scalar(20.0) * T + a[3] / scalar(12.0)) * T + a[2] / scalar(6.0)) * T + a[1] / scalar(2.0)) * T -
@@ -2228,11 +2231,11 @@ VELA_HD inline void concProducts13(const ReactionData& R, SV c, scalar& Cf, scal
 // complete mass fractions, whose inactive entries stay fixed. nullptr: the
 // complete mechanism.
 struct Red13 {
-    int ns;                  // active species
-    const char* disabled;    // per reaction
-    const int* s2c;          // simplified -> complete
-    const int* c2s;          // complete -> simplified (-1: inactive)
-    const scalar* Ycomplete; // the complete mass fractions
+    int ns;                   // active species
+    const char* disabled;     // per reaction
+    const int* s2c;           // simplified -> complete
+    const int* c2s;           // complete -> simplified (-1: inactive)
+    const scalar* Ycomplete;  // the complete mass fractions
 };
 
 VELA_HD inline int redIndex13(const Red13* rd, int si) { return rd ? rd->c2s[si] : si; }
@@ -2257,8 +2260,7 @@ VELA_HD inline void dNdtByV13(const MechView& m, SV c, scalar T, SV dNdt, const 
 // Reaction::ddNdtByVdcTp of every (enabled) reaction: dNdtByV and its
 // derivatives (N x N, row-major, N = active species + 2; the temperature
 // column is N - 2) at the unclipped temperature.
-VELA_HD inline void ddNdtByVdcTp13(const MechView& m, SV c, scalar T, SV dNdt, SV D, int N,
-                                   const Red13* rd = nullptr) {
+VELA_HD inline void ddNdtByVdcTp13(const MechView& m, SV c, scalar T, SV dNdt, SV D, int N, const Red13* rd = nullptr) {
     const int n = m.n, Tsi = N - 2;
     for (int r = 0; r < m.nR; ++r) {
         if (rd && rd->disabled[r]) continue;
@@ -2459,9 +2461,7 @@ struct ChemOde13 {
     }
     VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecompose(a, mm, piv, vv, k13Small); }
     VELA_HD void backsub(SV a, int mm, IV piv, SV b) const { luBacksubstitute(a, mm, piv, b); }
-    VELA_HD void derivatives(SV y, SV dydx) const {
-        derivatives13(m, y, c, Y, dydx, rd);
-    }
+    VELA_HD void derivatives(SV y, SV dydx) const { derivatives13(m, y, c, Y, dydx, rd); }
     VELA_HD void jacobian(SV y, SV dfdx, SV dfdy) const {
         jacobianFull13(m, y, exact, Y, c, v, ha, Cp, row, dfdx, dfdy, rd);
     }
@@ -2864,8 +2864,10 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
             });
     }
     if (ode13 && failed_.toHost()[0])
-        throw std::runtime_error("chemistry: the ODE solver seulex did not reach the end of the time step within "
-                                 "maxSteps " + std::to_string(s.maxSteps) + " steps in some cell");
+        throw std::runtime_error(
+            "chemistry: the ODE solver seulex did not reach the end of the time step within "
+            "maxSteps " +
+            std::to_string(s.maxSteps) + " steps in some cell");
 }
 
 void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
@@ -3179,8 +3181,17 @@ public:
     // of13: OpenFOAM 13's DAC, whose reaction rates are Reaction::omega (the
     // rate constants at the clipped temperature).
     Dac(int n, std::vector<int> initialSet, scalar tol, bool of13 = false)
-        : of13_(of13), n_(n), sis_(std::move(initialSet)), tol_(tol), pos_(static_cast<std::size_t>(n) * n, -1),
-          num_(n), other_(n), PA_(n), CA_(n), R_(n), mark_(n, 0) {}
+        : of13_(of13),
+          n_(n),
+          sis_(std::move(initialSet)),
+          tol_(tol),
+          pos_(static_cast<std::size_t>(n) * n, -1),
+          num_(n),
+          other_(n),
+          PA_(n),
+          CA_(n),
+          R_(n),
+          mark_(n, 0) {}
 
     void reduce(const MechView& m, SV c, scalar T, TdacMaps& mp, std::vector<char>& everActive) {
         for (int i = 0; i < n_; ++i) {
@@ -3665,9 +3676,10 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
                                          piv};
                     so.init();
                     if (!odeIntegrate(so, P.maxSteps, 0, dti, y, sub))
-                        throw std::runtime_error("chemistry: the ODE solver seulex did not reach the end of the time "
-                                                 "step within maxSteps " +
-                                                 std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
+                        throw std::runtime_error(
+                            "chemistry: the ODE solver seulex did not reach the end of the time "
+                            "step within maxSteps " +
+                            std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
                     for (int i = 0; i < ns; ++i) Y[sp(i)] = maxS(scalar(0), y[i]);
                     T = y[ns];
                     p = y[ns + 1];

@@ -19,9 +19,9 @@
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
 // with its work arrays in a global scratch buffer.
 
+#include <limits>
 #include <memory>
 #include <string>
-#include <limits>
 #include <vector>
 
 #include "vela/core/memory.hpp"
