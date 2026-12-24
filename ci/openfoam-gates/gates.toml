@@ -1858,6 +1858,13 @@ script = "tests/multiphase/electric_potential_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412PoolEvaporation"
+title = "Heated walls and wall heat-transfer function objects in icoReactingMultiphaseInterFoam (OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/v2412_pool_evaporation_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "graphV2412"
 title = "graphFunctionObject SVG graphs and the runTimePostProcessing no-op (OpenFOAM v2412)"
 shard = "solvers-2"
@@ -2170,4 +2177,11 @@ name = "filmCloudV2412"
 title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
 shard = "solvers-2"
 script = "tests/finiteArea/film_cloud_v2412_validation.sh"
+estimate = 30
+
+[[gate]]
+name = "gaussSeidelFallback"
+title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for diverging colour-order Gauss-Seidel (rhoPimpleFoam RAS cavity 80x80, Courant above 1) against OpenFOAM v1912"
+shard = "solvers-2"
+script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
