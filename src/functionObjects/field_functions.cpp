@@ -1185,14 +1185,14 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
         of13_ = !foundationRegion.empty();
         if (of13_) {
-            static const std::vector<std::string> ops13 = {"sum",     "sumMag", "average", "areaAverage",
-                                                           "areaIntegrate", "min", "max"};
+            static const std::vector<std::string> ops13 = {"sum",           "sumMag", "orientedSum", "average",
+                                                           "areaAverage", "areaIntegrate", "min", "max"};
             if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
-                io::refuse("surfaceFieldValue",
-                           "OpenFOAM 13 operation " + operation_ +
-                               " (sum, sumMag, average, areaAverage, areaIntegrate, min and max are supported)");
-            for (const char* k : {"weightField", "weightFields", "scaleFactor"})
-                if (dict.found(k)) io::refuse("surfaceFieldValue", std::string("OpenFOAM 13 ") + k);
+                io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
+                                                    " (sum, sumMag, orientedSum, average, areaAverage, "
+                                                    "areaIntegrate, min and max are supported)");
+            // (weightField/weightFields: the product, applied below)
+            if (dict.found("scaleFactor")) io::refuse("surfaceFieldValue", "OpenFOAM 13 scaleFactor");
         }
     } else {
         region_ = regionType + " " + regionName;
