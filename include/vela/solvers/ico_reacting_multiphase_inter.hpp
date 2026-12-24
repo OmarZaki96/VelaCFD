@@ -104,8 +104,9 @@ public:
     void solveAlphasPass(scalar dt, label nSub);
     // After a mesh motion: the ghost values of the phase and mixture fields.
     void refreshGhostsAfterMotion();
-    // Lee's mass transfer rate of model m (cells and boundary faces) from the
-    // temperature T (cells, boundary faces).
+    // kappa + Cp mut/Prt on the boundary faces (kappaMethod fluidThermo).
+    Array<scalar> boundaryKappaEff() const;
+    // Lee's mass transfer rate of model m (cells and boundary faces).
     void leeRate(std::size_t m, Array<scalar>& cells, Array<scalar>& boundary) const;
     void leeRate(std::size_t m, const Array<scalar>& T, const Array<scalar>& TB, Array<scalar>& cells,
                  Array<scalar>& boundary) const;

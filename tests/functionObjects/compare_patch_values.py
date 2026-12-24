@@ -19,7 +19,14 @@ def patch_values(path, patch):
     if not m:
         raise ValueError(f"{path}: no patch {patch}")
     body = body[m.end():]
-    body = body[: body.index("}")]
+    # The patch's own entries, up to its closing brace (a patch may hold
+    # sub-dictionaries, such as a coded h).
+    depth = 1
+    for i, ch in enumerate(body):
+        depth += {"{": 1, "}": -1}.get(ch, 0)
+        if depth == 0:
+            body = body[:i]
+            break
     v = re.search(r"\bvalue\s+(uniform|nonuniform)\s+", body)
     if not v:
         raise ValueError(f"{path}: patch {patch} has no value")

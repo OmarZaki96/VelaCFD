@@ -145,6 +145,14 @@ public:
     label coupledFace(label patchi, label i) const {
         return nPolyInternalFaces() + couplings_.patchGhostStart[patchi] + i;
     }
+    // Faces of patch `patchi` as its face fields are written: the patch
+    // size, or the stitched faces of an OpenFOAM 13 nonConformalCyclic
+    // patch (which has no poly faces).
+    label writtenPatchSize(label patchi) const {
+        if (!couplings_.stitchedPatchSize.empty() && couplings_.stitchedPatchSize[patchi] >= 0)
+            return couplings_.stitchedPatchSize[patchi];
+        return patches_[patchi].size;
+    }
     // Host copy of the geometry in this face numbering (cell arrays without
     // ghosts), kept for I/O, diagnostics and tests.
     // (A moving mesh's geometry is computed on the device; this copy comes
@@ -155,6 +163,11 @@ public:
     // The cell volumes (hostGeometry().cellVolumes), copied from the device
     // alone when the host geometry is behind.
     std::vector<scalar> hostCellVolumes() const;
+    // The cell centres (hostGeometry().cellCentres), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<Vec3> cellCentresHost() const;
+    // Changes whenever the geometry is computed again (a build or a move).
+    std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
@@ -244,6 +257,7 @@ private:
     mutable MeshGeometry geometry_;
     mutable bool geometryStale_ = false;
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
+    std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;

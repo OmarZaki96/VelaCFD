@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -19,6 +20,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
+#include "vela/io/notices.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
 #include <zlib.h>
@@ -314,6 +316,9 @@ private:
     bool includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
+    // OpenFOAM 13 "$<file>!<keys>": an entry of another dictionary file
+    // (relative to this file's directory), keys separated by '/'.
+    const Entry* findInFile(Lexer& lx, const std::string& name, const std::string& fileDir);
     void warn(const std::string& msg) const {
         if (opts_.warnings) opts_.warnings->push_back(msg);
     }
@@ -359,7 +364,9 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
                 // "${_${FOAM_EXECUTABLE}}").
                 const std::string name = resolveName(lx, tok.text, dict);
-                const Entry* e = dict.findScoped(name, true, false);
+                const Entry* e = name.find('!') != std::string::npos && name[0] != '!'
+                                     ? findInFile(lx, name, fileDir)
+                                     : dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
@@ -669,10 +676,320 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
     return true;
 }
 
+// OpenFOAM Foundation #includeFunc of any other configuration file
+// (dictionaryIO.C readConfigFile): the file named by the call is found in
+// the case's system directory, else anywhere under
+// <etc>/caseDicts/functions. Its top-level entries are kept in order; the
+// arguments then set "field" (one field argument), "fields" and "objects"
+// (any), and the other named arguments their keyword (replaced in place, else
+// appended); "name"/"funcName" names the entry, otherwise it is the call
+// without blanks. Placeholders "<...>" left in "fields"/"objects" become empty
+// lists; any other is an error, as in OpenFOAM. Returns "" when no file is
+// found (or a scoped "a/b=" argument is given, which is not supported).
+// The OpenFOAM 13 function configuration files that VelaCFD carries for
+// runs without an OpenFOAM etc directory: the same entries and defaults,
+// written out in full (no #includeEtc).
+const char* builtinFoundationFunction(const std::string& name) {
+    if (name == "graphCutLayerAverage")
+        return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
+               "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"
+               "interpolate no;\naxis default;\nfields (<fieldNames>);\n";
+    if (name == "cutPlaneSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npoint <point>;\nnormal <normal>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
+               "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
+               "        normal $normal;\n    }\n}\n";
+    if (name == "patchSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npatch <patchName>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    patch\n    {\n        type patch;\n"
+               "        interpolate $interpolate;\n        patches ($patch);\n    }\n}\n";
+    if (name == "isoSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\nisoField <isoFieldName>;\nisoValue <isoValue>;\n"
+               "fields (<fieldNames>);\ninterpolate true;\nsurfaces\n{\n    isoSurface\n    {\n"
+               "        type isoSurface;\n        interpolate $interpolate;\n        isoField $isoField;\n"
+               "        isoValue $isoValue;\n    }\n}\n";
+    if (name == "reconstruct")
+        return "type reconstruct;\nlibs (\"libfieldFunctionObjects.so\");\nfield <fieldName>;\n"
+               "executeControl writeTime;\nwriteControl writeTime;\n";
+    static const std::string streamlines =
+        "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
+        "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
+    static const std::string line =
+        "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
+        "direction both;\n" +
+        streamlines +
+        "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
+        "    end $end;\n    nPoints $nPoints;\n}\n";
+    static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
+                                     streamlines +
+                                     "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
+                                     "    nPoints $nPoints;\n}\n";
+    static const std::string surfaceValue =
+        "type surfaceFieldValue;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl timeStep;\n"
+        "writeInterval 1;\nwriteFields false;\n";
+    static const std::string patchAverage =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
+    static const std::string patchIntegrate =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
+    static const std::string patchFlowRate = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
+    if (name == "patchAverage") return patchAverage.c_str();
+    if (name == "patchIntegrate") return patchIntegrate.c_str();
+    if (name == "patchFlowRate") return patchFlowRate.c_str();
+    if (name == "streamlinesLine") return line.c_str();
+    if (name == "streamlinesPatch") return patch.c_str();
+    return nullptr;
+}
+
+std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
+                             const std::vector<std::string>& etcDirs, bool& found, std::string& error,
+                             const char* etcSub = "functions") {
+    found = false;
+    std::string call = rest;
+    {
+        const auto b = call.find_first_not_of(" \t\n");
+        const auto e = call.find_last_not_of(" \t\n;");
+        call = b == std::string::npos ? "" : call.substr(b, e - b + 1);
+    }
+    const auto trim = [](std::string v) {
+        const auto b = v.find_first_not_of(" \t\n");
+        const auto e = v.find_last_not_of(" \t\n");
+        return b == std::string::npos ? std::string() : v.substr(b, e - b + 1);
+    };
+    const auto open = call.find('(');
+    const std::string name = trim(open == std::string::npos ? call : call.substr(0, open));
+    if (name.empty() || name.find('/') != std::string::npos) return "";
+    std::vector<std::string> positional;
+    std::vector<std::pair<std::string, std::string>> named;
+    if (open != std::string::npos) {
+        if (call.back() != ')') return "";
+        const std::string inner = call.substr(open + 1, call.size() - open - 2);
+        int depth = 0;
+        std::string cur;
+        const auto flush = [&] {
+            const std::string a = trim(cur);
+            cur.clear();
+            if (a.empty()) return;
+            int dd = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (a[i] == '(' || a[i] == '{') ++dd;
+                if (a[i] == ')' || a[i] == '}') --dd;
+                if (a[i] == '=' && dd == 0) {
+                    named.emplace_back(trim(a.substr(0, i)), trim(a.substr(i + 1)));
+                    return;
+                }
+            }
+            positional.push_back(a);
+        };
+        for (char c : inner) {
+            if (c == '(' || c == '{') ++depth;
+            if (c == ')' || c == '}') --depth;
+            if (c == ',' && depth == 0) {
+                flush();
+                continue;
+            }
+            cur += c;
+        }
+        flush();
+    }
+    for (const auto& [k, v] : named)
+        if (k.find('/') != std::string::npos) return "";
+
+    namespace fs = std::filesystem;
+    std::string path;
+    if (name != "controlDict" && name != "functions" && name != "fvModels" && name != "fvConstraints" &&
+        fileExists(fileDir + "/" + name))
+        path = fileDir + "/" + name;
+    for (std::size_t i = 0; path.empty() && i < etcDirs.size(); ++i) {
+        const fs::path root = fs::path(etcDirs[i]) / "caseDicts" / etcSub;
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) continue;
+        // OpenFOAM's search(): the directory itself first, then its
+        // subdirectories in turn.
+        std::vector<fs::path> queue{root};
+        for (std::size_t q = 0; q < queue.size() && path.empty(); ++q) {
+            if (fs::is_regular_file(queue[q] / name, ec)) {
+                path = (queue[q] / name).string();
+                break;
+            }
+            std::vector<fs::path> subs;
+            for (const auto& de : fs::directory_iterator(queue[q], ec))
+                if (de.is_directory(ec)) subs.push_back(de.path());
+            std::sort(subs.begin(), subs.end());
+            for (auto& sd : subs) queue.push_back(std::move(sd));
+        }
+    }
+    const char* builtin = nullptr;
+    if (path.empty() && std::string(etcSub) == "functions") builtin = builtinFoundationFunction(name);
+    if (path.empty() && !builtin) return "";
+    found = true;
+    const std::string directiveName = std::string(etcSub) == "fvModels"        ? "#includeModel "
+                                      : std::string(etcSub) == "fvConstraints" ? "#includeConstraint "
+                                                                               : "#includeFunc ";
+    std::string raw;
+    if (builtin) {
+        raw = builtin;
+    } else {
+        std::ifstream in(path);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        raw = ss.str();
+    }
+
+    // Top-level statements: "key value;", "key { ... }" and "#directive ..."
+    // lines, comments removed.
+    struct Statement {
+        std::string key, text;
+    };
+    std::vector<Statement> st;
+    std::string cur;
+    int depth = 0;
+    bool inString = false;
+    const auto finish = [&] {
+        const std::string t = trim(cur);
+        cur.clear();
+        if (t.empty()) return;
+        std::size_t k = 0;
+        while (k < t.size() && !std::isspace(static_cast<unsigned char>(t[k])) && t[k] != '{' && t[k] != ';') ++k;
+        st.push_back({t[0] == '#' ? std::string() : t.substr(0, k), t});
+    };
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const char c = raw[i];
+        if (!inString && c == '/' && i + 1 < raw.size() && raw[i + 1] == '/') {
+            while (i < raw.size() && raw[i] != '\n') ++i;
+            --i;
+            continue;
+        }
+        if (!inString && c == '/' && i + 1 < raw.size() && raw[i + 1] == '*') {
+            const auto e = raw.find("*/", i + 2);
+            i = e == std::string::npos ? raw.size() : e + 1;
+            cur += ' ';
+            continue;
+        }
+        if (!inString && c == '#' && i + 1 < raw.size() && raw[i + 1] == '{') {
+            // Verbatim code "#{ ... #}" is kept as it is.
+            const auto e = raw.find("#}", i + 2);
+            const std::size_t end = e == std::string::npos ? raw.size() : e + 2;
+            cur += raw.substr(i, end - i);
+            i = end - 1;
+            continue;
+        }
+        if (c == '"') inString = !inString;
+        cur += c;
+        if (inString) continue;
+        if (c == '{' || c == '(') ++depth;
+        if (c == '}' || c == ')') {
+            --depth;
+            if (depth == 0 && c == '}') finish();
+        }
+        if (depth == 0 && c == ';') finish();
+        if (depth == 0 && c == '\n' && trim(cur).rfind('#', 0) == 0) finish();
+    }
+    finish();
+    // FoamFile header is not part of the function.
+    st.erase(std::remove_if(st.begin(), st.end(), [](const Statement& x) { return x.key == "FoamFile"; }), st.end());
+
+    const auto set = [&](const std::string& key, const std::string& value) {
+        const std::string text = key + " " + value + ";";
+        for (auto& x : st)
+            if (x.key == key) {
+                x.text = text;
+                return;
+            }
+        st.push_back({key, text});
+    };
+    std::vector<std::string> fieldArgs = positional;
+    for (const auto& [k, v] : named) {
+        if (k == "field") fieldArgs.push_back(v);
+        if (k == "fields" || k == "objects") {
+            std::string inner = trim(v);
+            if (!inner.empty() && inner.front() == '(' && inner.back() == ')')
+                inner = trim(inner.substr(1, inner.size() - 2));
+            // List<wordAndDictionary>: words, each optionally followed by
+            // a dictionary; parentheses keep "mag(U)" one word.
+            std::string item;
+            int dd = 0;
+            for (char c : inner) {
+                if (c == '(' || c == '{') ++dd;
+                if (c == ')' || c == '}') --dd;
+                if (dd == 0 && std::isspace(static_cast<unsigned char>(c))) {
+                    if (!item.empty()) fieldArgs.push_back(item);
+                    item.clear();
+                    continue;
+                }
+                if (c == '{' && dd == 1 && item.empty() && !fieldArgs.empty()) {
+                    item = fieldArgs.back();
+                    fieldArgs.pop_back();
+                }
+                item += c;
+            }
+            if (!item.empty()) fieldArgs.push_back(item);
+        }
+    }
+    if (fieldArgs.size() == 1) set("field", fieldArgs[0]);
+    if (!fieldArgs.empty()) {
+        std::string list = "(";
+        for (const auto& f : fieldArgs) list += " " + f;
+        set("fields", list + " )");
+        set("objects", list + " )");
+    }
+    std::string entryName;
+    for (const auto& [k, v] : named) {
+        if (k == "name" || k == "funcName") {
+            entryName = v;
+            continue;
+        }
+        if (k == "field" || k == "fields" || k == "objects") continue;
+        set(k, v);
+    }
+    if (entryName.empty()) {
+        entryName = name;
+        if (!positional.empty() || !named.empty()) {
+            std::string a;
+            for (const auto& p : positional) a += (a.empty() ? "" : ",") + p;
+            for (const auto& [k, v] : named) a += std::string(a.empty() ? "" : ",") + k + "=" + v;
+            entryName += "(" + a + ")";
+        }
+    }
+    // string::stripInvalid<word>
+    std::string word;
+    for (char c : entryName)
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' && c != '{' &&
+            c != '}')
+            word += c;
+
+    static const std::regex placeholder("<[A-Za-z][A-Za-z0-9_]*>");
+    std::vector<std::string> unset;
+    for (const auto& x : st)
+        if (!x.key.empty() && std::regex_search(x.text.substr(0, x.text.find("#{")), placeholder))
+            unset.push_back(x.key);
+    for (const auto& k : unset)
+        if (k != "fields" && k != "objects") {
+            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k +
+                    " (not set by the arguments)";
+            return "";
+        }
+    // Unset "fields"/"objects" become empty lists.
+    for (auto& x : st)
+        if ((x.key == "fields" || x.key == "objects") && std::regex_search(x.text, placeholder))
+            x.text = x.key + " ();";
+    std::string text = word + "\n{\n";
+    for (const auto& x : st) text += x.text + "\n";
+    return text + "}\n";
+}
+
 // OpenFOAM Foundation unit conversions: "value [unit]" scales the value to
 // SI ("1 [mm]" is 0.001, "1500 [rpm]" is 157.08 rad/s). Returns false when
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
+// The user-time unit (setUserTimeUnit): name and seconds.
+std::pair<std::string, double>& userTimeUnit() {
+    static std::pair<std::string, double> u;
+    return u;
+}
+
 class UnitParser {
 public:
     explicit UnitParser(std::string s) : s_(std::move(s)) {}
@@ -764,6 +1081,7 @@ private:
             {"hr", 3600},      {"cSt", 1e-6},     {"cP", 1e-3}};
         for (const auto& [n, f] : named)
             if (u == n) return f;
+        if (!userTimeUnit().first.empty() && u == userTimeUnit().first) return userTimeUnit().second;
         static const std::pair<const char*, double> prefixes[] = {{"k", 1e3},  {"M", 1e6},  {"G", 1e9}, {"c", 1e-2},
                                                                   {"m", 1e-3}, {"u", 1e-6}, {"n", 1e-9}};
         for (const auto& [p, f] : prefixes)
@@ -928,6 +1246,38 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
         }
         if (t.isDirective() && t.text == "calc") {
             for (Token& o : calcDirective(lx, t, ctx)) out.push_back(std::move(o));
+            continue;
+        }
+        if (t.isDirective() && (t.text == "include" || t.text == "includeIfPresent" || t.text == "sinclude")) {
+            // Inside a value (a list read from a file, "times ( #include
+            // "$FOAM_CASE/constant/meshTimes" );"): OpenFOAM inserts the
+            // file's tokens there.
+            Token n;
+            if (!lx.next(n) || !(n.isStringOrWord() || n.isVariable())) lx.error("#" + t.text + " expects a file name");
+            const std::string raw = n.isVariable() ? "$" + n.text : n.text;
+            const std::string path = expandPath(lx, raw, fs::path(lx.sourceName()).parent_path().string());
+            if (!fileExists(path)) {
+                if (t.text != "include") continue;
+                lx.error("cannot find included file " + path);
+            }
+            std::string resolved;
+            Lexer sub(readFileContents(path, &resolved), resolved);
+            FileHeader h;
+            readHeader(sub, h);
+            for (Token o; sub.next(o);) {
+                if (o.isDirective())
+                    sub.error("unexpected directive #" + o.text + " in a file included inside an entry");
+                if (o.isVariable()) {
+                    if (opts_.keepVariables) {
+                        out.push_back(std::move(o));
+                        continue;
+                    }
+                    o.text = resolveName(sub, o.text, ctx);
+                    expandVariable(sub, o, ctx, out);
+                    continue;
+                }
+                out.push_back(std::move(o));
+            }
             continue;
         }
         if (t.isDirective()) {
@@ -1346,15 +1696,20 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         return;
     }
     const std::string& name = var.text;
-    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind})
-    // takes the keyword from another file (relative paths: from the case).
-    if (const std::size_t bang = name.find('!'); (opts_.foundation || foundationDialect()) &&
-                                                 bang != std::string::npos && bang > 0 &&
-                                                 name.find('/') != std::string::npos && name.find('/') < bang) {
+    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind},
+    // $fvSchemes!ddtSchemes/default) takes the keyword from another file.
+    // A relative path is from the directory of the top-level file, as in
+    // OpenFOAM 13 (then from the case).
+    if (const std::size_t bang = name.find('!');
+        (opts_.foundation || foundationDialect()) && bang != std::string::npos && bang > 0) {
         std::string file = name.substr(0, bang);
         const std::string key = name.substr(bang + 1);
-        if (!fs::path(file).is_absolute())
-            file = (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        if (!fs::path(file).is_absolute()) {
+            const std::string& top = ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
+            const std::string fromTop = (fs::path(top).parent_path() / file).string();
+            file =
+                fileExists(fromTop) ? fromTop : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        }
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
         std::string resolved;
@@ -1448,6 +1803,19 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         return;
     }
     lx.error("undefined variable $" + name);
+}
+
+const Entry* Parser::findInFile(Lexer& lx, const std::string& name, const std::string& fileDir) {
+    const std::size_t bang = name.find('!');
+    const std::string file = expandPath(lx, name.substr(0, bang), fileDir);
+    // (the files stay parsed: the entries found are used after this call)
+    static thread_local std::map<std::string, Dictionary> files;
+    auto it = files.find(file);
+    if (it == files.end()) {
+        if (!fs::exists(file)) lx.error("$" + name + ": cannot find file " + file);
+        it = files.emplace(file, readDictionary(file, opts_)).first;
+    }
+    return it->second.findScoped(name.substr(bang + 1), false, false);
 }
 
 std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
@@ -1742,6 +2110,27 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         // The arguments may start on the next line, in parentheses
         // (OpenFOAM Foundation: "#includeFunc name\n(\n  a=1,\n  b=2\n)").
         if (rest.find('(') == std::string::npos && lx.peekChar() == '(') rest += " " + lx.readRestOfLine();
+        bool missing13 = false;
+        if ((opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent")) {
+            std::vector<std::string> dirs = opts_.etcDirs;
+            if (dirs.empty()) {
+                if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
+                if (const char* w = std::getenv("WM_PROJECT_DIR")) dirs.push_back(std::string(w) + "/etc");
+            }
+            bool found = false;
+            std::string error;
+            const std::string text = expandConfigFile(rest, fileDir, dirs, found, error);
+            if (!error.empty()) lx.error(error);
+            if (!text.empty()) {
+                Lexer sub(text, "<#" + d + rest + ">");
+                Parser p(opts_, depth_ + 1);
+                p.mode_ = mode_;
+                p.parseEntries(sub, dict, fileDir, 0);
+                return;
+            }
+            if (!found && d == "includeFuncIfPresent") return;
+            missing13 = !found;
+        }
         if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
             Lexer sub(text, "<#" + d + rest + ">");
             Parser p(opts_, depth_ + 1);
@@ -1749,8 +2138,41 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             p.parseEntries(sub, dict, fileDir, 0);
             return;
         }
-        if (d == "includeConstraint") lx.error("unsupported #includeConstraint" + rest);
-        if (!opts_.foundation && !foundationDialect() && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+        if (missing13) {
+            // OpenFOAM 13 stops on a function it has no file for.
+            std::string call = rest;
+            const auto b = call.find_first_not_of(" \t");
+            call = b == std::string::npos ? "" : call.substr(b);
+            notices().ignored(lx.sourceName(), "#includeFunc " + call,
+                              "no OpenFOAM 13 configuration file for this function (OpenFOAM 13 stops; VelaCFD "
+                              "searches system/ and $FOAM_ETC or $WM_PROJECT_DIR/etc/caseDicts/functions)");
+            return;
+        }
+        // OpenFOAM 13 #includeModel / #includeConstraint of any other
+        // configuration file: constant/ (system/) of the case, then
+        // <etc>/caseDicts/fvModels (fvConstraints), as for #includeFunc.
+        if (d == "includeModel" || d == "includeConstraint") {
+            std::vector<std::string> dirs = opts_.etcDirs;
+            if (dirs.empty()) {
+                if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
+                if (const char* w = std::getenv("WM_PROJECT_DIR")) dirs.push_back(std::string(w) + "/etc");
+            }
+            bool found = false;
+            std::string error;
+            const std::string text =
+                expandConfigFile(rest, fileDir, dirs, found, error, d == "includeModel" ? "fvModels" : "fvConstraints");
+            if (!error.empty()) lx.error(error);
+            if (!text.empty()) {
+                Lexer sub(text, "<#" + d + rest + ">");
+                Parser p(opts_, depth_ + 1);
+                p.mode_ = mode_;
+                p.parseEntries(sub, dict, fileDir, 0);
+                return;
+            }
+            // Dropping a model or constraint changes the answer.
+            lx.error("unsupported #" + d + rest + " (no configuration file found)");
+        }
+        if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
@@ -1912,6 +2334,11 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 
 }  // namespace
 
+bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
+
+void setUserTimeUnit(const std::string& name, double seconds) { userTimeUnit() = {name, seconds}; }
+double userTimeUnitSeconds() { return userTimeUnit().first.empty() ? 1.0 : userTimeUnit().second; }
+
 void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
                          char closing) {
     Parser p(opts, 0);
@@ -1951,6 +2378,20 @@ void foundationRadiationNames(Dictionary& d) {
     rename("absorptionEmissionModel", "AbsorptionEmission",
            {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
     rename("scatterModel", "Scatter", {"constant", "cloud"});
+    // The two models of a binary absorption/emission model.
+    if (const Dictionary* b = d.findDict("binaryAbsorptionEmissionCoeffs")) {
+        Dictionary bc(*b);
+        bool changed = false;
+        for (const char* m : {"model1", "model2"}) {
+            if (const Dictionary* md = bc.findDict(m)) {
+                Dictionary sub(*md);
+                foundationRadiationNames(sub);
+                bc.set(m, std::move(sub));
+                changed = true;
+            }
+        }
+        if (changed) d.set("binaryAbsorptionEmissionCoeffs", std::move(bc));
+    }
 }
 
 }  // namespace

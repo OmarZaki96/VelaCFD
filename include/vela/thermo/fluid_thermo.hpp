@@ -78,6 +78,7 @@ struct ThermoProperties {
         icoTabulated = 10
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
+    static constexpr scalar kPstd = scalar(1e5);  // standard pressure [Pa]
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
@@ -108,8 +109,9 @@ struct ThermoProperties {
     scalar Tc = 0, Pc = 0, omega = 0;
     // OpenFOAM 13's equations of state add their enthalpy departure to H
     // (rhoConst, icoPolynomial, Boussinesq: p/rho; incompressiblePerfectGas:
-    // (p - pRef)/rho; perfectFluid: p/rho(p, T) - Pstd/rho(Pstd, T)); v1912's
-    // add none.
+    // (p - pRef)/rho; perfectFluid: p/rho(p, T) - Pstd/rho(Pstd, T)), and
+    // perfectFluid's to Cp, and incompressiblePerfectGas has Cp - Cv = R;
+    // v1912's add none.
     bool foundationEosH = false;
     scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
@@ -302,6 +304,10 @@ struct ThermoProperties {
     }
     // Departure of Cp [J/(kg K)].
     VELA_HD scalar eosCp(scalar p, scalar T) const {
+        if (foundationEosH && eos == perfectFluid) {
+            const scalar a = p / (rho(p, T) * T), b = kPstd / (rho(kPstd, T) * T);
+            return (a * a) / R - (b * b) / R;
+        }
         if (eos != PengRobinsonGas) return scalar(0);
         const scalar Tr_ = T / Tc;
         const scalar a = scalar(0.45724) * ((RR * Tc) * (RR * Tc)) / Pc;
@@ -368,7 +374,7 @@ struct ThermoProperties {
             const scalar x = p / (r * R * T);
             return R * (x * x);
         }
-        return eos == perfectGas ? R : scalar(0);
+        return eos == perfectGas || (foundationEosH && eos == incompressiblePerfectGas) ? R : scalar(0);
     }
 
     // hConst (Cp given) / eConst (Cv given) / hPolynomial (Cp(T) given),
@@ -763,14 +769,15 @@ public:
     const fv::volScalarField& mu() const { return *mu_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
     // The thermo fields a mesh change maps (OpenFOAM maps every registered
-    // field; they are recomputed at the next correct()): he, psi, mu, alpha
-    // and the thermodynamic density, by name.
+    // field; they are recomputed at the next correct()): he, psi, mu, alpha,
+    // the thermodynamic density and the unburnt heu, by name.
     fv::volScalarField* mappedField(const std::string& name) {
         if (name == "he") return he_.get();
         if (name == "psi") return psi_.get();
         if (name == "mu") return mu_.get();
         if (name == "alpha") return alpha_.get();
         if (name == "rho") return rho_.get();
+        if (name == "heu") return heu_.get();  // heheuPsiThermo only
         return nullptr;
     }
     const io::FieldData& Tdata() const { return Tdata_; }
@@ -877,6 +884,10 @@ public:
     Array<scalar> CpCells() const;
     // Cp/Cpv on cells (OpenFOAM CpByCpv()).
     Array<scalar> CpByCpvCells() const;
+    // OpenFOAM 13's Cpv(): the cells' Cpv as of the last correct() (the
+    // Foundation thermo stores Cp_ and Cv_ there); empty outside the
+    // Foundation dialect, where Cpv follows the current mass fractions.
+    const Array<scalar>& storedCpv() const { return storedCpv_; }
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
@@ -932,6 +943,7 @@ private:
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
     bool unscaledAlphat_ = false;
+    Array<scalar> storedCpv_;
     // Multi-component mixtures: mass fractions, their file data, the
     // species properties and the device arrays of the Y value pointers.
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;

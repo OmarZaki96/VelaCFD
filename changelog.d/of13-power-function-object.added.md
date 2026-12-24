@@ -1,0 +1,1 @@
+- OpenFOAM 13 `power` function object (incompressible): the twelve power fields and `power.dat`, matching OpenFOAM 13 to round-off (gate `foundationPower`).

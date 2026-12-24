@@ -1,0 +1,1 @@
+- OpenFOAM 13 multi-region cases with moving regions (notchedRoller) no longer read a static solid region's mesh from disk again at every step, and remapping a field across the re-stitched couples copies only the patch's values: about 40% less time per step on notchedRoller. Results are unchanged.

@@ -156,6 +156,14 @@ public:
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
     // Number of storeOldTime() calls: identifies the current time step.
     long long timeIndex() const { return timeIndex_; }
+    // OpenFOAM 13 backwardDdtScheme is Euler while the field has fewer than
+    // two old levels, and the first backward evaluation makes the old-old
+    // level (a copy of the old one). So on the run's first step only the
+    // first ddt of a field is Euler; later ones in the same step (PIMPLE
+    // outer correctors, ddtCorr after the momentum equation) are backward.
+    // markBackwardDdt() records that evaluation; backwardDdtSeen() tells.
+    void markBackwardDdt() const { backwardDdtStep_ = timeIndex_; }
+    bool backwardDdtSeen() const { return backwardDdtStep_ == timeIndex_; }
 
     // Crank-Nicolson state (OpenFOAM's ddt0 field): the time derivative of
     // the previous step, on cells and boundary faces, and the coefficients
@@ -166,6 +174,9 @@ public:
         scalar coef = 1, offCentre = 0;
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
+        // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
+        // so it advances once per time step (at its first use).
+        long long evaluated = -1;
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).
@@ -223,6 +234,7 @@ private:
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;
+    mutable long long backwardDdtStep_ = -1;
     CrankNicolson cn_;
     long long eventNo_ = nextFieldEvent();
 };

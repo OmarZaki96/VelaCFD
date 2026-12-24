@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases: the `particleTracks` cloud function now also runs for reacting clouds (`reactingCloud`), writing the `<cloud>Tracks` samples as OpenFOAM 13 does. OpenFOAM 13 reacting parcels no longer write a `mass0` file, which OpenFOAM 13 keeps for multiphase and spray parcels only.

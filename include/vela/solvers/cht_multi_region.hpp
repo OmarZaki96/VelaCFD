@@ -57,6 +57,8 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
+    void intersectCoupling(Region& r, Coupling& c);
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
@@ -103,6 +105,8 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    void moveRegions(bool finalIter);
+    bool movingRegions_ = false;      // OpenFOAM 13: some region has a mover
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
@@ -127,6 +131,9 @@ private:
     bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
+    // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
+    bool foamMultiRunConverged(const std::vector<Region*>& order);
+    std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute

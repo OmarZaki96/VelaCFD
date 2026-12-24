@@ -140,6 +140,7 @@ public:
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
+    bool registersField(const std::string& name) const override { return name != "k"; }
     std::vector<io::FieldData> writeData() const override;
 
 protected:
@@ -175,6 +176,7 @@ public:
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
+    bool registersField(const std::string& name) const override { return name != "k"; }
     std::vector<io::FieldData> writeData() const override;
 
 private:

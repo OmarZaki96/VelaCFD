@@ -12,9 +12,15 @@
 #   - with a refinement sphere (cell size 0.0625 within 0.6 of the
 #     centre) checkMesh passes, the volume is exact and there are more
 #     than 4 times the cells;
+#   - with 4 prism layers on the sphere (cell size 0.1 within 0.6 of it):
+#     checkMesh passes, the volume is exact, there are 4 prisms per sphere
+#     wall face and the wall patch is closed;
+#   - with layers on the sphere's top half only (they end where it meets
+#     the bottom half): checkMesh passes, the volume is exact and the
+#     patches are singly connected;
 #   - must-fail controls: a sphere with a missing triangle (not closed) is
-#     refused (exit 1), and an unknown dictionary entry or refinement
-#     region type too (exit 2).
+#     refused (exit 1), and an unknown dictionary entry, refinement
+#     region type or layer entry too (exit 2).
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/meshing/delaunay_mesh_validation.sh <build-dir> [work-dir]
 
@@ -89,6 +95,37 @@ awk -v a="$rvol" -v b="$vol" 'BEGIN { r = (a - b) / b; if (r < 0) r = -r; exit !
     && ok "refined: volume $rvol" || bad "refined: volume $rvol, expected $vol"
 [ -n "$rcells" ] && [ "$rcells" -gt $((4 * ncells)) ] && ok "refined: $rcells cells (unrefined $ncells)" || bad "refined: $rcells cells (unrefined $ncells)"
 
+# Prism layers on the sphere.
+d=$WORK/layers
+setup "$d" "refinementRegions { near { type sphere; centre (0 0 0); radius 0.6; cellSize 0.1; } }
+layers { sphere_wall { nLayers 4; firstLayerThickness 0.004; expansionRatio 1.3; } }"
+if "$VELA" delaunayMesh -case "$d" > "$d/log" 2>&1; then ok "delaunayMesh with layers ran"; else bad "delaunayMesh with layers failed"; cat "$d/log"; fi
+checkMesh -case "$d" > "$d/log.checkMesh" 2>&1 || true
+grep -q "Mesh OK" "$d/log.checkMesh" && ok "layers: Mesh OK" || { bad "layers: checkMesh"; grep -E "\*\*\*" "$d/log.checkMesh"; }
+lvol=$(sed -n 's/.*Total volume = \([^ ]*\)\..*/\1/p' "$d/log.checkMesh")
+awk -v a="$lvol" -v b="$vol" 'BEGIN { r = (a - b) / b; if (r < 0) r = -r; exit !(r < 1e-9) }' \
+    && ok "layers: volume $lvol" || bad "layers: volume $lvol, expected $vol"
+nprism=$(sed -n 's/^ *prisms: *\([0-9]*\)/\1/p' "$d/log.checkMesh" | head -1)
+nwall=$(awk '/sphere_wall/ { f = 1 } f && /nFaces/ { gsub(";", ""); print $2; exit }' "$d/constant/polyMesh/boundary")
+[ -n "$nprism" ] && [ -n "$nwall" ] && [ "$nprism" = $((4 * nwall)) ] && ok "layers: $nprism prisms on $nwall wall faces" \
+    || bad "layers: $nprism prisms on $nwall wall faces"
+[ "$(grep -c "ok (closed singly connected)" "$d/log.checkMesh")" = 2 ] && ok "layers: patches closed" || bad "layers: patches not closed"
+
+# Layers that end: on the sphere's top half only, the columns collapse
+# where it meets the bottom half.
+d=$WORK/layerEnd
+setup "$d" "refinementRegions { near { type sphere; centre (0 0 0); radius 0.6; cellSize 0.1; } }
+layers { sphere_top { nLayers 3; firstLayerThickness 0.004; expansionRatio 1.3; } }" halves
+if "$VELA" delaunayMesh -case "$d" > "$d/log" 2>&1; then ok "layers ending at a patch edge ran"; else bad "layers ending at a patch edge failed"; cat "$d/log"; fi
+checkMesh -case "$d" > "$d/log.checkMesh" 2>&1 || true
+grep -q "Mesh OK" "$d/log.checkMesh" && ok "layer end: Mesh OK" || { bad "layer end: checkMesh"; grep -E "\*\*\*" "$d/log.checkMesh"; }
+evol=$(sed -n 's/.*Total volume = \([^ ]*\)\..*/\1/p' "$d/log.checkMesh")
+awk -v a="$evol" -v b="$vol" 'BEGIN { r = (a - b) / b; if (r < 0) r = -r; exit !(r < 1e-9) }' \
+    && ok "layer end: volume $evol" || bad "layer end: volume $evol, expected $vol"
+nend=$(sed -n 's/.*layers end at \([0-9]*\) points.*/\1/p' "$d/log")
+[ -n "$nend" ] && [ "$nend" -gt 0 ] && ok "layer end: layers end at $nend points" || bad "layer end: no points where layers end"
+[ "$(grep -cE "ok \((non-)?closed singly connected\)" "$d/log.checkMesh")" = 3 ] && ok "layer end: patches singly connected" || bad "layer end: patch topology"
+
 # Must-fail: an open surface, and an unknown entry.
 d=$WORK/open
 setup "$d" "" open
@@ -110,5 +147,11 @@ set +e
 rc=$?
 set -e
 [ $rc = 2 ] && ok "unknown region type refused" || bad "unknown region type not refused (rc $rc)"
+setup "$d" "layers { sphere_wall { nLayers 2; firstLayerThickness 0.01; featureAngle 60; } }"
+set +e
+"$VELA" delaunayMesh -case "$d" > "$d/log" 2>&1
+rc=$?
+set -e
+[ $rc = 2 ] && ok "unknown layer entry refused" || bad "unknown layer entry not refused (rc $rc)"
 
 if [ $fail = 0 ]; then echo "== delaunayMesh gate passed"; else echo "== delaunayMesh gate FAILED"; exit 1; fi

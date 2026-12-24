@@ -1,0 +1,1 @@
+- Gate `v2412ComfortHotRoom` and notes in docs/numerics.md: with the multicolour DILU, v2412's comfortHotRoom tutorial settles in another steady state from OpenFOAM's; `preconditioner sequentialDILU;` for k and epsilon reaches v2412's.

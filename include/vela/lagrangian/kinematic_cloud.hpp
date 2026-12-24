@@ -184,6 +184,15 @@ struct CollectHit {
     label typeId;
 };
 
+// A tracking sub-step that ends in a particleZoneInfo cellZone (bit k of
+// mask: the k-th particleZoneInfo function's zone).
+struct ZoneHit {
+    Vec3 position;
+    scalar dt, d, mass;
+    label origId, origProc;
+    unsigned mask;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -347,6 +356,19 @@ public:
     // (mass, tangential momentum, impingement pressure, energy, per patch
     // face, in OpenFOAM's order) are taken after the evolve.
     bool surfaceFilmModel() const { return film_.interaction >= 0; }
+    // kinematicSurfaceFilm: the film is a finite-area film (velocityFilmShell).
+    bool areaSurfaceFilm() const { return film_.interaction >= 0 && film_.areaFilm; }
+    // thermoSurfaceFilm on a finite-area film (v2412 velocityFilmShell
+    // wall, no film region): the solver found the film.
+    void useAreaFilm();
+    // v2412 injection forms (coneInjection's injector shuffle): set by
+    // solvers that only exist in v2412, or for v2412-only boundary
+    // conditions (velocityFilmShell films).
+    void setV2412Injection() { v2412Injection_ = true; }
+    // particleDose: the carrier fields it reads (GName), one per function;
+    // the solver gives their cell values before each evolve.
+    const std::vector<std::string>& doseFieldNames() const { return doseG_; }
+    void setDoseFields(std::vector<std::vector<double>> G) { doseFields_ = std::move(G); }
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
@@ -370,6 +392,14 @@ public:
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
+    // OpenFOAM 13 cloud-function fields after the last evolve, for function
+    // objects: <cloud>:alpha (volumeFraction, cell values) and
+    // <cloud>:<numberFlux|volumeFlux|massFlux> (PolyMesh face values).
+    // False when the cloud has no such function (or nothing yet).
+    bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    std::vector<std::string> cloudFunctionFaceFields() const;
+    std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
     // species (names, per-specie properties, cell mass fractions). The
@@ -425,6 +455,7 @@ public:
     void setV2412BasicCloud() {
         colliding_ = false;
         writeUCorrect_ = true;
+        v2412Injection_ = true;
     }
     // KinematicCloud::evolve for the time step ending at `time`: the cloud
     // evolves when it is active and (cloudSolution::solveThisStep) at a
@@ -557,6 +588,7 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
+    bool mppicV2412() const;
     void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
@@ -620,6 +652,7 @@ private:
     scalar alphaMax_ = 1;
     bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
     bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
+    bool v2412Injection_ = false;  // v2412 injection forms (coneInjection's injector shuffle)
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;
     std::unique_ptr<PairCollision> collision_;
@@ -700,6 +733,13 @@ private:
         std::shared_ptr<Distribution13> dist13;
         double massFlowRate13 = 0;
         label patchStart13 = 0;
+        // v2412 patchInjection velocityType: 0 fixedValue (U0), 1 patchValue
+        // (the carrier's boundary value on the injection face), 2
+        // zeroGradient (its value in the face's cell); the patch's first
+        // boundary face.
+        int velocityType = 0;
+        label patchBoundaryStart = 0;
+        label lastFace = -1;
         std::vector<double> sumFaceArea13;
         std::vector<double> sumProcArea13;
         std::vector<std::vector<double>> sumFaceTriArea13;
@@ -708,6 +748,7 @@ private:
         int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
         std::vector<double> generalX, generalY, generalIntegral;
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
+        bool rrV2412 = false;  // RosinRammler: v2412's lambda form
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
         // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
         // direction and two tangents (drawn at construction), the cell of a
@@ -734,6 +775,9 @@ private:
         // cell; Umag a function of the time since SOI. Parcel i of a step
         // leaves injector i % n.
         std::vector<D3v> conePos, coneAxis, coneTan1, coneTan2;
+        // v2412 ConeInjection: injectorOrder_ (identity at construction),
+        // shuffled (Random::shuffle) before each parcel's position.
+        std::vector<label> coneOrder;
         std::vector<label> coneCells;
         TimeFunction coneUmag;
         double mScale13 = 1;
@@ -796,6 +840,7 @@ private:
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    void injectSteadyFoundationPatch(Injector& in, HostParcels& hn);
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
@@ -823,7 +868,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell, bool sFirst = false);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false);
     void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
@@ -934,6 +979,8 @@ private:
     const Array<Vec3>* gradkc_ = nullptr;
     bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
+    // OpenFOAM 13: the cloud generator and its standard normal (dispersion).
+    Array<Random13> rnd13Device_;
     // Spray breakup child parcels (ReitzKHRT): the records a move writes
     // (parent, state and properties at the breakup), and the children
     // created during injection moves (they join the cloud unmoved, before
@@ -991,18 +1038,25 @@ private:
     // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
-    // v2412 ReynoldsNumber / WeberNumber (kinematic clouds): every parcel's
-    // Re or We from the carrier values its evolve's trackingData holds at
-    // the end, those of the last parcel moved (setCellValues of its last
-    // sub-step); written as <time>/lagrangian/<cloud>/Re|We.
-    bool reOn_ = false, weOn_ = false;
+    // v2412 ReynoldsNumber / WeberNumber / NusseltNumber / HeatTransferCoeff:
+    // every parcel's number from the carrier values its evolve's
+    // trackingData holds at the end, those of the last parcel moved
+    // (setCellValues and cellValueSourceCorrection of its last sub-step),
+    // and, for thermo clouds, the carrier viscosity and conductivity at the
+    // parcel; reacting clouds' WeberNumber uses the carrier interpolated at
+    // the parcel and the liquids' surface tension. Written at write times as
+    // <time>/lagrangian/<cloud>/Re|We|Nu|htc.
+    bool reOn_ = false, weOn_ = false, nuOn_ = false, htcOn_ = false;
     double weSigma_ = 0;
-    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, set flag
-    scalar tdRhoc_ = 0, tdMuc_ = 0;
+    static constexpr int kLastCarrier = 8;
+    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, Tc, Cpc, set flag
+    scalar tdRhoc_ = 0, tdMuc_ = 0, tdTc_ = 0, tdCpc_ = 0;
     Vec3 tdUc_{0, 0, 0};
-    std::vector<scalar> reField_, weField_;
+    std::vector<scalar> reField_, weField_, nuField_, htcField_;
+    bool numbersOn() const { return reOn_ || weOn_ || nuOn_ || htcOn_; }
     void captureLastCarrier(label n);
     void dimensionlessNumbers();
+    void thermoNumbers();
     bool voidFraction_ = false, thetaValid_ = false;
     bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
@@ -1014,6 +1068,52 @@ private:
     // between writes): the last move's boundary hits (postPatch, before
     // the interaction), kWallHits slots per parcel.
     int wallSlots_ = 8;
+    // v2412 patchInteractionFields: per boundary face the mass (nParticle
+    // mass) and number of parcel hits of every patch (postPatch), written as
+    // <cloud>:<name>:mass|count. resetMode is read, but v2412's reset zeroes
+    // the internal field only, so the hits accumulate in every mode.
+    struct PatchInteractionFieldsFn {
+        std::string name;
+        int resetMode = 0;  // 0 none, 1 timeStep, 2 writeTime
+        std::vector<double> mass, count, massOut, countOut;
+        bool ready = false;
+    };
+    std::vector<PatchInteractionFieldsFn> pifFns_;
+    // v2412 particleHistogram (patches): the diameters and nParticle of the
+    // first maxStoredParcels parcels hitting each patch between writes,
+    // binned at writes (and accumulated).
+    struct ParticleHistogramFn {
+        std::string name;
+        label nBins = 1;
+        double maxStored = 0, lo = 0, hi = 0;
+        std::vector<label> patches;
+        std::vector<std::vector<double>> d, np, cumulative;
+    };
+    std::vector<ParticleHistogramFn> histFns_;
+    // v2412 particleZoneInfo: every parcel that moved in a cellZone, per
+    // (origProc, origId): its first time, diameter and mass there, its
+    // latest position, diameter and mass, and the time it spent there.
+    struct ParticleZoneInfoFn {
+        struct Rec {
+            label origId = -1, origProc = 0;
+            Vec3 position{};
+            double time0 = 0, age = 0, d0 = 0, d = 0, mass0 = 0, mass = 0;
+        };
+        std::string name, zone;
+        std::vector<Rec> data;
+        std::unordered_map<long long, std::size_t> index;
+        std::vector<label> maxIDs;
+        bool hasProps = false;
+    };
+    std::vector<ParticleZoneInfoFn> zoneFns_;
+    Array<unsigned> zoneMask_;  // per cell: bit k for zoneFns_[k]'s zone
+    Array<label> zN_;
+    Array<ZoneHit> zHit_;
+    double zoneTime_ = 0;  // OpenFOAM's time value during the move
+    void collectZoneHits(label n);
+    void writeZoneFns(double time);
+    bool postHitsOn() const { return !postFns_.empty() || !pifFns_.empty() || !histFns_.empty(); }
+    void writeHistograms(double time);
     bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;
     std::vector<char> erosionPatch_;  // per patch
     double erosionP_ = 0, erosionPsi_ = 2, erosionK_ = 2, cdMinSpeed_ = -1, cdTime0_ = 0;
@@ -1046,9 +1146,19 @@ private:
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
         bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
+        double dMinSplash = -1, dMaxSplash = -1;
+        // v2412 KinematicSurfaceFilm on a finite-area film (velocityFilmShell):
+        // ejected parcels at injectionOffset max(d, h), none below
+        // minDiameter (-1: no limit); the absorbed mass is counted.
+        bool areaFilm = false;
+        double injectionOffset = 1.1, minDiameter = -1;
+        std::string model = "thermoSurfaceFilm";
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;
+    std::vector<std::string> doseG_;
+    std::vector<std::vector<double>> doseFields_;
+    std::vector<double> dose_;
     Array<Vec3> filmUw_, filmNf_, filmCf_;
     std::vector<label> filmFaces_;  // the film patches' faces (FvMesh numbering), in film face order
     Array<label> filmKOfB_;         // per boundary face: its film face index, -1 off the film
@@ -1062,6 +1172,7 @@ private:
     // and the totals at the last write or restart).
     mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
+    mutable double filmMassTransferred_ = 0, filmMassTransferred0_ = 0;
     static constexpr int kMaxSplash = 8;
 };
 

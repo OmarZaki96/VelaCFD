@@ -121,13 +121,35 @@ private:
     Vec3 velocity_{};
 };
 
-// oscillatingLinearMotion: translation by amplitude * sin(omega t).
+// oscillatingLinearMotion: translation by amplitude * sin(omega t). OpenFOAM
+// v2412 reads omega and amplitude as Function1s of time and adds the optional
+// phaseShift (time) and verticalShift (vector) Function1s:
+// amplitude sin(omega (t + phaseShift)) + verticalShift; v1912 reads
+// constants and has neither shift.
 class OscillatingLinearMotion : public SolidBodyMotionFunction {
 public:
-    explicit OscillatingLinearMotion(const io::Dictionary& d)
-        : amplitude_(d.get<Vec3>("amplitude")), omega_(d.get<scalar>("omega")) {}
+    explicit OscillatingLinearMotion(const io::Dictionary& d) {
+        if (!io::foundationDialect() && io::v2412Dialect()) {
+            omegaFn_ = Function1<scalar>::New("omega", d);
+            amplitudeFn_ = Function1<Vec3>::New("amplitude", d);
+            if (d.found("phaseShift")) phaseShift_ = Function1<scalar>::New("phaseShift", d);
+            if (d.found("verticalShift")) verticalShift_ = Function1<Vec3>::New("verticalShift", d);
+        } else {
+            amplitude_ = d.get<Vec3>("amplitude");
+            omega_ = d.get<scalar>("omega");
+        }
+    }
     RigidTransform transformation(double t) const override {
         RigidTransform r;
+        if (omegaFn_) {
+            const scalar ts = static_cast<scalar>(t);
+            const Vec3 amplitude = amplitudeFn_->value(t);
+            const scalar omega = omegaFn_->value(t);
+            const scalar shift = phaseShift_ ? phaseShift_->value(t) : scalar(0);
+            const Vec3 vshift = verticalShift_ ? verticalShift_->value(t) : Vec3{};
+            r.t = -(amplitude * std::sin(omega * (ts + shift)) + vshift);
+            return r;
+        }
         r.t = -(amplitude_ * std::sin(omega_ * static_cast<scalar>(t)));
         return r;
     }
@@ -135,6 +157,8 @@ public:
 private:
     Vec3 amplitude_{};
     scalar omega_ = 0;
+    std::unique_ptr<Function1<scalar>> omegaFn_, phaseShift_;
+    std::unique_ptr<Function1<Vec3>> amplitudeFn_, verticalShift_;
 };
 
 // The rotation tensor of the quaternion (cos(angle/2), sin(angle/2) a) for
@@ -423,6 +447,8 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
                                                                       const io::Dictionary& dict,
                                                                       const std::string& /*caseDir*/) {
     const io::Dictionary& c = coeffs(dict, type);
+    // OpenFOAM 13 reads the functions' arguments in the time's user unit.
+    const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
     if (type == "rotatingMotion") return std::make_unique<RotatingMotion>(c);
     if (type == "linearMotion") return std::make_unique<LinearMotion>(c);
     if (type == "oscillatingLinearMotion") return std::make_unique<OscillatingLinearMotion>(c);
@@ -485,9 +511,10 @@ bool& MeshMotion::motionSolverOnly() {
 }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
-                                            const io::MeshExtras& extras) {
+                                            const io::MeshExtras& extras, const std::string& region) {
     namespace fs = std::filesystem;
-    const fs::path file = fs::path(caseDir) / "constant" / "dynamicMeshDict";
+    const fs::path file = region.empty() ? fs::path(caseDir) / "constant" / "dynamicMeshDict"
+                                         : fs::path(caseDir) / "constant" / region / "dynamicMeshDict";
     if (!fs::exists(file)) return nullptr;
     io::ParseOptions po;
     po.caseDir = caseDir;
@@ -507,9 +534,21 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         return m;
     }
     // Adaptive refinement: no motion (the solver reads the dictionary).
+    // OpenFOAM v2412's dynamicRefineFvMesh is a dynamicMotionSolverListFvMesh
+    // too: the solvers of an optional `solvers` dictionary move the refined
+    // mesh (v1912 ignores the dictionary).
     if (const io::Entry* e = dict.findEntry("dynamicFvMesh");
-        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))
-        return nullptr;
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh")) {
+        if (io::foundationDialect() || !io::v2412Dialect() || !dict.found("solvers")) return nullptr;
+        io::notices().watch(dict, "constant/dynamicMeshDict");
+        // The refinement's keywords: read by the solver's own copy.
+        for (const io::Entry* k : dict.entries())
+            if (k->keyword() != "solvers") dict.findEntry(k->keyword());
+        m->caseDir_ = caseDir;
+        m->refining_ = true;
+        m->parseList(*dict.findDict("solvers"), mesh, extras);
+        return m;
+    }
     io::notices().watch(dict, "constant/dynamicMeshDict");
     dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
@@ -644,6 +683,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         coeffs_ = &dict;
         solver_ = solver;
         description_ = "multiDisplacement (" + desc + ")";
+        return;
+    }
+    if (solver == "multiValveEngine" && io::foundationDialect()) {
+        // OpenFOAM 13's mover (io::readDynamicMeshDict names it as a motion
+        // solver); moved by solvers::newMultiValveEngineMotion.
+        coeffs_ = &dict;
+        solver_ = solver;
+        description_ = "multiValveEngine";
         return;
     }
     if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {
@@ -845,6 +892,12 @@ std::unique_ptr<MeshMotion> MeshMotion::Engine(const std::string& caseDir) {
     return m;
 }
 MeshMotion::~MeshMotion() = default;
+
+void MeshMotion::setPoints0(const std::vector<Vec3>& points0) {
+    // A list keeps its initial points in its parts.
+    if (!points0_.empty() || parts_.empty()) points0_ = points0;
+    for (auto& part : parts_) part->setPoints0(points0);
+}
 
 std::vector<Vec3> MeshMotion::points(double t) const {
     std::vector<Vec3> p = points0_;

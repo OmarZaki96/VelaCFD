@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `oscillatingLinearMotion` for cases with a v2412 banner: `omega` and `amplitude` as Function1s of time and the optional `phaseShift` and `verticalShift` (the v2412 interFoam sloshingCylinder tutorial now matches v2412). New gate `v2412Motion`.

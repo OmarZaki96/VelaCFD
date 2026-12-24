@@ -16,6 +16,7 @@
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
@@ -355,6 +356,63 @@ void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
     svc_.constrain(eqn);
 }
 
+void EddyViscosity::lazyWallOldTime(fv::volScalarField& psi) {
+    // Only the first step of a run that did not read an old level (the
+    // first storeOldTime then leaves one level).
+    if (wallOldTimeDone_ || psi.nOldTimes() == 0) return;
+    wallOldTimeDone_ = true;
+    if (psi.nOldTimes() != 1 || wall_.cellFraction.empty()) return;
+    const label nc = psi.context().nCells();
+    mem::copyBackendToBackend(psi.oldTimeRef().data(), psi.internal().data(),
+                              sizeof(scalar) * static_cast<std::size_t>(nc));
+}
+
+void EddyViscosity::setWallValues(fv::fvScalarMatrix& eqn, bool finalIter) {
+    if (wall_.nMaskedCells == 0) return;
+    fv::volScalarField& psi = eqn.psi();
+    if (wall_.fractionMask.empty()) {
+        eqn.setValues(wall_.wallCellMask, psi.internal());
+        return;
+    }
+    const std::string& n = psi.name();
+    const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", n, finalIter);
+    const fv::DdtScheme ds = schemes_.ddt("ddt(" + n + ")");
+    const bool ddt = ds.kind != fv::DdtScheme::Kind::steadyState;
+    if (ddt && ds.kind != fv::DdtScheme::Kind::Euler && ds.kind != fv::DdtScheme::Kind::backward)
+        io::refuse("wallFunction",
+                   "OpenFOAM 13 wall functions on non-conformal walls need the Euler, backward or "
+                   "steadyState ddt scheme for " +
+                       n);
+    if (!ddt) {
+        eqn.setValuesFraction(wall_.fractionMask, wall_.wallCellValue, static_cast<scalar>(alpha), nullptr);
+        return;
+    }
+    fv::fvScalarMatrix M =
+        fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), ds, static_cast<scalar>(svc_.deltaT0()));
+    eqn.setValuesFraction(wall_.fractionMask, wall_.wallCellValue, static_cast<scalar>(alpha), M.ldu().diag().data());
+}
+
+void EddyViscosity::relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f) {
+    if (wall_.nMaskedCells == 0) {
+        relax(eqn, finalIter);
+        return;
+    }
+    if (!wall_.fractionMask.empty()) {
+        // Stitched meshes: OpenFOAM 13's fractional form.
+        relax(eqn, finalIter);
+        setWallValues(eqn, finalIter);
+        return;
+    }
+    if (!foundation_) {
+        relax(eqn, finalIter);
+        eqn.setValues(wall_.wallCellMask, f.internal());
+        return;
+    }
+    const Array<scalar> wallValues = f.internal().clone();
+    relax(eqn, finalIter);
+    eqn.setValues(wall_.wallCellMask, wallValues);
+}
+
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     eqn.psi().thawGhosts();  // see KEpsilon::epsilonWallFunction
     const std::string& n = eqn.psi().name();
@@ -503,6 +561,20 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
                 }
                 o[c] = maxS(r, psiMin);
             });
+        if (io::foundationDialect()) {
+            // OpenFOAM 13 forces (==) every patch, fixed values included, to
+            // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
+            // values already clipped.
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+            const label* fc = v.m.owner + v.m.nInternalFaces;
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    const scalar x = pb[b];
+                    pb[b] = maxS(maxS(x, x <= 0 ? pi[fc[b]] : x), psiMin);
+                });
+            for (label i = 0; i < psi.nPatches(); ++i) fixPatchValues(psi, i);
+            return;
+        }
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
     }
     if (io::foundationDialect()) {
@@ -991,6 +1063,7 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     const scalar* y = wall_.y.data();
     const scalar* ks = nutKs_.data();
     const scalar* cs = nutCs_.data();
+    const bool foundation = io::foundationDialect();
     for (label pi : nutkRoughPatches_) {
         // The previous wall nut (OpenFOAM's fixedValue-derived patch keeps
         // it when nut is reassigned).
@@ -1013,6 +1086,14 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
                                                      std::sin(scalar(0.4258) * (std::log(KsPlus) - scalar(0.811))))
                                           : scalar(1) + cs[b] * KsPlus;
                     Edash /= fn;
+                }
+                if (foundation) {
+                    // OpenFOAM 13: yPlus >= e/E', the log-law value clipped
+                    // at zero, limited to [0.5 old, max(2 old, nu)].
+                    const scalar yp = maxS(yPlus, scalar(2.718281828459045235) / Edash);
+                    const scalar law = yp * kappa / std::log(Edash * yp) - 1;
+                    nb[b] = maxS(minS(nu * maxS(law, scalar(0)), maxS(2 * old[i], nu)), scalar(0.5) * old[i]);
+                    return;
                 }
                 const scalar limiting = maxS(old[i], nu);
                 nb[b] = maxS(minS(nu * (yPlus * kappa / std::log(maxS(Edash * yPlus, scalar(1) + scalar(1e-4))) - 1),
@@ -1375,7 +1456,7 @@ void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
 }  // namespace
 
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
-                              const WallDistance* previous) {
+                              const WallDistance* previous, const PolyMesh* moved) {
     bool correctWalls = true;
     // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
@@ -1451,7 +1532,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
-    if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
+    if (nCorrectors13 >= 0)
+        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings());
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     return out;
@@ -1609,6 +1691,10 @@ void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeff
     const label* faces = wall.wallFaces.data();
     scalar* ei = epsilon.internal().data();
     scalar* g = G.data();
+    // Stitched meshes: the fraction of each wall cell the wall functions
+    // constrain (OpenFOAM 13 wallCellFraction).
+    const scalar* fr = wall.cellFraction.empty() ? nullptr : wall.cellFraction.data();
+    scalar* wv = wall.wallCellValue.empty() ? nullptr : wall.wallCellValue.data();
     parallel_for(
         wall.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -1633,8 +1719,16 @@ void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeff
                 sumG += a * gf;
             }
             const scalar d = sumSw > scalar(1e-300) ? sumSw : scalar(1e-300);
-            ei[c] = sumEps / d;
-            g[c] = sumG / d;
+            const scalar ev = sumEps / d, gv = sumG / d;
+            if (fr) {
+                const scalar f = fr[i];
+                ei[c] = (1 - f) * ei[c] + f * ev;
+                g[c] = (1 - f) * g[c] + f * gv;
+                wv[c] = ev;
+            } else {
+                ei[c] = ev;
+                g[c] = gv;
+            }
         });
     scalar* eb = epsilon.boundary().data();
     for (label pi : patches) {
@@ -1850,6 +1944,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
                          fixedInternalValuePatches(epsData_), foundation_);
+    if (foundation_) setFoundationWallFractions(wall_, polyMesh_, mc.U.context().mesh());
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
 
     patchInternalStart(epsilon_, epsWallPatches_);
@@ -1957,13 +2052,16 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     // Decomposed runs (v1912): epsilon's processor values stay those of its
     // last evaluation while the wall function changes the wall cells, so
     // the epsilon equation (convection limiter, gradients) sees the old
-    // ones; solve() thaws them.
-    if (!foundation_ && !epsWallPatches_.empty()) {
+    // ones; solve() thaws them. v2412 evaluates the coupled patches after
+    // the wall function (evaluateCoupled<coupledFvPatch>), so there they
+    // are the new ones.
+    if (!foundation_ && !io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
         if (slots.size() > 0) epsilon_.freezeGhosts(slots);
     }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+        lazyWallOldTime(epsilon_);
         return;
     }
     models::epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
@@ -2056,9 +2154,8 @@ void KEpsilon::correct(bool finalIter) {
             const Array<scalar> b = buoyancyCoeff(true);
             if (b.size() > 0) eqn.addSuSp(b);
         }
-        relax(eqn, finalIter);
         freshOldTimeWallCells(epsilon_, wall_);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        relaxWallCells(eqn, finalIter, epsilon_);
         solve(eqn, finalIter);
         if (foundation_)
             boundEpsilon13();

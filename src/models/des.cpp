@@ -9,11 +9,13 @@
 #include "vela/models/des.hpp"
 
 #include <cmath>
+#include <limits>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/les.hpp"
 
@@ -219,6 +221,9 @@ void SpalartAllmarasDES::meshMoved() {
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
+    // OpenFOAM's nuEff() is nut + nu() of the current thermo: the stored
+    // nuEff of the last correctNut has the viscosity of that time.
+    updateNuEff();
     // OpenFOAM LESModel::correct: the delta first.
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
         delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
@@ -387,6 +392,8 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     if (mode == DesMode::IDDES) iddes_ = readIddes(c, iddes_);
     limitGbyNu_ = false;
     const io::Dictionary& les = props.dict.subDict("LES");
+    // OpenFOAM 13 LESModel: kMin (and omegaMin) default to small.
+    if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = omegaMin_ = std::numeric_limits<double>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
     les_ = les;

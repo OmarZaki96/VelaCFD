@@ -17,6 +17,23 @@
 
 namespace vela::solvers {
 
+class BuoyantSolver;
+class ExternalCoupled;
+// OpenFOAM 13 externalTemperature walls of a single-region fluid case: the
+// mixed coefficients from the fluid's kappaEff, set before each energy
+// equation as in a region of foamMultiRun (cht_multi_region.cpp).
+class FoundationExternalTemperatures {
+public:
+    explicit FoundationExternalTemperatures(BuoyantSolver& fluid);
+    ~FoundationExternalTemperatures();
+    bool empty() const;
+    void update(double time);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
@@ -31,6 +48,10 @@ public:
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
     // thermoPressure().
     const fv::volScalarField& pRgh() const { return *p_; }
+    // OpenFOAM 13: a fluid region without p_rgh is not buoyant (p is solved,
+    // g is ignored).
+    static bool foundationNonBuoyantRegion(const std::string& caseDir, const std::string& region);
+    bool nonBuoyant() const { return nonBuoyant_; }
     const fv::volScalarField& gh() const { return *gh_; }
 
     // Building blocks. Public because nvcc does not allow device lambdas in
@@ -99,10 +120,23 @@ protected:
     std::shared_ptr<ParcelCloud> parcelCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool nonBuoyant_ = false;
+    bool qrRegistered_ = false;  // qr added to the field registry
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
+    // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
+    // values themselves (one per commsDir and file), before the energy
+    // equation once per time step.
+    std::vector<std::unique_ptr<ExternalCoupled>> conditionCouplings_;
+    long long lastConditionCoupling_ = -1;
+    void setupConditionCouplings();
+
+public:
+    // The wall heat flux alphaEff snGrad(he) on patch patchi.
+    void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
@@ -120,6 +154,9 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
+    // foamMultiRun moveMesh (first outer corrector): the region's mesh
+    // moves and its couples are stitched again, then correctPhi.
+    void foundationMoveMesh(bool final);
     BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
                         bool movingMesh = false, bool overset = false, bool reacting = false);
     int run() override;

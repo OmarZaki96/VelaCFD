@@ -18,6 +18,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/coupling.hpp"
 
 namespace fs = std::filesystem;
 
@@ -119,6 +120,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
         if (d.readIfPresent("transformType", tt)) c.transform = tt == "none" ? "unknown" : tt;
     }
     if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+    if (d.readIfPresent("separation", c.separation)) c.hasSeparation = true;  // OpenFOAM 13
     d.readIfPresent("rotationAxis", c.rotationAxis);
     d.readIfPresent("rotationCentre", c.rotationCentre);
     if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
@@ -128,6 +130,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     c.hasScale = d.found("scale");
     if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);
     d.readIfPresent("periodicPatch", c.periodicPatch);
+    d.readIfPresent("originalPatch", c.originalPatch);
     d.readIfPresent("matchTolerance", c.matchTolerance);
     label v = 0;
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
@@ -159,7 +162,14 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
             refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
                                            " is not supported yet (none, translational, or none given)");
         }
-        for (const char* k : {"moveUpdate", "method", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
+        // OpenFOAM 13 `method`: none or nearest (the nearest face), or a
+        // patchToPatch method; intersection maps by overlap area.
+        if (const std::string method = d.getOrDefault<std::string>("method", ""); method == "intersection")
+            m.sampleMode = "intersection";
+        else if (!method.empty() && method != "nearest")
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped method " + method +
+                                           " is not supported yet (intersection, nearest, or no method)");
+        for (const char* k : {"moveUpdate", "matchTolerance", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
         return;
     }
     d.readIfPresent("sampleMode", m.sampleMode);
@@ -286,6 +296,35 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+namespace {
+// Whether the case of polyMesh directory dir moves its mesh (a
+// dynamicMeshDict with a mover, or a dynamicFvMesh other than static).
+bool nonConformalMeshMoves(const std::string& dir) {
+    const fs::path pm(dir);
+    std::error_code ec;
+    // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
+    // constant/meshes/<time>/polyMesh.
+    std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict",
+                                pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"};
+    if (pm.parent_path().parent_path().filename() == "meshes")
+        dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path() / "dynamicMeshDict");
+    for (const fs::path& f : dicts) {
+        if (!fs::exists(f, ec)) continue;
+        ParseOptions po;
+        // $FOAM_CASE in #include paths: the directory holding constant/
+        // (constant/dynamicMeshDict, constant/<region>/dynamicMeshDict).
+        fs::path c = f.parent_path();
+        while (!c.empty() && c.filename() != "constant" && c != c.parent_path()) c = c.parent_path();
+        po.caseDir = (c.filename() == "constant" ? c.parent_path() : f.parent_path().parent_path()).string();
+        const Dictionary d = readDictionary(f.string(), po);
+        if (d.found("mover") || d.found("topoChanger") || d.found("distributor")) return true;
+        const std::string t = d.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+        return t != "staticFvMesh";
+    }
+    return false;
+}
+}  // namespace
+
 std::string meshInstanceName(const std::string& caseDir, const std::string& meshDir) {
     const fs::path rel = fs::path(meshDir).lexically_relative(fs::path(caseDir));
     return rel.empty() || rel.begin() == rel.end() ? std::string("constant") : rel.begin()->string();
@@ -306,23 +345,54 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     auto entries = readNamedDictList(lx);
     // OpenFOAM 13 non-conformal couples (createNonConformalCouples): the
     // nonConformalCyclic and nonConformalError patches hold no faces in the
-    // stored mesh (OpenFOAM cuts the original patches against each other
-    // when the mesh is stitched). VelaCFD couples the original patches as a
-    // cyclicAMI pair instead: an approximation of OpenFOAM 13's conservative
-    // face intersection.
+    // stored mesh; OpenFOAM cuts the original patches against each other
+    // when it stitches the mesh. VelaCFD does the same (vela/mesh/ncc, as
+    // the geometry is computed) on static meshes, with or without a
+    // transform (rotational or translational), and on moving meshes in the solvers that allow it
+    // (incompressibleFluid, fluid: stitched again at
+    // every move); elsewhere it couples the original patches as a
+    // cyclicAMI pair instead: an approximation of OpenFOAM 13's
+    // conservative face intersection.
     std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
+    bool stitchable = true, hasMappedCouple = false;
     for (const auto& [name, d] : entries) {
         if (!tlNonConformalAsAMI) break;
-        if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
+        const std::string t = d.get<std::string>("type");
+        if (t == "nonConformalProcessorCyclic") stitchable = false;
+        if (t == "nonConformalMappedWall") hasMappedCouple = true;
+        if (t != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
-    if (!nonConformal.empty())
-        notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
-                               "OpenFOAM 13 non-conformal couples run as cyclicAMI pairs of their original patches "
-                               "(AMI weights, not OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    bool stitchMoving = false;
+    // Couples between regions (nonConformalMappedWall) are stitched with
+    // the neighbour region's mesh. When any region of the case moves (the
+    // multi-region solver allows the moving stitch), every region with such
+    // couples is stitched again at each move, its own mesh moving or not.
+    const bool mappedMoving = hasMappedCouple && movingRegionCouplesAllowedNow();
+    if (hasMappedCouple && !mappedMoving && nonConformalMeshMoves(dir))
+        refuse("dynamicMesh",
+               (fs::path(dir) / "boundary").string() +
+                   ": non-conformal couples between regions (nonConformalMappedWall) on moving meshes are "
+                   "not supported yet");
+    if (!nonConformal.empty() && stitchable && nonConformalMeshMoves(dir)) {
+        stitchMoving = movingNonConformalStitchAllowed();
+        stitchable = stitchMoving;
+    }
+    if (mappedMoving && !stitchable)
+        refuse("dynamicMesh", (fs::path(dir) / "boundary").string() +
+                                  ": moving non-conformal couples between regions in decomposed cases are not "
+                                  "supported yet");
+    if (!nonConformal.empty() && !stitchable)
+        notices().approximated(
+            (fs::path(dir) / "boundary").string(), "nonConformalCyclic",
+            "OpenFOAM 13 non-conformal couples on moving meshes (other than in "
+            "incompressibleFluid / pimpleFoam and fluid) or across processors run as cyclicAMI pairs of their "
+            "original patches (AMI weights, not "
+            "OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    if (stitchable) nonConformal.clear();
     for (auto& [name, d] : entries) {
         const std::string type0 = d.get<std::string>("type");
         if ((type0 == "nonConformalCyclic" || type0 == "nonConformalError") && d.get<label>("nFaces") == 0 &&
@@ -359,11 +429,56 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
-                info.type == "cyclicPeriodicAMI")
+                info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
                 readCoupling(d, p.coupling);
+            if (info.type == "nonConformalCyclic") p.coupling.stitchMoving = stitchMoving;
+            if (info.type == "nonConformalMappedWall") {
+                if (p.size != 0)
+                    refuse("nonConformalMappedWall", "patch " + name +
+                                                         " has faces: only meshes as createNonConformalCouples writes "
+                                                         "them (before stitching) are supported");
+                p.coupling.originalPatch = d.get<std::string>("originalPatch");
+                p.coupling.neighbourPatch = d.get<std::string>("neighbourPatch");
+                p.coupling.neighbourRegion = d.get<std::string>("neighbourRegion");
+                p.coupling.nonConformalOwner = d.getOrDefault<bool>("owner", false);
+                p.coupling.stitchMoving = mappedMoving;
+                const std::string tt = d.getOrDefault<std::string>("transformType", "none");
+                if (tt != "none")
+                    refuse("nonConformalMappedWall", "patch " + name + ": transformType " + tt +
+                                                         " between regions is not supported yet (none is)");
+                // The coupled temperature conditions sample the neighbour
+                // patch face by face (both patches hold the same stitched
+                // faces, in the same order).
+                p.mapping.sampleMode = "nearestPatchFace";
+                p.mapping.sampleRegion = p.coupling.neighbourRegion;
+                p.mapping.samplePatch = p.coupling.neighbourPatch;
+                p.mapping.offsetMode = "uniform";
+            }
+            // A moving couple's nonConformalError patches: two faces per
+            // face of their original patch (FvMesh).
+            if (info.type == "nonConformalError" && (stitchMoving || mappedMoving)) {
+                readCoupling(d, p.coupling);
+                p.coupling.stitchMoving = true;
+            }
             if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" ||
                 info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped")
                 readMapping(d, p.size, p.mapping);
+            // OpenFOAM 13 mappedInternal: the cells containing the face
+            // centres moved by the offset (mappedInternalPatchBase).
+            if (info.type == "mappedInternal") {
+                if (d.found("neighbourRegion"))
+                    refuse("mappedSampleMode",
+                           d.sourceName() + ": " + d.path() +
+                               ": a mappedInternal patch sampling another region is not supported yet");
+                readMapping(d, p.size, p.mapping);
+                p.mapping.sampleMode = "nearestCell";
+                // offsetMode direction: face centre + offset.
+                if (p.mapping.offsetMode == "direction") p.mapping.offsetMode = "uniform";
+                if (p.mapping.offsetMode == "none") {
+                    p.mapping.offsetMode = "uniform";
+                    p.mapping.offset = Vec3{0, 0, 0};
+                }
+            }
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

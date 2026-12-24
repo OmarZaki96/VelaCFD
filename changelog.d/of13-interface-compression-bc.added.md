@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases: the `interfaceCompression` boundary condition for phase fractions (a fixed value of 1 where the face cell's fraction is at least 0.5, else 0).

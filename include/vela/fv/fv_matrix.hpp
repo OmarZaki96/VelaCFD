@@ -76,6 +76,16 @@ public:
     // epsilonWallFunction / omegaWallFunction boundaryManipulate). Both
     // arrays have one entry per cell.
     void setValues(const Array<scalar>& mask, const Array<T>& value);
+    // OpenFOAM 13's fvMatrix::setValues with fractions: cells with fraction
+    // 1 (within rootSmall) are fixed at their current psi as above, cells
+    // with fraction 0 are left, and the others are fixed in part,
+    // psi = (1 - f) psi + f value, diag and source += c (1, value) with
+    // c = f/(1 - f) (diag - ddtDiag), ddtDiag = (1 - alpha) diag (alpha
+    // the relaxation factor, 0 for none) + ddtDiag (the diagonal of the time
+    // derivative, null for none). OpenFOAM's diagonal excludes the coupled
+    // patches' internal coefficients, which this matrix holds in its
+    // diagonal, so they are taken out of diag here.
+    void setValuesFraction(const Array<scalar>& fraction, const Array<T>& value, scalar alpha, const scalar* ddtDiag);
 
     // Solves for psi (each component of vector fields separately, skipping
     // empty directions) and updates its boundary values.

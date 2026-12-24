@@ -66,6 +66,16 @@ public:
     ExternalCoupled(const io::Case& c, const std::string& name, const io::Dictionary& dict,
                     const std::vector<RegionAccess>& regions, std::ostream& log, int precision,
                     bool timeControlled = false);
+    // OpenFOAM 13's externalCoupledTemperature conditions, which exchange
+    // their values themselves: the patches (in patch order) of field `field`
+    // that share commsDir and file write one <commsDir>/<file>.out (header
+    // "# Values: magSf value qDot htc") and read <commsDir>/<file>.in
+    // (refValue refGradient valueFraction); with initByExternal the first
+    // exchange waits for the lock and reads first. Call performCoupling
+    // before the energy equation, once per time step.
+    ExternalCoupled(const io::Case& c, const std::string& commsDir, const std::string& file, bool initByExternal,
+                    bool logOn, const std::string& field, const std::vector<label>& patches, const RegionAccess& region,
+                    std::ostream& log, int precision);
     ~ExternalCoupled();
 
     // After each time step (OpenFOAM's functionObject execute).
@@ -105,6 +115,7 @@ private:
     label calcFrequency_ = 1;
     long long calls_ = 0;
     bool initialised_ = false;
+    bool foundation_ = false;  // the OpenFOAM 13 condition-driven form
     Stop stop_ = Stop::none;
     std::vector<RegionAccess> regions_;
     std::vector<std::unique_ptr<Group>> groups_;
