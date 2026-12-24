@@ -132,7 +132,7 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
         } else if (allowSolver &&
                    (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") || isOpt(a, "initialiseUBCs") ||
-                    isOpt(a, "withFunctionObjects") || isOpt(a, "checkAMI"))) {
+                    isOpt(a, "withFunctionObjects") || isOpt(a, "functionObjects") || isOpt(a, "checkAMI"))) {
             o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
         } else if (allowSolver && isOpt(a, "pName") && hasValue) {
             o.pName = argv[++i];

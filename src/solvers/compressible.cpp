@@ -43,6 +43,25 @@ namespace vela::solvers {
 
 namespace {
 
+// Boundary arrays for OpenFOAM 13's specieTransfer conditions (kernels kept
+// out of the constructor: nvcc's extended lambdas need an addressable parent).
+void specieTransferCopy(label n, const scalar* src, scalar* dst) {
+    parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+void specieTransferKappaEff(label n, const scalar* cp, const scalar* a, const scalar* at, scalar* o) {
+    if (at)
+        parallel_for(n, VELA_LAMBDA(label b) { o[b] = cp[b] * (a[b] + at[b]); });
+    else
+        parallel_for(n, VELA_LAMBDA(label b) { o[b] = cp[b] * a[b]; });
+}
+
+void specieTransferEnthalpy(label n, const thermo::ThermoProperties* sp, label k, bool hs, const scalar* pb,
+                            const scalar* Tb, scalar* o) {
+    parallel_for(n, VELA_LAMBDA(label b) { o[b] = hs ? sp[k].Hs(pb[b], Tb[b]) : sp[k].HE(pb[b], Tb[b]); });
+}
+
+
 constexpr scalar kSmall = 1e-15;    // OpenFOAM SMALL
 constexpr scalar kGreat = 1e15;     // OpenFOAM GREAT
 constexpr double kVSmall = 1e-300;  // OpenFOAM VSMALL
@@ -271,6 +290,48 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             for (label i = 0; i < thermo_->nSpecies(); ++i) y.push_back(&thermo_->Y(i));
             return y;
         });
+        // OpenFOAM 13 specieTransfer conditions (membrane).
+        if (io::foundationDialect()) {
+            auto& reg = ctx_->registry();
+            reg.add("thermo:he", thermo_->he());
+            auto boundaryOf = [](const fv::volScalarField& f) {
+                Array<scalar> b(f.boundary().size());
+                specieTransferCopy(b.size(), f.boundary().data(), b.data());
+                return b;
+            };
+            reg.setBoundaryArray("DEff", [this, boundaryOf](label) { return boundaryOf(speciesDiffusivity()); });
+            reg.setBoundaryArray("alphaEff", [this, boundaryOf](label) {
+                // specieTransferTemperature's heat flux is that of
+                // nonUnityLewisEddyDiffusivity.
+                if (!(Sct_ > 0) || !alphat_)
+                    io::refuse("specieTransferTemperature",
+                               "needs the nonUnityLewisEddyDiffusivity thermophysical transport model");
+                return boundaryOf(alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe());
+            });
+            // kappa + Cp alphat with OpenFOAM 13's stored Cp (set when the
+            // thermo was last corrected).
+            reg.setBoundaryArray("kappaEff", [this](label) {
+                if (!keepsThermoCp() || thermoCpBoundary_.size() != ctx_->nBoundaryFaces())
+                    return thermo_->kappaEffBoundary(alphat_.get());
+                Array<scalar> out(thermoCpBoundary_.size());
+                const scalar* cp = thermoCpBoundary_.data();
+                const scalar* a = thermo_->alpha().boundary().data();
+                const scalar* at = alphat_ ? alphat_->boundary().data() : nullptr;
+                specieTransferKappaEff(out.size(), cp, a, at, out.data());
+                return out;
+            });
+            for (const bool sensible : {false, true}) {
+                reg.setBoundaryArray(sensible ? "hsi" : "hei", [this, sensible](label i) {
+                    const label nb = ctx_->nBoundaryFaces();
+                    Array<scalar> h(nb);
+                    const thermo::ThermoProperties* sp = thermo_->mixtureView().species;
+                    const scalar* pb = thermo_->p().boundary().data();
+                    const scalar* Tb = thermo_->T().boundary().data();
+                    specieTransferEnthalpy(nb, sp, i, sensible, pb, Tb, h.data());
+                    return h;
+                });
+            }
+        }
     }
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
@@ -597,6 +658,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
             if (thermo_->Y(i).name() == name) return &thermo_->Y(i);
     if (radiation_ && name == "qr") return &radiation_->qr();
     if (radiation_ && name == "G") return radiation_->G();
+    if (name == "Qdot" && Qdot_) return Qdot_.get();
     return nullptr;
 }
 
@@ -1606,7 +1668,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
     const bool foundationCorrector = transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_;
-    if (foundationCorrector) {
+    if (foundationCorrector || (!transient_ && o.foundationSteady)) {
         rhoFromThermo();
         relaxRho();
     } else if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) {
@@ -1793,13 +1855,38 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const scalar* ccf = cc ? cc->values().data() : nullptr;
         scalar* ph = phiHbyA.values().data();
         scalar* pd = phid->values().data();
-        parallel_for(
-            nf, VELA_LAMBDA(label f) {
-                if (v.active(f) <= 0) return;
-                pd[f] = (sf[f] / rf[f]) * ph[f];
-                const scalar b = ppf[f] * ph[f] / rf[f];
-                ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
-            });
+        if (io::foundationDialect() && !ccf) {
+            // OpenFOAM 13: phidByPsi = constrainPhid(phiHbyA/interpolate(rho), p)
+            // (zero on fixedFluxPressure patches), phid = interpolate(psi)
+            // phidByPsi, phiHbyA -= interpolate(psi p) phidByPsi.
+            Array<scalar> fixedFlux(nf);
+            fillArray(fixedFlux, nf, scalar(0));
+            {
+                std::vector<scalar> h(static_cast<std::size_t>(nf), scalar(0));
+                for (label i = 0; i < p.nPatches(); ++i) {
+                    if (p.patchField(i).type() != "fixedFluxPressure") continue;
+                    const Patch& pt = ctx.patches()[i];
+                    for (label k = 0; k < pt.size; ++k) h[pt.start + k] = 1;
+                }
+                fixedFlux.assign(h);
+            }
+            const scalar* ff = fixedFlux.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) <= 0) return;
+                    const scalar byPsi = ff[f] > 0 ? scalar(0) : ph[f] / rf[f];
+                    pd[f] = sf[f] * byPsi;
+                    ph[f] = ph[f] - ppf[f] * byPsi;
+                });
+        } else {
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) <= 0) return;
+                    pd[f] = (sf[f] / rf[f]) * ph[f];
+                    const scalar b = ppf[f] * ph[f] / rf[f];
+                    ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
+                });
+        }
     } else {
         if (!transient_ && !o.simpleParcel) closedVolume = adjustMassFlux(phiHbyA);
         if (o.consistent) {
@@ -3004,6 +3091,9 @@ void CompressibleSolver::writeFieldsRho() {
     // The buoyant solvers write p (not rho).
     if (buoyant_) {
         data.push_back(toFieldData(*pt_, ptData_));
+        // OpenFOAM 13's fluid module writes its density field as well.
+        if (io::foundationCompressibleForms() && rhoIO_)
+            data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     } else if (writeRho_ && rhoIO_) {
         data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     }

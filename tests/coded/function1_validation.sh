@@ -372,7 +372,7 @@ makeCase "$c" v2412 0.5 50 0.3 "const volScalarField& T = mesh().lookupObject<vo
 if (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1); then
     echo "  code that does not compile: ran  FAILED"
     fail=1
-elif grep -q "coded lid failed to compile" "$c/log.vela" && grep -q "dynamicCode/lid/code.C" "$c/log.vela"; then
+elif grep -q "coded lid failed to compile" "$c/log.vela" && grep -q "dynamicCode/_vela/lid/code.C" "$c/log.vela"; then
     echo "  code that does not compile: stopped with the compiler's message, as it should"
 else
     echo "  code that does not compile: wrong failure  FAILED"

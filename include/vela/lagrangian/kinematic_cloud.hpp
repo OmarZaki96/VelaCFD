@@ -392,6 +392,14 @@ public:
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
+    // OpenFOAM 13 cloud-function fields after the last evolve, for function
+    // objects: <cloud>:alpha (volumeFraction, cell values) and
+    // <cloud>:<numberFlux|volumeFlux|massFlux> (PolyMesh face values).
+    // False when the cloud has no such function (or nothing yet).
+    bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    std::vector<std::string> cloudFunctionFaceFields() const;
+    std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
     // species (names, per-specie properties, cell mass fractions). The
@@ -824,6 +832,7 @@ private:
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    void injectSteadyFoundationPatch(Injector& in, HostParcels& hn);
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
@@ -962,6 +971,8 @@ private:
     const Array<Vec3>* gradkc_ = nullptr;
     bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
+    // OpenFOAM 13: the cloud generator and its standard normal (dispersion).
+    Array<Random13> rnd13Device_;
     // Spray breakup child parcels (ReitzKHRT): the records a move writes
     // (parent, state and properties at the breakup), and the children
     // created during injection moves (they join the cloud unmoved, before

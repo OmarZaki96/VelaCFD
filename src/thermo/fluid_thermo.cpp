@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/case.hpp"
@@ -290,6 +292,26 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     if (t.size() < 8 || t.compare(t.size() - 8, 8, "Reaction") != 0) t += "Reaction";
                     r->setText("type", t);
                 }
+            }
+        }
+        // The single-step combustion models (OpenFOAM 13 singleStepCombustion)
+        // read their one reaction from combustionProperties' `reaction` and the
+        // fuel from this file: v1912's singleStepReactingMixture. The rate is
+        // never used (a zero Arrhenius rate stands for it).
+        const std::filesystem::path cbf = std::filesystem::path(source).parent_path() / "combustionProperties";
+        if (!foundationReacting && cp && std::filesystem::is_regular_file(cbf, ec)) {
+            const io::Dictionary cb = io::readDictionary(cbf.string(), cp->parseOptions());
+            const std::string m = cb.getOrDefault<std::string>("combustionModel", "none");
+            const io::Dictionary* rd = cb.findDict("reaction");
+            if (rd && (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")) {
+                mixture = "singleStepReactingMixture";
+                foundationReacting = true;
+                foundationChem = io::parseDictionary(
+                    "reactions { singleStep { type irreversibleArrheniusReaction; reaction \"" +
+                        rd->get<std::string>("reaction") + "\"; A 0; beta 0; Ta 0; } }",
+                    cbf.string(), cp->parseOptions());
+                if (!s.dict.found("fuel")) throw std::runtime_error(s.file + ": keyword fuel is undefined");
+                s.fuel = s.dict.get<std::string>("fuel");
             }
         }
     }
@@ -1182,6 +1204,11 @@ void FluidThermo::calculate(bool updateCellT) {
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();
+    if (cellT && io::foundationDialect()) {
+        if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
+        scalar* o = storedCpv_.data();
+        forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
+    }
 }
 
 void FluidThermo::correct() { calculate(true); }
@@ -1516,6 +1543,15 @@ void FluidThermo::updateEnergyBoundaries() {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(he_->patchField(i));
         if (mp.size() == 0) continue;
         const label b0 = mp.boundaryStart();
+        // OpenFOAM 13 mixedEnergyCalculatedTemperature (specieTransfer):
+        // the temperature condition gives the energy's coefficients.
+        if (const auto* st = dynamic_cast<const fv::SpecieTransferTemperature13PatchField*>(&T_->patchField(i))) {
+            const std::size_t bytes = static_cast<std::size_t>(mp.size()) * sizeof(scalar);
+            mem::copyBackendToBackend(mp.valueFraction().data(), st->heValueFraction().data(), bytes);
+            mem::copyBackendToBackend(mp.refValue().data(), st->heRefValue().data(), bytes);
+            mem::copyBackendToBackend(mp.refGrad().data(), st->heRefGrad().data(), bytes);
+            continue;
+        }
         if (kind == heFixed) {
             // operator==(he(pw, Tw)): coefficients and face values.
             scalar* rv = mp.refValue().data();

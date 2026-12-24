@@ -364,6 +364,21 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" ||
                 info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped")
                 readMapping(d, p.size, p.mapping);
+            // OpenFOAM 13 mappedInternal: the cells containing the face
+            // centres moved by the offset (mappedInternalPatchBase).
+            if (info.type == "mappedInternal") {
+                if (d.found("neighbourRegion"))
+                    refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
+                                                   ": a mappedInternal patch sampling another region is not supported yet");
+                readMapping(d, p.size, p.mapping);
+                p.mapping.sampleMode = "nearestCell";
+                // offsetMode direction: face centre + offset.
+                if (p.mapping.offsetMode == "direction") p.mapping.offsetMode = "uniform";
+                if (p.mapping.offsetMode == "none") {
+                    p.mapping.offsetMode = "uniform";
+                    p.mapping.offset = Vec3{0, 0, 0};
+                }
+            }
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

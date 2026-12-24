@@ -6,6 +6,8 @@
 // kOmegaSSTIDDES. The DES length scale
 // replaces the wall distance (SA) or the k-omega length scale (SST) where the
 // LES filter width is smaller. All field work runs in device kernels.
+#include <limits>
+#include "vela/io/case.hpp"
 #include "vela/models/des.hpp"
 
 #include <cmath>
@@ -387,6 +389,8 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     if (mode == DesMode::IDDES) iddes_ = readIddes(c, iddes_);
     limitGbyNu_ = false;
     const io::Dictionary& les = props.dict.subDict("LES");
+    // OpenFOAM 13 LESModel: kMin (and omegaMin) default to small.
+    if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = omegaMin_ = std::numeric_limits<double>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
     les_ = les;

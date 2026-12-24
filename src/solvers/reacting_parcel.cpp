@@ -45,12 +45,28 @@ std::string foundationCloudType(const io::Case& c, const std::string& name) {
     return d.getOrDefault<std::string>("type", "reactingMultiphaseCloud");
 }
 
-lagrangian::CloudKind foundationCloudKind(const io::Case& c, const std::string& name) {
+lagrangian::CloudKind foundationCloudKind(const io::Case& c, const std::string& name, bool second) {
     const std::string type = foundationCloudType(c, name);
     if (type == "reactingCloud" || type == "sprayCloud") return lagrangian::CloudKind::reacting;
     if (type == "reactingMultiphaseCloud") return lagrangian::CloudKind::reactingMultiphase;
+    if (second && type == "thermoCloud") return lagrangian::CloudKind::thermo;
     io::refuse("cloudType", "constant/" + name + "Properties: cloud type " + type +
-                                " is not supported yet (reactingCloud, reactingMultiphaseCloud, sprayCloud)");
+                                " is not supported yet (reactingCloud, reactingMultiphaseCloud, sprayCloud" +
+                                (second ? ", thermoCloud" : "") + ")");
+}
+
+// The clouds fvModel's cloud names (OpenFOAM 13 `clouds (a b);`, default
+// the single cloud "cloud").
+std::vector<std::string> foundationCloudNames(const io::Case& c) {
+    const std::string f = c.constantDir() + "/fvModels";
+    if (!io::fileExists(f)) return {"cloud"};
+    io::ParseOptions po;
+    po.caseDir = c.dir();
+    const io::Dictionary d = io::readDictionary(f, po);
+    for (const io::Entry* e : d.entries())
+        if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && e->dict().found("clouds"))
+            return e->dict().get<std::vector<std::string>>("clouds");
+    return {"cloud"};
 }
 
 }  // namespace
@@ -63,14 +79,14 @@ bool& ReactingParcelSolver::heterogeneous() {
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
                                            bool coal, bool coalModels, bool movingMesh, bool engineMesh)
     : ReactingSolver(caseDir, log, !coal && (!spray || simple), false,
-                     !spray && !simple && !coal && !foundationClouds(caseDir, spray), simple, coal, movingMesh,
-                     engineMesh),
+                     !spray && !simple && !coal && !foundationClouds(caseDir, spray), simple,
+                     coal || foundationClouds(caseDir, spray), movingMesh, engineMesh),
       spray_(spray),
       simple_(simple),
       coal_(coal),
       simpleCoal_(simple && coalModels),
       engine_(engineMesh),
-      foundation_(!simple && !coal && !movingMesh && !engineMesh && foundationClouds(caseDir, spray)) {
+      foundation_(!coal && !movingMesh && !engineMesh && foundationClouds(caseDir, spray)) {
     const fv::FvContext& ctx = *ctx_;
     const std::string app = spray && simple       ? "simpleSprayFoam"
                             : engineMesh          ? "engineFoam"
@@ -100,8 +116,17 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         rhoMin_ = static_cast<scalar>(d.getOrDefault<double>("rhoMin", 0.0));
     }
     readGravity();
-    if (foundation_ && cloudName() == "reactingCloud1") cloudName() = "cloud";
+    std::vector<std::string> foundationNames;
+    if (foundation_) {
+        foundationNames = foundationCloudNames(case_);
+        if (foundationNames.empty() || foundationNames.size() > 2)
+            io::refuse("fvModels", "constant/fvModels: the clouds fvModel with " +
+                                       std::to_string(foundationNames.size()) +
+                                       " clouds is not supported yet (one or two)");
+        if (cloudName() == "reactingCloud1") cloudName() = foundationNames[0];
+    }
     foundationStress_ = foundation_;
+    alphatAtPredict_ = foundation_;  // OpenFOAM 13: alphat predicted at the step's start
     flowMassSources_ = false;  // foundationStep sets the mass sources itself
     if (parcelFoam && !foundation_) {
         makeGh();
@@ -114,6 +139,12 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+    if (radiation_ && foundation_) {
+        // OpenFOAM 13: the radiation fvModel corrects in the energy
+        // equation's source (after the species).
+        radiationInEnergy_ = true;
+        radiationBeforeEnergy_ = false;
+    }
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
@@ -122,13 +153,13 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                                      : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
-        : simple ? std::string("reactingCloud1")
+        : simple && !foundation_ ? std::string("reactingCloud1")
         : coal   ? std::string("coalCloud1")
                  : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
         spray                           ? lagrangian::CloudKind::reacting
         : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
-        : foundation_                   ? foundationCloudKind(case_, cloudName())
+        : foundation_                   ? foundationCloudKind(case_, cloudName(), false)
                                         : lagrangian::CloudKind::reactingMultiphase,
         spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));
     if (coal) {
@@ -136,13 +167,22 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",
                                                                   false, lagrangian::CloudKind::thermo);
         limestone_->shareParticleCounter(*cloud_);
+    } else if (foundationNames.size() == 2) {
+        // The clouds fvModel's second cloud (OpenFOAM 13 evolves the clouds
+        // in list order; particle counters are shared).
+        log_ << "\nConstructing cloud " << foundationNames[1] << "\n";
+        limestone_ = std::make_unique<lagrangian::KinematicCloud>(
+            foundationNames[1], case_, *trackMesh_, g_, log_, "", false,
+            foundationCloudKind(case_, foundationNames[1], true),
+            foundationCloudType(case_, foundationNames[1]) == "sprayCloud");
+        limestone_->shareParticleCounter(*cloud_);
     }
     for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
         if (!c) continue;
         if (!simple && !lts_ && c->active() && !c->transient())
             io::refuse("solution",
                        app + ": steady-state cloud tracking (solution transient false) is not supported yet");
-        if (!coal && !simpleCoal_ &&
+        if (!coal && !simpleCoal_ && !foundation_ &&
             (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
              c->reactingSettings().coal.surface != 0))
             io::refuse("subModels", app +
@@ -598,6 +638,13 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
             } else {
                 if (grav) rs -= V * (r[c] * dot(u[c], g));
                 if (qd) rs -= V * qd[c];
+                if (hs2) {
+                    // the clouds fvModel's second cloud
+                    scalar rd2, rs2;
+                    sh(hs2, hc2, semi2, rd2, rs2);
+                    rd += rd2;
+                    rs += rs2;
+                }
             }
             D[c] -= rd;
             S[c] -= rs;
@@ -608,13 +655,13 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
 void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
     // == parcels.SU(U) (sprayFoam, simpleReactingParcelFoam:
     // == rho()*g + parcels.SU(U))
-    const bool grav = spray_ || simple_ || coal_;
+    const bool grav = (spray_ || simple_ || coal_) && !foundation_;
     const bool coupled = cloud_->coupled();
     const lagrangian::KinematicCloud* ls = limestone_ && limestone_->coupled() ? limestone_.get() : nullptr;
     const Vec3* ut2 = ls ? ls->UTrans().data() : nullptr;
     const scalar* uc2 = ls ? ls->UCoeff().data() : nullptr;
     const bool semi2 = ls && ls->semiImplicitU();
-    if (!coupled && !grav) return;
+    if (!coupled && !grav && !ls) return;
     const label nc = ctx_->nCells();
     const FvMeshView m = ctx_->mesh().view();
     const scalar dt = static_cast<scalar>(time_->deltaT());
@@ -803,6 +850,10 @@ void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const 
 }
 
 void ReactingParcelSolver::step() {
+    if (simple_ && foundation_) {
+        foundationSimpleStep();
+        return;
+    }
     if (simple_) {
         simpleStep();
         return;
@@ -1069,13 +1120,15 @@ void ReactingParcelSolver::foundationStep() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         storePrevIterRho();
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
+            updateAlphat();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
             updateK();
         }
         storeCp13();
-        solveSpecies();
+        solveSpecies(true, final);
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
         heConvectionScheme_ = nullptr;
@@ -1104,6 +1157,38 @@ void ReactingParcelSolver::logTMinMax(bool equals) const {
     const scalar mn = -parallel::max(parallel_max<scalar>(
         nc + nb, VELA_LAMBDA(label i) { return i < nc ? -tc[i] : (act[i - nc] != 0 ? -tb[i - nc] : -big); }, -big));
     log_ << (equals ? "T gas min/max   = " : "T gas min/max   ") << num(mn) << ", " << num(mx) << "\n";
+}
+
+void ReactingParcelSolver::foundationSimpleStep() {
+    // OpenFOAM 13 multicomponentFluid with steadyState ddt: fvModels.correct()
+    // evolves the (steady) clouds, then one PIMPLE iteration without
+    // correctDensity: momentum, species, energy, the steady pressure
+    // corrector and the turbulence.
+    clearSolverRecords();
+    evolveCloud();
+    const io::Dictionary& d = algorithmDict();
+    updateMassSources();
+    storePrevIterRho();
+    if (alphatAtPredict_ && alphat_) updateAlphat();
+    auto UEqn = assembleMomentumRho(true);
+    if (d.getOrDefault<bool>("momentumPredictor", true)) {
+        solveMomentum(*UEqn, true);
+        updateK();
+    }
+    storeCp13();
+    solveSpecies(true, true);
+    solveEnergy(true);
+    heConvectionWeights_ = nullptr;
+    heConvectionScheme_ = nullptr;
+    PressureCorrectorOptions o;
+    o.foundationSteady = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    o.SrhoSemi13 = cloud_->coupled() && cloud_->semiImplicitRho();
+    correctPressureRho(*UEqn, o);
+    profileMark("pressure correction");
+    correctTurbulence(true);
+    profileMark("turbulence");
 }
 
 void ReactingParcelSolver::simpleStep() {
@@ -1194,6 +1279,11 @@ int ReactingParcelSolver::run() {
                 const scalar* b = hs2->data();
                 parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (a ? a[c] : scalar(0)) + b[c]; });
                 setRDeltaTReacting(true, hsSum_.data());
+            } else if (foundation_) {
+                // OpenFOAM 13 multicomponentFluid::setRDeltaT: the heat
+                // release time scale only with alphaTemp < 1, from the
+                // reaction's Qdot alone (no cloud source).
+                setRDeltaTReacting(false, nullptr);
             } else {
                 setRDeltaTReacting(true, hs.size() == nc ? hs.data() : nullptr);
             }

@@ -5,6 +5,8 @@
 // and SSG: the base handles R, k = tr(R)/2, the momentum stress term and the
 // wall shear stress; LRR/SSG solve epsilon and R. All field work runs in
 // device kernels.
+#include <limits>
+#include "vela/io/case.hpp"
 #include <cfloat>
 #include <cmath>
 #include <memory>
@@ -763,6 +765,8 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     Cm_ = coeff(props.coeffs, "Cm", Cm_);
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     Cs_ = coeff(props.coeffs, "Cs", Cs_);
+    // OpenFOAM 13 LESModel: kMin defaults to small (DBL_EPSILON).
+    if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = std::numeric_limits<double>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);
     les_ = les;
     delta_.assign(lesDelta(mc, les, model));

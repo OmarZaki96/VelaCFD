@@ -320,6 +320,7 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/comfort_age.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp

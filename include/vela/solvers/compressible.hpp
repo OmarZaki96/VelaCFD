@@ -367,6 +367,10 @@ protected:
     const thermo::Chemistry* chemistryModel() const override { return chemistry_.get(); }
     // OpenFOAM 13's adjustTimeStepToChemistry limit (1e300 if not listed).
     double chemistryMaxDeltaT() const;
+    std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const override {
+        if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
+        return std::make_unique<fv::volScalarField>(speciesDiffusivity());
+    }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.

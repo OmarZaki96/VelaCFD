@@ -210,7 +210,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (c.found("phase")) return false;
         r.text += n + "\n{\ntype fixedTemperatureConstraint;\n" + selection(o) +
                   copyExcept(
-                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
+                      // OpenFOAM 13's fvConstraints have no time window: timeStart
+                      // and duration (v1912 fvOptions keywords) are never read.
+                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs",
+                          "timeStart", "duration"}) +
                   "}\n";
         return true;
     }
@@ -283,7 +286,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (!fv) return false;
         const std::string sel = selection(o);
         const std::string rest = copyExcept(
-            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs"});
+            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs",
+                "timeStart", "duration"});  // no time window in OpenFOAM 13's fvConstraints
         for (const Entry* e : fv->entries()) {
             e->markUsed();
             if (!e->isStream() || e->stream().empty()) return false;
