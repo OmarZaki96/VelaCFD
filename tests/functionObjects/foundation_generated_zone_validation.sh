@@ -20,8 +20,7 @@
 # ones OpenFOAM 13 wrote, stored gzipped in
 # tests/functionObjects/data/foundationGeneratedZone: the header lines
 # exactly ("# Selection : faceZone(faceZone)", Faces, Area), the rows to
-# 1e-9 relative. OpenFOAM 13 also writes a row at the start time, which
-# VelaCFD does not (start-time function object execution); it is skipped.
+# 1e-9 relative, with OpenFOAM 13's row at the start time.
 # Must-fail control: the box shortened (x <= 0.06 instead of 0.07) must
 # FAIL.
 #
@@ -195,7 +194,7 @@ for fo in fos:
         print(f"   {fo}: no output"); ok = False; continue
     ha = [l for l in a if l.startswith("#")]
     hb = [l for l in b if l.startswith("#")]
-    ra = [l for l in a if not l.startswith("#")][1:]  # OpenFOAM 13's start-time row
+    ra = [l for l in a if not l.startswith("#")]
     rb = [l for l in b if not l.startswith("#")]
     if ha != hb:
         print(f"   {fo}: header differs:\n     {ha}\n     {hb}"); ok = False; continue

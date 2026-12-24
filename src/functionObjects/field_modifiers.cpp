@@ -478,6 +478,45 @@ Abort::Abort(Host& host, std::string name, const io::Dictionary& dict) : Functio
     if (log_) host.log() << "abort activated (" << abortText(action_) << ")\n    File: \"" << file_ << "\"\n";
 }
 
+CheckMesh13::CheckMesh13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string stopAt = dict.getOrDefault<std::string>("stopAt", "endTime");
+    if (stopAt != "endTime")
+        io::refuse("functionObjects", dict.path() + ": checkMesh with stopAt " + stopAt +
+                                          " (VelaCFD does not run the mesh checks in a function object)");
+    for (const char* k : {"noTopology", "allGeometry", "allTopology", "writeSurfaces", "surfaceFormat", "writeSets",
+                          "setFormat", "nonOrthThreshold", "skewThreshold"})
+        if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+    io::notices().approximated(dict.sourceName(), "functions/" + name_,
+                               "checkMesh function object: the mesh checks are not run (they only write to the log)");
+}
+
+StopAtTimeStep13::StopAtTimeStep13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    // In user units (crank-angle degrees under an engine userTime).
+    minDeltaT_ = host.userTimeToTime(dict.get<double>("minDeltaT")) - host.userTimeToTime(0);
+    const std::string action = dict.getOrDefault<std::string>("action", "writeNow");
+    if (action == "writeNow")
+        action_ = Host::StopAt::writeNow;
+    else if (action == "noWriteNow")
+        action_ = Host::StopAt::noWriteNow;
+    else if (action == "nextWrite")
+        action_ = Host::StopAt::nextWrite;
+    else
+        throw std::runtime_error(dict.path() + ": action " + action + " (nextWrite, writeNow or noWriteNow)");
+}
+
+void StopAtTimeStep13::execute() {
+    if (stopped_ || !(host_.deltaT() < minDeltaT_)) return;
+    stopped_ = true;
+    host_.requestStop(action_);
+    host_.log() << "stopAtTimeStep(timeIndex=" << host_.timeIndex() << "): "
+                << (action_ == Host::StopAt::writeNow     ? "stopping now after writing"
+                    : action_ == Host::StopAt::noWriteNow ? "stopping now without writing"
+                                                          : "stopping after next write")
+                << "\n";
+}
+
 void Abort::removeFile() const {
     if (!parallel::master()) return;
     std::error_code ec;

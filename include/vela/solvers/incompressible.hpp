@@ -136,6 +136,7 @@ private:
 
     io::ControlDict control_;
     double userScale_ = 1;
+    int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;

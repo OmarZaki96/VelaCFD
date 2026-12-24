@@ -51,6 +51,7 @@ class KinematicCloud;
 
 namespace vela::solvers {
 class BodyMotion;
+class LaplacianMotion;
 }
 
 namespace vela::functionObjects {
@@ -168,6 +169,9 @@ public:
     // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
+    // The mesh-motion solver of a moving-mesh run (not a solid-body
+    // motion), or null.
+    virtual const solvers::LaplacianMotion* laplacianMotion() const { return nullptr; }
     // interfaceTrackingFvMesh: true, and the free-surface control points
     // (faMesh face order; empty before the first motion).
     virtual bool interfaceTrackingMesh() const { return false; }

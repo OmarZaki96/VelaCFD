@@ -1,0 +1,1 @@
+- OpenFOAM 13 `multiValveEngineState`, `stopAtTimeStep` and `checkMesh` function objects (the last writes nothing in VelaCFD and says so), and OpenFOAM 13 function objects that write in crank-angle user time: `engine2Valve2D` and `kivaTest` run and match OpenFOAM 13.

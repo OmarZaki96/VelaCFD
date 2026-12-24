@@ -86,7 +86,7 @@ class TableF : public Function1<T> {
 public:
     enum class Bounds { clamp, error, warn, repeat };
     TableF(std::vector<std::pair<double, T>> pts, Bounds b, bool step, std::string ctx)
-        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)) {
+        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)), foundation_(io::foundationDialect()) {
         if (pts_.empty()) throw std::runtime_error(ctx_ + ": table has no entries");
         for (std::size_t i = 1; i < pts_.size(); ++i) {
             if (!(pts_[i].first > pts_[i - 1].first))
@@ -104,8 +104,13 @@ public:
                     throw std::runtime_error(ctx_ + ": " + std::to_string(x) + " is outside the table range");
                 case Bounds::repeat: {
                     const double span = x1 - x0;
-                    x = x0 + std::fmod(x - x0, span);
-                    if (x < x0) x += span;
+                    if (foundation_) {
+                        // OpenFOAM 13 Table: shifted by whole periods.
+                        x -= std::floor((x - x0) / span) * span;
+                    } else {
+                        x = x0 + std::fmod(x - x0, span);
+                        if (x < x0) x += span;
+                    }
                     break;
                 }
                 case Bounds::clamp:
@@ -121,10 +126,17 @@ public:
         const auto& hi = *it;
         const auto& lo = *(it - 1);
         if (step_) return lo.second;
-        // OpenFOAM's linearInterpolationWeights: w0 = (x1 - x)/(x1 - x0),
-        // w1 = 1 - w0, value w0 y0 + w1 y1.
-        const scalar w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
-        const scalar w1 = scalar(1.0) - w0;
+        // OpenFOAM's linearInterpolationWeights: v1912 w0 = (x1 - x)/(x1 -
+        // x0), w1 = 1 - w0; OpenFOAM 13 w1 = (x - x0)/(x1 - x0), w0 = 1 - w1;
+        // value w0 y0 + w1 y1.
+        scalar w0, w1;
+        if (foundation_) {
+            w1 = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
+            w0 = scalar(1.0) - w1;
+        } else {
+            w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
+            w1 = scalar(1.0) - w0;
+        }
         T v = w0 * lo.second;
         v = v + w1 * hi.second;
         return v;
@@ -164,6 +176,7 @@ private:
     Bounds bounds_;
     bool step_;
     std::string ctx_;
+    bool foundation_ = false;  // OpenFOAM 13 weights and repeat
 };
 
 template <class T>
