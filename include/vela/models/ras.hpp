@@ -1133,6 +1133,9 @@ public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
     // Compressible: OpenFOAM's DivDevRhoReff (every term weighted by rho).
     fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    // OpenFOAM 13 form (Foundation cases): the stress as a face flux.
+    fv::fvVectorMatrix divDevTau13(fv::volVectorField& U, const fv::volTensorField& gradU,
+                                   const fv::GradScheme& gs) const;
     bool modelStress() const override { return true; }
     const fv::VolField<SymmTensor>& R() const { return R_; }
     const fv::volScalarField& k() const { return k_; }
@@ -1193,6 +1196,7 @@ public:
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
     void correctNut();
+    void boundEpsilon13();
     // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
     void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
     // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).

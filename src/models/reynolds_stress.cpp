@@ -5,6 +5,7 @@
 // and SSG: the base handles R, k = tr(R)/2, the momentum stress term and the
 // wall shear stress; LRR/SSG solve epsilon and R. All field work runs in
 // device kernels.
+#include <cfloat>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -123,7 +124,8 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
       R_(solvers::makeVolField<SymmTensor>(mc.U.context(), RData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated") {
     mc.U.context().registry().add(k_);
-    couplingFactor_ = coeff(coeffs, "couplingFactor", 0);
+    // OpenFOAM 13: couplingFactor defaults to 1 (v1912: 0).
+    couplingFactor_ = coeff(coeffs, "couplingFactor", foundation_ ? 1 : 0);
     if (couplingFactor_ < 0 || couplingFactor_ > 1)
         throw std::runtime_error(model + ": couplingFactor = " + std::to_string(couplingFactor_) +
                                  " is not in range 0 - 1");
@@ -137,7 +139,8 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
                                                  : "div(" + R_.name() + ")";
     const std::string divTau =
         comp ? std::string("div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))") : "div((nu*dev2(T(grad(U)))))";
-    for (const std::string& k : {divR, divTau}) {
+    // OpenFOAM 13 forms the stress as a face flux (Refff): no divSchemes.
+    for (const std::string& k : foundation_ ? std::vector<std::string>{} : std::vector<std::string>{divR, divTau}) {
         const std::string e = schemes_.entry("divSchemes", k);
         if (e != "Gauss linear")
             io::refuse("divSchemes", model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
@@ -220,6 +223,7 @@ fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");
     const auto gradUp = fv::fvc::gradShared(U, gs);
     const fv::volTensorField& gradU = *gradUp;
+    if (foundation_) return divDevTau13(U, gradU, gs);
 
     // couplingFactor cf > 0 (OpenFOAM): laplacian((1 - cf) nut, U) +
     // div(R + cf nut grad(U)) instead of laplacian(nut, U) + div(R).
@@ -263,6 +267,105 @@ fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
              : -fv::fvm::laplacian(nuEff_, U, ls, gs);
     // F - fvm::laplacian(nuEff, U): F goes to the left-hand side.
     M.addSource(F, -1);
+    return M;
+}
+
+// OpenFOAM 13 ReynoldsStress::DivDevTau:
+//   fvc::div(interpolate(alpha rho) Refff(U)) - correction(fvm::laplacian(alpha rho nuEff, U))
+// with the face flux
+//   Refff = Sf & interpolate(R) + cf Sf & interpolate(nut grad(U))
+//         - interpolate(cf nut + nu) |Sf| snGrad(U) - interpolate(nu) Sf & dev2(T(interpolate(grad(U)))).
+// correction(M) = M - (M & U): the implicit Laplacian minus its explicit value.
+fv::fvVectorMatrix ReynoldsStress::divDevTau13(fv::volVectorField& U, const fv::volTensorField& gradU,
+                                               const fv::GradScheme& gs) const {
+    const fv::FvContext& ctx = U.context();
+    const fv::FvView v = ctx.view();
+    const scalar cf = couplingFactor_;
+    const scalar nu0 = nu_;
+    const scalar* nuc = nuCells();
+    const scalar* nuf = nuFaces();
+    const fv::volScalarField* rhoF = svc_.rho();
+    const scalar* rc = rhoF ? rhoF->internal().data() : nullptr;
+    const scalar* rbd = rhoF ? rhoF->boundary().data() : nullptr;
+    R_.updateGhosts();
+    nut_.updateGhosts();
+    U.updateGhosts();
+    const auto snGradU = fv::fvc::snGrad(U, schemes_.snGrad("snGrad(" + U.name() + ")"), gs);
+    const Vec3* sg = snGradU.values().data();
+    const SymmTensor* Ri = R_.internal().data();
+    const SymmTensor* Rb = R_.boundary().data();
+    const scalar* ni = nut_.internal().data();
+    const scalar* nb = nut_.boundary().data();
+    const Tensor* gi = gradU.internal().data();
+    const Tensor* gb = gradU.boundary().data();
+    fv::surfaceVectorField F(ctx, "Refff", Vec3{});
+    Vec3* fl = F.values().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            SymmTensor Rf;
+            Tensor nutGradUf, gradUf;
+            scalar nutf, nuF, rhof = 1;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                Rf = w * (Ri[o] - Ri[n]) + Ri[n];
+                nutGradUf = w * (ni[o] * gi[o] - ni[n] * gi[n]) + ni[n] * gi[n];
+                gradUf = w * (gi[o] - gi[n]) + gi[n];
+                nutf = w * (ni[o] - ni[n]) + ni[n];
+                nuF = nuf ? nuf[f] : (nuc ? w * (nuc[o] - nuc[n]) + nuc[n] : nu0);
+                if (rc) rhof = w * (rc[o] - rc[n]) + rc[n];
+            } else {
+                const label b = f - v.m.nInternalFaces;
+                Rf = Rb[b];
+                nutGradUf = nb[b] * gb[b];
+                gradUf = gb[b];
+                nutf = nb[b];
+                nuF = nuf ? nuf[f] : nu0;
+                if (rbd) rhof = rbd[b];
+            }
+            const Vec3 Sf = v.m.Sf[f];
+            // dev2(T(gradUf)) = T(gradUf) - (2/3) tr(gradUf) I
+            Tensor dev2T = transpose(gradUf);
+            const scalar t3 = (scalar(2) / scalar(3)) * tr(gradUf);
+            dev2T.xx -= t3;
+            dev2T.yy -= t3;
+            dev2T.zz -= t3;
+            // cf nut + nu interpolated as one field.
+            const scalar cfNutNu = cf * nutf + nuF;
+            const Vec3 r =
+                (dot(Sf, Rf) + cf * dot(Sf, nutGradUf)) - (cfNutNu * v.m.magSf[f]) * sg[f] - nuF * dot(Sf, dev2T);
+            fl[f] = v.active(f) * (rhof * r);
+        });
+    const Array<Vec3> sum = fv::fvc::surfaceIntegrate(F);
+    // M = -fvm::laplacian(nuEff, U) (minus its explicit value) + div(Refff).
+    std::unique_ptr<fv::volScalarField> muEff;
+    const fv::volScalarField* gamma = &nuEff_;
+    std::string lname = "laplacian(nuEff," + U.name() + ")";
+    if (rhoF) {
+        muEff = std::make_unique<fv::volScalarField>(ctx, "(rho*nuEff)", scalar(0), "calculated");
+        const scalar* ei = nuEff_.internal().data();
+        const scalar* eb = nuEff_.boundary().data();
+        scalar* oi = muEff->internal().data();
+        scalar* ob = muEff->boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oi[c] = rc[c] * ei[c]; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rbd[b] * eb[b]; });
+        muEff->updateGhosts();
+        gamma = muEff.get();
+        lname = "laplacian((rho*nuEff)," + U.name() + ")";
+    }
+    const fv::LaplacianScheme ls = schemes_.laplacian(lname);
+    fv::fvVectorMatrix M = -fv::fvm::laplacian(*gamma, U, ls, gs);
+    const auto lapU = fv::fvc::laplacian(*gamma, U, ls, gs);
+    // -(M & U) = +laplacian; per cell: V (div(Refff) + laplacian) to the right-hand side as -source.
+    Array<Vec3> src(ctx.nCells());
+    {
+        const Vec3* s = sum.data();
+        const Vec3* l = lapU.internal().data();
+        const scalar* V = v.m.V;
+        Vec3* o = src.data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { o[c] = s[c] / V[c] + l[c]; });
+    }
+    M.addSource(src, -1);
     return M;
 }
 
@@ -341,7 +444,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_));
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_), foundation_);
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
 
     // Wall faces per cell (the production limiter runs once per wall face).
@@ -359,10 +462,16 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
         nWall_.assign(wd.normals);
     }
 
-    // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2.
+    // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2
+    // (OpenFOAM 13: boundEpsilon with k from the constructor, 0.5 tr(R)).
     boundNormalStress();
     patchInternalStart(epsilon_, epsWallPatches_);
-    bound(epsilon_, epsilonMin_);
+    if (foundation_ && !ssg_) {
+        updateK();
+        boundEpsilon13();
+    } else {
+        bound(epsilon_, epsilonMin_);
+    }
     updateK();
 }
 
@@ -379,7 +488,22 @@ void LRR::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
+void LRR::boundEpsilon13() {
+    // epsilon = max(epsilon, Cmu k^2/(nutMaxCoeff nu)), cells.
+    const label nc = k_.context().nCells();
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* nuc = nuCells();
+    scalar* ei = epsilon_.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
+            if (ei[c] < b) ei[c] = b;
+        });
+}
+
 void LRR::correctNut() {
+    if (foundation_ && !ssg_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
@@ -492,7 +616,7 @@ void LRR::limitWallProduction(Array<SymmTensor>& P, const Array<scalar>& G) cons
     const label* nw = nWallFaces_.data();
     const scalar* g = G.data();
     SymmTensor* p = P.data();
-    const scalar small = kSmall;
+    const scalar small = foundation_ ? scalar(DBL_EPSILON) : kSmall;
     parallel_for(
         P.size(), VELA_LAMBDA(label c) {
             for (label i = 0; i < nw[c]; ++i) p[c] *= minS(g[c] / (scalar(0.5) * std::abs(tr(p[c])) + small), 1);
@@ -578,7 +702,10 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
-    epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    if (foundation_ && !ssg_)
+        models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+    else
+        epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 
     // Dissipation equation.
     {
@@ -591,7 +718,10 @@ void LRR::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_ && !ssg_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     limitWallProduction(P, G);

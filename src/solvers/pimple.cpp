@@ -83,11 +83,30 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
 void PimpleSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    if (functionsModule_) {
+        // OpenFOAM 13 functions module: the mesh moves, nothing is solved.
+        if (meshMoving()) {
+            moveMesh(false, true);
+            profileMark("mesh motion");
+        }
+        return;
+    }
     const io::Dictionary& d = dict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = setup_.plainPiso || d.getOrDefault<bool>("momentumPredictor", true);
-    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 also names it transportCorrectionFinal.
+    const bool turbFinalOnly = io::foundationDialect() && d.found("transportCorrectionFinal")
+                                   ? d.get<bool>("transportCorrectionFinal")
+                                   : d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 transportPredictionFirst (default on): the transport
+    // models' predict() runs in the first outer corrector only. Their
+    // predictions here (generalisedNewtonian nu) equal the last correction
+    // of the step before, so only "off" with outer correctors differs.
+    if (io::foundationDialect() && !d.getOrDefault<bool>("transportPredictionFirst", true) && nOuter > 1)
+        io::refuse("PIMPLE",
+                   "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
+                   "is not implemented");
     // v2412 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
     // its Final settings in the last outer iteration only.
     const bool finalOnLastOnly = io::v2412Dialect() && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
@@ -156,14 +175,16 @@ int PimpleSolver::run() {
             // A solver rebuilt on a refined mesh continues this time step.
             resuming_ = false;
         } else {
-            courantNumber(mean, co);
-            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            if (!functionsModule_) {  // OpenFOAM 13 functions: once, at the start
+                courantNumber(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            }
             setDeltaT(false, co);
             time_->increment();
             ctx_->registry().setTime(time_->value());
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
-            if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
+            if (algorithm_ == "PIMPLE" && !functionsModule_) log_ << "PIMPLE: iteration 1\n";
             if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
         }
         profileMark("other (logging, time control)");

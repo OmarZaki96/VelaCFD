@@ -252,6 +252,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // (v1912: reactingMixture with a foamChemistryFile).
     io::Dictionary foundationChem;
     bool foundationReacting = false;
+    if (io::foundationDialect() && mixture == "coefficientWilkeMulticomponentMixture") {
+        s.wilke = true;
+        mixture = "multicomponentMixture";
+    }
     if (io::foundationDialect() && mixture == "multicomponentMixture") {
         mixture = "multiComponentMixture";
         if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
@@ -406,11 +410,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
     // icoReactingMultiphaseInterFoam's phases: incompressible species with
     // constant or polynomial properties.
-    const bool icoForm = constMultiComponent && mixture == "multiComponentMixture" &&
-                         (transport == "const" || transport == "polynomial") &&
-                         (thermo == "hConst" || thermo == "hPolynomial") &&
-                         (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
-                          eos == "Boussinesq");
+    const bool icoForm =
+        constMultiComponent && mixture == "multiComponentMixture" &&
+        (transport == "const" || transport == "polynomial") && (thermo == "hConst" || thermo == "hPolynomial") &&
+        (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" || eos == "Boussinesq");
     if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep) &&
         !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
@@ -753,6 +756,18 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // singleStepReactingMixture: the fuel and its one reaction.
         if (singleStep) s.fuel = s.dict.get<std::string>("fuel");
     }
+    if (s.wilke) {
+        if (static_cast<int>(s.speciesProps.size()) > kWilkeMaxSpecies)
+            io::refuse("thermophysicalProperties", s.file + ": coefficientWilkeMulticomponentMixture with more than " +
+                                                       std::to_string(kWilkeMaxSpecies) + " species");
+        for (const ThermoProperties& sp : s.speciesProps)
+            if (sp.transport != ThermoProperties::sutherland && sp.transport != ThermoProperties::constTransport &&
+                sp.transport != ThermoProperties::polynomial)
+                io::refuse("thermophysicalProperties",
+                           s.file +
+                               ": coefficientWilkeMulticomponentMixture needs const, sutherland or polynomial "
+                               "transport");
+    }
     if (io::foundationCompressibleForms()) {
         s.props.foundationEosH = true;
         for (auto& sp : s.speciesProps) sp.foundationEosH = true;
@@ -1005,6 +1020,7 @@ FluidThermo::MixtureView FluidThermo::mixtureView() const {
         v.Yb = YbPtr_.data();
         v.premixed = settings_.premixed;
         v.stoic = settings_.stoicRatio;
+        v.wilke = settings_.wilke;
     } else {
         v.pureDev = pureDev_.data();
     }
@@ -1093,8 +1109,15 @@ void FluidThermo::calculate(bool updateCellT) {
             }
             psic[c] = tp.psi(p, T);
             if (rhoc) rhoc[c] = tp.rho(p, T);
-            muc[c] = tp.mu(p, T);
-            alc[c] = tp.alphah(p, T);
+            if (mv.wilke) {
+                scalar mu, kappa;
+                wilkeTransport(mv.species, mv.n, mv.Yc, c, p, T, mu, kappa);
+                muc[c] = mu;
+                alc[c] = kappa / tp.Cp(p, T);
+            } else {
+                muc[c] = tp.mu(p, T);
+                alc[c] = tp.alphah(p, T);
+            }
         });
     if (Tuc)
         parallel_for(
@@ -1134,8 +1157,15 @@ void FluidThermo::calculate(bool updateCellT) {
                 }
                 psib[b] = tp.psi(p, T);
                 if (rhob) rhob[b] = tp.rho(p, T);
-                mub[b] = tp.mu(p, T);
-                alb[b] = tp.alphah(p, T);
+                if (mv.wilke) {
+                    scalar mu, kappa;
+                    wilkeTransport(mv.species, mv.n, mv.Yb, b, p, T, mu, kappa);
+                    mub[b] = mu;
+                    alb[b] = kappa / tp.Cp(p, T);
+                } else {
+                    mub[b] = tp.mu(p, T);
+                    alb[b] = tp.alphah(p, T);
+                }
             });
         // heheuPsiThermo updates Tu only where T is not fixed.
         if (Tub && !fixes)

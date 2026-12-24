@@ -679,6 +679,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "swirlFanVelocity",
             "fan",
             "fanPressureJump",
+            "prghCyclicPressure (OpenFOAM 13 p_rgh)",
             "porousBafflePressure",
             "activeBaffleVelocity, activePressureForceBaffleVelocity (pimpleFoam, simpleFoam, PDRFoam)",
             "fanPressure",
@@ -859,20 +860,32 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec, JumpCyclicPatchField::Kind::energyJump,
                                                               t == "energyJumpAMI");
         }
-        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" || t == "porousBafflePressure") {
+        if (t == "prghCyclicPressure") {
+            if constexpr (std::is_same_v<T, scalar>) {
+                if (p.type != "cyclic")
+                    io::refuse("jumpCyclic", "patch " + p.name + ": prghCyclicPressure needs a cyclic patch");
+                return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec,
+                                                              JumpCyclicPatchField::Kind::prghCyclicPressure);
+            } else {
+                wrongRank<T>(t, p, "scalar");
+            }
+        }
+        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" ||
+            t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {
                 using J = JumpCyclicPatchField;
-                const J::Kind k = t == "fixedJump"     ? J::Kind::fixedJump
-                                  : t == "uniformJump" ? J::Kind::uniformJump
-                                  : t == "fan"         ? J::Kind::fan
+                const J::Kind k = t == "fixedJump"         ? J::Kind::fixedJump
+                                  : t == "uniformJump"     ? J::Kind::uniformJump
+                                  : t == "fan"             ? J::Kind::fan
                                   : t == "fanPressureJump" ? J::Kind::fanPressureJump
-                                                       : J::Kind::porousBafflePressure;
+                                                           : J::Kind::porousBafflePressure;
                 return std::make_unique<J>(ctx, patchi, spec, k);
             } else if constexpr (std::is_same_v<T, Vec3>) {
                 using J = JumpCyclicVectorPatchField;
                 if (t == "fixedJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::fixedJump);
                 if (t == "uniformJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::uniformJump);
-                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on vector fields is not available (v1912 "
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t +
+                                             " on vector fields is not available (v1912 "
                                              "defines it for scalar fields only)");
             } else {
                 io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
@@ -1153,7 +1166,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.value.empty()) {
             const std::vector<double> pa = io::readPatchEntry(*spec.dict, "pa", 1, static_cast<std::size_t>(p.size));
             spec.value.resize(pa.size());
-            for (std::size_t k = 0; k < pa.size(); ++k) spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
+            for (std::size_t k = 0; k < pa.size(); ++k)
+                spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
         }
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     }
@@ -1192,8 +1206,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 if (tok.isNumber()) {
                     nums.push_back(tok.number());
                 } else if (tok.isWord() && tok.toString() != "constant" && tok.toString() != "uniform") {
-                    io::refuse("uniformInletOutlet", "patch " + p.name + ": uniformInletOutlet of a tensor field "
-                                                     "with a " + tok.toString() + " uniformInletValue");
+                    io::refuse("uniformInletOutlet", "patch " + p.name +
+                                                         ": uniformInletOutlet of a tensor field "
+                                                         "with a " +
+                                                         tok.toString() + " uniformInletValue");
                 }
             }
             if (static_cast<int>(nums.size()) != FieldTraits<T>::nComponents)
@@ -1419,10 +1435,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "fanPressure" || t == "outletMachNumberPressure" ||
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" || t == "entrainmentPressure" ||
-            t == "prghTotalHydrostaticPressure" ||
-            t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
-            t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" ||
+            t == "entrainmentPressure" || t == "prghTotalHydrostaticPressure" || t == "totalTemperature" ||
+            t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" || t == "syringePressure" ||
+            t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
             t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
@@ -1508,7 +1524,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "movingWallSlipVelocity" || t == "flowRateInletVelocity" ||
-            t == "surfaceNormalFixedValue" || t == "mappedFlowRate" || t == "filmPyrolysisVelocityCoupled" ||
+            t == "surfaceNormalFixedValue" || t == "mappedFlowRate" || t == "freestreamVelocity" ||
+            t == "filmPyrolysisVelocityCoupled" ||
             t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" || t == "freestreamVelocity" ||
             t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" ||
             t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" ||

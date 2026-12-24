@@ -11,6 +11,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/core/memory.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
@@ -35,6 +36,8 @@ const char* kindName(JumpCyclicPatchField::Kind k) {
             return "energyJump";
         case JumpCyclicPatchField::Kind::fanPressureJump:
             return "fanPressureJump";
+        case JumpCyclicPatchField::Kind::prghCyclicPressure:
+            return "prghCyclicPressure";
     }
     return "";
 }
@@ -134,6 +137,7 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                                            Kind kind, bool ami)
     : CoupledPatchField<scalar>(ctx, patchi, std::string(kindName(kind)) + (ami ? "AMI" : "")), kind_(kind), ami_(ami) {
     const Patch& p = ctx.patches()[patchi];
+    fieldName_ = spec.fieldName;
     const std::string tname = std::string(kindName(kind)) + (ami ? "AMI" : "");
     const std::string where = "patch " + p.name + " (" + tname + ")";
     const char* need = ami ? "cyclicAMI" : "cyclic";
@@ -247,9 +251,78 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
             length_ = d.get<double>("length");
             uniformJump_ = d.getOrDefault<bool>("uniformJump", false);
             break;
+        case Kind::prghCyclicPressure: {
+            // Only the owner reads rho and rhoInf; each side may carry the
+            // jump it last had (a restart), the owner's held as the ghost
+            // shift -jump.
+            if (owner_) {
+                rhoName_ = d.getOrDefault<std::string>("rho", "rho");
+                rhoInf_ = d.get<double>("rhoInf");
+            }
+            std::vector<scalar> j(static_cast<std::size_t>(size_), scalar(0));
+            if (d.found("jump")) {
+                j = readPatchValues<scalar>(d, "jump", size_);
+                if (j.size() == 1) j.assign(static_cast<std::size_t>(size_), j[0]);
+            }
+            if (owner_) {
+                for (scalar& x : j) x = -x;
+                jump_.assign(j);
+            } else {
+                fileJump_ = std::move(j);
+            }
+            break;
+        }
         case Kind::energyJump:
             break;
     }
+}
+
+void JumpCyclicPatchField::adoptNeighbourJump(const JumpCyclicPatchField& nbr) {
+    if (!owner_ || kind_ != Kind::prghCyclicPressure || nbr.fileJump_.empty()) return;
+    jumpNbr_.assign(nbr.fileJump_);
+}
+
+void JumpCyclicPatchField::updatePrghJump() {
+    // The fields of the pressure solution exist while the p_rgh equation is
+    // built; elsewhere the jump stays as last computed.
+    const FieldRegistry& reg = ctx_.registry();
+    const SurfaceField<scalar>* phiHbyA = reg.surfaceScalar("phiHbyA");
+    const SurfaceField<scalar>* rAUf = reg.surfaceScalar("rAUf");
+    const SurfaceField<scalar>* ghf = reg.surfaceScalar("ghf");
+    if (!phiHbyA || !rAUf || !ghf) return;
+    const VolField<scalar>* rho = reg.scalarField(rhoName_);
+    if (!rho) {
+        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (prghCyclicPressure): field '" + rhoName_ +
+                                 "' is not available");
+    }
+    if (size_ == 0) return;
+    // OpenFOAM's snGrad scheme delta coefficients: nonOrthDeltaCoeffs
+    // except for `orthogonal`.
+    bool orthogonal = false;
+    if (const FvSchemes* sc = reg.schemes()) orthogonal = sc->snGrad(fieldName_).kind == SnGradScheme::Kind::orthogonal;
+    const FvMeshView m = ctx_.mesh().view();
+    const label cs = coupledStart(), ncs = nbrCstart_;
+    const label b0 = bstart_, nb0 = rho->patchField(nbrPatch_).boundaryStart();
+    const auto get = [](const scalar* p, label s, label n) { return deviceRange(p + s, n); };
+    const std::vector<scalar> ph0 = get(phiHbyA->values().data(), cs, size_),
+                              ph1 = get(phiHbyA->values().data(), ncs, size_),
+                              ra0 = get(rAUf->values().data(), cs, size_), ra1 = get(rAUf->values().data(), ncs, size_),
+                              g0 = get(ghf->values().data(), cs, size_), g1 = get(ghf->values().data(), ncs, size_),
+                              a0 = get(m.magSf, cs, size_), a1 = get(m.magSf, ncs, size_),
+                              w0 = get(m.weights, cs, size_), w1 = get(m.weights, ncs, size_),
+                              d0 = get(orthogonal ? m.deltaCoeffs : m.nonOrthDeltaCoeffs, cs, size_),
+                              d1 = get(orthogonal ? m.deltaCoeffs : m.nonOrthDeltaCoeffs, ncs, size_),
+                              r0 = get(rho->boundary().data(), b0, size_), r1 = get(rho->boundary().data(), nb0, size_);
+    std::vector<scalar> j0(static_cast<std::size_t>(size_)), j1(static_cast<std::size_t>(size_));
+    const scalar rInf = static_cast<scalar>(rhoInf_);
+    for (std::size_t i = 0; i < j0.size(); ++i) {
+        const scalar u = ph0[i] / ra0[i] / a0[i] + ph1[i] / ra1[i] / a1[i];
+        // Ghost shifts: the owner side holds -jump.
+        j0[i] = -((r0[i] - rInf) * (g1[i] - g0[i]) + u * w0[i] / d0[i]);
+        j1[i] = (r1[i] - rInf) * (g0[i] - g1[i]) + u * w1[i] / d1[i];
+    }
+    jump_.assign(j0);
+    jumpNbr_.assign(j1);
 }
 
 std::vector<double> JumpCyclicPatchField::faceVelocity(const PatchUpdateArgs&, bool& massFlux) const {
@@ -296,6 +369,9 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     switch (kind_) {
         case Kind::fixedJump:
         case Kind::energyJump:
+            return;
+        case Kind::prghCyclicPressure:
+            updatePrghJump();
             return;
         case Kind::uniformJump:
             fillArray(jump_, nFaces_, table_->value(ctx_.registry().time()));
@@ -401,7 +477,7 @@ void JumpCyclicPatchField::applyToGhosts(scalar* internal) const {
     const FvMeshView m = ctx_.mesh().view();
     const label cs = nFaces_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
     const scalar* j = jump_.data();
-    if (!ami_) {
+    if (!perSide()) {
         if (nFaces_ == 0) return;
         parallel_for(
             nFaces_, VELA_LAMBDA(label i) {
@@ -426,7 +502,7 @@ void JumpCyclicPatchField::addJumpSource(const linalg::LduMatrix& A, scalar* b, 
     const label cs = nFaces_ > 0 ? coupledStart() : 0;
     if (nFaces_ > 0) addGroupedJump(cellsA_, offA_, idxA_, cs, up, jump_.data(), scalar(1), b, shift);
     if (nbrSize_ > 0)
-        addGroupedJump(cellsB_, offB_, idxB_, nbrCstart_, up, ami_ ? jumpNbr_.data() : jump_.data(), scalar(-1), b,
+        addGroupedJump(cellsB_, offB_, idxB_, nbrCstart_, up, perSide() ? jumpNbr_.data() : jump_.data(), scalar(-1), b,
                        shift);
 }
 
@@ -453,7 +529,8 @@ JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, lab
     if (p.type != "cyclic")
         io::refuse("jumpCyclic", where + ": jump conditions are implemented on cyclic patches only, not " + p.type);
     if (parallel::active())
-        io::refuse("parallel", where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
+        io::refuse("parallel",
+                   where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
     const auto& patches = ctx.patches();
     for (label i = 0; i < static_cast<label>(patches.size()); ++i)
         if (patches[i].name == p.coupling.neighbourPatch) nbrPatch_ = i;
@@ -613,6 +690,7 @@ std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField
                                          " needs the same condition on its neighbour patch " +
                                          j->context().patches()[n].name + " (found " + patches.at(n)->type() + ")");
             }
+            if (validate && o && j->owner()) const_cast<JumpCyclicPatchField*>(j)->adoptNeighbourJump(*o);
             if (j->owner()) out.push_back(i);
         }
     } else if constexpr (std::is_same_v<T, Vec3>) {
