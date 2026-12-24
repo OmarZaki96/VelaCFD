@@ -210,7 +210,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (c.found("phase")) return false;
         r.text += n + "\n{\ntype fixedTemperatureConstraint;\n" + selection(o) +
                   copyExcept(
-                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
+                      // OpenFOAM 13's fvConstraints have no time window: timeStart
+                      // and duration (v1912 fvOptions keywords) are never read.
+                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs",
+                          "timeStart", "duration"}) +
                   "}\n";
         return true;
     }
@@ -283,7 +286,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (!fv) return false;
         const std::string sel = selection(o);
         const std::string rest = copyExcept(
-            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs"});
+            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs",
+                "timeStart", "duration"});  // no time window in OpenFOAM 13's fvConstraints
         for (const Entry* e : fv->entries()) {
             e->markUsed();
             if (!e->isStream() || e->stream().empty()) return false;
@@ -333,10 +337,12 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
             // A mover too: its motion as below, the refiner's coefficients
             // kept in topoChanger (read by the solver).
             std::string mtype;
-            if (!mover->readIfPresent("type", mtype) || mtype != "motionSolver" || !mover->found("motionSolver"))
-                return d;
+            mover->readIfPresent("type", mtype);
+            if (mtype != "multiValveEngine" && (mtype != "motionSolver" || !mover->found("motionSolver"))) return d;
             macroNames.clear();
-            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" +
+                               std::string(mtype == "multiValveEngine" ? "motionSolver multiValveEngine;\n" : "") +
+                               copyExcept(*mover, {"type", "libs"});
             for (const Entry* e : d.entries()) {
                 if (e->keyword() != "mover") text += entryText(*e);
             }
@@ -353,9 +359,14 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     const Dictionary* mover = d.findDict("mover");
     if (!mover) return d;
     std::string type;
-    if (!mover->readIfPresent("type", type) || type != "motionSolver" || !mover->found("motionSolver")) return d;
+    mover->readIfPresent("type", type);
+    // multiValveEngine: OpenFOAM 13's engine mover, read as a motion solver
+    // of that name (fv::MeshMotion).
+    if (type != "multiValveEngine" && (type != "motionSolver" || !mover->found("motionSolver"))) return d;
     macroNames.clear();
-    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" +
+                       std::string(type == "multiValveEngine" ? "motionSolver multiValveEngine;\n" : "") +
+                       copyExcept(*mover, {"type", "libs"});
     for (const Entry* e : d.entries()) {
         if (e->keyword() != "mover") text += entryText(*e);
     }

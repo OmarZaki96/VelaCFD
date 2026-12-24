@@ -186,6 +186,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, phase_, mppic());
     alphacMin_ = scalar(1) - cloud_->alphaMax();
     cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
+    updateCloudFunctionFields();  // registered before the function objects
     if (const std::string un = cloud_->collisionUName(); !un.empty() && un != U_->name())
         io::refuse("pairCollisionCoeffs", "constant/" + cloudName() + "Properties: pairCollisionCoeffs U " + un +
                                               " (this solver's carrier velocity is " + U_->name() + ")");
@@ -510,7 +511,44 @@ const fv::volScalarField* DPMSolver::findExtraScalarField(const std::string& nam
     if (name == alphac_->name()) return alphac_.get();
     if (name == rhoc_->name()) return rhoc_.get();
     if (name == muc_->name()) return muc_.get();
+    for (const auto& f : cloudFnCells_)
+        if (f->name() == name) return f.get();
     return nullptr;
+}
+
+const fv::surfaceScalarField* DPMSolver::findExtraSurfaceField(const std::string& name) const {
+    for (const auto& f : cloudFnFaces_)
+        if (f->name() == name) return f.get();
+    return nullptr;
+}
+
+void DPMSolver::updateCloudFunctionFields() {
+    if (!cloud_) return;
+    const fv::FvContext& ctx = *ctx_;
+    if (cloudFnCells_.empty() && cloudFnFaces_.empty()) {
+        for (const std::string& n : cloud_->cloudFunctionCellFields()) {
+            cloudFnCells_.push_back(std::make_unique<fv::volScalarField>(ctx, n, scalar(0), "zeroGradient"));
+            ctx_->registry().add(*cloudFnCells_.back());
+        }
+        for (const std::string& n : cloud_->cloudFunctionFaceFields()) {
+            cloudFnFaces_.push_back(std::make_unique<fv::surfaceScalarField>(ctx, n, scalar(0)));
+            ctx_->registry().add(*cloudFnFaces_.back());
+        }
+    }
+    std::vector<double> v;
+    for (auto& f : cloudFnCells_) {
+        if (!cloud_->cloudFunctionCells(f->name(), v)) continue;
+        f->setInternal(std::vector<scalar>(v.begin(), v.end()));
+        f->correctBoundaryConditions();
+    }
+    // PolyMesh face values to the FvMesh faces (empty faces dropped).
+    const std::vector<label>& polyFace = ctx.mesh().polyFaces();
+    for (auto& f : cloudFnFaces_) {
+        if (!cloud_->cloudFunctionFaces(f->name(), v)) continue;
+        std::vector<scalar> out(polyFace.size());
+        for (std::size_t k = 0; k < polyFace.size(); ++k) out[k] = static_cast<scalar>(v[std::size_t(polyFace[k])]);
+        f->values().assign(out);
+    }
 }
 
 void DPMSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -1256,6 +1294,7 @@ void DPMSolver::step() {
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();
     cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
+    updateCloudFunctionFields();
     profileMark("cloud");
     updateAlphac();
     if (alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();

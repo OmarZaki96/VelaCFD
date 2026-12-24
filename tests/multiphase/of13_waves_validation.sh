@@ -22,7 +22,9 @@
 #   subSurface incompressibleFluid with Stokes5 velocities on the inlet and
 #             top (waveVelocity) and a pressureInletOutletVelocity outlet,
 #             3 steps.
-# The mesh points are OpenFOAM 13 blockMesh's (stored).
+# The mesh points are OpenFOAM 13 blockMesh's (stored). The forcing models
+# have writeForceFields on: their <type>:scale and <type>:forceCoeff files
+# (written once, in the start time directory) are compared as files.
 # Must-fail control: the wave case with ocCoeff value 0.9 -> 0.89.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -162,6 +164,7 @@ damping
     scale { type halfCosineRamp; start 0; duration 200; }
     value (1 0 0);
     lambda 0.5;
+    writeForceFields true;
 }
 EOF
           if [ "$forced" = 1 ]; then cat <<'EOF'
@@ -173,6 +176,7 @@ forcing
     origin (600 0 0); direction (-1 0 0);
     scale { type halfCosineRamp; start 0; duration 300; }
     lambda 0.5;
+    writeForceFields true;
 }
 EOF
           fi
@@ -184,6 +188,7 @@ damping
     origin (600 0 0); direction (1 0 0);
     scale { type halfCosineRamp; start 0; duration 200; }
     lambda 0.5;
+    writeForceFields true;
 }
 EOF
       fi
@@ -261,6 +266,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed ($k)"; tail -n 30 "$WORK/ref-$k"/log.*; exit 1; }
         e=$(endTime "$k")
         for f in $(names "$k"); do gzip -9 -n -c "$WORK/ref-$k/$e/$f" > "$REF/$k/$f.gz"; done
+        for f in "$WORK/ref-$k/0/"*:scale "$WORK/ref-$k/0/"*:forceCoeff; do
+            [ -f "$f" ] && gzip -9 -n -c "$f" > "$REF/$k/${f##*/}.gz"
+        done
     done
     gzip -9 -n -c "$WORK/ref-wave/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -288,6 +296,18 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
+    # writeForceFields: <type>:scale and <type>:forceCoeff written once in
+    # the start time directory (same files, apart from the banner).
+    for g in "$REF/$k/"*:*.gz; do
+        [ -f "$g" ] || continue
+        f=${g##*/}; f=${f%.gz}
+        if [ -f "$WORK/case-$k/0/$f" ] &&
+            cmp -s <(sed -n '/^FoamFile/,$p' "$WORK/case-$k/0/$f") <(gunzip -c "$g" | sed -n '/^FoamFile/,$p'); then
+            echo "PASS $k 0/$f"
+        else
+            echo "FAIL $k 0/$f"; fail=1
+        fi
+    done
 done
 
 if [[ " $CASES " == *" wave "* ]]; then

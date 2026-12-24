@@ -1,0 +1,1 @@
+- `mappedWall` patches with `method intersection` were mapped silently from the nearest face, and a `meshToMesh` topology changer in a foamMultiRun region was silently never applied; the first now couples over the face overlaps and the second is refused.

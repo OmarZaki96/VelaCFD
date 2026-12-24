@@ -14,6 +14,7 @@ class MeshMotion;
 }
 namespace vela::io {
 class Dictionary;
+struct MeshExtras;
 }
 
 namespace vela::solvers {
@@ -22,6 +23,12 @@ namespace vela::solvers {
 // crankConRod (the default) runs in crank-angle degrees, 6 rpm per second;
 // freePiston in seconds (1).
 double engineUserTimeScale(const io::Dictionary& engineGeometry);
+
+// OpenFOAM 13's multiValveEngine mover (src/solvers/multi_valve_engine_motion.cpp):
+// the piston and valves of motion.coeffs(), moved in the engine user time
+// (userScale user units per second).
+std::unique_ptr<LaplacianMotion> newMultiValveEngineMotion(const PolyMesh& mesh, const fv::MeshMotion& motion,
+                                                           const io::MeshExtras& extras, double userScale);
 
 class EngineMotion : public LaplacianMotion {
 public:

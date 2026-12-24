@@ -50,6 +50,13 @@ set(VELA_HOST_SOURCES
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
+  src/mesh/ncc_mesh_phi.cpp
+  src/mesh/ncc_remap.cpp
+  src/mesh/ncc/ncc_mesh.cpp
+  src/mesh/ncc/patch_intersection.cpp
+  src/mesh/ncc/polygon_triangulate.cpp
+  src/mesh/ncc/stitcher.cpp
+  src/mesh/ncc/tri_intersect.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
@@ -227,6 +234,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
+  src/solvers/multi_valve_engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/interface_tracking.cpp
   src/solvers/interface_tracking_fa.cpp
@@ -320,6 +328,7 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/comfort_age.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp

@@ -62,6 +62,7 @@ public:
     void sprayStep();
     // simpleReactingParcelFoam's iteration (SimpleReactingParcelSolver).
     void simpleStep();
+    void foundationSimpleStep();
     // coalChemistryFoam's time step (CoalChemistrySolver).
     void coalStep();
     // The clouds' rhoEff (rhoEffLagrangian), pDyn = 0.5 rho |U|^2, and the
@@ -134,6 +135,11 @@ private:
     // Surface film (constant/surfaceFilmProperties), null without one.
     std::unique_ptr<SurfaceFilm> film_;
     bool filmAttached_ = false;
+    // v2412: a thermoSurfaceFilm cloud on the finite-area film of a
+    // velocityFilmShell wall (U patch index; -1: none).
+    label areaFilmPatch_ = -1;
+    void areaFilmBeforeEvolve();
+    void areaFilmAfterEvolve();
     std::unique_ptr<functionObjects::RegionHost> filmHost_;
     functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary,
                                                     const std::string& region) override;

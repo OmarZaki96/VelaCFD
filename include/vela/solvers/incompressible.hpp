@@ -28,6 +28,7 @@
 #include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
 
 namespace vela::functionObjects {
@@ -103,10 +104,18 @@ public:
             dt_ = dtFunction_(t_);
         }
     }
+    // OpenFOAM 13's setTimeStep function object (adjustTimeStep off): its
+    // execute, at the start of every step but the first, sets deltaT =
+    // f(time) (write-adjusted) before the time advances.
+    void setStepStartDeltaTFunction(std::function<double(double)> f) { stepStartDt_ = std::move(f); }
     // OpenFOAM 13's functionObjectList::timeToNextAction (a function
     // object's next action, such as the meshToMesh topology changer's next
     // mesh): with adjustableRunTime the step lands on it as on a write time.
     void setNextActionFunction(std::function<double(double)> f) { nextAction_ = std::move(f); }
+    // functionObject::adjustTimeStep that only shortens the step (v2412
+    // setTimeStepFaRegion): f(deltaT) is the step it asks for, applied
+    // once per time index when shorter.
+    void setDeltaTAdjuster(std::function<double(double)> f) { dtAdjuster_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -134,8 +143,11 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    std::function<double(double)> stepStartDt_;
     std::function<double(double)> nextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    std::function<double(double)> dtAdjuster_;
+    long long dtAdjusterIndex_ = -1;  // the time index the adjuster last cut the step at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
@@ -218,6 +230,9 @@ struct PressureCorrectorOptions {
     // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
     // "p min/max" log line.
     bool simpleParcel = false;
+    // OpenFOAM 13 isothermalFluid::correctPressure with steadyState ddt:
+    // the steady corrector starting from the relaxed thermodynamic density.
+    bool foundationSteady = false;
     // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
     // psi*p before and += psi*p after the solution instead of correctRho.
     bool simpleCoal = false;
@@ -303,6 +318,19 @@ struct CnStep {
     const scalar* V0 = nullptr;
     const scalar* V00 = nullptr;
 };
+
+// OpenFOAM 13 fvMeshStitcher: the volume fields' values and condition
+// state on the faces of moving couples between regions
+// (nonConformalMappedWall), mapped from the stitch `before` to `after`.
+// `more`: fields the context's registry does not hold.
+void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConformalStitchLayout& before,
+                                        const NonConformalStitchLayout& after,
+                                        const std::vector<fv::volScalarField*>& more = {});
+
+// OpenFOAM 13 controlDict `userTime { type engine; omega|rpm ..; }`: user
+// time units (crank-angle degrees) per second, 1 for real time; registers
+// the CAD unit.
+double foundationUserTimeScale(const io::ControlDict& control);
 
 class IncompressibleSolver {
 public:
@@ -517,6 +545,14 @@ public:
     // walls, and with correctPhi makes phi the corrected absolute flux of
     // Uf, then relative to the mesh motion.
     void moveMesh(bool correctPhi, bool finalIter);
+    void stitchedFaceVelocity(const NonConformalStitchLayout& layout, bool newStep);
+    void checkMovingNonConformalCouples() const;
+    // PIMPLE correctMeshPhi on moving non-conformal couples: the corrector
+    // (null when off) and the corrected new mesh flux of the last move.
+    std::unique_ptr<NonConformalMeshPhiCorrection> meshPhiCorrection(double deltaT);
+    Array<scalar> correctedMeshPhi_;
+    void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
+                                 double deltaT);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
@@ -551,6 +587,8 @@ public:
     // wherever OpenFOAM updates U's boundary coefficients.
     // Returns whether U has such a patch.
     bool updateMovingWallVelocity(bool atRest = false);
+    bool stitchedOriginalPatch(label i) const;
+    void stitchedWallVelocity(label i, double dt, Array<Vec3>& up);
     // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
     // Crank-Nicolson ddt(U): the coefficients update (one fvc::meshPhi(U)
     // call per patch) unless already updated since U's boundary was last
@@ -569,6 +607,15 @@ public:
         return any;
     }
     bool meshMoving() const { return motion_ != nullptr; }
+    // OpenFOAM 13 movingMappedWallVelocity: the velocities of the neighbour
+    // region's faces (its original faces, one per stitched face), or false
+    // when that region does not move (the values stay). Set by the
+    // multi-region solver.
+    using MappedWallVelocityFn = std::function<bool(const std::string& region, const std::vector<int>& nbrPolyFaces,
+                                                    double deltaT, std::vector<Vec3>& Up)>;
+    void setMappedWallVelocity(MappedWallVelocityFn fn) { mappedWallVelocity_ = std::move(fn); }
+    // The mesh at its current points (the moved mesh of a moving mesh).
+    const PolyMesh& currentPolyMesh() const { return movedMesh_ ? *movedMesh_ : *polyMesh_; }
     // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
     // and the pressure equation's flux correction uses its old time level.
     bool meshDynamic() const { return motion_ != nullptr || refinement_ != nullptr; }
@@ -673,6 +720,11 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // OpenFOAM 13 non-conformal couples on a moving mesh are stitched
+        // again at every move, with the face fields mapped across the new
+        // stitch (pimpleFoam / incompressibleFluid); else they run as
+        // cyclicAMI pairs.
+        bool stitchMovingCouples = false;
         // A pressure without a fixed level gets no reference cell
         // (setRefCell): dnsFoam sets none and solves the singular equation.
         bool noPressureReference = false;
@@ -745,6 +797,9 @@ protected:
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component mixture (the
+    // thermophysical transport's, the same for every specie); null without.
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -834,6 +889,7 @@ protected:
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    MappedWallVelocityFn mappedWallVelocity_;
     std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
@@ -841,6 +897,15 @@ protected:
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    // A compressible solver rebuilt on a swapped mesh (meshToMesh): the
+    // mapped rho*U (OpenFOAM 13's rhoU), which the first move's stitch
+    // interpolates onto the non-conformal faces.
+    std::unique_ptr<fv::VolField<Vec3>> mappedRhoU_;
+    // OpenFOAM 13 zone generators with moveUpdate (constant/zonesGenerator),
+    // checked after every mesh motion (checkMoveUpdateZones).
+    std::shared_ptr<const io::Dictionary> moveUpdateZones_;
+    bool moveUpdateZonesRead_ = false;
+    void checkMoveUpdateZones();
     Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
     int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
@@ -1147,9 +1212,22 @@ protected:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
 
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // OpenFOAM 13 incompressibleFluid local time stepping (ddt default
+    // localEuler): the per-cell reciprocal time step "rDeltaT", set before
+    // each step from the local Courant number (setRDeltaT.C).
+    bool lts_ = false;
+    long long ltsStartIndex_ = 0;
+    std::unique_ptr<fv::volScalarField> rDeltaT_;
+
+public:
+    // Public only because nvcc refuses extended __device__ lambdas in
+    // private member functions.
+    void setRDeltaT();
 };
 
 // nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of

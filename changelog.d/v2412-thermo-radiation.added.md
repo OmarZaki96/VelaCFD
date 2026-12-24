@@ -1,0 +1,1 @@
+- Cases whose controlDict banner names OpenFOAM v2412 follow two more v2412 forms: `hConst` and `eConst` without `Tref` take Tref = 298.15 K (and `Href`/`Eref` alone are accepted), and fvDOM on a 2-D mesh gives each ray v2412's solid angle (twice v1912's). sonicFoam RAS prism (v2412) goes from 2e-3 to a match and fireFoam smallPoolFire2D from 0.5 (G) to a match.

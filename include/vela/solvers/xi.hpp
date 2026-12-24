@@ -61,6 +61,8 @@ public:
     // ignite.H: the ignition sources of the b equation.
     void addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b, const fv::volScalarField& rhou);
     void addWriteData(std::vector<io::FieldData>& data) const override;
+    // A mesh swap (meshToMesh) also maps Xi, Su and Tu.
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
 
     // OpenFOAM 13 XiFluid (a Foundation case): combustionProperties
     // laminarFlameSpeed/flameWrinkling, the bXiIgnition fvModels and the
@@ -104,6 +106,9 @@ public:
     fv::volScalarField xiG13() const;
     fv::volScalarField xiProfile13(const fv::volScalarField& b) const;
     // up = sqrt(2/3 k) and tauEta = sqrt(|muu/(rhou epsilon)|).
+    // momentumTransport.epsilon() of OpenFOAM 13 (kEpsilon family, kEqn,
+    // kOmegaSST).
+    fv::volScalarField turbulenceEpsilon13() const;
     void turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const;
     // The Xi of the kernel correction (XiCorr): Xi times the correction
     // of each igniting model.

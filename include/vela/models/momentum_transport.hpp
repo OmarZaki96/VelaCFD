@@ -131,6 +131,11 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // Moving meshes: the moved points (the model's PolyMesh keeps the
+    // initial ones). OpenFOAM 13's wall distances (nearWallDist, wallDist
+    // wall-face correction) measure to the moved wall faces.
+    void setMovedPolyMesh(const PolyMesh* m) { movedPolyMesh_ = m; }
+    const PolyMesh* movedPolyMesh() const { return movedPolyMesh_; }
     // The mass leaving a surface film into the gas in its last step, per
     // boundary face (device, boundary-face numbering; null: none), for the
     // nutkFilmWallFunction patches.
@@ -152,6 +157,10 @@ public:
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
+    // False for a findField field OpenFOAM computes on demand and does not
+    // keep in its object registry (Smagorinsky's and WALE's k), which a
+    // function object's result of the same name then hides.
+    virtual bool registersField(const std::string& /*name*/) const { return true; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();
@@ -198,6 +207,7 @@ public:
 
 private:
     bool frozen_ = false;
+    const PolyMesh* movedPolyMesh_ = nullptr;
 
 protected:
     fv::volVectorField& U_;

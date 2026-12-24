@@ -10,7 +10,11 @@
 #            2; }`, adjustTimeStep (OpenFOAM 13's deltaTFactor rule and the
 #            Courant number of the previous step's fluxes), 6 steps;
 #   viscous  a laminar Sutherland gas over a no-slip wall (OpenFOAM 13's
-#            viscous stress and heat flux forms), 4 steps.
+#            viscous stress and heat flux forms), 4 steps;
+#   lts      the viscous channel with local time stepping (localEuler, the
+#            PIMPLE maxCo/maxDeltaT/rDeltaTSmoothingCoeff controls) and a
+#            rarefied-gas wall (maxwellSlipU with thermal creep and
+#            curvature, smoluchowskiJumpT), 4 iterations.
 #   moving   a laminar gas in an axisymmetric wedge pushed by a piston wall
 #            (velocityComponentLaplacian mover; OpenFOAM 13 keeps a moving
 #            wall's values on a move, relaxes UEqn and EEqn at factor 1 and
@@ -20,7 +24,7 @@
 # All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
-# 1.5e-6 (viscous), piston speed 100 -> 101 (moving).
+# 1.5e-6 (viscous, lts), piston speed 100 -> 101 (moving).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -40,7 +44,7 @@ TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
 TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous moving}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts moving}
 NAMES="U p T rho"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
@@ -177,7 +181,7 @@ EOF2
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    local L H nx ny dt end adjust nOuter bottom
+    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple=""
     if [ "$k" = moving ]; then
         setUpMoving "$c" "${ctl:-100}"
         return
@@ -185,6 +189,9 @@ setUp() {  # dir case control
     if [ "$k" = oblique ]; then
         L=4.1; H=1; nx=30; ny=15; dt=0.0025; end=0.02; adjust="adjustTimeStep yes; maxCo 0.1;"; nOuter=2
         bottom="symmetryPlane"
+    elif [ "$k" = lts ]; then
+        L=1e-3; H=5e-4; nx=30; ny=15; dt=1; end=4; adjust="adjustTimeStep no;"; nOuter=1
+        bottom="wall"; ddt=localEuler; pimple="maxCo 0.4; maxDeltaT 1e-6; rDeltaTSmoothingCoeff 0.05;"
     else
         L=1e-3; H=5e-4; nx=30; ny=15; dt=1e-9; end=4e-9; adjust="adjustTimeStep no;"; nOuter=1
         bottom="wall"
@@ -214,9 +221,9 @@ timeFormat general; timePrecision 8; runTimeModifiable false; $adjust
 EOF2
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
-      cat <<'EOF2'
+      cat <<EOF2
 fluxScheme Kurganov;
-ddtSchemes { default Euler; }
+ddtSchemes { default $ddt; }
 gradSchemes { default Gauss linear; }
 divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
@@ -232,7 +239,7 @@ solvers
     "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-PIMPLE { nOuterCorrectors $nOuter; }
+PIMPLE { nOuterCorrectors $nOuter; $pimple }
 EOF2
     } > "$c/system/fvSolution"
     { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/momentumTransport"
@@ -245,7 +252,8 @@ EOF2
       else
           printf '    transport sutherland;\n    thermo hConst;\n    equationOfState perfectGas;\n    specie specie;\n'
           printf '    energy sensibleInternalEnergy;\n}\nmixture\n{\n    specie { molWeight 28.96; }\n'
-          printf '    thermodynamics { Cp 1004.5; hf 0; }\n    transport { As %s; Ts 110.4; }\n}\n' "${ctl:-1.458e-06}"
+          printf '    thermodynamics { Cp 1004.5; hf 0; }\n    transport { As %s; Ts 110.4; Pr 0.72; }\n}\n' \
+              "${ctl:-1.458e-06}"
       fi
     } > "$c/constant/physicalProperties"
     if [ "$k" = oblique ]; then
@@ -262,13 +270,19 @@ EOF2
         field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (600 0 0)' \
             'top { type fixedValue; value uniform (560 -40 0); }' \
             'inlet { type fixedValue; value uniform (600 0 0); }' 'outlet { type zeroGradient; }' \
-            'bottom { type noSlip; }'
+            "$(if [ "$k" = lts ]; then
+                echo 'bottom { type maxwellSlipU; accommodationCoeff 0.85; Uwall uniform (0 0 0);' \
+                    'thermalCreep on; curvature on; value uniform (600 0 0); }'
+            else echo 'bottom { type noSlip; }'; fi)"
         field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' 'top { type zeroGradient; }' \
             'inlet { type fixedValue; value uniform 100000; }' 'outlet { type zeroGradient; }' \
             'bottom { type zeroGradient; }'
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' 'top { type fixedValue; value uniform 330; }' \
             'inlet { type fixedValue; value uniform 300; }' 'outlet { type zeroGradient; }' \
-            'bottom { type fixedValue; value uniform 350; }'
+            "$(if [ "$k" = lts ]; then
+                echo 'bottom { type smoluchowskiJumpT; accommodationCoeff 0.85; Twall uniform 350;' \
+                    'gamma 1.4; value uniform 300; }'
+            else echo 'bottom { type fixedValue; value uniform 350; }'; fi)"
     fi
 }
 

@@ -192,13 +192,19 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
         case Kind::inletOutlet:
         case Kind::outletInlet: {
             const char* key = kind == Kind::inletOutlet ? "inletValue" : "outletValue";
-            // valueFraction 1 until the first updateCoeffs with a flux.
+            // valueFraction 1 until the first updateCoeffs with a flux: the
+            // patch starts at inletValue when it has no "value" entry. In
+            // v2412 inletOutlet and outletInlet start from the cell values
+            // instead (extrapolateInternal), so valueFraction 0.
+            const bool fromCells =
+                spec.value.empty() && io::v2412Dialect() && (spec.type == "inletOutlet" || spec.type == "outletInlet");
+            const scalar vf0 = fromCells ? scalar(0) : scalar(1);
             if (uniform(spec.inletValue, key, true)) {
-                setImplicit(first(spec.inletValue), z, 1);
+                setImplicit(first(spec.inletValue), z, vf0);
             } else {
                 setPatchArray(refValue_, spec.inletValue, n, z, key, pn, true);
                 fillArray(refGrad_, n, z);
-                fillArray(valueFraction_, n, scalar(1));
+                fillArray(valueFraction_, n, vf0);
             }
             break;
         }
@@ -636,14 +642,16 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 namespace {
 thread_local bool regionCoupling = false;
 thread_local bool filmPyrolysisCoupling = false;
+thread_local bool singleRegionExternalTemperature = false;
 }  // namespace
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setSingleRegionExternalTemperatureActive(bool active) { singleRegionExternalTemperature = active; }
 void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
-           t == "processorCyclic";
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -662,6 +670,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedFilmPressure (OpenFOAM Foundation film regions)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
+            "movingMappedWallVelocity (OpenFOAM Foundation foamMultiRun)",
             "rotatingWallVelocity",
             "translatingWallVelocity",
             "fixedShearStress",
@@ -704,6 +713,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
             "semiPermeableBaffleMassFraction, semiPermeableBaffleVelocity (reactingFoam)",
+            "specieTransferVelocity, specieTransferTemperature (OpenFOAM 13 multicomponentFluid)",
             "mappedFlowRate (fireFoam with a pyrolysis region)",
             "filmPyrolysisVelocityCoupled (fireFoam with a surface film over a pyrolysis region)",
             "totalPressure",
@@ -739,6 +749,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "variableHeightFlowRateInletVelocity",
             "outletPhaseMeanVelocity",
             "variableHeightFlowRate",
+            "interfaceCompression (OpenFOAM 13)",
             "surfaceNormalFixedValue",
             "fixedMean",
             "timeVaryingMappedFixedValue (scalars and vectors)",
@@ -847,6 +858,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
+    // OpenFOAM 13's nonConformalError patches: no faces here (the uncovered
+    // area stays on the original patch). A zero gradient condition, as
+    // OpenFOAM 13's: it does not fix the level of a pressure.
+    if (p.type == "nonConformalError") {
+        spec.type = "nonConformalError";
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
+    }
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {
             // Gradients of symmTensors (linearUpwind on a stress) are only read on
@@ -934,6 +952,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "fixedValue" || t == "movingWallVelocity") {
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+    }
+    // OpenFOAM 13 movingMappedWallVelocity: a fixed value the moving-mesh
+    // solver sets from the neighbour region's wall motion.
+    if (t == "movingMappedWallVelocity") {
+        if constexpr (FieldTraits<T>::nComponents != 3) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+        }
     }
     if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     if (t == "uniformFixedValue") {
@@ -1026,12 +1053,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     // OpenFOAM Foundation (v10+) names v1912's mapped condition mappedValue.
-    if (t == "mapped" || (t == "mappedValue" && io::foundationDialect())) {
+    // OpenFOAM 13's mappedInternalValue: the same on a mappedInternal patch.
+    if (t == "mapped" || ((t == "mappedValue" || t == "mappedInternalValue") && io::foundationDialect())) {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, false,
-                                                         t == "mappedValue" ? "mappedValue" : nullptr);
+                                                         t == "mapped"        ? nullptr
+                                                         : t == "mappedValue" ? "mappedValue"
+                                                                              : "mappedInternalValue");
         }
     }
     if (t == "exprFixedValue" || t == "exprMixed") {
@@ -1291,11 +1321,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {
-        if (!regionCoupling && t == foundationExternalTemperatureType())
+        if (!regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature)
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
-        if (!regionCoupling) {
+        if (!regionCoupling && t == externalWallTemperatureType()) {
             if constexpr (std::is_same_v<T, scalar>) {
                 if (spec.refValue.empty()) {
                     spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;
@@ -1391,11 +1421,19 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "totalFlowRateAdvectiveDiffusive")
             return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
+        // OpenFOAM 13's specieTransfer forms (mapped neighbour, flux limited
+        // by the diffusion on both sides).
+        if (t == "semiPermeableBaffleMassFraction" && io::foundationDialect())
+            return std::make_unique<SpecieTransferMassFraction13PatchField>(ctx, patchi, spec);
+        if (t == "specieTransferTemperature" && io::foundationDialect())
+            return std::make_unique<SpecieTransferTemperature13PatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleMassFraction")
             return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
+        if (t == "interfaceCompression" && io::foundationDialect())
+            return std::make_unique<InterfaceCompressionPatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
@@ -1500,6 +1538,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateOutletVelocity") return std::make_unique<FlowRateOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "specieTransferVelocity" && io::foundationDialect())
+            return std::make_unique<SpecieTransferVelocity13PatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleVelocity")
             return std::make_unique<SemiPermeableBaffleVelocityPatchField>(ctx, patchi, spec);
         if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);

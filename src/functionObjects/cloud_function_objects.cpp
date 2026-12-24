@@ -309,6 +309,11 @@ bool ParcelSelection::calculate(const lagrangian::KinematicCloud::Objects& o, st
 CloudInfo::CloudInfo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     clouds_ = dict.get<std::vector<std::string>>("clouds");
+    if (const io::Dictionary* sel = dict_.findDict("selection")) {
+        if (parallel::nRanks() > 1)
+            io::refuse("functionObjects", dict.path() + ": cloudInfo selection in decomposed runs");
+        selection_.setDict(sel);
+    }
     host.log() << type() << " " << name_ << ": ";
     if (!clouds_.empty()) {
         host.log() << "applying to clouds:\n";
@@ -331,7 +336,41 @@ void CloudInfo::write() {
         for (auto* c : all)
             if (c->name() == cn) cloud = c;
         if (!cloud) throw std::runtime_error("cloudInfo " + name_ + ": no cloud " + cn);
-        const auto s = cloud->summary();
+        auto s = cloud->summary();
+        // v2412: with a selection, the totals are summed by hand over the
+        // chosen parcels (mass pi/6 sum(n rho d^3), D10 = sum(n d)/sum(n),
+        // D32 = sum(n d^3)/sum(n d^2), sums floored at VSMALL).
+        const auto o = selection_.active() ? cloud->objects() : lagrangian::KinematicCloud::Objects{};
+        if (selection_.active() && selection_.calculate(o, host_.log(), log_)) {
+            const std::vector<double>* d = nullptr;
+            const std::vector<double>* rho = nullptr;
+            const std::vector<double>* np = nullptr;
+            for (const auto& [k, v] : o.scalars) {
+                if (k == "d") d = &v;
+                if (k == "rho") rho = &v;
+                if (k == "nParticle") np = &v;
+            }
+            label n = 0;
+            double mass = 0, dmax = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            for (std::size_t i = 0; i < selection_.selected().size(); ++i) {
+                if (!selection_.selected()[i]) continue;
+                const double di = (*d)[i];
+                const double ni = (*np)[i];
+                ++n;
+                mass += ni * (*rho)[i] * (di * di * di);
+                dmax = std::max(dmax, di);
+                s0 += ni;
+                s1 += ni * di;
+                s2 += ni * (di * di);
+                s3 += ni * (di * di * di);
+            }
+            constexpr double vSmall = 1e-300;
+            s.nParcels = n;
+            s.mass = mass * (M_PI / 6.0);
+            s.Dmax = std::max(0.0, dmax);
+            s.D10 = s1 / std::max(s0, vSmall);
+            s.D32 = s3 / std::max(s2, vSmall);
+        }
         if (log_)
             host_.log() << type() << " " << name_ << " write:\n"
                         << "    number of parcels : " << s.nParcels << "\n"

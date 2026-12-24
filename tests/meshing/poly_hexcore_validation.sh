@@ -87,11 +87,57 @@ make_case "$WORK/cut3" 3 3 true "(-1.9 -1.9 -1.9)"
 check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
+# A closed body with a hole (sphere_gapClosure; 20 triangles missing): it is
+# closed, so the body stays solid (it vanished before: the inside/outside
+# parity leaked through the hole).
+make_case "$WORK/hole3" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 - "$WORK/hole3/constant/triSurface/sphere.obj" <<'EOF'
+import math, sys
+L = open(sys.argv[1]).read().split('\n')
+V = [list(map(float, l.split()[1:])) for l in L if l.startswith('v ')]
+def centre(l):
+    i = [int(x) - 1 for x in l.split()[1:]]
+    return [sum(V[j][k] for j in i) / 3 for k in range(3)]
+# The 20 triangles nearest the first point (edges 0.069): a hole two edges across.
+open(sys.argv[1], 'w').write('\n'.join(l for l in L if not (l.startswith('f ') and math.dist(centre(l), V[0]) < 0.124)))
+EOF
+check cutCells_holedBody "$WORK/hole3" 1e-3 pass 0
+grep -q "^Gaps closed: 1 holes" "$WORK/hole3/log.mesh" || { echo "FAIL cutCells_holedBody: hole not reported closed"; fail=1; }
+# CAD-export defects: every tenth triangle split a hair (1e-9 of an edge)
+# from a corner, so its neighbour across that edge does not share the new
+# corner (a T-junction). Repaired on reading (corners merged, slivers
+# dropped); the body vanished before (its parts had free edges everywhere).
+make_case "$WORK/tjun3" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 - "$WORK/tjun3/constant/triSurface/sphere.obj" <<'EOF'
+import sys
+L = open(sys.argv[1]).read().split('\n')
+V = [l for l in L if l.startswith('v ')]
+F = [l for l in L if l.startswith('f ')]
+P = [list(map(float, l.split()[1:])) for l in V]
+out = []
+for k, l in enumerate(F):
+    a, b, c = l.split()[1:]
+    if k % 10:
+        out.append(l)
+        continue
+    pa, pb = P[int(a) - 1], P[int(b) - 1]
+    P.append([pa[i] + 1e-9 * (pb[i] - pa[i]) for i in range(3)])
+    m = str(len(P))
+    out += ['f %s %s %s' % (a, m, c), 'f %s %s %s' % (m, b, c)]
+open(sys.argv[1], 'w').write('\n'.join(['v %.17g %.17g %.17g' % tuple(p) for p in P] + out) + '\n')
+EOF
+check cutCells_cadDefects "$WORK/tjun3" 1e-3 pass 0
+grep -q "repaired: .* collapsed triangles dropped" "$WORK/tjun3/log.mesh" || { echo "FAIL cutCells_cadDefects: no repair reported"; fail=1; }
 # Box-shaped (non-cubic) background cells, as turbineSiting's blockMesh:
 # meshed as cubes in stretched coordinates, same checks.
 make_case "$WORK/box3" 3 3 true "(-1.9 -1.9 -1.9)"
 sed -i 's/cellSize 0.5;/cellSize (0.5 0.4 0.5);/' "$WORK/box3/system/polyHexcoreMeshDict"
 check cutCells_boxCells "$WORK/box3" 1e-3 pass 0
+# No domain box (a mesh inside the surface, as for foamyHexMesh's cases):
+# the surface's bounding box grown by 1.5 cells.
+make_case "$WORK/inside3" 3 3 true "(0.01 0.02 0.03)"
+sed -i 's/domain { min (-2 -2 -2); max (6 2 2); cellSize 0.5; }/domain { cellSize 0.5; }/' "$WORK/inside3/system/polyHexcoreMeshDict"
+check cutCells_noDomainBox "$WORK/inside3" 1e-2 pass 1  # 0.9% off at r/h 8 (absolute error as level3 above)
 # Prism layers: checkMesh and volume as above, and most of the wall covered.
 add_layers() {  # dir [extra layerControls]
     printf '%s\n' 'addLayers true;' 'layers { sphere { nSurfaceLayers 3; } }' \
@@ -122,6 +168,221 @@ check cutCells_cellLayers "$WORK/cut3C" 1e-3 pass 0
 # Layers grown out of the cut cells, with stepped ends (no wedge cells),
 # leave about 61% of the sphere layered.
 coverage cutCells_cellLayers_coverage "$WORK/cut3C" 55
+# Layers round convex edges: a cube in place of the sphere. With the
+# default featureAngle (60) the layers stop at its twelve 90-degree edges
+# and taper off next to them; with convexFeatureAngle 100 they fan round
+# the edges and cover the whole cube. The default case is the control: it
+# must stay below that.
+SPHERE_VOLUME_SAVED=$SPHERE_VOLUME
+for variant in default convex; do
+    make_case "$WORK/cube_$variant" 3 3 true "(-1.9 -1.9 -1.9)"
+    SPHERE_VOLUME=$(python3 "$HERE/poly_hexcore_cases.py" box "$WORK/cube_$variant" 8)
+done
+add_layers "$WORK/cube_default"
+add_layers "$WORK/cube_convex" "convexFeatureAngle 100;"
+check cutCells_cubeLayers "$WORK/cube_convex" 1e-3 pass 0
+coverage cutCells_cubeLayers_coverage "$WORK/cube_convex" 95
+check cutCells_cubeLayers_default "$WORK/cube_default" 1e-3 pass 0
+pct=$(sed -n 's/^Layers: [0-9]* on [0-9]* of [0-9]* wall faces (\([0-9.]*\)%).*/\1/p' "$WORK/cube_default/log.mesh")
+if python3 -c "import sys; sys.exit(0 if ${pct:-100} < 90 else 1)"; then
+    echo "ok   control_cubeLayers_featureAngle (default stops at the edges: $pct % of the wall faces)"
+else
+    echo "FAIL control_cubeLayers_featureAngle: default layers cover ${pct:-?} % of the cube"; fail=1
+fi
+SPHERE_VOLUME=$SPHERE_VOLUME_SAVED
+# Zone surfaces: the sphere as faceZone and cellZone (as snappyHexMesh's
+# refinementSurfaces keys), meshed with fluid on both sides. checkMesh and
+# the volume (now the whole box) as above; the cell zone holds the sphere's
+# volume (within the cut's error, as the wall sphere's) and is closed off
+# by the face zone exactly, whose orientation points out of it. With
+# cellZoneInside outside the zone is the rest of the box. Must fail: a
+# zone surface with a hole is refused.
+zone_case() {  # dir side
+    make_case "$1" 3 3 true "(-1.9 -1.9 -1.9)"
+    sed -i "s/sphere { level (3 3); }/sphere { level (3 3); faceZone rotor; cellZone rotor; cellZoneInside $2; }/" \
+        "$1/system/polyHexcoreMeshDict"
+}
+zone_check() {  # name dir want-volume [sides: 2 for baffles, both in the face zone]
+    local res
+    read -r zvol zenc zarea < <(python3 "$HERE/poly_hexcore_cases.py" zone "$2")
+    res=$(python3 -c "
+v, e, w = $zvol, $zenc, $3
+ok = abs(v - w) <= 1e-2 * w and abs(e - ${4:-1} * abs(v)) <= 1e-9 * abs(v) if w < 1 else abs(v - w) <= 1e-4 * w
+print('ok' if ok else 'zone volume %.17g (wanted %.17g), enclosed by the face zone %.17g' % (v, w, e))")
+    if [ "$res" = ok ]; then echo "ok   $1 (cell zone volume $zvol, face zone area $zarea)"; else echo "FAIL $1: $res"; fail=1; fi
+}
+SPHERE_VOLUME_SAVED=$SPHERE_VOLUME
+zone_case "$WORK/zoneIn" inside
+ZONE_SPHERE=$SPHERE_VOLUME
+SPHERE_VOLUME=0
+check zoneSurface "$WORK/zoneIn" 1e-9 pass 0
+zone_check zoneSurface_zones "$WORK/zoneIn" "$ZONE_SPHERE"
+zone_case "$WORK/zoneOut" outside
+SPHERE_VOLUME=0
+check zoneSurface_outside "$WORK/zoneOut" 1e-9 pass 0
+zone_check zoneSurface_outside_zones "$WORK/zoneOut" "$(python3 -c "print(128 - $ZONE_SPHERE)")"
+zone_case "$WORK/zoneOpen" inside
+sed -i '$d' "$WORK/zoneOpen/constant/triSurface/sphere.obj"
+if (cd "$WORK/zoneOpen" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1); then
+    echo "FAIL control_zoneOpen: an open zone surface was meshed"; fail=1
+else
+    echo "ok   control_zoneOpen (refused: $(grep -o 'zone surface [^)]*' "$WORK/zoneOpen/log.mesh" | head -1))"
+fi
+# cellZoneInside insidePoint: the side holding the point (inside here,
+# outside for a point out of the sphere), as with inside / outside.
+zone_case "$WORK/zonePoint" "insidePoint; insidePoint (0.01 0.02 0.03)"
+SPHERE_VOLUME=0
+check zoneSurface_insidePoint "$WORK/zonePoint" 1e-9 pass 0
+zone_check zoneSurface_insidePoint_zones "$WORK/zonePoint" "$ZONE_SPHERE"
+zone_case "$WORK/zonePointOut" "insidePoint; insidePoint (1.5 1.5 1.5)"
+SPHERE_VOLUME=0
+check zoneSurface_insidePointOut "$WORK/zonePointOut" 1e-9 pass 0
+zone_check zoneSurface_insidePointOut_zones "$WORK/zonePointOut" "$(python3 -c "print(128 - $ZONE_SPHERE)")"
+# faceType baffle / boundary: the two sides stay walls, sphere (on the
+# zone's cells) and sphere_slave, both closed and in the face zone (so it
+# encloses the zone twice); boundary also gives the sides their own points.
+baffle_check() {  # name dir split(0|1)
+    local res
+    res=$(python3 - "$2" "$3" <<'PY'
+import re, sys
+d = sys.argv[1] + '/constant/polyMesh'
+def body(p):
+    t = re.sub(r'/\*.*?\*/', '', open(p).read(), flags=re.S)
+    t = re.sub(r'FoamFile\s*\{[^}]*\}', '', t, count=1)
+    return re.sub(r'//[^\n]*', '', t)
+faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
+bnd = {n: (int(s), int(c)) for n, c, s in re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())}
+cz = open(d + '/cellZones').read()
+m = re.search(r'cellLabels\s+List<label>\s*(\d+)\s*\((.*?)\)', cz, re.S)
+cells = set(map(int, m.group(2).split()))
+why = []
+if 'sphere' not in bnd or 'sphere_slave' not in bnd: why.append('patches %s' % sorted(bnd))
+else:
+    pts = {}
+    for n in ('sphere', 'sphere_slave'):
+        s, c = bnd[n]
+        if not c: why.append(n + ' empty')
+        inz = sum(own[f] in cells for f in range(s, s + c))
+        if (inz != c) if n == 'sphere' else inz: why.append('%s: %d of %d faces on zone cells' % (n, inz, c))
+        pts[n] = {p for f in range(s, s + c) for p in faces[f]}
+    shared = len(pts['sphere'] & pts['sphere_slave'])
+    if sys.argv[2] == '1' and shared: why.append('%d points shared by the sides' % shared)
+    if sys.argv[2] == '0' and not shared: why.append('no point shared by the sides')
+    if any('zoneOut' in n or 'zoneIn' in n for n in bnd): why.append('zone side patches left')
+print('ok' if not why else '; '.join(why))
+PY
+)
+    if [ "$res" = ok ]; then echo "ok   $1"; else echo "FAIL $1: $res"; fail=1; fi
+}
+for ft in baffle boundary; do
+    zone_case "$WORK/zone_$ft" "inside; faceType $ft"
+    SPHERE_VOLUME=0
+    check "zoneSurface_$ft" "$WORK/zone_$ft" 1e-9 pass 0
+    zone_check "zoneSurface_${ft}_zones" "$WORK/zone_$ft" "$ZONE_SPHERE" 2
+    baffle_check "zoneSurface_${ft}_sides" "$WORK/zone_$ft" "$([ $ft = boundary ] && echo 1 || echo 0)"
+done
+# Zones inside zones: an analytic sphere zone of radius 1.5 around the
+# sphere zone (the cut must find the fluid behind both). Each cell is in
+# one zone, the inner one: the outer zone is the shell between them.
+zone_case "$WORK/zoneNested" inside
+sed -i 's/^geometry { sphere.obj/geometry { outer { type sphere; centre (0.0123 0.0071 -0.0049); radius 1.5; } sphere.obj/;
+        s/surfaces { sphere/surfaces { outer { level (3 3); faceZone outerZone; cellZone outerZone; cellZoneInside inside; } sphere/' \
+    "$WORK/zoneNested/system/polyHexcoreMeshDict"
+SPHERE_VOLUME=0
+check zoneSurface_nested "$WORK/zoneNested" 1e-9 pass 0
+read -r nin nout < <(python3 - "$WORK/zoneNested" <<'PY'
+import re, sys
+d = sys.argv[1] + '/constant/polyMesh'
+t = open(d + '/cellZones').read()
+z = {m.group(1): set(map(int, m.group(3).split())) for m in re.finditer(r'(\w+)\s*\{\s*type\s+cellZone;\s*cellLabels\s+List<label>\s*(\d+)\s*\((.*?)\)', t, re.S)}
+print(len(z.get('rotor', ())), len(z.get('outerZone', ())) if not z.get('rotor', set()) & z.get('outerZone', set()) else -1)
+PY
+)
+read -r nvol _ < <(python3 "$HERE/poly_hexcore_cases.py" zone "$WORK/zoneNested")
+want=$(python3 -c "import math; print(4 / 3 * math.pi * 1.5 ** 3)")
+# (The first cell zone is the outer one: its volume is the shell's.)
+shell=$(python3 -c "print($want - $ZONE_SPHERE)")
+if [ "${nout:--1}" -gt 0 ] && [ "${nin:-0}" -gt 0 ] && python3 -c "import sys; sys.exit(0 if abs($nvol - $shell) <= 1e-2 * $shell else 1)"; then
+    echo "ok   zoneSurface_nested_zones (inner $nin cells; outer shell $nout cells, volume $nvol, wanted $shell; no cell in both)"
+else
+    echo "FAIL zoneSurface_nested_zones: inner ${nin:-?} cells, outer ${nout:-?} cells (-1: cells in both), shell volume $nvol (wanted $shell)"; fail=1
+fi
+# An open zone surface with insidePoint: a sheet across the whole box at
+# x = 1.234 (off the lattice; its edges out of the box); the cell zone is
+# the cells reached from the point without crossing it: the box's part
+# x < 1.234, exactly, and the face zone is the sheet (area 16).
+zone_case "$WORK/zoneSheet" "insidePoint; insidePoint (0.01 0.02 0.03)"
+python3 - "$WORK/zoneSheet/constant/triSurface/sphere.obj" <<'PY'
+import sys
+n, a = 4, 2.3
+with open(sys.argv[1], 'w') as f:
+    for j in range(n + 1):
+        for k in range(n + 1):
+            f.write('v 1.234 %.17g %.17g\n' % (-a + 2 * a * j / n, -a + 2 * a * k / n))
+    for j in range(n):
+        for k in range(n):
+            v = 1 + j * (n + 1) + k
+            f.write('f %d %d %d\nf %d %d %d\n' % (v, v + n + 1, v + n + 2, v, v + n + 2, v + 1))
+PY
+SPHERE_VOLUME=0
+check zoneSurface_openSheet "$WORK/zoneSheet" 1e-9 pass 0
+read -r svol _ sarea < <(python3 "$HERE/poly_hexcore_cases.py" zone "$WORK/zoneSheet")
+if python3 -c "import sys; sys.exit(0 if abs($svol - 3.234 * 16) <= 1e-9 * 51.744 and abs($sarea - 16) <= 1e-9 * 16 else 1)"; then
+    echo "ok   zoneSurface_openSheet_zones (cell zone volume $svol, face zone area $sarea)"
+else
+    echo "FAIL zoneSurface_openSheet_zones: cell zone volume $svol (wanted 51.744), face zone area $sarea (wanted 16)"; fail=1
+fi
+SPHERE_VOLUME=$SPHERE_VOLUME_SAVED
+# Background mesh as the domain: blockMesh's box of side 2, turned 30
+# degrees about z and 20 about x (so off the lattice), with its six
+# patches; polyHexcoreMesh with domain { background true; } meshes inside
+# its boundary. checkMesh passes, the six patches (and no box sides) come
+# out, and the volume is the box's within 1% (0.7% low: without feature
+# snapping the cut rounds its edges and corners).
+bg=$WORK/background
+rm -rf "${bg:?}" && mkdir -p "$bg/system"
+python3 - "$bg" <<'PY'
+import math, sys
+d = sys.argv[1]
+c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+cx, sx = math.cos(math.radians(20)), math.sin(math.radians(20))
+V = []
+for z in (-1, 1):
+    for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        x1, y1 = c * x - s * y, s * x + c * y
+        V.append((x1 + 0.0123, cx * y1 - sx * z + 0.0071, sx * y1 + cx * z - 0.0049))
+open(d + '/system/blockMeshDict', 'w').write(
+    'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }\n'
+    'vertices (' + ' '.join('(%.17g %.17g %.17g)' % v for v in V) + ');\n'
+    'blocks ( hex (0 1 2 3 4 5 6 7) (4 4 4) simpleGrading (1 1 1) );\n'
+    'boundary ( left { type patch; faces ((0 4 7 3)); } right { type patch; faces ((1 2 6 5)); }\n'
+    ' front { type wall; faces ((0 1 5 4)); } back { type wall; faces ((3 7 6 2)); }\n'
+    ' bottom { type wall; faces ((0 3 2 1)); } top { type wall; faces ((4 5 6 7)); } );\n')
+PY
+printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }' \
+    'application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;' \
+    'writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;' >"$bg/system/controlDict"
+cp "$WORK/cut3/system/fvSchemes" "$WORK/cut3/system/fvSolution" "$bg/system/"
+printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+    'geometry { } domain { background true; cellSize 0.25; level (1 1); }' 'locationInMesh (0.01 0.02 0.03);' \
+    'refinement { surfaces { } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' 'cutCells true;' \
+    >"$bg/system/polyHexcoreMeshDict"
+bg_ok=1 bg_why=""
+for run in 1 2; do
+    (cd "$bg" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) ||
+        { bg_ok=0; bg_why="$bg_why; vela failed ($(tail -1 "$bg/log.mesh" 2>/dev/null))"; }
+    [ $run = 1 ] && rm -rf "$bg/first" && cp -r "$bg/constant/polyMesh" "$bg/first"
+done
+diff -r "$bg/first" "$bg/constant/polyMesh" >/dev/null || { bg_ok=0; bg_why="$bg_why; second run differs"; }
+(cd "$bg" && checkMesh >log.checkMesh 2>&1) || true
+grep -q "^Mesh OK\." "$bg/log.checkMesh" || { bg_ok=0; bg_why="$bg_why; checkMesh failed"; }
+names=$(python3 "$HERE/poly_hexcore_cases.py" areas "$bg" | awk '$2 > 0 {print $1}' | sort | tr '\n' ' ')
+[ "$names" = "back bottom front left right top " ] || { bg_ok=0; bg_why="$bg_why; patches: $names"; }
+read -r bvol _ bopen < <(python3 "$HERE/poly_hexcore_cases.py" volume "$bg")
+python3 -c "import sys; sys.exit(0 if abs($bvol - 8) <= 0.01 * 8 and $bopen < 1e-9 else 1)" ||
+    { bg_ok=0; bg_why="$bg_why; volume $bvol (wanted 8), openness $bopen"; }
+if [ $bg_ok = 1 ]; then echo "ok   backgroundDomain (volume $bvol; $(sed -n 's/^Mesh: //p' "$bg/log.mesh"))"; else echo "FAIL backgroundDomain:$bg_why"; fail=1; fi
 make_case "$WORK/inside" 3 3 true "(0.01 0.02 0.03)"
 check control_inside "$WORK/inside" 1e-3 fail 0
 # locationInMesh in a cube the sphere cuts (just outside the sphere): the

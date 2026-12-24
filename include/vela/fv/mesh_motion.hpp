@@ -92,8 +92,9 @@ class MeshMotion {
 public:
     // Null when the case has no dynamicMeshDict or it selects a static mesh.
     // Refuses (io::refuse) motions VelaCFD cannot do.
+    // A region's motion (foamMultiRun): constant/<region>/dynamicMeshDict.
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
-                                           const io::MeshExtras& extras);
+                                           const io::MeshExtras& extras, const std::string& region = "");
     // moveMesh (OpenFOAM's utility): New reads only the motionSolver of
     // dynamicMeshDict, whatever its dynamicFvMesh selects. Process-wide.
     static bool& motionSolverOnly();
@@ -109,7 +110,6 @@ public:
     // replaced after a topology change; the transformation of the initial
     // points at time t (one function: no multiSolidBodyMotionSolver).
     const std::vector<Vec3>& points0() const { return points0_; }
-    void setPoints0(std::vector<Vec3> p) { points0_ = std::move(p); }
     RigidTransform transformation(double t) const { return function_->transformation(t); }
     std::size_t nMovingPoints() const { return moving_.size(); }
     // OpenFOAM Foundation `mover` with a `topoChanger { type refiner; }`:
@@ -137,6 +137,12 @@ public:
     // plus the topology changers of constant/polyMesh/meshModifiers
     // (vela/mesh/layer_addition_removal.hpp).
     bool topoChanger() const { return topoChanger_; }
+    // OpenFOAM v2412 dynamicRefineFvMesh with a `solvers` list: the mesh is
+    // refined (the solver's dynamicRefineFvMesh) and then moved.
+    bool refining() const { return refining_; }
+    // Replaces the initial points of the solid-body motions (and of the
+    // listed parts): the points0 a topology change mapped.
+    void setPoints0(const std::vector<Vec3>& points0);
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -183,6 +189,7 @@ private:
     bool list_ = false;
     std::string caseDir_;
     bool topoChanger_ = false;
+    bool refining_ = false;
     bool refiner_ = false;
     bool meshToMesh_ = false;
     std::string description_;

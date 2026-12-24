@@ -621,7 +621,7 @@ Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but Vela
 | Dictionary | Supported |
 |---|---|
 | ddtSchemes | steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam) |
-| gradSchemes | Gauss linear, Gauss pointLinear, leastSquares, cellLimited/cellMDLimited <grad> <k> |
+| gradSchemes | Gauss linear, Gauss pointLinear, leastSquares, iterativeGauss <interp> <n>, cellLimited/cellMDLimited/faceLimited/faceMDLimited <grad> <k> |
 | divSchemes | [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod) |
 | laplacianSchemes | Gauss linear <snGrad> |
 | snGradSchemes | corrected, uncorrected, orthogonal, limited [corrected] <k> |
@@ -631,6 +631,6 @@ Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but Vela
 
 `fvSolution` solvers. See [numerics.md](numerics.md#linear-solvers-fvsolution).
 
-- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG
+- PCG (PPCG, PPCR as PCG), PBiCGStab, PBiCG (as PBiCGStab across cyclic or processor interfaces), smoothSolver, GAMG
 - preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG
 - smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)

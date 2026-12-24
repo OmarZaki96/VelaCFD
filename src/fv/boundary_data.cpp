@@ -1,5 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/case.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/fv/boundary_data.hpp"
 
 #include <algorithm>
@@ -388,10 +390,15 @@ PlanarInterpolation::PlanarInterpolation(const std::vector<P3>& src, const std::
         }
     const P3 mid = scale(0.5, add(lo, hi));
     // Ties on regular sample grids are broken by a reproducible jitter.
+    // (OpenFOAM 13 draws them from its randomGenerator(123456).)
     lagrangian::CloudRandom rnd(123456);
+    lagrangian::Random13 rnd13(123456);
+    const bool of13 = io::foundationDialect();
     for (P3& q : local) {
         P3 pos = lo;
-        for (int c = 0; c < 3; ++c) pos[std::size_t(c)] += rnd.sample01() * (hi[std::size_t(c)] - lo[std::size_t(c)]);
+        for (int c = 0; c < 3; ++c)
+            pos[std::size_t(c)] +=
+                (of13 ? rnd13.scalar01() : rnd.sample01()) * (hi[std::size_t(c)] - lo[std::size_t(c)]);
         q = add(q, scale(perturb, sub(pos, mid)));
     }
     std::vector<std::array<double, 2>> pts2(local.size());

@@ -20,10 +20,20 @@ struct GradScheme {
     Kind kind = Kind::gaussLinear;
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
+    // cellMDLimited: the limiter moves the gradient face by face (OpenFOAM
+    // cellMDLimitedGrad's limitFace) rather than scaling it once.
+    bool multiDirectional = false;
+    // faceLimited / faceMDLimited (with multiDirectional) <base> k: limits
+    // from each face's two cell values (and fixed-value boundary faces).
+    bool faceLimited = false;
     scalar limitCoeff = 1;
     // Gauss pointLinear: linear face values plus OpenFOAM's pointLinear
     // correction from the cell-to-point interpolated values.
     bool pointLinear = false;
+    // iterativeGauss <interp> <n> (OpenFOAM v2412): Gauss linear (whatever
+    // the named interpolation), then n passes that add the skewness
+    // correction of the linear face value from the last gradient.
+    int iterations = 0;
 };
 // "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
 GradScheme parseGradScheme(const std::string& entry);
@@ -92,6 +102,12 @@ struct DesHybridScheme {
 
 struct LocalBlendedScheme {
     InterpScheme scheme1, scheme2;
+    // cellCoBlended Co1 scheme1 Co2 scheme2: the factor of scheme1 is
+    // 1 - clamp((Co_f - Co1)/(Co2 - Co1), 0, 1), Co_f the linear face
+    // interpolate of the cell Courant number 0.5 dt sum|phi|/V (a mass flux
+    // divided by interpolate(rho) first), instead of a registered field.
+    bool cellCo = false;
+    scalar Co1 = 0, Co2 = 0;
 };
 
 inline bool InterpScheme::needsGrad() const {

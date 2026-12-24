@@ -13,6 +13,7 @@
 #include <fstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
@@ -773,15 +774,19 @@ void MdCloud::readMolecules(const std::string& timeDir) {
     const std::string dir = timeDir + "/lagrangian/moleculeCloud";
     mols_.clear();
     nextOrigId_ = 0;
-    if (!std::filesystem::exists(dir + "/coordinates")) {
-        if (std::filesystem::exists(dir + "/positions"))
+    // OpenFOAM 13 writes the barycentric coordinates as positions (class
+    // IOPosition) and no coordinates file.
+    std::string coordFile = dir + "/coordinates";
+    if (!std::filesystem::exists(coordFile)) {
+        if (!std::filesystem::exists(dir + "/positions")) return;
+        if (!positionsAreBarycentric(dir + "/positions"))
             io::refuse("lagrangianPositions",
                        dir + ": a cloud in the pre-v1706 positions format (no coordinates file)");
-        return;
+        coordFile = dir + "/positions";
     }
-    const auto tok = cloudListTokens(dir + "/coordinates");
+    const auto tok = cloudListTokens(coordFile);
     const auto n = static_cast<std::size_t>(std::stoll(tok.at(0)));
-    const auto co = readCloudNumbers(dir + "/coordinates", n, 7);
+    const auto co = readCloudNumbers(coordFile, n, 7);
     const auto Q = readCloudNumbers(dir + "/Q", n, 9);
     const auto v = readCloudNumbers(dir + "/v", n, 3);
     const auto a = readCloudNumbers(dir + "/a", n, 3);
@@ -858,8 +863,13 @@ void MdCloud::write(const std::string& timeDir, int prec) const {
         oid.push_back(std::to_string(m.origId));
         opid.push_back(std::to_string(m.origProc));
     }
-    writeCloudList(out + "/positions", cls, loc, "positions", pos);
-    writeCloudList(out + "/coordinates", cls, loc, "coordinates", co);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13: the barycentric coordinates are the positions.
+        writeCloudList(out + "/positions", "IOPosition", loc, "positions", co);
+    } else {
+        writeCloudList(out + "/positions", cls, loc, "positions", pos);
+        writeCloudList(out + "/coordinates", cls, loc, "coordinates", co);
+    }
     writeCloudList(out + "/origProcId", "labelField", loc, "origProcId", opid);
     writeCloudList(out + "/origId", "labelField", loc, "origId", oid);
     writeCloudList(out + "/Q", "tensorField", loc, "Q", Q);
