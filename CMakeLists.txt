@@ -133,6 +133,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
+  src/fv/thermal_shell_patch_field.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/vibration_shell_patch_field.cpp
   src/fv/electrostatic_deposition_patch_field.cpp
@@ -381,6 +382,7 @@ set(VELA_CUDA_SOURCES
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp
+  src/fa/thermal_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/solvers/savage_hutter.cpp

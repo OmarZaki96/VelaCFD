@@ -1612,10 +1612,12 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
         if (d.getOrDefault<bool>("extrapolateProfile", false))
             io::refuse("flowRateInletVelocity", "patch " + pn + ": profile with extrapolateProfile");
         profile_ = inletProfile(ctx, patchi, d);
+        profiled_ = true;
     }
     if (d.found("meanVelocity")) {
         flowRate_ = Function1<scalar>::New("meanVelocity", d);
         meanVelocity_ = true;
+        profiled_ = true;
     } else if (d.found("volumetricFlowRate")) {
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
     } else if (d.found("massFlowRate")) {
@@ -1635,7 +1637,9 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     d.found("rhoInlet");  // only used with massFlowRate
     extrapolate_ = d.getOrDefault<bool>("extrapolateProfile", false);
     area_ = patchArea(ctx, patchi);
-    if (!profile_.empty() || meanVelocity_) {
+    // (Decided from the dictionary, not from the face count: a processor
+    // without faces of the patch still joins the profile's sums.)
+    if (profiled_) {
         profileDev_.assign(profile_.empty() ? std::vector<scalar>(static_cast<std::size_t>(size_), scalar(1))
                                             : profile_);
         if (profile_.empty()) profile_.assign(static_cast<std::size_t>(size_), scalar(1));
@@ -1706,7 +1710,7 @@ void FlowRateInletVelocityPatchField::profileUpdate(scalar Q) {
 }
 
 void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
-    if (!profileDev_.empty()) {
+    if (profiled_) {
         if (size_ == 0 && !parallel::active()) return;
         profileUpdate(flowRate_->value(ctx_.registry().time()));
         return;

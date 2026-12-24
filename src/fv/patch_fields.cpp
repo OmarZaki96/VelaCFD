@@ -12,6 +12,7 @@
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
+#include "vela/fv/thermal_shell_patch_field.hpp"
 #include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/velocity_film_shell_patch_field.hpp"
@@ -755,6 +756,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "velocityFilmShell (OpenFOAM v2412 kinematicThinFilm)",
             "vibrationShell (OpenFOAM v2412 KirchhoffShell)",
             "electrostaticDeposition (OpenFOAM v2412)",
+            "compressible::thermalShell (OpenFOAM v2412)",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
@@ -961,6 +963,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar");
         } else {
             return std::make_unique<VibrationShellPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "compressible::thermalShell") {
+        if constexpr (!std::is_same_v<T, scalar>) {
+            wrongRank<T>(t, p, "scalar");
+        } else {
+            return std::make_unique<ThermalShellPatchField>(ctx, patchi, spec);
         }
     }
     if (t == "velocityFilmShell") {

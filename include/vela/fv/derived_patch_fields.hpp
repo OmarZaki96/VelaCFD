@@ -759,6 +759,7 @@ public:
     std::vector<scalar> profile_;  // host, one per face (empty: uniform)
     Array<scalar> profileDev_;
     bool meanVelocity_ = false;
+    bool profiled_ = false;  // a profile or meanVelocity (profileUpdate)
 
     // Public only because it holds extended __device__ lambdas (nvcc).
     void profileUpdate(scalar Q);

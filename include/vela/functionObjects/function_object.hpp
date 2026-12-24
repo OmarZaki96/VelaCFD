@@ -237,6 +237,8 @@ public:
     // Function objects with `region <name>` (not region0): the host of that
     // region, or null when the solver has no such region (refused).
     virtual Host* regionHost(const std::string& /*region*/) { return nullptr; }
+    // The surface film's region (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
     // Where postProcessing tables go: <case>/postProcessing.
     virtual std::string postProcessingDir() const;
     // The mesh region the function objects of this host work on ("" for
