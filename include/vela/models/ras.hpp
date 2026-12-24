@@ -133,6 +133,12 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
+// OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
+// distance to the nearest point of the triangulated wall faces (cells);
+// wall faces SMALL, other boundary faces their cell's value (coupled faces
+// are left for the caller to evaluate). Not in single-precision builds.
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+
 // OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
 // correct): a second face-cell wave carrying the nearest wall-face polygon
 // for nCorrections layers (wall faces -> cells -> faces -> cells for 2),
@@ -173,7 +179,16 @@ public:
     fv::volScalarField scaledDiffusivity(const std::string& name, scalar s) const;
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
-    fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // procD: decomposed runs, the diffusivity's processor-patch values (one
+    // per face of KOmegaSST-style procFaces, FvMesh numbering) taking the
+    // neighbour cell's value in the linear face interpolation.
+    // The ghost slots of the processor faces (empty in serial runs and
+    // with VELA_PROCESSOR_V1912=0): freezeGhosts() of a field whose
+    // processor values v1912 leaves stale.
+    Array<label> processorGhostSlots() const;
+    fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D,
+                                       const Array<label>* procFaces = nullptr,
+                                       const Array<scalar>* procD = nullptr) const;
     // psi's boundary coefficients updated as OpenFOAM's fvMatrix
     // constructor does (once per time level). v1912's equations build their
     // right-hand-side matrices (fvOptions, fvm::Sp) first, so the explicit
@@ -296,6 +311,12 @@ protected:
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    // Cells of the wall-patch faces (sorted) and the mesh topology they
+    // belong to: meshMoved() copies only their centres from the device.
+    std::vector<label> wallOwnerCells_;
+    Array<label> wallOwnerCellsDev_;
+    std::uint64_t wallOwnerTopology_ = 0;
+    label wallOwnerNCells_ = -1;
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
@@ -308,8 +329,9 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
-    Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
-    Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
+    Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutSpaldingTol_;  // nutUSpaldingWallFunction tolerance per boundary face
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
@@ -640,6 +662,10 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // OpenFOAM v2412 kOmegaSSTDES/DDES useSigma: S2 (cells and boundary
+    // faces) replaced by the sigma strain where the model is in LES mode;
+    // true when it did, and GbyNu0 is then S2 itself.
+    virtual bool sigmaS2(const fv::volTensorField& /*gradU*/, fv::volScalarField& /*S2*/) const { return false; }
     // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
     // returns false when there is none.
     virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,
@@ -662,6 +688,23 @@ protected:
     io::FieldData kData_, omegaData_;
     fv::volScalarField k_, omega_;
     Array<scalar> yCells_, yBoundary_;
+    // Decomposed runs: the processor-patch faces (FvMesh numbering) and the
+    // wall distance there (v1912 meshWave patchDistance: the face's own
+    // distance, which F1's processor-patch value uses).
+    Array<label> procFaces_;
+    Array<scalar> procY_;
+    void setProcessorWallDistance(const WallDistance& wd);
+
+public:  // device lambdas
+    // DkEff/DomegaEff processor-patch values: alpha(F1p) nut + nu from the
+    // neighbour cell's k, omega, CDkOmega, nut and nu with the face's y.
+    // omegaP, cdP: omega's and CDkOmega's processor-patch values.
+    void processorDiffusivity(const Array<scalar>& omegaP, const Array<scalar>& cdP, scalar a1, scalar a2,
+                              Array<scalar>& out) const;
+    // A field's ghost values at procFaces_ (updateGhosts first).
+    void ghostValues(const fv::volScalarField& f, Array<scalar>& out) const;
+
+protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;

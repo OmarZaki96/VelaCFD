@@ -14,10 +14,13 @@
 #              the moved mesh)
 # and surfaces cut again on the moved mesh (sampledSurfaces::movePoints): the
 # moving wall's faces (face values, and cellPoint point values) and a
-# cuttingPlane fixed in space (raw and vtk).
+# cuttingPlane fixed in space (raw and vtk); and invariant surfaces (cut at
+# the first write, then kept: patch face and point values, the points
+# interpolated where they were on the moved faces, and a cuttingPlane),
+# one written as ensight and one as ascii vtk by a surfaceFormat of their own.
 # The postProcessing/ files are compared (1e-9). Must-fail control: the
 # VelaCFD copy runs the fixed set with fixedLocations false, and that
-# comparison must FAIL.
+# comparison must FAIL; a second copy with invariant false must FAIL too.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/functionObjects/moving_sampling_openfoam_validation.sh <build-dir> [work-dir]
 
@@ -90,14 +93,25 @@ fd -entry functions -add "{
         formatOptions { vtk { format ascii; } }; fields (p); interpolationScheme cellPoint;
         surfaces ( cut { type cuttingPlane; planeType pointAndNormal;
             pointAndNormalDict { point (0.0503 0.0497 0.005); normal (1 0.2 0); } regularise false; interpolate true; } ); }
+    surfacesInv { type surfaces; libs (sampling); writeControl writeTime; surfaceFormat raw; fields (p U);
+        interpolationScheme cellPoint;
+        surfaces ( lidInv { type patch; patches (movingWall); invariant true; }
+            lidInvPoints { type patch; patches (movingWall); interpolate true; invariant true; }
+            cutInv { type cuttingPlane; planeType pointAndNormal; invariant true;
+                pointAndNormalDict { point (0.0503 0.0497 0.005); normal (1 0.2 0); } regularise false; }
+            lidEns { type patch; patches (movingWall); interpolate true; invariant true; surfaceFormat ensight; }
+            cutVtk { type cuttingPlane; planeType pointAndNormal; surfaceFormat vtk; formatOptions { vtk { format ascii; } };
+                pointAndNormalDict { point (0.0503 0.0497 0.005); normal (1 0.2 0); } regularise false; } ); }
 }" "$c/system/controlDict"
 cp -r "$c" "${c}_vela"
 cp -r "$c" "${c}_control"
+cp -r "$c" "${c}_control2"
 fd -entry functions/probesFixed/fixedLocations -add false "${c}_control/system/controlDict"
+sed -i "s/invariant true/invariant false/g" "${c}_control2/system/controlDict"
 
 (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
 fail=0
-for v in "${c}_vela" "${c}_control"; do
+for v in "${c}_vela" "${c}_control" "${c}_control2"; do
     (cd "$v" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed in $v"; tail "$v/log.vela"; exit 1; }
 done
 echo "== cavityShaken probes (fixedLocations true, false, cellPoint) and surfaces"
@@ -108,6 +122,17 @@ if python3 "$HERE/compare_postprocessing.py" "${c}_control" "$c" 1e-9 > "${c}_co
     fail=1
 else
     echo "  must-fail control: detected (as required)"
+fi
+echo "== cavityShaken surfaces with a surfaceFormat of their own (ensight)"
+python3 "$HERE/compare_ensight.py" "${c}_vela/postProcessing/surfacesInv/lidEns" "$c/postProcessing/surfacesInv/lidEns" 1e-9 ||
+    fail=1
+if python3 "$HERE/compare_postprocessing.py" "${c}_control2" "$c" 1e-9 > "${c}_control2/compare.txt" &&
+    python3 "$HERE/compare_ensight.py" "${c}_control2/postProcessing/surfacesInv/lidEns" \
+        "$c/postProcessing/surfacesInv/lidEns" 1e-9 >> "${c}_control2/compare.txt"; then
+    echo "  must-fail control (invariant false): PASSED the comparison, so the gate cannot see invariant"
+    fail=1
+else
+    echo "  must-fail control (invariant false): detected (as required)"
 fi
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== moving-mesh sampling validation passed"

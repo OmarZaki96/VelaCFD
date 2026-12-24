@@ -58,6 +58,25 @@ public:
     }
     // pointDisplacement (points - points0) for writing.
     virtual io::FieldData writeData() const = 0;
+    // A topology change (an OpenFOAM Foundation mover with the refiner):
+    // the body state the rebuilt solver's motion continues from, and the
+    // initial points of the new mesh as OpenFOAM's topoChange makes them
+    // (pointMap: new point -> old point, -1 for a new point) with the
+    // points' motion weights (oldWeights empty: this motion's own; a kept
+    // point keeps its weight, OpenFOAM's mapped weight field); false when
+    // this motion cannot follow a topology change. setWeights gives the
+    // rebuilt motion those weights.
+    virtual std::vector<double> state() const { return {}; }
+    virtual void setState(const std::vector<double>& /*s*/) {}
+    virtual bool topoChangePoints0(const PolyMesh& /*newMesh*/, const std::vector<label>& /*pointMap*/,
+                                   const std::vector<Vec3>& /*oldPoints0*/, const std::vector<double>& /*oldWeights*/,
+                                   std::vector<Vec3>& /*newPoints0*/, std::vector<double>& /*newWeights*/) const {
+        return false;
+    }
+    virtual void setWeights(const std::vector<double>& /*w*/) {}
+    // The displacement a point of zero weight keeps (OpenFOAM leaves its
+    // pointDisplacement as mapped: a new point takes its master's).
+    virtual void setHeldDisplacement(const std::vector<Vec3>& /*d*/) {}
     // Writes the body state to <timeDir>/uniform.
     virtual void writeState(const std::string& timeDir, const std::string& location) const = 0;
     virtual std::string description() const = 0;

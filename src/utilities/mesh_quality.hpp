@@ -19,30 +19,51 @@
 namespace vela::utilities::quality {
 
 // meshQualityControls entries (looked up recursively, as OpenFOAM does).
+// OpenFOAM 13 (`of13`) has no minArea or minTriangleTwist checks.
 struct Controls {
     double maxNonOrtho = 0, minVol = 0, minTetQuality = 0, maxConcave = 0, minArea = 0;
     double maxIntSkew = 0, maxBounSkew = 0, minWeight = 0, minVolRatio = 0, minTwist = 0;
     double minTriangleTwist = 0, minFaceFlatness = -1, minDet = 0;
 };
-Controls readControls(const io::Dictionary& dict);
+Controls readControls(const io::Dictionary& dict, bool of13 = false);
 
 // Cell faces in OpenFOAM's cells() order: owned faces, then neighbour
 // faces, each ascending.
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh);
 
+// Coupled (cyclic) boundary faces: checked like internal faces against the
+// transformed centre and the volume of the cell across
+// (syncTools::swapBoundaryCellPositions / swapBoundaryFaceList).
+struct CoupledFaces {
+    std::vector<char> coupled;  // per face
+    std::vector<Vec3> neiCc;    // per face (coupled faces only)
+    std::vector<double> neiVol;
+    bool is(label f) const { return !coupled.empty() && coupled[static_cast<std::size_t>(f)]; }
+};
+
 // The checks with their log lines ("Checking faces in error :" and one line
 // per active check); faces in error are flagged in `wrong` (size nFaces).
-// Returns the number of faces flagged. `insertOrder`, when given, receives the
+// Returns the number of faces flagged. The thresholds are printed left
+// aligned in their fields (snappyHexMesh's Info stream has std::left set by
+// then) or right aligned (`leftAligned` false, collapseEdges). `insertOrder`, when given, receives the
 // flagged faces in the order the checks first flag them (OpenFOAM's hash-set
 // insertion order).
 label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
                 const Controls& c, const std::vector<label>& checkFaces,
                 const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
-                std::vector<label>* insertOrder = nullptr);
+                std::vector<label>* insertOrder = nullptr, bool leftAligned = true,
+                const CoupledFaces* coupled = nullptr);
 
 // polyMeshTetDecomposition::findFaceBasePts with tolerance sqr(SMALL) on a
 // mesh without coupled patches (-1 where no base point gives valid tets).
 std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo);
+// The same with coupled boundary faces (flagged per boundary face) taking
+// their shared base point with the cell centre across (nbrCc).
+std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<char>& coupled,
+                                  const std::vector<Vec3>& nbrCc);
+
+// tetrahedron::quality() of (a, b, c, d).
+double tetQualityOf(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d);
 
 // polyMesh::pointInCell(p, cell, CELL_TETS) (tetrahedron::inside, SMALL).
 bool pointInCellTets(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,

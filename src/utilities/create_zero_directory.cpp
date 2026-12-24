@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -208,9 +209,13 @@ std::string boundaryText(const std::vector<BoundaryPatch>& patches, const std::s
         "  VelaCFD (OpenFOAM-compatible case file)\n"
         "\\*---------------------------------------------------------------------------*/\n"
         "FoamFile\n{\n    version     2.0;\n" +
-        std::string(binary ? "    format      binary;\n    class       polyBoundaryMesh;\n"
-                             "    arch        \"LSB;label=32;scalar=64\";\n"
-                           : "    format      ascii;\n    class       polyBoundaryMesh;\n") +
+        // (v2412 always writes the arch line, before the class.)
+        std::string(!io::foundationDialect() && io::esiVersion() >= 2412
+                        ? std::string(binary ? "    format      binary;\n" : "    format      ascii;\n") +
+                              "    arch        \"LSB;label=32;scalar=64\";\n    class       polyBoundaryMesh;\n"
+                    : binary ? "    format      binary;\n    class       polyBoundaryMesh;\n"
+                               "    arch        \"LSB;label=32;scalar=64\";\n"
+                             : "    format      ascii;\n    class       polyBoundaryMesh;\n") +
         "    location    \"" + location +
         "\";\n    object      boundary;\n}\n"
         "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n\n";
@@ -621,8 +626,12 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                         "/*--------------------------------*- C++ -*----------------------------------*\\\n"
                         "  VelaCFD (OpenFOAM-compatible case file)\n"
                         "\\*---------------------------------------------------------------------------*/\n"
-                        "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       " +
-                        cls + ";\n    location    \"" + location + "\";\n    object      " + f.name +
+                        "FoamFile\n{\n    version     2.0;\n    format      ascii;\n" +
+                        std::string(!io::foundationDialect() && io::esiVersion() >= 2412
+                                        ? "    arch        \"LSB;label=32;scalar=64\";\n"
+                                        : "") +
+                        "    class       " + cls + ";\n    location    \"" + location + "\";\n    object      " +
+                        f.name +
                         ";\n}\n"
                         "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
                     s += openfoamDictionaryText(field);

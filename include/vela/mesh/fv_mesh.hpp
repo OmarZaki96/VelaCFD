@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -92,6 +95,7 @@ struct GhostView {
     const scalar* donorWeights{nullptr};
     const label* transform{nullptr};  // per ghost, -1 for none
     const Tensor* transforms{nullptr};
+    const label* donorTransform{nullptr};  // per donor, -1 for none; null if none
 };
 
 // Owns the device-resident finite-volume mesh. Built once from a PolyMesh:
@@ -143,7 +147,20 @@ public:
     }
     // Host copy of the geometry in this face numbering (cell arrays without
     // ghosts), kept for I/O, diagnostics and tests.
-    const MeshGeometry& hostGeometry() const { return geometry_; }
+    // (A moving mesh's geometry is computed on the device; this copy comes
+    // down when next asked for.)
+    // Changes whenever the face addressing (owners, neighbours, coupled
+    // faces) is built again; a move that keeps the faces keeps it.
+    std::uint64_t topologyVersion() const { return topologyVersion_; }
+    const MeshGeometry& hostGeometry() const {
+        if (geometryStale_) refreshHostGeometry();
+        return geometry_;
+    }
+    // Whether hostGeometry() is current without a copy from the device.
+    bool hostGeometryCurrent() const { return !geometryStale_; }
+    // The centres of the given cells, gathered on the device and copied to
+    // the host (when only a few are needed while hostGeometry() is stale).
+    std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
 
     // Moves the mesh to the points of `moved` (the same topology as the
     // mesh this FvMesh was built from): recomputes the geometry and the
@@ -183,7 +200,15 @@ public:
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
-    const std::vector<Vec3>& oldFaceCentres() const { return oldFaceCentres_; }
+    // The same on the backend.
+    const Array<Vec3>& oldFaceCentresDevice() const { return oldCf_; }
+    const std::vector<Vec3>& oldFaceCentres() const {
+        if (oldFaceCentresStale_) {
+            oldFaceCentres_ = oldCf_.toHost();
+            oldFaceCentresStale_ = false;
+        }
+        return oldFaceCentres_;
+    }
     // Replaces the area vectors of the given faces (this numbering) and
     // their magnitudes, on the device and in the host geometry; the other
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
@@ -200,11 +225,19 @@ private:
     // sameTopology: only the geometry (and coupling donors) changed since
     // the last build, so the face and cell addressing stays as uploaded.
     void build(const PolyMesh& mesh, bool sameTopology = false);
+    void uploadCouplings();
+    void refreshHostGeometry() const;
+    // movePoints with the geometry on the device; false when the FvMesh
+    // arrays must be built again on the host (new coupled faces).
+    bool moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
 
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
     std::vector<Patch> patches_;
     Couplings couplings_;
-    MeshGeometry geometry_;
+    mutable MeshGeometry geometry_;
+    mutable bool geometryStale_ = false;
+    std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
+    std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;
@@ -213,7 +246,12 @@ private:
     mutable Array<scalar> V00cn_;
     mutable bool hasV00cn_ = false;
     mutable bool crankNicolsonMotion_ = false;
-    std::vector<Vec3> oldFaceCentres_;
+    mutable std::vector<Vec3> oldFaceCentres_;
+    mutable bool oldFaceCentresStale_ = false;  // oldFaceCentres_ behind oldCf_
+    Array<Vec3> oldCf_;
+    Array<label> polyFaceDev_, ghostVolumeCellDev_;
+    Array<scalar> coupledWeightDev_;
+    Array<Vec3> coupledDeltaDev_;
     std::vector<label> polyFace_;
     BoundaryCouplingFn boundaryCoupling_;
     Array<Vec3> boundaryCorrVecs_;
@@ -222,7 +260,7 @@ private:
     bool moving_ = false;
     bool presetV0_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
-    Array<label> donorOffsets_, donorCells_, ghostTransform_;
+    Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
     Array<Tensor> transforms_;
 };

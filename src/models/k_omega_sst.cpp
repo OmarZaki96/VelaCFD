@@ -8,7 +8,10 @@
 // of the k and omega equations. All field work runs in device kernels.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -134,6 +137,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);
         yBoundary_.assign(wd.boundary);
+        setProcessorWallDistance(wd);
     }
 
     patchInternalStart(omega_, omegaWallPatches_);
@@ -147,6 +151,63 @@ void KOmegaSST::meshMoved() {
     const WallDistance wd = caseWallDistance(mc_, type());
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
+    setProcessorWallDistance(wd);
+}
+
+void KOmegaSST::setProcessorWallDistance(const WallDistance& wd) {
+    // VELA_SST_PROCESSOR_V1912=0: the serial forms on processor faces too
+    // (a decomposed run then follows the serial run; validation only).
+    if (const char* e = std::getenv("VELA_SST_PROCESSOR_V1912"); e && std::string(e) == "0") return;
+    const FvMesh& fm = k_.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    std::vector<scalar> y;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0) continue;
+        const Patch& pp = polyMesh_.patches[p];
+        for (label i = 0; i < pp.size; ++i) {
+            faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+            y.push_back(wd.boundary[static_cast<std::size_t>(pp.start + i - polyMesh_.nInternalFaces())]);
+        }
+    }
+    procFaces_.assign(faces);
+    procY_.assign(y);
+}
+
+void KOmegaSST::ghostValues(const fv::volScalarField& f, Array<scalar>& out) const {
+    const label n = procFaces_.size();
+    out.resize(n);
+    const fv::FvView v = k_.context().view();
+    const label* pf = procFaces_.data();
+    const scalar* fi = f.internal().data();
+    scalar* o = out.data();
+    parallel_for(n, VELA_LAMBDA(label j) { o[j] = fi[v.m.neighbour[pf[j]]]; });
+}
+
+void KOmegaSST::processorDiffusivity(const Array<scalar>& omegaP, const Array<scalar>& cdP, scalar a1, scalar a2,
+                                     Array<scalar>& out) const {
+    const label n = procFaces_.size();
+    if (out.size() != n) out.resize(n);
+    const fv::FvView v = k_.context().view();
+    const SstCoeffs sc{betaStar_, alphaOmega2_, nu_, F3_};
+    const label* pf = procFaces_.data();
+    const scalar* py = procY_.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* wp = omegaP.data();
+    const scalar* cp = cdP.data();
+    const scalar* ni = nut_.internal().data();
+    const scalar* vc = nuCells();
+    const scalar nu = nu_, da = a1 - a2;
+    scalar* o = out.data();
+    parallel_for(
+        n, VELA_LAMBDA(label j) {
+            const label g = v.m.neighbour[pf[j]];
+            SstCoeffs s = sc;
+            const scalar nuG = vc ? vc[g] : nu;
+            s.nu = nuG;
+            const scalar f1 = blendF1(s, ki[g], wp[j], py[j], cp[j]);
+            o[j] = (f1 * da + a2) * ni[g] + nuG;
+        });
 }
 
 void KOmegaSST::validate() {
@@ -453,15 +514,26 @@ void KOmegaSST::correct(bool finalIter) {
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     {
         strainRate(gradU, S2);
+        const bool sigma = sigmaS2(gradU, S2);
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
+        const scalar* s2 = S2.internal().data();
         scalar* g0 = GbyNu0.data();
         scalar* g = G.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                g0[c] = devTwoSymmDdot(gu[c]);
+                g0[c] = sigma ? s2[c] : devTwoSymmDdot(gu[c]);
                 g[c] = ni[c] * g0[c];
             });
+    }
+    // Decomposed runs: omega's processor-patch values as v1912 has them
+    // here, from the last solve (the wall function below changes the wall
+    // cells without updating them).
+    const bool procD = procFaces_.size() > 0 && type() == "kOmegaSST";
+    Array<scalar> wOld;
+    if (procD) {
+        omega_.updateGhosts();
+        ghostValues(omega_, wOld);
     }
     omegaWallFunction(G);
     // omega_.boundaryFieldRef().updateCoeffs(): the other patches take their
@@ -477,9 +549,54 @@ void KOmegaSST::correct(bool finalIter) {
 
     // CDkOmega = 2 alphaOmega2 (grad k & grad omega)/omega, then F1 and F23.
     fv::volScalarField CDkOmega(ctx, "CDkOmega", scalar(0), "calculated");
+    Array<scalar> cdProc;  // CDkOmega's processor-patch values
+    // Decomposed runs: grad(omega) as v1912 has it, kept for the omega
+    // equation's non-orthogonal correction.
+    const fv::GradScheme gws = schemes_.grad("grad(" + omega_.name() + ")");
+    std::shared_ptr<fv::volVectorField> gwKeep;
     {
         const auto gk = fv::fvc::grad(k_, schemes_.grad("grad(" + k_.name() + ")"));
-        const auto gw = fv::fvc::grad(omega_, schemes_.grad("grad(" + omega_.name() + ")"));
+        gwKeep = std::make_shared<fv::volVectorField>(fv::fvc::grad(omega_, gws));
+        fv::volVectorField& gw = *gwKeep;
+        if (procD) {
+            // v1912 interpolates omega on the processor faces with the stale
+            // patch value (Gauss linear: this side's face sums corrected).
+            if (gws.kind == fv::GradScheme::Kind::gaussLinear && !gws.cellLimited) {
+                const fv::FvView v = ctx.view();
+                const label* pf = procFaces_.data();
+                const scalar* wo = wOld.data();
+                const scalar* wn = omega_.internal().data();
+                Vec3* g = gw.internal().data();
+                const label n = procFaces_.size();
+                parallel_for(
+                    1, VELA_LAMBDA(label) {
+                        for (label j = 0; j < n; ++j) {
+                            const label fi = pf[j];
+                            const label o = v.m.owner[fi];
+                            const scalar d = (scalar(1) - v.m.weights[fi]) * (wo[j] - wn[v.m.neighbour[fi]]);
+                            g[o] = g[o] + v.m.Sf[fi] * (d / v.m.V[o]);
+                        }
+                    });
+            }
+            // The patch value 2 alphaOmega2 (grad k & grad omega)/omega from
+            // the neighbour's gradients and the stale omega.
+            gk.updateGhosts();
+            gw.updateGhosts();
+            const fv::FvView v = ctx.view();
+            const label n = procFaces_.size();
+            cdProc.resize(n);
+            const label* pf = procFaces_.data();
+            const scalar* wo = wOld.data();
+            const Vec3* gki = gk.internal().data();
+            const Vec3* gwi = gw.internal().data();
+            scalar* cp = cdProc.data();
+            const scalar ao2 = 2 * alphaOmega2_;
+            parallel_for(
+                n, VELA_LAMBDA(label j) {
+                    const label gc = v.m.neighbour[pf[j]];
+                    cp[j] = ao2 * dot(gki[gc], gwi[gc]) / wo[j];
+                });
+        }
         const scalar ao2 = 2 * alphaOmega2_;
         const Vec3* gki = gk.internal().data();
         const Vec3* gkb = gk.boundary().data();
@@ -498,6 +615,15 @@ void KOmegaSST::correct(bool finalIter) {
     fv::volScalarField F23f(ctx, "F23", scalar(0), "calculated");
     F1(CDkOmega, F1f);
     F23(F23f);
+    // Decomposed runs: v1912's processor-patch values of DomegaEff and DkEff
+    // (F1 there takes the face's wall distance, not the neighbour cell's).
+    Array<scalar> procDw, procDk;
+    if (procD) {
+        k_.updateGhosts();
+        nut_.updateGhosts();
+        processorDiffusivity(wOld, cdProc, alphaOmega1_, alphaOmega2_, procDw);
+        processorDiffusivity(wOld, cdProc, alphaK1_, alphaK2_, procDk);
+    }
 
     const scalar* dU = divU.internal().data();
     const scalar* f1 = F1f.internal().data();
@@ -511,7 +637,12 @@ void KOmegaSST::correct(bool finalIter) {
     // Turbulent frequency equation.
     {
         const auto D = blendedDiffusivity("DomegaEff", F1f, alphaOmega1_, alphaOmega2_);
-        fv::fvScalarMatrix eqn = transportMatrix(omega_, D);
+        fv::fvScalarMatrix eqn = [&] {
+            if (!procD) return transportMatrix(omega_, D);
+            const fv::fvc::GradReuse reuse({&omega_});
+            const_cast<fv::fvc::GradReuse&>(reuse).add(&omega_, gws, gwKeep);
+            return transportMatrix(omega_, D, &procFaces_, &procDw);
+        }();
         const scalar g1 = gamma1_, g2 = gamma2_, be1 = beta1_, be2 = beta2_, bs = betaStar_;
         const scalar a1 = a1_, b1 = b1_, c1 = c1_, wInf = omegaInf_;
         const bool limit = limitGbyNu_;
@@ -559,7 +690,7 @@ void KOmegaSST::correct(bool finalIter) {
     // Turbulent kinetic energy equation.
     {
         const auto D = blendedDiffusivity("DkEff", F1f, alphaK1_, alphaK2_);
-        fv::fvScalarMatrix eqn = transportMatrix(k_, D);
+        fv::fvScalarMatrix eqn = procD ? transportMatrix(k_, D, &procFaces_, &procDk) : transportMatrix(k_, D);
         const scalar kwInf = betaStar_ * omegaInf_ * kInf_;
         Pk(G, su);
         epsilonByk(F1f, gradU, sp);

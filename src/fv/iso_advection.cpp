@@ -880,6 +880,14 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
         if (p.type != "empty" && p.size > 0) continue;
         for (label f = p.start; f < p.start + p.size; ++f) faceEmpty_[sz(f - nInternal_)] = 1;
     }
+    cyclicNbr_.assign(sz(nFaces - nInternal_), -1);
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "cyclic") continue;
+        for (const Patch& q : mesh.patches) {
+            if (q.name != p.coupling.neighbourPatch) continue;
+            for (label i = 0; i < p.size && i < q.size; ++i) cyclicNbr_[sz(p.start + i - nInternal_)] = q.start + i;
+        }
+    }
     rdfMirror_.assign(sz(nFaces - nInternal_), 0);
     for (const Patch& p : mesh.patches) {
         if (p.type != "symmetry" && p.type != "symmetryPlane" && p.type != "wedge") continue;
@@ -998,7 +1006,7 @@ std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s)
         if (emptyFace(f)) continue;
         out[sz(mesh_.owner[sz(f)])] += s[sz(f)];
     }
-    const std::vector<scalar>& V = vsc_ ? *vsc_ : geo_.cellVolumes;
+    const std::vector<scalar>& V = vsc_ && !vsc_->empty() ? *vsc_ : geo_.cellVolumes;
     for (label c = 0; c < nCells; ++c) out[sz(c)] /= V[sz(c)];
     return out;
 }
@@ -1088,7 +1096,8 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
         n0 = n0 / mag(n0);
         // Isoface speed: the velocity interpolated to its centre, along n0.
         const auto w = interp_->weights(x0, c);
-        const scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+        scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+        if (!porosity_.empty()) Un0 /= porosity_[sz(c)];  // v2412 porosity
         for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
             const label f = cellFaces_[sz(i)];
             if (f < nInternal_) {
@@ -1116,6 +1125,12 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
         if (v2412 ? ph >= 0 : ph > 10 * kSmall) {
             dVf[sz(b.f)] =
                 cut.timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)], v2412);
+            // v2412: the upwind cyclic face's flux leaves through the
+            // neighbour patch's face too (v1912 does not pass it on).
+            if (v2412) {
+                const label nb = cyclicNbr_[sz(b.f - nInternal_)];
+                if (nb >= 0) dVf[sz(nb)] = -dVf[sz(b.f)];
+            }
             markProc(b.f);
         }
     }
@@ -1347,8 +1362,56 @@ void IsoAdvection::buildStencil() {
     geomD_[1] = !(emptyDir.y > scalar(1e-6));
     geomD_[2] = !(emptyDir.z > scalar(1e-6));
 
+    // v2412 zoneCPCStencil: at the boundary points the cells and boundary
+    // faces of every point coupled to it across a cyclic count too
+    // (syncTools::syncPointMap), so cells next to a cyclic reach the cells
+    // on the far side.
+    std::vector<label> root(sz(nPoints));
+    for (label pt = 0; pt < nPoints; ++pt) root[sz(pt)] = pt;
+    const auto find = [&](label pt) {
+        while (root[sz(pt)] != pt) pt = root[sz(pt)] = root[sz(root[sz(pt)])];
+        return pt;
+    };
+    bool anyCyclic = false;
+    std::vector<char> boundaryPoint(sz(nPoints), 0);
+    for (const Patch& p : mesh_.patches) {
+        if (p.type == "empty") continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh_.face(f);
+            for (label i = 0; i < mesh_.faceSize(f); ++i) boundaryPoint[sz(v[i])] = 1;
+        }
+        if (p.type != "cyclic") continue;
+        for (const Patch& q : mesh_.patches) {
+            if (q.name != p.coupling.neighbourPatch) continue;
+            anyCyclic = true;
+            for (label i = 0; i < p.size && i < q.size; ++i) {
+                const label fa = p.start + i, fb = q.start + i;
+                const label n = mesh_.faceSize(fa);
+                if (mesh_.faceSize(fb) != n) continue;
+                const label* va = mesh_.face(fa);
+                const label* vb = mesh_.face(fb);
+                for (label k = 0; k < n; ++k) {
+                    const label a = find(va[k]), b = find(vb[(n - k) % n]);
+                    if (a != b) root[sz(std::max(a, b))] = std::min(a, b);
+                }
+            }
+        }
+    }
+    std::vector<std::vector<label>> groupCells, groupBFaces;
+    if (anyCyclic) {
+        groupCells.resize(sz(nPoints));
+        groupBFaces.resize(sz(nPoints));
+        for (label pt = 0; pt < nPoints; ++pt) {
+            if (!boundaryPoint[sz(pt)]) continue;
+            const label r = find(pt);
+            groupCells[sz(r)].insert(groupCells[sz(r)].end(), pointCells[sz(pt)].begin(), pointCells[sz(pt)].end());
+            groupBFaces[sz(r)].insert(groupBFaces[sz(r)].end(), pointBFaces[sz(pt)].begin(), pointBFaces[sz(pt)].end());
+        }
+    }
     stencilOffsets_.assign(sz(nCells) + 1, 0);
     stencil_.clear();
+    localNbrOffsets_.assign(sz(nCells) + 1, 0);
+    localNbrs_.clear();
     std::vector<label> cells, bfaces;
     for (label c = 0; c < nCells; ++c) {
         cells.clear();
@@ -1361,6 +1424,20 @@ void IsoAdvection::buildStencil() {
         }
         std::sort(cells.begin(), cells.end());
         cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        localNbrs_.insert(localNbrs_.end(), cells.begin(), cells.end());
+        localNbrOffsets_[sz(c) + 1] = static_cast<label>(localNbrs_.size());
+        if (anyCyclic) {
+            for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+                const label pt = cellPoints_[sz(k)];
+                if (!boundaryPoint[sz(pt)]) continue;
+                const label r = find(pt);
+                for (label o : groupCells[sz(r)])
+                    if (o != c) cells.push_back(o);
+                for (label b : groupBFaces[sz(r)]) bfaces.push_back(b);
+            }
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        }
         std::sort(bfaces.begin(), bfaces.end());
         bfaces.erase(std::unique(bfaces.begin(), bfaces.end()), bfaces.end());
         stencil_.push_back(c);
@@ -1368,6 +1445,51 @@ void IsoAdvection::buildStencil() {
         stencil_.insert(stencil_.end(), bfaces.begin(), bfaces.end());
         stencilOffsets_[sz(c) + 1] = static_cast<label>(stencil_.size());
     }
+    cellCyclicPatches_.assign(sz(nCells), {});
+    cyclicSeparation_.assign(mesh_.patches.size(), Vec3{});
+    cyclicNbrPatch_.assign(mesh_.patches.size(), -1);
+    cyclicFaceCell_.assign(mesh_.patches.size(), {});
+    if (!anyCyclic) return;
+    for (std::size_t pi = 0; pi < mesh_.patches.size(); ++pi) {
+        const Patch& p = mesh_.patches[pi];
+        if (p.type != "cyclic") continue;
+        for (std::size_t qi = 0; qi < mesh_.patches.size(); ++qi) {
+            const Patch& q = mesh_.patches[qi];
+            if (q.name != p.coupling.neighbourPatch || q.size != p.size || p.size == 0) continue;
+            cyclicNbrPatch_[pi] = static_cast<label>(qi);
+            // coupledPolyPatch: separation = (nf & (Cr - Cf)) nf.
+            const Vec3 sf = geo_.faceAreas[sz(p.start)];
+            const Vec3 nf = sf / mag(sf);
+            const Vec3 d = geo_.faceCentres[sz(q.start)] - geo_.faceCentres[sz(p.start)];
+            cyclicSeparation_[pi] = dot(nf, d) * nf;
+        }
+        cyclicFaceCell_[pi].assign(sz(nCells), 0);
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label o = mesh_.owner[sz(f)];
+            cyclicFaceCell_[pi][sz(o)] = 1;
+            auto& cp = cellCyclicPatches_[sz(o)];
+            if (std::find(cp.begin(), cp.end(), static_cast<label>(pi)) == cp.end())
+                cp.push_back(static_cast<label>(pi));
+        }
+    }
+    for (auto& cp : cellCyclicPatches_) std::sort(cp.begin(), cp.end());
+}
+
+// zoneDistribute::getCyclicPatches + getPosition (translational cyclics).
+Vec3 IsoAdvection::stencilPosition(label c, label e, const Vec3& x) const {
+    if (cellCyclicPatches_.empty() || e >= mesh_.nCells) return x;
+    const std::vector<label>& cp = cellCyclicPatches_[sz(c)];
+    if (cp.empty()) return x;
+    const auto b = localNbrs_.begin() + localNbrOffsets_[sz(c)];
+    const auto en = localNbrs_.begin() + localNbrOffsets_[sz(c) + 1];
+    if (e == c || std::binary_search(b, en, e)) return x;
+    Vec3 out = x;
+    for (label pi : cp) {
+        const label qi = cyclicNbrPatch_[sz(pi)];
+        if (qi < 0 || !cyclicFaceCell_[sz(qi)][sz(e)]) continue;
+        out = out - cyclicSeparation_[sz(pi)];
+    }
+    return out;
 }
 
 Vec3 IsoAdvection::lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB) {
@@ -1386,7 +1508,7 @@ Vec3 IsoAdvection::lsGradient(label c, const std::vector<scalar>& alpha, const s
             Vec3 x;
             scalar value;
             if (e < nCells) {
-                x = geo_.cellCentres[sz(e)];
+                x = stencilPosition(c, e, geo_.cellCentres[sz(e)]);
                 value = alpha[sz(e)];
             } else {
                 x = geo_.faceCentres[sz(e - nCells + nInternal_)];
@@ -1450,7 +1572,7 @@ void IsoAdvection::constructRdf(const std::vector<char>& next) {
             const scalar mn = mag(n);
             if (mn == 0) continue;
             n = n / mn;
-            Vec3 d = rdfCentre_[sz(e)] - x;
+            Vec3 d = stencilPosition(c, e, rdfCentre_[sz(e)]) - x;
             const scalar dist = dot(d, n);
             scalar w;
             const scalar md = mag(d);
@@ -1494,6 +1616,59 @@ void IsoAdvection::constructRdf(const std::vector<char>& next) {
     }
 }
 
+void IsoAdvection::reconstructBeforeMeshUpdate(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                               const std::vector<Vec3>& U, scalar dt) {
+    if (!controls_.plicRDF) return;
+    cutter_->ap.resize(mesh_.points.size(), scalar(0));
+    reconstructPlicRdf(alpha, alphaB, U, dt);
+}
+
+void IsoAdvection::restorePlicState(std::vector<Vec3> normal, std::vector<Vec3> centre, std::vector<scalar> rdf,
+                                    std::vector<scalar> rdfB) {
+    rdfNormal_ = std::move(normal);
+    rdfCentre_ = std::move(centre);
+    rdf_ = std::move(rdf);
+    rdfB_ = std::move(rdfB);
+    rdfNormal_.resize(sz(mesh_.nCells), Vec3{});
+    rdfCentre_.resize(sz(mesh_.nCells), Vec3{});
+    rdf_.resize(sz(mesh_.nCells), scalar(0));
+    rdfB_.resize(sz(mesh_.nFaces() - nInternal_), scalar(0));
+    rdfReady_ = true;
+}
+
+void IsoAdvection::mapAlphaField(std::vector<scalar>& alpha) {
+    Cutter& cut = *cutter_;
+    const bool plic = cut.plic;
+    cut.plic = true;
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        const Vec3& a = rdfNormal_[sz(c)];
+        const scalar ma = mag(a);
+        if (ma == 0) continue;
+        const Vec3 n = a / ma;
+        cut.plicN = n;
+        cut.calcSubCell2412(c, dot(rdfCentre_[sz(c)] - geo_.cellCentres[sz(c)], n));
+        alpha[sz(c)] = cut.vof;
+    }
+    cut.plic = plic;
+}
+
+void IsoAdvection::initPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB) {
+    // The first planes (OpenFOAM's constructor, on the mesh of that time):
+    // normal to grad(alpha).
+    if (stencilOffsets_.empty()) buildStencil();
+    if (cutter_->ap.size() != mesh_.points.size()) cutter_->ap.resize(mesh_.points.size(), scalar(0));
+    const label nCells = mesh_.nCells;
+    const scalar tol = controls_.surfCellTol;
+    rdfNormal_.assign(sz(nCells), Vec3{});
+    rdfCentre_.assign(sz(nCells), Vec3{});
+    rdf_.assign(sz(nCells), scalar(0));
+    rdfB_.assign(sz(mesh_.nFaces() - nInternal_), scalar(0));
+    for (label c = 0; c < nCells; ++c)
+        if (tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol)
+            plicPlane(c, alpha[sz(c)], lsGradient(c, alpha, alphaB), rdfNormal_[sz(c)], rdfCentre_[sz(c)]);
+    rdfReady_ = true;
+}
+
 void IsoAdvection::reconstructPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                                       const std::vector<Vec3>& U, scalar dt) {
     if (stencilOffsets_.empty()) buildStencil();
@@ -1509,18 +1684,7 @@ void IsoAdvection::reconstructPlicRdf(const std::vector<scalar>& alpha, const st
         for (label k = stencilOffsets_[sz(c)]; k < stencilOffsets_[sz(c) + 1]; ++k)
             if (stencil_[sz(k)] < nCells) next[sz(stencil_[sz(k)])] = 1;
     std::vector<Vec3> guess(nI);
-    if (!rdfReady_) {
-        // The first planes (OpenFOAM's constructor): normal to grad(alpha).
-        rdfNormal_.assign(sz(nCells), Vec3{});
-        rdfCentre_.assign(sz(nCells), Vec3{});
-        rdf_.assign(sz(nCells), scalar(0));
-        rdfB_.assign(sz(mesh_.nFaces() - nInternal_), scalar(0));
-        for (std::size_t i = 0; i < nI; ++i) {
-            const label c = cells[i];
-            plicPlane(c, alpha[sz(c)], lsGradient(c, alpha, alphaB), rdfNormal_[sz(c)], rdfCentre_[sz(c)]);
-        }
-        rdfReady_ = true;
-    }
+    if (!rdfReady_) initPlicRdf(alpha, alphaB);
     for (std::size_t i = 0; i < nI; ++i) {
         const label c = cells[i];
         if (!controls_.rdfInterpolateNormal) {
@@ -1540,7 +1704,7 @@ void IsoAdvection::reconstructPlicRdf(const std::vector<scalar>& alpha, const st
             const scalar mn = mag(n);
             if (mn == 0) continue;
             n = n / mn;
-            const Vec3 v = p - rdfCentre_[sz(e)];
+            const Vec3 v = p - stencilPosition(c, e, rdfCentre_[sz(e)]);
             // (I - n n) & v, row by row.
             const Vec3 inPlane{(1 - n.x * n.x) * v.x + (-n.x * n.y) * v.y + (-n.x * n.z) * v.z,
                                (-n.y * n.x) * v.x + (1 - n.y * n.y) * v.y + (-n.y * n.z) * v.z,
@@ -1668,7 +1832,7 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             if (!needBounding[sz(c)]) continue;
             const scalar a = alpha[sz(c)];
             if (!(a < -aTol || a > 1 + aTol)) continue;
-            const scalar Vi = geo_.cellVolumes[sz(c)];
+            const scalar Vi = poreVolume(c);
             scalar alphaOvershoot = pos0(a - 1) * (a - 1) + neg0(a) * a;
             scalar fluidToPassOn = alphaOvershoot * Vi;
             label nFacesToPass = 1;
@@ -1717,12 +1881,21 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             updated[sz(f)] = 1;
             const scalar cv = faceValue(corr, f);
             const label own = mesh_.owner[sz(f)];
-            alpha[sz(own)] -= cv / geo_.cellVolumes[sz(own)];
+            alpha[sz(own)] -= cv / poreVolume(own);
             if (f < nInternal_) {
                 const label nei = mesh_.neighbour[sz(f)];
-                alpha[sz(nei)] += cv / geo_.cellVolumes[sz(nei)];
+                alpha[sz(nei)] += cv / poreVolume(nei);
             }
             if (!emptyFace(f)) dVf[sz(f)] = faceValue(dVf, f) + cv;
+            // A cyclic face: the neighbour patch's face and its owner cell.
+            if (f >= nInternal_) {
+                const label nb = cyclicNbr_[sz(f - nInternal_)];
+                if (nb >= 0) {
+                    dVf[sz(nb)] = -dVf[sz(f)];
+                    const label nbOwn = mesh_.owner[sz(nb)];
+                    alpha[sz(nbOwn)] += cv / poreVolume(nbOwn);
+                }
+            }
         }
         extrema(maxAlphaMinus1, minAlpha);
     }
@@ -1732,7 +1905,7 @@ IsoAdvection::Stats IsoAdvection::advectV2412(std::vector<scalar>& alpha, const 
                                               const std::vector<scalar>& alphaB, const std::vector<Vec3>& U,
                                               const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt,
                                               const std::vector<scalar>& Sp, const std::vector<scalar>& Su,
-                                              std::vector<scalar>& dVf) {
+                                              std::vector<scalar>& dVf, const std::vector<scalar>* Vsc) {
     if (!controls_.v2412) throw std::logic_error("IsoAdvection::advectV2412 needs Controls::v2412");
     const label nCells = mesh_.nCells;
     Stats stats;
@@ -1747,11 +1920,18 @@ IsoAdvection::Stats IsoAdvection::advectV2412(std::vector<scalar>& alpha, const 
     std::vector<label> surfCells;
     stats.nSurfaceCells = timeIntegratedFlux(alpha, alphaB, U, UB, phi, dt, dVf, checkBounding, &surfCells);
 
-    // alpha = (alphaOld/dt + Su - div(dVf)/dt)/(1/dt - Sp).
+    // alpha = (alphaOld/dt + Su - div(dVf)/dt)/(1/dt - Sp). On a moving
+    // mesh fvc::surfaceIntegrate divides by Vsc; v2412's alpha *= Vsc0/Vsc
+    // is overwritten by this update, so it has no effect.
     const scalar rDeltaT = scalar(1.0) / dt;
+    vsc_ = Vsc;
     const std::vector<scalar> div = surfaceIntegrate(dVf);
-    for (label c = 0; c < nCells; ++c)
-        alpha[sz(c)] = (alphaOld[sz(c)] * rDeltaT + Su[sz(c)] - div[sz(c)] * rDeltaT) / (rDeltaT - Sp[sz(c)]);
+    vsc_ = nullptr;
+    // With porosity: the divergence over the pore volume.
+    for (label c = 0; c < nCells; ++c) {
+        const scalar d = porosity_.empty() ? div[sz(c)] * rDeltaT : div[sz(c)] * rDeltaT / porosity_[sz(c)];
+        alpha[sz(c)] = (alphaOld[sz(c)] * rDeltaT + Su[sz(c)] - d) / (rDeltaT - Sp[sz(c)]);
+    }
 
     limitFluxesV2412(alpha, alphaOld, Sp, Su, phi, dt, dVf, surfCells);
 

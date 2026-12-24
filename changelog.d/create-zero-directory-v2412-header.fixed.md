@@ -1,0 +1,1 @@
+- `vela createZeroDirectory` writes v2412's `arch` header line in v2412 cases (cavity and snappyMultiRegionHeater now identical).

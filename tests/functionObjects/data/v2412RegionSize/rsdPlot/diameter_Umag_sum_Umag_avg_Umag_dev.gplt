@@ -1,0 +1,29 @@
+set term pngcairo
+set output "diameter_Umag_sum_Umag_avg_Umag_dev.png"
+plot \
+  '-' title "Umag_sum" with lines, \
+  '-' title "Umag_avg" with lines, \
+  '-' title "Umag_dev" with lines
+
+0.05 	0
+0.15 	0
+0.25 	0.22360679775
+0.35 	0
+0.45 	2.01556443707
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0.22360679775
+0.35 	0
+0.45 	2.01556443707
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0
+0.35 	0
+0.45 	0
+end_data
+
+# end plot

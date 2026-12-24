@@ -2091,8 +2091,8 @@ the vapour fraction taken from the density.
 - **Time step.** `adjustTimeStep` limits both the flow Courant number
   (`maxCo`) and the acoustic Courant number (`maxAcousticCo`, required in
   `controlDict`, from `1/sqrt(psi)`), as OpenFOAM's.
-- LTS, moving meshes, fvOptions and ddt schemes other than Euler are
-  refused.
+- LTS, fvOptions and ddt schemes other than Euler are refused; moving
+  meshes run as `cavitatingDyMFoam` (below).
 
 Two v1912 details matter for exact agreement: the pressure's old level is
 created by the first pressure equation of a run, so in the first step it is
@@ -2305,17 +2305,39 @@ neighbours). The reconstruction schemes:
 
 `writeFields true` writes `interfaceNormal.<phase>` (the area vector of each
 cut cell's isoface or plane, pointing into the fluid) and
-`interfaceCentre.<phase>` of the last reconstruction. Not yet in the v2412
-dialect: moving, refining and decomposed meshes, cyclic patches,
-`porosityEnabled`, and plicRDF on contact-angle walls (all refused).
+`interfaceCentre.<phase>` of the last reconstruction.
+
+**Porosity** (v2412 interIsoFoam, `constant/porosityProperties` with
+`porosityEnabled true`; the key in the alpha dictionary is overridden by
+it, as v2412): the field `0/porosity` (pore fraction, in (0, 1]) is read
+and written with the results, and the JensenEtAl2014 model
+(`JensenEtAl2014Coeffs`: `alpha`, `beta`, `d50`, `KC`, `gamma_p`) adds to
+the momentum equation an implicit Darcy-Forchheimer drag
+alpha (1-n)^2 mu/(n^2 d50^2) + rho |U| beta (1 + 7.5/KC) (1-n)/(n^2 d50),
+with mu the mixture viscosity of the limited alpha, and the added mass
+gamma_p (1-n) ddt(rho, U); the equation is then divided by the porosity n
+(rows of the matrix, its source and its boundary coefficients). The
+isoAdvection divides the isoface speed by n and advects and bounds alpha
+over the pore volume n V; the mass flux is divided by the linearly
+interpolated porosity, and the phase fraction and both Courant numbers use
+the pore volume. Porosity needs an Euler `ddt(rho,U)` and no MRF zones
+(refused otherwise). compressibleInterIsoFoam refuses `porosityEnabled`
+(v2412 stops there too, as it creates no porosity field).
+
+Not yet in the v2412 dialect: moving, refining and decomposed meshes,
+cyclic patches, and plicRDF on contact-angle walls (all refused).
 The v2412 tutorials damBreak, iobasin, notchedDiscInSolidBodyRotation,
-standingWave, weirOverflow, discInConstantFlow and waveExampleStreamFunction
-agree with v2412 after one step (discInConstantFlow to 1e-14 over 150 steps).
-`tests/multiphase/inter_iso_v2412_validation.sh <build-dir>` compares four
-generated 2-D cases (a sloshing layer with a drop under each scheme, and a
-plicRDF disc carried out through the walls) with stored v2412 results to
-1e-8 (they agree to ~1e-12); its must-fail controls change the water
-viscosity by 1% and limit plicRDF to one iteration.
+standingWave, weirOverflow, discInConstantFlow, waveExampleStreamFunction
+and porousDamBreak (verificationAndValidation) agree with v2412 after one
+step (discInConstantFlow to 1e-14 over 150 steps; porousDamBreak to 1e-10,
+its solver tolerances).
+`tests/multiphase/inter_iso_v2412_validation.sh <build-dir>` compares five
+generated 2-D cases (a sloshing layer with a drop under each scheme, the
+isoAlpha one again with a porosity falling from 1 to 0.4 across the box,
+and a plicRDF disc carried out through the walls) with stored v2412
+results to 1e-8 (they agree to ~1e-12); its must-fail controls change the
+water viscosity by 1%, limit plicRDF to one iteration and change gamma_p
+by 1%.
 
 ## icoReactingMultiphaseInterFoam cases
 
@@ -2377,6 +2399,37 @@ two runs (and different bytes after a one-ULP change of a density). The
 same script runs inert to 0.005 s on 4 processors and solidMelting2D to
 0.5 s on 2 against OpenFOAM's decomposed runs (reconstructed), with the
 same controls.
+
+### cavitatingDyMFoam: moving meshes
+
+`application cavitatingDyMFoam;` runs the same model on a moving mesh
+(`dynamicMotionSolverFvMesh` with any motion solver VelaCFD supports). Each
+time step moves the mesh once, before the PIMPLE loop; with `correctPhi`
+(the default) the flux is rebuilt from the face velocity `Uf` and made
+divergence-free by a `pcorr` Poisson equation on the mass flux (the
+`pcorr` solver must be in `fvSolution`), then made relative to the mesh
+motion. What v1912 does, and VelaCFD follows:
+
+- the pressure equation's `div(phi, rho)` uses the absolute flux, and the
+  flux is made relative only after its correction; `Uf` takes its normal
+  part from that relative flux;
+- the equation also carries a mesh-motion part, `- div(psi_f meshPhi, p -
+  p1)`, evaluated with the pressure (and its boundary values) left by the
+  previous corrector, where `p1` is the pressure the first time step
+  started from (before its assignment from rho) and zero in later steps;
+- the vapour fraction's old level is created by the first pressure
+  equation of the run.
+
+The validation script above adds `throttleDyM` (kOmegaSST, 3 correctors,
+3 steps) and `throttleDyMLaminar` (2 correctors, 2 steps): the throttle
+translating at (5 2 0) m/s from the liquid start, compared to 1e-9 like
+the others: U, rho and the fluxes agree to ~1e-11, p to ~2e-10 (rho's
+round-off divided by the liquid compressibility). Their must-fail control changes the mesh
+speed by 1%. Known gap: with vapour present, the pressure next to the
+cavity edges differs from v1912 (~3e-5 in the first step, growing to ~1e-2
+of the pressure within a few steps, in proportion to the mesh speed);
+VelaCFD reports it as an *approximated* notice. Liquid regions match.
+
 ## overInterDyMFoam cases
 
 A case whose `system/controlDict` names `application overInterDyMFoam;`

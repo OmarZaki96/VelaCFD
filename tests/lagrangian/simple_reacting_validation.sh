@@ -367,6 +367,56 @@ else
     echo "== control_spray: detected (PASS)"
 fi
 
+# Decomposed runs: full without cloud functions (parallel) and spray
+# (parallelSpray) on two processors split across the channel (the central
+# inlet split between them: 4 and 8 faces), against
+# OpenFOAM's own -parallel runs (random numbers are per processor, so its
+# serial run differs). v1912 forms reproduced there: the steady injection's
+# parcel count and averageParcelMass from the master's draw, the restored
+# generator reseeded with the processor number, and kOmegaSST's processor-
+# patch values (F1 from the face's wall distance and omega as the last solve
+# left it, before the wall function). Must-fail control: parallel with
+# dispersionModel none.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+decomposeCase() {  # source name
+    rm -rf "${WORK:?}/$2"
+    mkdir "$WORK/$2"
+    cp -r "$1/0" "$1/constant" "$1/system" "$WORK/$2/"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$WORK/$2/system/decomposeParDict"
+    (cd "$WORK/$2" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
+}
+runParallel() {  # name application: OpenFOAM in <name>, VelaCFD in <name>_vela
+    (cd "$WORK/$1" && $MPIRUN -np 2 "$2" -parallel > log.of 2>&1 < /dev/null &&
+        reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed in $1"; tail "$WORK/$1/log.of"; exit 1; }
+    runVelaParallel "$1_vela"
+}
+runVelaParallel() {  # case
+    ($MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/$1" > "$WORK/$1/log.vela" 2>&1 < /dev/null &&
+        cd "$WORK/$1" && reconstructPar > log.reconstructPar 2>&1) ||
+        { echo "vela -parallel failed in $1"; tail -20 "$WORK/$1/log.vela"; exit 1; }
+}
+for c in parallel parallel_vela control_parallel; do decomposeCase "$WORK/channel" "$c"; done
+for c in parallelSpray parallelSpray_vela; do decomposeCase "$WORK/spray" "$c"; done
+edit "$WORK/control_parallel/constant/${CLOUD}Properties" \
+    "re.sub(r'(\n\s*dispersionModel\s+)stochasticDispersionRAS;', r'\g<1>none;', s)"
+runParallel parallel simpleReactingParcelFoam
+grep -q "^nProcs : 2" "$WORK/parallel_vela/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+compareCase parallel
+runParallel parallelSpray simpleSprayFoam
+CASE_CLOUD=sprayCloud1 compareCase parallelSpray 1e-5 1e-3 1e-5 1e-5
+runVelaParallel control_parallel
+echo "-- control_parallel (VelaCFD), must FAIL"
+if compareFields "$WORK/parallel/30" "$WORK/control_parallel/30" 1e-7 1e-4 1e-6 >/dev/null; then
+    echo "== control_parallel: the comparison did not detect the change"
+    fail=1
+else
+    echo "== control_parallel: detected (PASS)"
+fi
+
 # Restart from OpenFOAM's iteration 10.
 for c in restart restart_vela; do
     rm -rf "${WORK:?}/$c"

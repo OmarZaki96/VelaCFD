@@ -1,1 +1,0 @@
-- reactingMultiphaseEulerFoam cases: `PIMPLE { partialElimination yes; }` (implicit drag coupling of the phase velocities and fluxes after the pressure corrector), pU and faceMomentum.

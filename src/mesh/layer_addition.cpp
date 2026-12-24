@@ -197,12 +197,34 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     std::vector<D3> normal(nPoints, D3{0, 0, 0});
     std::vector<double> areaSum(nPoints, 0.0), h(nPoints, 1e300);
     std::map<std::pair<label, label>, std::vector<std::size_t>> wallEdges;
+    std::vector<D3> slideN(nPoints, D3{0, 0, 0});        // unit normal of the slide plane a point is on
+    std::map<std::pair<label, label>, label> slideEdge;  // edges of slide faces -> patch
     for (std::size_t f = 0; f < nFaces; ++f) {
         if (F[f].nei >= 0) continue;
         const bool lay = F[f].patch >= 0 && static_cast<std::size_t>(F[f].patch) < layered.size() &&
                          layered[static_cast<std::size_t>(F[f].patch)];
         if (!lay) {
-            for (label q : F[f].v) fixed[static_cast<std::size_t>(q)] = 1;
+            const bool slide = F[f].patch >= 0 && static_cast<std::size_t>(F[f].patch) < s.slidePatches.size() &&
+                               s.slidePatches[static_cast<std::size_t>(F[f].patch)];
+            if (!slide) {
+                for (label q : F[f].v) fixed[static_cast<std::size_t>(q)] = 1;
+                continue;
+            }
+            D3 fc, fa;
+            faceGeom(P, F[f].v, fc, fa);
+            const double a = std::sqrt(dot(fa, fa));
+            if (a <= 0) continue;
+            for (std::size_t k = 0; k < F[f].v.size(); ++k) {
+                const auto q = static_cast<std::size_t>(F[f].v[k]);
+                // A point on two slide planes (an edge of the box) stays.
+                if (slideN[q][0] != 0 || slideN[q][1] != 0 || slideN[q][2] != 0) {
+                    if (dot(slideN[q], fa) < 0.999 * a) fixed[q] = 1;
+                } else {
+                    slideN[q] = mul(1.0 / a, fa);
+                }
+                const label r = F[f].v[(k + 1) % F[f].v.size()];
+                slideEdge[{std::min(F[f].v[k], r), std::max(F[f].v[k], r)}] = F[f].patch;
+            }
             continue;
         }
         wall.push_back(f);
@@ -223,7 +245,16 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     stats.wallFaces = wall.size();
     // Open or non-manifold edges of the layered region keep their points.
     for (const auto& [e, fs] : wallEdges)
-        if (fs.size() != 2) fixed[static_cast<std::size_t>(e.first)] = fixed[static_cast<std::size_t>(e.second)] = 1;
+        if (fs.size() != 2 && !(fs.size() == 1 && slideEdge.count(e)))
+            fixed[static_cast<std::size_t>(e.first)] = fixed[static_cast<std::size_t>(e.second)] = 1;
+    // Points on a slide plane grow along it.
+    auto inPlane = [&](std::size_t p, const D3& v) {
+        const D3& n = slideN[p];
+        return sub(v, mul(dot(v, n), n));
+    };
+    for (std::size_t p = 0; p < nPoints; ++p)
+        if (isWallPoint[p] && (slideN[p][0] != 0 || slideN[p][1] != 0 || slideN[p][2] != 0))
+            normal[p] = inPlane(p, normal[p]);
     // Points whose wall faces face opposite ways (both sides of a thin part)
     // have no direction to grow in.
     for (std::size_t p = 0; p < nPoints; ++p) {
@@ -293,12 +324,12 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         for (std::size_t p = 0; p < nPoints; ++p) {
             const D3& b = (*bottom)[p];
             if (!isWallPoint[p] || !std::isfinite(b[0])) continue;
-            const D3 d = sub(P[p], b);
+            const D3 d = inPlane(p, sub(P[p], b));
             const double m = std::sqrt(dot(d, d));
             // Every wall point drops to the real surface; those that cannot
             // have a column (too thin, fixed, or the wrong way) without
             // one.
-            P[p] = b;
+            P[p] = sub(P[p], d);
             grownFrom[p] = 2;
             if (fixed[p] || wrongWay[p] || m < s.minThickness * h[p]) continue;
             normal[p] = mul(-1.0 / m, d);
@@ -437,6 +468,25 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (c1 != c2) faces.push_back({u, c1, c2, -1});
             }
         }
+        // Side faces on slide planes, facing out of the plane.
+        for (const auto& [e, fs] : wallEdges) {
+            if (fs.size() != 1 || !grown[fs[0]]) continue;
+            const auto se = slideEdge.find(e);
+            if (se == slideEdge.end()) continue;
+            const D3& n = slideN[static_cast<std::size_t>(e.first)];
+            for (int k = 1; k <= N; ++k) {
+                std::vector<label> q{lvl(e.first, k - 1), lvl(e.first, k), lvl(e.second, k), lvl(e.second, k - 1)};
+                std::vector<label> u;
+                for (std::size_t i = 0; i < q.size(); ++i)
+                    if (u.empty() || u.back() != q[i]) u.push_back(q[i]);
+                while (u.size() > 1 && u.front() == u.back()) u.pop_back();
+                if (u.size() < 3) continue;
+                D3 fc, fa;
+                faceGeom(pts, u, fc, fa);
+                if (dot(fa, n) < 0) std::reverse(u.begin(), u.end());
+                faces.push_back({u, cellOf(fs[0], k), -1, se->second});
+            }
+        }
     };
 
     for (int pass = 0;; ++pass) {
@@ -449,41 +499,86 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 std::reverse(f.v.begin() + 1, f.v.end());
                 std::swap(f.own, f.nei);
             }
-        std::vector<char> unjoinable(static_cast<std::size_t>(nCells), 0);
-        {
-            std::map<std::pair<label, label>, std::vector<std::size_t>> pairs;
-            for (std::size_t i = 0; i < faces.size(); ++i)
-                if (faces[i].nei >= 0) pairs[{faces[i].own, faces[i].nei}].push_back(i);
-            std::vector<char> drop(faces.size(), 0);
-            for (const auto& [pr, idx] : pairs) {
-                if (idx.size() < 2) continue;
-                std::vector<const std::vector<label>*> vs;
-                for (std::size_t i : idx) vs.push_back(&faces[i].v);
-                std::vector<label> joined;
-                if (joinOutline(vs, joined)) {
-                    faces[idx[0]].v = std::move(joined);
-                    for (std::size_t k = 1; k < idx.size(); ++k) drop[idx[k]] = 1;
-                } else {
-                    unjoinable[static_cast<std::size_t>(pr.first)] = unjoinable[static_cast<std::size_t>(pr.second)] =
-                        1;
+        // Cells the layers change: those with new or moved points. Only
+        // they (and, for their centres, their neighbours) are checked.
+        std::vector<char> act(static_cast<std::size_t>(nCells), 0);
+        for (std::size_t c = 0; c < cellPoints.size(); ++c)
+            if (!cellPoints[c].empty()) act[c] = 1;
+        for (const Face& f : faces) {
+            bool changed = false;
+            for (label q : f.v) {
+                const auto u = static_cast<std::size_t>(q);
+                if (u >= nPoints || (bottom && grownFrom[u] == 2)) {
+                    changed = true;
+                    break;
                 }
             }
-            std::vector<Face> kept;
-            for (std::size_t i = 0; i < faces.size(); ++i)
-                if (!drop[i]) kept.push_back(std::move(faces[i]));
-            faces.swap(kept);
+            if (!changed) continue;
+            act[static_cast<std::size_t>(f.own)] = 1;
+            if (f.nei >= 0) act[static_cast<std::size_t>(f.nei)] = 1;
         }
+        std::vector<char> unjoinable(static_cast<std::size_t>(nCells), 0);
+        {
+            std::vector<std::tuple<label, label, std::size_t>> pairs;
+            for (std::size_t i = 0; i < faces.size(); ++i)
+                if (faces[i].nei >= 0 &&
+                    (act[static_cast<std::size_t>(faces[i].own)] || act[static_cast<std::size_t>(faces[i].nei)]))
+                    pairs.emplace_back(faces[i].own, faces[i].nei, i);
+            std::sort(pairs.begin(), pairs.end());
+            std::vector<char> drop(faces.size(), 0);
+            bool any = false;
+            for (std::size_t a = 0; a < pairs.size();) {
+                std::size_t b = a + 1;
+                while (b < pairs.size() && std::get<0>(pairs[b]) == std::get<0>(pairs[a]) &&
+                       std::get<1>(pairs[b]) == std::get<1>(pairs[a]))
+                    ++b;
+                if (b - a >= 2) {
+                    std::vector<const std::vector<label>*> vs;
+                    for (std::size_t k = a; k < b; ++k) vs.push_back(&faces[std::get<2>(pairs[k])].v);
+                    std::vector<label> joined;
+                    if (joinOutline(vs, joined)) {
+                        faces[std::get<2>(pairs[a])].v = std::move(joined);
+                        for (std::size_t k = a + 1; k < b; ++k) drop[std::get<2>(pairs[k])] = 1;
+                        any = true;
+                    } else {
+                        unjoinable[static_cast<std::size_t>(std::get<0>(pairs[a]))] =
+                            unjoinable[static_cast<std::size_t>(std::get<1>(pairs[a]))] = 1;
+                    }
+                }
+                a = b;
+            }
+            if (any) {
+                std::vector<Face> kept;
+                kept.reserve(faces.size());
+                for (std::size_t i = 0; i < faces.size(); ++i)
+                    if (!drop[i]) kept.push_back(std::move(faces[i]));
+                faces.swap(kept);
+            }
+        }
+        // The faces of the changed cells and of their neighbours.
+        std::vector<char> nbAct = act;
+        for (const Face& f : faces)
+            if (f.nei >= 0) {
+                if (act[static_cast<std::size_t>(f.own)]) nbAct[static_cast<std::size_t>(f.nei)] = 1;
+                if (act[static_cast<std::size_t>(f.nei)]) nbAct[static_cast<std::size_t>(f.own)] = 1;
+            }
+        std::vector<Face> near;
+        for (const Face& f : faces)
+            if (nbAct[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && nbAct[static_cast<std::size_t>(f.nei)]))
+                near.push_back(f);
         // Joined faces can leave a cell with fewer than 4 faces (checkMesh's
         // illegal cells): those lose their layers too.
         {
             std::vector<int> nf(static_cast<std::size_t>(nCells), 0);
-            for (const Face& f : faces)
+            for (const Face& f : near)
                 for (label c : {f.own, f.nei})
                     if (c >= 0) ++nf[static_cast<std::size_t>(c)];
             for (std::size_t c = 0; c < nf.size(); ++c)
-                if (nf[c] < 4) unjoinable[c] = 1;
+                if (act[c] && nf[c] < 4) unjoinable[c] = 1;
         }
-        std::vector<char> bad = badCells(pts, faces, nCells, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
+        std::vector<char> bad = badCells(pts, near, nCells, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
+        for (std::size_t c = 0; c < bad.size(); ++c)
+            if (!act[c]) bad[c] = 0;
         for (std::size_t c = 0; c < static_cast<std::size_t>(nCells0); ++c)
             if (bad0[c] & 2) bad[c] &= ~2;
         bool cleared = false;
@@ -499,7 +594,7 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         // ... and where that cell is bad, the point goes back to the offset
         // surface, where the cell was meshed.
         if (bottom)
-            for (const Face& f : faces)
+            for (const Face& f : near)
                 if (bad[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && bad[static_cast<std::size_t>(f.nei)]))
                     for (label q : f.v) {
                         const auto u = static_cast<std::size_t>(q);

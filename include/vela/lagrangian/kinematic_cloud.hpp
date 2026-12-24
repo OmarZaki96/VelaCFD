@@ -19,6 +19,7 @@
 // Everything that would change the result and is not implemented is refused
 // by name.
 
+#include <array>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -56,10 +57,19 @@ struct PatchRule {
 // write (or restart) plus the part accumulated since, folded at writes.
 struct WriteSum {
     double base = 0, cur = 0;
-    double total() const { return base + cur; }
+    // Decomposed runs: base + the sum of every processor's cur, set by
+    // reduce() (v1912 returnReduce(dMass_) in the sub-model's info).
+    double global = 0;
+    bool reduced = false;
+    double total() const { return reduced ? global : base + cur; }
+    void reduce(double curSum) {
+        global = base + curSum;
+        reduced = true;
+    }
     void fold() {
         base = total();
         cur = 0;
+        reduced = false;
     }
 };
 
@@ -103,6 +113,10 @@ struct PatchPostProcessingFn {
     std::string header;                                // set by the first hit of any patch
     std::vector<std::vector<double>> times;
     std::vector<std::vector<std::string>> data;
+    // v2412 particlePostProcessing: the same records (with UCorrect) in
+    // <patch>.dat, the header written by writeFile, time and record
+    // separated by a tab.
+    bool v2412 = false;
 };
 
 // particleTracks: a copy of the parcel at every trackInterval-th face it
@@ -335,6 +349,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -609,9 +624,16 @@ private:
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
+    // No rho0 on a reactingMultiphase cloud (v2412): compositionRho.
+    bool rho0FromComposition_ = false;
+    std::vector<thermo::ThermoProperties> carrierPropsHost_;
+    double compositionRho(double p, double T) const;
     label parcelTypeId_ = -1;
     // forces
-    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
+                         // 5 TomiyamaDrag
+    scalar tomiyamaSigma_ = 0;
+    int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
     // InterfaceForce: C and the phase fraction alpha; the cell (and, for
     // cellPoint, point) values of grad(alpha (1 - alpha)).
@@ -687,6 +709,14 @@ private:
         double outerDiameter = 0, innerDiameter = 0, UMag = 0;
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
+        // v2412: position and direction as tables of the time since SOI
+        // (a moving injector), the injector velocity (pos(t) - pos(t0))/(t
+        // - t0) added to each parcel, t0 the previous parcel's time
+        // (written as t0 to the OutputProperties).
+        bool movingPosition = false, movingDirection = false, writeT0 = false;
+        TimeFunction positionF[3], directionF[3];
+        double t0 = 0;
+        D3v Uinjector;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
         // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
         // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
@@ -760,6 +790,7 @@ private:
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void coneNozzleTangents(Injector& in);
     void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
     void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;
     // An injectedParticle cloud (extractEulerianParticles output) of the
@@ -883,6 +914,11 @@ private:
     SteadyFnState storeSteadyFns() const;
     void restoreSteadyFns(const SteadyFnState& c);
     void writeFnsAtWrite(double time);
+    // A cloud-function hit-slot overflow: thrown, or (deferOverflow_) noted
+    // in overflowNeed_ and true returned (the caller skips the records).
+    bool slotOverflow(const SlotOverflow& e);
+    bool deferOverflow_ = false;
+    std::array<long long, 4> overflowNeed_{};
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0, label origProc = 0) const;
@@ -904,7 +940,20 @@ private:
     // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
     // in each parcel's cell (postMove), per cell in parcel and sub-step
     // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
+    // v2412 ReynoldsNumber / WeberNumber (kinematic clouds): every parcel's
+    // Re or We from the carrier values its evolve's trackingData holds at
+    // the end, those of the last parcel moved (setCellValues of its last
+    // sub-step); written as <time>/lagrangian/<cloud>/Re|We.
+    bool reOn_ = false, weOn_ = false;
+    double weSigma_ = 0;
+    Array<scalar> lastCarrier_;  // per parcel: rhoc, Uc, muc, set flag
+    scalar tdRhoc_ = 0, tdMuc_ = 0;
+    Vec3 tdUc_{0, 0, 0};
+    std::vector<scalar> reField_, weField_;
+    void captureLastCarrier(label n);
+    void dimensionlessNumbers();
     bool voidFraction_ = false, thetaValid_ = false;
+    bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;
     Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
@@ -945,6 +994,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

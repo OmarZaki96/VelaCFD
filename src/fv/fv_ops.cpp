@@ -11,13 +11,13 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
-#include "../functionObjects/point_interpolation.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -398,8 +398,8 @@ VELA_HD inline Vec3 gradColumn(const Tensor& g, int c) {
 
 // The correction of one face (overloads: CUDA device lambdas cannot use
 // if constexpr on their captures).
-VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf,
-                                scalar ms, scalar dc) {
+VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
+                                scalar dc) {
     return cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
 }
 VELA_HD inline Vec3 cubicFace(const Vec3* vi, const Tensor* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
@@ -444,14 +444,8 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
 
 // OpenFOAM's skew(t): (t - t^T)/2.
 VELA_HD inline Tensor skewOf(const Tensor& t) {
-    return Tensor{0,
-                  scalar(0.5) * (t.xy - t.yx),
-                  scalar(0.5) * (t.xz - t.zx),
-                  scalar(0.5) * (t.yx - t.xy),
-                  0,
-                  scalar(0.5) * (t.yz - t.zy),
-                  scalar(0.5) * (t.zx - t.xz),
-                  scalar(0.5) * (t.zy - t.yz),
+    return Tensor{0, scalar(0.5) * (t.xy - t.yx), scalar(0.5) * (t.xz - t.zx), scalar(0.5) * (t.yx - t.xy),
+                  0, scalar(0.5) * (t.yz - t.zy), scalar(0.5) * (t.zx - t.xz), scalar(0.5) * (t.zy - t.yz),
                   0};
 }
 
@@ -471,8 +465,9 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     // The momentum transport model's nuEff (models' kNuEffRegistryName).
     const VolField<scalar>* nuEff = reg.scalarField("turbulence:nuEff");
     if (!U || !nuEff)
-        throw std::runtime_error("DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
-                                 "available in this solver");
+        throw std::runtime_error(
+            "DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
+            "available in this solver");
     const Array<scalar>* delta = reg.lesDelta(d.deltaName);
     if (!delta)
         throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
@@ -530,8 +525,7 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
     const scalar* pb = bf.values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
     if (!c1 && !c2) return;
     corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* pc = corr->data();
@@ -572,8 +566,7 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
     const scalar* pb = bf->values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
     if (!c1 && !c2) return;
     corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* pc = corr->data();
@@ -595,6 +588,28 @@ template <class T>
 void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
                       Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const FvContext& ctx = vf.context();
+    if (s.skewCorrected) {
+        // skewCorrected <scheme>: the inner scheme's weights and correction
+        // plus the skewness correction (none on a mesh that is not skew).
+        InterpScheme inner = s;
+        inner.skewCorrected = false;
+        convectionScheme(phi, vf, inner, gs, w, corr);
+        const label nf = ctx.nFaces();
+        auto sc = std::make_unique<Array<T>>(nf);
+        T* c = sc->data();
+        parallel_for(nf, VELA_LAMBDA(label f) { c[f] = FieldTraits<T>::uniform(0); });
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (!fvc::addSkewCorrection(vf, c)) return;
+        } else {
+            throw std::runtime_error("skewCorrected applies to scalar and vector fields (field " + vf.name() + ")");
+        }
+        if (corr) {
+            const T* a = corr->data();
+            parallel_for(nf, VELA_LAMBDA(label f) { c[f] = a[f] + c[f]; });
+        }
+        corr = std::move(sc);
+        return;
+    }
     if (s.kind == Interp::DEShybrid) {
         desHybridScheme(phi, vf, s, gs, w, corr);
         return;
@@ -1060,6 +1075,80 @@ SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf
     return out;
 }
 
+// OpenFOAM skewCorrectionVectors: Cpf - ((Sf & Cpf)/(Sf & d)) d per
+// internal face (Cpf = Cf - C_owner, d = C_neighbour - C_owner); the mesh is
+// skew when max(|scv| deltaCoeffs) >= 1e-5. Returns false, with no vectors,
+// on a mesh that is not skew. Meshes with coupled patches or decomposed
+// runs are refused (their coupled-face vectors and the parallel maximum are
+// not ported).
+bool skewCorrectionVectors(const FvContext& ctx, Array<Vec3>& scv) {
+    if (ctx.mesh().couplings().nGhosts > 0 || dist::active())
+        io::refuse("fvSchemes", "skewCorrected on a mesh with coupled patches or in a decomposed run");
+    const FvView v = ctx.view();
+    const label nIn = v.m.nInternalFaces;
+    scv = Array<Vec3>(nIn);
+    Array<scalar> coeff(nIn);
+    Vec3* s = scv.data();
+    scalar* k = coeff.data();
+    parallel_for(
+        nIn, VELA_LAMBDA(label f) {
+            const label o = v.m.owner[f];
+            const Vec3 d = v.m.C[v.m.neighbour[f]] - v.m.C[o];
+            const Vec3 Cpf = v.m.Cf[f] - v.m.C[o];
+            const Vec3 Sf = v.m.Sf[f];
+            s[f] = Cpf - (dot(Sf, Cpf) / dot(Sf, d)) * d;
+            k[f] = mag(s[f]) * (scalar(1) / mag(d));
+        });
+    if (nIn == 0 || linalg::maxMag(coeff.span()) < scalar(1e-5)) {
+        scv = Array<Vec3>();
+        return false;
+    }
+    return true;
+}
+
+// skewCorrected: adds scv & linear(gaussGrad(vf.component(i))) to the
+// internal face values (OpenFOAM skewCorrected::skewCorrection). The
+// gradient is Gauss linear whatever gradSchemes says. Returns false (adds
+// nothing) on a mesh that is not skew.
+template <class T>
+bool addSkewCorrection(const VolField<T>& vf, T* faceValues) {
+    // Instantiated for scalar and vector fields only.
+    const FvContext& ctx = vf.context();
+    Array<Vec3> scv;
+    if (!skewCorrectionVectors(ctx, scv)) return false;
+    vf.updateGhosts();
+    const auto g = grad(vf, GradScheme{});
+    const GradType<T>* gi = g.internal().data();
+    const Vec3* s = scv.data();
+    const FvView v = ctx.view();
+    parallel_for(
+        v.m.nInternalFaces, VELA_LAMBDA(label f) {
+            const scalar w = v.m.weights[f];
+            const GradType<T> gn = gi[v.m.neighbour[f]];
+            const GradType<T> gf = w * (gi[v.m.owner[f]] - gn) + gn;
+            faceValues[f] += dotGrad(s[f], gf);
+        });
+    return true;
+}
+
+template <class T>
+bool addSkewCorrection(const FvContext& ctx, const std::string& name, const T* internal, const T* boundary,
+                       T* faceValues) {
+    auto f = derivedField<T>(ctx, name);
+    T* fi = f.internal().data();
+    T* fb = f.boundary().data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { fi[c] = internal[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { fb[b] = boundary[b]; });
+    return addSkewCorrection(f, faceValues);
+}
+
+template <class T>
+SurfaceField<T> interpolateDefault(const VolField<T>& vf) {
+    auto out = interpolate(vf);
+    if (vf.context().skewCorrectedInterpolation()) addSkewCorrection(vf, out.values().data());
+    return out;
+}
+
 surfaceScalarField flux(const volVectorField& U) {
     U.updateGhosts();
     const FvContext& ctx = U.context();
@@ -1069,9 +1158,16 @@ surfaceScalarField flux(const volVectorField& U) {
     scalar* p = phi.values().data();
     const Vec3* u = Uf.values().data();
     parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { p[f] = v.active(f) * dot(u[f], v.m.Sf[f]); });
+    if (ctx.skewCorrectedInterpolation()) {
+        // dotInterpolate: Sf & linear + Sf & skew correction.
+        Array<Vec3> c(ctx.nFaces());
+        Vec3* pc = c.data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { pc[f] = Vec3{}; });
+        if (addSkewCorrection(U, pc))
+            parallel_for(v.m.nInternalFaces, VELA_LAMBDA(label f) { p[f] += dot(v.m.Sf[f], pc[f]); });
+    }
     return phi;
 }
-
 
 // OpenFOAM v1912 pointLinear::correction on internal faces: the face is
 // fanned into triangles (the linear-interpolation point between the two
@@ -1166,7 +1262,8 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             const Array<T> corr = pointLinearCorrection(vf);
             gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
         } else {
-            io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
+            io::refuse("gradSchemes",
+                       "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
         }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
@@ -1273,8 +1370,8 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     using G = VolField<GradType<T>>;
     const int kind = static_cast<int>(s.kind);
     const auto it = cache.find(name);
-    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() &&
-        it->second.kind == kind && it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() && it->second.kind == kind &&
+        it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
         const G& c = *std::static_pointer_cast<const G>(it->second.grad);
         auto g = derivedField<GradType<T>>(ctx, c.name());
         g.internal() = c.internal().clone();
@@ -1292,6 +1389,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 template <class T>
 std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& s) {
     using G = VolField<GradType<T>>;
+    // A gradient an enclosing scope already holds (one given with add()).
+    for (GradReuse* r = GradReuse::innermost(); r; r = r->outer())
+        if (r->lists(&vf))
+            if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
     for (GradReuse* r = GradReuse::innermost(); r; r = r->outer()) {
         if (!r->lists(&vf)) continue;
         if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
@@ -1673,6 +1774,9 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
     if (fields.empty()) throw std::runtime_error("multivariate convection: no fields");
     if (!perField.empty() && perField.size() != fields.size())
         throw std::runtime_error("multivariate convection: one scheme per field expected");
+    if (s.skewCorrected) io::refuse("fvSchemes", "skewCorrected in a multivariate convection scheme");
+    for (const InterpScheme& si : perField)
+        if (si.skewCorrected) io::refuse("fvSchemes", "skewCorrected in a multivariate convection scheme");
     const FvContext& ctx = fields.front()->context();
     const FvView v = ctx.view();
     const label nf = ctx.nFaces();
@@ -1997,7 +2101,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
                                            const GradScheme&);                                                       \
     template FvMatrix<T> fvm::laplacian<T>(const volScalarField&, VolField<T>&, const LaplacianScheme&,              \
                                            const GradScheme&);                                                       \
-    template FvMatrix<T> fvm::laplacian<T>(const VolField<SymmTensor>&, VolField<T>&, const LaplacianScheme&,         \
+    template FvMatrix<T> fvm::laplacian<T>(const VolField<SymmTensor>&, VolField<T>&, const LaplacianScheme&,        \
                                            const GradScheme&);                                                       \
     template FvMatrix<T> fvm::div<T>(const surfaceScalarField&, VolField<T>&, const DivScheme&, const GradScheme&);  \
     template FvMatrix<T> fvm::Sp<T>(scalar, VolField<T>&);                                                           \
@@ -2011,5 +2115,13 @@ VELA_FV_INSTANTIATE(scalar)
 VELA_FV_INSTANTIATE(Vec3)
 VELA_FV_INSTANTIATE(SymmTensor)
 #undef VELA_FV_INSTANTIATE
+
+#define VELA_FV_SKEW(T)                                                                                     \
+    template bool fvc::addSkewCorrection<T>(const VolField<T>&, T*);                                        \
+    template bool fvc::addSkewCorrection<T>(const FvContext&, const std::string&, const T*, const T*, T*); \
+    template SurfaceField<T> fvc::interpolateDefault<T>(const VolField<T>&);
+VELA_FV_SKEW(scalar)
+VELA_FV_SKEW(Vec3)
+#undef VELA_FV_SKEW
 
 }  // namespace vela::fv

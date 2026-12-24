@@ -85,6 +85,12 @@ struct OptionsHost {
         const volScalarField* alpha1 = nullptr;
         const volScalarField* alpha2 = nullptr;
         scalar nu1 = 0, nu2 = 0;
+        // Compressible VoF (OpenFOAM 13 compressible::VoFTurbulenceDamping):
+        // the phases' densities and dynamic viscosities (nu_i = mu_i/rho_i).
+        const volScalarField* rho1 = nullptr;
+        const volScalarField* rho2 = nullptr;
+        const volScalarField* mu1 = nullptr;
+        const volScalarField* mu2 = nullptr;
     };
     std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
@@ -186,6 +192,10 @@ public:
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.
     virtual bool addMassSource(scalar* /*S*/) { return false; }
+    // Constraints of the pressure equation itself (OpenFOAM 13
+    // zeroDimensionalFixedPressure), after its sources; false when the
+    // option has none.
+    virtual bool constrainPressure(fvScalarMatrix& /*pEqn*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -302,6 +312,10 @@ public:
     // device array of the cells); false when no option has one.
     bool addMassSource(scalar* S);
     bool hasMassSources() const;
+    // The options' constraints of the pressure equation (pEqn of the
+    // compressible solvers); false when none applies.
+    bool constrainPressure(fvScalarMatrix& pEqn);
+    bool hasPressureConstraints() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);

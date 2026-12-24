@@ -1,0 +1,25 @@
+    mesh not changed.
+Created faceZoneSet all
+    Applying source planeToFaceZone
+    Adding faces that form a plane at (0 0 0.13) with normal (0 0 1)
+    faceZoneSet all now size 18
+Created faceZoneSet near
+    Applying source planeToFaceZone
+    Adding faces that form a plane at (3 0.5 0.13) with normal (0 0 1)
+    Found 2 contiguous regions with 2(6 12) faces
+    Selecting region 1 with 12 faces as the closest to point (3 0.5 0.13)
+    faceZoneSet near now size 12
+Read set faceZoneSet all size:18
+    Applying source planeToFaceZone
+    Removing faces that form a plane at (0.4 0.5 0.13) with normal (0 0 -1)
+    Found 2 contiguous regions with 2(6 12) faces
+    Selecting region 0 with 6 faces as the closest to point (0.4 0.5 0.13)
+    faceZoneSet all now size 12
+Created faceSet lid
+    Applying source boxToFace
+    Adding faces with centre within boxes 1((-1 -1 0.9) (5 5 1.1))
+    faceSet lid now size 33
+Created faceZoneSet lidZone
+    Applying source setAndNormalToFaceZone
+    Adding all faces from face set: lid ...
+    faceZoneSet lidZone now size 33

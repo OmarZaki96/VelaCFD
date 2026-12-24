@@ -40,7 +40,11 @@ struct StlTriangles {
 StlTriangles readStlTriangles(const std::string& raw, const std::string& file, const char* tool,
                               bool attributeZones = false);
 
-TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool);
+// `longDouble`: coordinates read as long double then rounded to double
+// (v1912); otherwise read straight to double (OpenFOAM 13). `sortByRegion`:
+// faces stably sorted by region (v1912); otherwise in file order.
+TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool,
+                              bool longDouble = true, bool sortByRegion = true);
 // foamNumbering: points numbered as Foam::mergePoints numbers them (by
 // distance from the origin), as triSurface's STL reader does; otherwise by
 // first occurrence.
@@ -58,8 +62,9 @@ std::string surfaceExt(const std::string& path);
 // Write as triSurface::write does (OBJ and VTK grouped by region; STL in
 // face order with a solid per run of one region, or with sortStl one solid
 // per region; binary STL with the region as attribute), numbers at
-// `precision` significant digits (VTK points as floats).
-void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision);
+// `precision` significant digits (VTK points as floats, `vtkPerLine`
+// numbers a line: 6 in v1912, 9 in v2412).
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision, int vtkPerLine = 6);
 
 // triSurface::writeStats: triangles and regions used, used vertices and
 // their bounding box.

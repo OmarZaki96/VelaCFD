@@ -60,7 +60,8 @@
 #                 tutorials
 #   blockMesh     `vela blockMesh` against blockMesh: the whole polyMesh
 #                 (points to 1e-9, faces, owner, neighbour, boundary,
-#                 zones) for 7 synthetic block layouts and every tutorial
+#                 zones) for 13 synthetic block layouts (mergePatchPairs
+#                 and projected faces included) and every tutorial
 #                 blockMeshDict OpenFOAM can run here
 #   reconstructParMesh  `vela reconstructParMesh` against reconstructParMesh:
 #                 the whole case (merged mesh, zones, every processor's
@@ -136,6 +137,16 @@
 #                 surfaces for the flange STL, a jittered OBJ grid, a box OBJ
 #                 and a six-solid STL with global, per-region and regex
 #                 autoPatch modifiers; cut refused; control
+#   foamyQuadMesh `vela foamyQuadMesh` (Vela's own 2-D conformal Voronoi
+#                 mesher) on the square, jaggedBoundary and OpenCFD tutorials:
+#                 OpenFOAM's checkMesh passes after the tutorial steps, the
+#                 tutorial's patches, a second run identical; extrude on
+#                 refused; control
+#   foamyHexMesh  `vela foamyHexMesh` (Vela's own 3-D conformal Voronoi
+#                 mesher) on the blob, flange (30 smoothing iterations) and
+#                 simpleShapes tutorials: OpenFOAM's checkMesh passes, the
+#                 tutorial's patches and volume, a second blob run identical;
+#                 objOutput refused; control
 #   extrude2DMesh `vela extrude2DMesh` against extrude2DMesh: log and mesh for
 #                 jittered quad/triangle surfaces (MeshedSurface.obj, one
 #                 with a hole and OBJ groups) and 2-D polyMeshes built from
@@ -329,6 +340,25 @@
 #                 regexes, -latestTime, -noZero, faceZones from topoSet,
 #                 -time) and a multiRegionHeater region (writePrecision 8);
 #                 control
+#   foamToSurface `vela foamToSurface` against foamToSurface: log and the
+#                 surface (OBJ, ASCII STL) for an icoFoam cavity run (every
+#                 time with and without uniform/time, -latestTime, -noZero,
+#                 -time, -scale, -tri, writePrecision 10, binary+compressed
+#                 warning) and a refineHexMesh mesh with hanging points;
+#                 control
+#   cumulativeDisplacement  `vela cumulativeDisplacement` against
+#                 cumulativeDisplacement: log and every displacement and
+#                 normalDisplacement file (writePrecision 17), for pitzDaily
+#                 with moved points at some times (every time, -noZero,
+#                 -latestTime, -time), movingCone (wedge, binary) and a
+#                 multiRegionHeater region; control
+#   snappyRefineMesh  `vela snappyRefineMesh` against snappyRefineMesh: log,
+#                 mesh, cellSets and refinementLevel for spheres and an
+#                 ellipsoid in a box of walls (hexRef8 and cell-looper
+#                 rounds, no hex topology, graded and anisotropic cells, one
+#                 or two directions, splitLevel 3, cell limit, no round,
+#                 binary, a second run on the refined mesh); refusals; an
+#                 outside point outside the mesh stops both; control
 #   foamToGMV     `vela foamToGMV` against foamToGMV: log and every plotGMV
 #                 file byte for byte, for the solved cavity (startTime 0.2,
 #                 ascii and ieeei4r8), pitzDaily (wall-function types,
@@ -1219,10 +1249,13 @@ check_pair() {  # name dir expect [checkMesh args...]
     local name=$1 dir=$2 expect=$3
     shift 3
     local sets="$dir/constant/polyMesh/sets"
-    rm -rf "$sets" "$WORK/$name.sets.of" "$WORK/$name.sets.vela"
+    local pp="$dir/postProcessing/checkMesh"
+    rm -rf "$sets" "$WORK/$name.sets.of" "$WORK/$name.sets.vela" "$pp" "$WORK/$name.pp.of"
     (cd "$dir" && checkMesh "$@" >log.checkMesh.of 2>&1) || {
         echo "FAIL $name: OpenFOAM checkMesh failed"; fail=1; return; }
     [ -d "$sets" ] && mv "$sets" "$WORK/$name.sets.of"
+    # -allGeometry: AMI weight sums (vtk surfaces), compared byte for byte.
+    [ -d "$pp" ] && mv "$pp" "$WORK/$name.pp.of"
     if [ "$expect" = fail ]; then
         # Must-fail control: VelaCFD checks the mesh scaled by 1.001.
         (cd "$dir" && transformPoints -scale '(1.001 1.001 1.001)' >log.transformPoints 2>&1)
@@ -1233,6 +1266,10 @@ check_pair() {  # name dir expect [checkMesh args...]
     local out ok=1
     out=$(python3 "$HERE/compare_check_mesh.py" "$dir/log.checkMesh.of" "$dir/log.checkMesh.vela" \
         "$WORK/$name.sets.of" "$WORK/$name.sets.vela") || ok=0
+    if [ -d "$WORK/$name.pp.of" ] || [ -d "$pp" ]; then
+        diff -r "$WORK/$name.pp.of" "$pp" >/dev/null 2>&1 || { ok=0; out="$out
+postProcessing/checkMesh files differ"; }
+    fi
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; else echo "$out" | head -6; echo "FAIL $name"; fail=1; fi
     else
@@ -1254,6 +1291,8 @@ if selected checkMesh; then
             if [ -f system/snappyHexMeshDict ]; then snappyHexMesh -overwrite >log.snappyHexMesh 2>&1; fi
         )
         check_pair "checkMesh_$name" "$C/$name" pass -constant
+        # Every topology and geometry check.
+        check_pair "checkMeshAll_$name" "$C/$name" pass -constant -allGeometry -allTopology
     done <<'CASES'
 pitzDaily|incompressible/simpleFoam/pitzDaily
 elbow|incompressible/icoFoam/elbow
@@ -1270,11 +1309,63 @@ TJunctionArrhenius|incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTr
 nanoNozzle|discreteMethods/molecularDynamics/mdFoam/nanoNozzle
 windshieldDefrost|heatTransfer/chtMultiRegionFoam/windshieldDefrost
 iglooWithFridges|heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
+pipeCyclic|incompressible/simpleFoam/pipeCyclic
 CASES
     # Start time instead of -constant.
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
     check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
+    # -writeFields '(nonOrthoAngle)': the log, then the field written to 0/
+    # (without its banner).
+    nf=$C/pitzDaily/0/nonOrthoAngle
+    rm -f "$nf"
+    check_pair checkMesh_writeFields "$C/pitzDaily" pass -writeFields '(nonOrthoAngle)'
+    if [ -f "$nf" ]; then
+        # check_pair ran OpenFOAM first: rerun it alone for its field.
+        mv "$nf" "$WORK/nonOrthoAngle.vela"
+        (cd "$C/pitzDaily" && checkMesh -writeFields '(nonOrthoAngle)' >log.checkMesh.of 2>&1)
+        rm -rf "$C/pitzDaily/constant/polyMesh/sets"
+        if cmp -s <(sed '1,/^\\\*-/d' "$nf") <(sed '1,/^\\\*-/d' "$WORK/nonOrthoAngle.vela"); then
+            echo "ok   checkMesh_writeFieldsFile"
+        else
+            echo "FAIL checkMesh_writeFieldsFile: 0/nonOrthoAngle differs"; fail=1
+        fi
+        rm -f "$nf"
+    else
+        echo "FAIL checkMesh_writeFieldsFile: no 0/nonOrthoAngle"; fail=1
+    fi
     check_pair checkMesh_control "$C/pitzDaily" fail -constant
+    # Two blocks with a pulled-in corner: negative volumes, non-orthogonality
+    # errors, wrong pyramids, skew/warped/concave faces and every set; the
+    # second, milder twist keeps all volumes positive.
+    k=0
+    for twist in '(1 1 0.8)|(1.5 1.15 0.35)' '(1 1 0.6)|(1.4 1.15 0.5)'; do
+        k=$((k + 1))
+        w=$C/warp$k
+        rm -rf "$w" && mkdir -p "$w/constant" && cp -r "$C/pitzDaily/system" "$w/system"
+        cat >"$w/system/blockMeshDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices
+(
+    (0 0 0) (1 0 0) ${twist%|*} (0 1 0)
+    (0 0 1) (1 0 1) ${twist#*|} (0 1 1)
+    (2 0 0) (2 1 0) (2 0 1) (2.2 1 1.1)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 4 3) simpleGrading (20 1 1)
+    hex (1 8 9 2 5 10 11 6) (3 4 3) simpleGrading (0.005 1 1)
+);
+boundary
+(
+    walls { type wall; faces ((0 4 7 3) (8 9 11 10) (0 1 5 4) (1 8 10 5) (3 7 6 2)
+        (2 6 11 9) (0 3 2 1) (1 2 9 8) (4 5 6 7) (5 10 11 6)); }
+);
+EOF
+        (cd "$w" && blockMesh >log.blockMesh 2>&1)
+        check_pair "checkMeshAll_warp$k" "$w" pass -constant -allGeometry -allTopology
+    done
+    check_pair checkMeshAll_control "$w" fail -constant -allGeometry -allTopology
 fi
 
 # ---------------------------------------------------------------- foamToVTK
@@ -1382,22 +1473,23 @@ fi
 # dictionary; every set and zone must hold the same labels and flips
 # (tests/utilities/compare_topo_set.py). With expect = fail, the VelaCFD
 # copy of the dictionary has 0.1 changed to 0.099.
-topo_pair() {  # name dir expect dict
-    local name=$1 dir=$2 expect=$3 dict=$4
+topo_pair() {  # name dir expect dict [region]
+    local name=$1 dir=$2 expect=$3 dict=$4 region=${5:-}
+    local ropt=() pm=constant/polyMesh
+    [ -n "$region" ] && ropt=(-region "$region") && pm=constant/$region/polyMesh
     rm -rf "$WORK/$name.of" "$WORK/$name.vela"
     cp -r "$dir" "$WORK/$name.of"
     cp -r "$dir" "$WORK/$name.vela"
     [ "$expect" = pass ] || sed -i 's/0\.1 /0.099 /g' "$WORK/$name.vela/$dict"
-    (cd "$WORK/$name.of" && topoSet -dict "$dict" >log.topoSet 2>&1) || {
+    (cd "$WORK/$name.of" && topoSet "${ropt[@]}" -dict "$dict" >log.topoSet 2>&1) || {
         echo "FAIL $name: OpenFOAM topoSet failed"; fail=1; return; }
-    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet -dict "$dict" >log.topoSet 2>&1) || {
+    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet "${ropt[@]}" -dict "$dict" >log.topoSet 2>&1) || {
         echo "FAIL $name: vela topoSet failed:"; tail -3 "$WORK/$name.vela/log.topoSet"; fail=1; return; }
     local out ok=1
-    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/constant/polyMesh" \
-        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/$pm" "$WORK/$name.vela/$pm") || ok=0
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then
-            echo "ok   $name ($(find "$WORK/$name.of/constant/polyMesh/sets" -type f 2>/dev/null | wc -l) sets)"
+            echo "ok   $name ($(find "$WORK/$name.of/$pm/sets" -type f 2>/dev/null | wc -l) sets)"
         else
             echo "$out" | head -5; echo "FAIL $name"; fail=1
         fi
@@ -1466,6 +1558,25 @@ actions
 );
 DICT
     topo_pair topoSet_pitzDailyZones "$S/pitzDaily2" pass system/topoSetDict2
+
+    # -region: the mesh in constant/fluid, the dictionary in system/fluid.
+    cp -r "$S/pitzDaily" "$S/pitzDailyRegion"
+    mkdir -p "$S/pitzDailyRegion/constant/fluid" "$S/pitzDailyRegion/system/fluid"
+    mv "$S/pitzDailyRegion/constant/polyMesh" "$S/pitzDailyRegion/constant/fluid/"
+    rm -rf "$S/pitzDailyRegion/constant/fluid/polyMesh/sets"
+    cp "$S/pitzDaily/system/fvSchemes" "$S/pitzDaily/system/fvSolution" "$S/pitzDailyRegion/system/fluid/"
+    cat >"$S/pitzDailyRegion/system/fluid/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name b1; type faceSet; action new; source boundaryToFace; }
+    { name z1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name s1; type cellSet; action new; source labelToCell; value (3 1 2); }
+);
+DICT
+    # (-dict system/topoSetDict of region fluid is system/fluid/topoSetDict.)
+    topo_pair topoSet_region "$S/pitzDailyRegion" pass system/topoSetDict fluid
 
     # Tutorial dictionaries (meshes from blockMesh): zones in binary cases,
     # empty zones, regionToCell on overset meshes, faceZones for baffles.
@@ -1793,7 +1904,74 @@ blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
 edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
 boundary ();
 DICT
-    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere; do
+    # mergePatchPairs: blocks with non-matching faces, the slave patch
+    # larger than the master (uncovered slave faces stay, the master patch
+    # and the empty patch go).
+    newcase mergePairs <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.3) (1 0 0.3) (1 1 0.3) (0 1 0.3)
+          (1 -0.1 0) (2 -0.1 0) (2 1.05 0) (1 1.05 0) (1 -0.1 0.3) (2 -0.1 0.3) (2 1.05 0.3) (1 1.05 0.3));
+blocks (hex (0 1 2 3 4 5 6 7) (3 4 2) simpleGrading (1 2 1) hex (8 9 10 11 12 13 14 15) (2 7 3) simpleGrading (1 1 1));
+boundary
+(
+    mA { type patch; faces ((1 2 6 5)); }
+    sB { type patch; faces ((8 12 15 11)); }
+    unused { type wall; faces (); }
+);
+mergePatchPairs ((mA sB));
+DICT
+    # Projected faces: alone, with projected (reversed, graded) edges, and on
+    # a cylinder side with a graded block.
+    newcase projectFace <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( (1 0 0) (0 1 0) (0 1 1) (1 0 1) project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball) );
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+faces ( project (4 5 6 7) ball );
+boundary ();
+DICT
+    newcase projectFaceEdges <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( (1 0 0) (0 1 0) (0 1 1) (1 0 1) project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball) );
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
+faces ( project (7 6 5 4) ball );
+boundary ();
+DICT
+    newcase projectCylinderFace <<'DICT'
+geometry { cyl { type cylinder; point1 (0.1 -0.2 -2); point2 (-0.1 0.3 2); radius 1.3; } }
+vertices
+(
+    project (1.4 0.1 0) (cyl) project (0.2 1.5 0.1) (cyl) (0.1 0.5 0.1) (0.6 0.1 0)
+    project (1.3 0.2 0.6) (cyl) project (0.1 1.4 0.7) (cyl) (0.1 0.5 0.7) (0.6 0.1 0.6)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 3 4) simpleGrading (3 1 0.5));
+edges ( project 0 1 (cyl) project 5 4 (cyl) );
+faces ( project (0 1 5 4) cyl );
+boundary ();
+DICT
+    # Named vertices and blocks in blocks, edges, projected faces and patch
+    # faces, and (block face) patch faces.
+    newcase named <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( name a (1 0 0) name b (0 1 0) (0 1 1) name d (1 0 1) name e project (2 0 0) (ball) name f project (0 2 0) (ball)
+           project (0 2 1.5) (ball) name h project (2 0 1.5) (ball) );
+blocks ( name inner hex (a b 2 d e f 6 h) (7 5 3) simpleGrading (1 2 1) );
+edges ( project e f (ball) arc a b (0.75 0.75 0) );
+faces ( project (e f 6 h) ball );
+boundary ( outer { type wall; faces ((inner 5)); } bottom { type patch; faces ((inner 4)); }
+           side { type patch; faces ((inner 0) (b 2 6 f)); } );
+DICT
+    # Vertices and an edge projected onto the intersection of two surfaces.
+    newcase twoSurfaces <<'DICT'
+geometry { ball { type sphere; origin (0 0 0); radius 1.2; } cyl { type cylinder; point1 (0 0 -3); point2 (0 0 3); radius 1; } }
+vertices ( (0.3 0 0) (0 0.3 0) (0 0.3 0.5) (0.3 0 0.5)
+           project (1 0.05 0.1) (cyl) project (0 1 0) (cyl) project (0.1 1 0.8) (cyl ball) project (1.1 0.2 0.7) (cyl ball) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 1 1) );
+edges ( project 4 5 (cyl) project 6 7 (cyl ball) project 7 4 (cyl) project 5 6 (cyl) );
+faces ( project (4 5 6 7) cyl );
+boundary ( );
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere \
+        mergePairs projectFace projectFaceEdges projectCylinderFace named twoSurfaces; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1802,8 +1980,11 @@ DICT
     # collapsed (wedge and prism) blocks, cyclic halves ordered, default
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
-    # needs a compiler) and cases VelaCFD refuses (projection onto geometry,
-    # mergePatchPairs).
+    # needs a compiler); a refusal fails the gate. mergePatchPairs: LBend,
+    # iobasin; projected faces: sphere, sphere7, sphere7ProjectedEdges;
+    # triSurfaceMesh projection: both aerofoilNACA0012; pipe: named vertices
+    # and blocks, plate and extrudedCircle geometry, projection onto two
+    # surfaces, projectCurve edges.
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}
@@ -1838,7 +2019,11 @@ DICT
             echo "$res" | head -5; echo "FAIL $name"; fail=1
         fi
     done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
-    echo "ok   blockMesh tutorials: $n_ok identical, $n_refused refused (unsupported features), $n_skip skipped"
+    if [ "$n_refused" = 0 ]; then
+        echo "ok   blockMesh tutorials: $n_ok identical, $n_skip skipped"
+    else
+        echo "FAIL blockMesh tutorials: $n_refused refused (unsupported features)"; fail=1
+    fi
 fi
 
 # Runs both subsetMesh with the given arguments on copies of <dir> and
@@ -3628,11 +3813,15 @@ DICT
     msb_pair mergeOrSplitBaffles_detectOnly "$S/part" . pass -detectOnly
     msb_pair mergeOrSplitBaffles_binary "$S/bin" . pass
     MSB_VELA_DIR=$S/sep msb_pair mergeOrSplitBaffles_control "$S/part" . fail -overwrite
-    rc=0; (cd "$S/sep" && "$BUILD/vela" mergeOrSplitBaffles -split -overwrite >log.split 2>&1) || rc=$?
-    if [ $rc = 2 ]; then echo "ok   mergeOrSplitBaffles -split refused"; else echo "FAIL mergeOrSplitBaffles -split exit code $rc"; fail=1; fi
+    # -split duplicates the points inside each baffle (the duplicatedPoints
+    # pointSet is written too); the part case splits only along the zones.
+    msb_pair mergeOrSplitBaffles_split "$S/sep" . pass -split -overwrite
+    msb_pair mergeOrSplitBaffles_splitNewTime "$S/sep" . pass -split
+    msb_pair mergeOrSplitBaffles_splitPartial "$S/part" . pass -split -overwrite
+    MSB_VELA_DIR=$S/sep msb_pair mergeOrSplitBaffles_splitControl "$S/part" . fail -split -overwrite
     rm -rf "${S:?}/base" "${S:?}/sep" "${S:?}/part" "${S:?}/bin"
-    # The tutorial merges (-split, refused, is left out).
-    replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
+    # The tutorial merges and splits.
+    replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -split)?( -overwrite)?( -split)?[[:space:]]*$'
 fi
 
 # Runs both surfaceConvert on <input> into <output-name> in <name>.of /
@@ -4431,6 +4620,217 @@ EOF
     rm -rf "${S:?}"
 fi
 
+if selected foamyQuadMesh; then
+    S=$WORK/fqm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Vela's own 2-D conformal Voronoi mesher. OpenFOAM's foamyQuadMesh
+    # output depends on CGAL's internal order and random seeding (and the
+    # Debian package does not ship it), so the tutorials are judged by
+    # OpenFOAM's checkMesh after the tutorial's own steps (Vela's
+    # surfaceFeatureExtract and extrude2DMesh), by their patches, and by a
+    # second run giving identical files.
+    fqm_check() {  # dir extrude-source -> prints a summary, status 0 when the mesh passes
+        local d=$1 src=$2
+        # square's wedge axis lies on its y=0 boundary (zero-length edges that
+        # OpenFOAM collapses and vela extrude2DMesh refuses): check it planar.
+        if grep -q '^extrudeModel *wedge;' "$d/system/extrude2DMeshDict"; then
+            sed -i 's/^extrudeModel *wedge;/extrudeModel linearDirection;\nnLayers 1;\nexpansionRatio 1;\nlinearDirectionCoeffs { direction (0 0 1); thickness 0.1; }/; s/^patchType *wedge;/patchType empty;/' \
+                "$d/system/extrude2DMeshDict"
+        fi
+        (cd "$d" && "$BUILD/vela" extrude2DMesh -overwrite "$src" >log.extrude2DMesh 2>&1) || return 1
+        (cd "$d" && checkMesh -allGeometry -allTopology -constant -noZero >log.checkMesh 2>&1) || return 1
+        grep -q '^Mesh OK' "$d/log.checkMesh" || return 1
+        echo "$(grep -m1 'cells:' "$d/log.checkMesh" | awk '{print $2}') cells, non-orthogonality max" \
+            "$(grep -m1 'non-orthogonality Max' "$d/log.checkMesh" | awk '{print $4}'), skewness max" \
+            "$(grep -m1 'Max skewness' "$d/log.checkMesh" | awk '{print $4}')"
+    }
+    fqm() {  # name extrude-source endTime("" keeps the tutorial's) expected-patches...
+        local n=$1 src=$2 endT=$3 rc=0 sum
+        shift 3
+        cp -r "$TUT/mesh/foamyQuadMesh/$n" "$S/$n"
+        [ -n "$endT" ] && sed -i "s/^endTime .*/endTime $endT;/" "$S/$n/system/controlDict"
+        (cd "$S/$n" && "$BUILD/vela" surfaceFeatureExtract >log.surfaceFeatureExtract 2>&1) ||
+            { echo "FAIL foamyQuadMesh_$n: surfaceFeatureExtract failed"; fail=1; return; }
+        cp -r "$S/$n" "$S/${n}_again"
+        (cd "$S/$n" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then echo "FAIL foamyQuadMesh_$n: vela failed:"; tail -3 "$S/$n/log.foamyQuadMesh"; fail=1; return; fi
+        (cd "$S/${n}_again" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1)
+        if ! diff -r "$S/$n/constant/polyMesh" "$S/${n}_again/constant/polyMesh" >/dev/null ||
+            ! diff <(tail -n +2 "$S/$n/MeshedSurface.obj") <(tail -n +2 "$S/${n}_again/MeshedSurface.obj") >/dev/null; then
+            echo "FAIL foamyQuadMesh_$n: a second run differs"; fail=1; return
+        fi
+        local patches
+        patches=$(sed -n '/^(/,/^)/p' "$S/$n/constant/polyMesh/boundary" | awk 'NF == 1 && $1 ~ /^[A-Za-z]/ {print $1}' | xargs)
+        if [ "$patches" != "$*" ]; then echo "FAIL foamyQuadMesh_$n: patches '$patches', expected '$*'"; fail=1; return; fi
+        if ! sum=$(fqm_check "$S/$n" "$src"); then
+            echo "FAIL foamyQuadMesh_$n: checkMesh fails:"; grep -E '\*\*\*|Failed' "$S/$n/log.checkMesh" | head -5; fail=1; return
+        fi
+        echo "ok   foamyQuadMesh_$n ($sum)"
+    }
+    fqm square polyMesh2D "" cube_inlet cube_cube.tri
+    fqm jaggedBoundary MeshedSurface "" jaggedBoundary
+    fqm OpenCFD polyMesh2D 0.3 letters bottom top inlet outlet
+    # Refused: extrusion inside the mesher.
+    cp -r "$TUT/mesh/foamyQuadMesh/square" "$S/extrudeOn"
+    sed -i 's/^\( *extrude \+\)off;/\1on;/' "$S/extrudeOn/system/foamyQuadMeshDict"
+    rc=0
+    (cd "$S/extrudeOn" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   foamyQuadMesh_extrudeOn (refused: $(tail -1 "$S/extrudeOn/log.foamyQuadMesh"))"
+    else echo "FAIL foamyQuadMesh_extrudeOn: expected a refusal, got exit $rc"; fail=1; fi
+    # Must-fail control: the square mesh with one point moved across its
+    # cell fails the check.
+    rm -rf "${S:?}/control" && mkdir -p "$S/control/constant"
+    cp -r "$S/square_again/system" "$S/control/"
+    cp -r "$S/square_again/constant/polyMesh" "$S/control/constant/"
+    python3 - "$S/control/constant/polyMesh/points" <<'PYEOF'
+import sys, re
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('(', t.index('}') + 1)
+m = re.compile(r'\(([^()]*)\)').search(t, i + 1)
+x, y, z = m.group(1).split()
+t = t[:m.start()] + '(%s %s %s)' % (float(x) + 0.3, float(y) + 0.3, z) + t[m.end():]
+open(p, 'w').write(t)
+PYEOF
+    if fqm_check "$S/control" polyMesh2D >/dev/null; then echo "FAIL foamyQuadMesh_control: must-fail control passed"; fail=1
+    else echo "ok   foamyQuadMesh_control (must-fail control failed as it should)"; fi
+    rm -rf "${S:?}"
+fi
+
+if selected foamyHexMesh; then
+    S=$WORK/fhm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Vela's own 3-D conformal Voronoi mesher. OpenFOAM's foamyHexMesh
+    # depends on CGAL's internal order and random seeding (and the Debian
+    # package does not ship it), so the tutorials are judged by OpenFOAM's
+    # checkMesh (OpenFOAM's own meshes of these tutorials fail it before
+    # collapseEdges), by their patches and enclosed volume, and by a second
+    # run giving identical files.
+    fhm_check() {  # dir time -> prints a summary, status 0 when the mesh passes
+        (cd "$1" && checkMesh -allGeometry -allTopology -time "$2" >log.checkMesh 2>&1) || return 1
+        grep -q '^Mesh OK' "$1/log.checkMesh" || return 1
+        echo "$(grep -m1 'cells:' "$1/log.checkMesh" | awk '{print $2}') cells, volume" \
+            "$(grep -m1 'Total volume' "$1/log.checkMesh" | sed 's/.*Total volume = \([^ ]*\)\..*/\1/'), non-orthogonality max" \
+            "$(grep -m1 'non-orthogonality Max' "$1/log.checkMesh" | awk '{print $4}'), skewness max" \
+            "$(grep -m1 'Max skewness' "$1/log.checkMesh" | awk '{print $4}')"
+    }
+    fhm() {  # name volume(expected, 1%) expected-patches...
+        local n=$1 v=$2 rc=0 sum
+        shift 2
+        (cd "$S/$n" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then echo "FAIL foamyHexMesh_$n: vela failed:"; tail -3 "$S/$n/log.foamyHexMesh"; fail=1; return; fi
+        local t patches
+        t=$(sed -n 's/^endTime *\([^;]*\);.*/\1/p' "$S/$n/system/controlDict")
+        patches=$(sed -n '/^(/,/^)/p' "$S/$n/$t/polyMesh/boundary" | awk 'NF == 1 && $1 ~ /^[A-Za-z]/ {print $1}' | xargs)
+        if [ "$patches" != "$*" ]; then echo "FAIL foamyHexMesh_$n: patches '$patches', expected '$*'"; fail=1; return; fi
+        if ! sum=$(fhm_check "$S/$n" "$t"); then
+            echo "FAIL foamyHexMesh_$n: checkMesh fails:"; grep -E '\*\*\*|Failed' "$S/$n/log.checkMesh" | head -5; fail=1; return
+        fi
+        local got
+        got=$(grep -m1 'Total volume' "$S/$n/log.checkMesh" | sed 's/.*Total volume = \([^ ]*\)\..*/\1/')
+        if ! awk -v a="$got" -v b="$v" 'BEGIN { exit !(a > 0.99 * b && a < 1.01 * b) }'; then
+            echo "FAIL foamyHexMesh_$n: volume $got, expected $v"; fail=1; return
+        fi
+        echo "ok   foamyHexMesh_$n ($sum)"
+    }
+    FT=$TUT/mesh/foamyHexMesh
+    cp -r "$FT/blob" "$S/blob"
+    cp "$TUT/resources/geometry/blob.stl.gz" "$S/blob/constant/triSurface/"
+    cp -r "$FT/flange" "$S/flange"
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+    sed -i 's/^\( *maxSmoothingIterations \+\)[0-9]*;/\130;/' "$S/flange/system/foamyHexMeshDict"
+    cp -r "$FT/simpleShapes" "$S/simpleShapes"
+    chmod -R u+w "$S"
+    (
+        cd "$S/simpleShapes" &&
+            surfaceOrient constant/triSurface/cone.stl -inside '(0 -0.5 0)' constant/triSurface/cone_orient.stl &&
+            surfaceOrient constant/triSurface/sphere.stl -inside '(0 -0.5 0)' constant/triSurface/sphere_orient.stl &&
+            surfaceBooleanFeatures intersection cone_orient.stl sphere_orient.stl
+    ) >"$S/simpleShapes.prep.log" 2>&1 || { echo "FAIL foamyHexMesh_simpleShapes: OpenFOAM surface preparation failed"; fail=1; }
+    cp -r "$S/blob" "$S/blob_again"
+    cp -r "$S/blob" "$S/objOutput"
+    fhm blob 3.817 blob
+    (cd "$S/blob_again" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1)
+    # (checkMesh adds sets to the first run's polyMesh: compare the mesh files.)
+    if ! (for f in points faces owner neighbour boundary; do cmp -s "$S/blob/80/polyMesh/$f" "$S/blob_again/80/polyMesh/$f" || exit 1; done); then
+        echo "FAIL foamyHexMesh_blob: a second run differs"; fail=1
+    else echo "ok   foamyHexMesh_blob_again (identical)"; fi
+    fhm flange 1.5625e-05 wall plate rings outlet
+    fhm simpleShapes 7.2327 sphere cone domain
+    # Zone surface (meshableSide both, faceZone + cellZone inside): the
+    # porous block of straightDuctImplicit. Its cellZone must hold the
+    # block's volume (0.1 x 0.05 x 0.05 inside the duct) and its faceZone
+    # the two cross-sections of the duct (2 x 0.05 x 0.05).
+    cp -r "$TUT/incompressible/porousSimpleFoam/straightDuctImplicit" "$S/sdi"
+    chmod -R u+w "$S/sdi"
+    cp -r "$S/sdi" "$S/sdiBaffle"
+    (cd "$S/sdi" && surfaceFeatureExtract >log.surfaceFeatureExtract 2>&1) ||
+        { echo "FAIL foamyHexMesh_sdi: surfaceFeatureExtract failed"; fail=1; }
+    fhm sdi 8.75e-4 walls porosityWall front inlet outlet back
+    if [ -f "$S/sdi/log.checkMesh" ]; then
+        zv=$(awk '/Checking basic cellZone addressing/ {z = 1} z && $1 == "porosity" {print $4; exit}' "$S/sdi/log.checkMesh")
+        za=$(python3 - "$S/sdi/100/polyMesh" <<'PYEOF'
+import re, sys
+d = sys.argv[1]
+def body(f):
+    t = open(f).read()
+    return t[t.index('}', t.index('FoamFile')) + 1:]
+def items(f, pat):
+    t = body(f)
+    m = re.search(r'(\d+)\s*\(', t)
+    return re.findall(pat, t[m.end():])[:int(m.group(1))]
+pts = [tuple(map(float, x.split())) for x in items(d + '/points', r'\(([^()]*)\)')]
+faces = [list(map(int, x.split())) for x in items(d + '/faces', r'\d+\(([^()]*)\)')]
+z = re.search(r'faceLabels\s+List<label>\s*\d+\s*\(([^)]*)\)', body(d + '/faceZones')).group(1)
+area = 0.0
+for f in map(int, z.split()):
+    p = [pts[i] for i in faces[f]]
+    c = [sum(q[k] for q in p) / len(p) for k in range(3)]
+    s = [0.0, 0.0, 0.0]
+    for i in range(len(p)):
+        a = [p[i][k] - c[k] for k in range(3)]
+        b = [p[(i + 1) % len(p)][k] - c[k] for k in range(3)]
+        s = [s[0] + a[1] * b[2] - a[2] * b[1], s[1] + a[2] * b[0] - a[0] * b[2], s[2] + a[0] * b[1] - a[1] * b[0]]
+    area += 0.5 * sum(x * x for x in s) ** 0.5
+print(area)
+PYEOF
+        )
+        if awk -v v="$zv" -v a="$za" 'BEGIN { exit !(v > 0.99 * 2.5e-4 && v < 1.01 * 2.5e-4 && a > 0.99 * 5e-3 && a < 1.01 * 5e-3) }'; then
+            echo "ok   foamyHexMesh_sdi_zones (cellZone volume $zv, faceZone area $za)"
+        else
+            echo "FAIL foamyHexMesh_sdi_zones: cellZone volume '$zv' (2.5e-4), faceZone area '$za' (5e-3)"; fail=1
+        fi
+    fi
+    # Refused: a meshableSide both surface without a faceZone (a baffle).
+    sed -i '/^ *faceZone \+porosity;/d; /^ *cellZone/d; /cellZoneInside/d' "$S/sdiBaffle/system/meshDict.conformationSurfaces"
+    rc=0
+    (cd "$S/sdiBaffle" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q 'without a faceZone' "$S/sdiBaffle/log.foamyHexMesh"; then
+        echo "ok   foamyHexMesh_baffleRefused"
+    else echo "FAIL foamyHexMesh_baffleRefused: expected a refusal, got exit $rc"; fail=1; fi
+    # Refused: OBJ debug output.
+    sed -i 's/^\( *objOutput \+\)[a-z]*;/\1yes;/' "$S/objOutput/system/foamyHexMeshDict"
+    rc=0
+    (cd "$S/objOutput" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   foamyHexMesh_objOutput (refused: $(tail -1 "$S/objOutput/log.foamyHexMesh"))"
+    else echo "FAIL foamyHexMesh_objOutput: expected a refusal, got exit $rc"; fail=1; fi
+    # Must-fail control: the blob mesh with one point moved across its cell.
+    rm -rf "${S:?}/control" && cp -r "$S/blob_again" "$S/control"
+    python3 - "$S/control/80/polyMesh/points" <<'PYEOF'
+import sys, re
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('(', t.index('}') + 1)
+m = re.compile(r'\(([^()]*)\)').search(t, i + 1)
+x, y, z = m.group(1).split()
+t = t[:m.start()] + '(%s %s %s)' % (float(x) + 0.3, float(y) + 0.3, float(z) + 0.3) + t[m.end():]
+open(p, 'w').write(t)
+PYEOF
+    if fhm_check "$S/control" 80 >/dev/null; then echo "FAIL foamyHexMesh_control: must-fail control passed"; fail=1
+    else echo "ok   foamyHexMesh_control (must-fail control failed as it should)"; fi
+    rm -rf "${S:?}"
+fi
+
 if selected particleTracks; then
     S=$WORK/ptr-cases
     rm -rf "${S:?}" && mkdir -p "$S"
@@ -4758,8 +5158,8 @@ WFEOF
     rd_pair reconstruct "$S/cavityDec" 2 pass -reconstruct
     rd_pair reconstructLatest "$S/cavityDec" 2 pass -reconstruct -latestTime
     rd_pair reconstructWithZero "$S/cavityDec" 2 pass -reconstruct -withZero
-    # Refused: redistributing an already decomposed case, scotch.
-    rd_pair redistribute "$S/cavityDec" 2 refuse
+    # Refused: scotch. (Redistributing a decomposed case: gate
+    # redistributePar, tests/parallel/redistribute_par_validation.sh.)
     cp -r "$S/cavity" "$S/cavityScotch" && dpdict "$S/cavityScotch" 2 scotch "2 1 1"
     rd_pair scotch "$S/cavityScotch" 2 refuse -decompose
     # Must-fail control: Vela splits in y, OpenFOAM in x.
@@ -7735,6 +8135,271 @@ PY
     rm -rf "${S:?}"
 fi
 
+if selected foamToSurface; then
+    S=$WORK/fts-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # A run with saved times (uniform/time indices), one time without its
+    # uniform/time, writePrecision 10.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/run"
+    (cd "$S/run" && foamDictionary -entry endTime -set 0.015 system/controlDict >/dev/null &&
+        foamDictionary -entry writeInterval -set 1 system/controlDict >/dev/null &&
+        foamDictionary -entry writePrecision -set 10 system/controlDict >/dev/null &&
+        blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1 && rm -rf 0.01/uniform)
+    # Binary + compressed controlDict (Time's warning).
+    cp -r "$S/run" "$S/binary"
+    (cd "$S/binary" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+        foamDictionary -entry writeCompression -set on system/controlDict >/dev/null)
+    # Polygons with hanging points (refineHexMesh), walls all round.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/poly"
+    sed -i 's/(20 20 1)/(6 6 6)/; s/empty/wall/; s/ 0\.1)/ 1)/' "$S/poly/system/blockMeshDict"
+    cat >"$S/poly/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0) (0.05 0.05 0.5); } } );
+DICT
+    (cd "$S/poly" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && mv 0 0.keep &&
+        refineHexMesh c0 -overwrite >/dev/null 2>&1 && mv 0.keep 0)
+    # Control: VelaCFD's copy has a point moved.
+    cp -r "$S/poly" "$S/polyChanged"
+    python3 - "$S/polyChanged/constant/polyMesh/points" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n(', s.index('FoamFile')) + 3
+open(p, 'w').write(s[:i] + '0.5 ' + s[i:].split(' ', 1)[1])
+PY
+    ft() {  # name case vela-case args... (the last one is the output file)
+        local n=$1 c=$2 vc=$3
+        shift 3
+        local out=${*: -1}
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamToSurface "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToSurface_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamToSurface "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToSurface_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        norm() { sed -E 's#'"$S"'/(of|vela)/#CASE/#'; }
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | norm) <(norm <"$S/vela/$n.log") >/dev/null || ok=0
+        [ -f "$S/of/$n/$out" ] || ok=0
+        diff <(grep -v '^# Wavefront OBJ file written' "$S/of/$n/$out") \
+            <(grep -v '^# Wavefront OBJ file written' "$S/vela/$n/$out" 2>/dev/null) >/dev/null || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamToSurface_$n (must-fail control failed as it should)"
+            else echo "FAIL foamToSurface_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamToSurface_$n"
+        else echo "FAIL foamToSurface_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    ft allTimes run run all.obj
+    ft latest run run -latestTime -scale 1.23456789 l.stl
+    ft noZero run run -noZero -tri nz.obj
+    ft nearest run run -time 0.007 near.obj
+    ft binary binary binary b.obj
+    ft polyObj poly poly p.obj
+    ft polyTri poly poly -tri -scale 1000 p.stl
+    ft control poly polyChanged c.obj
+    rm -rf "${S:?}"
+fi
+
+if selected cumulativeDisplacement; then
+    S=$WORK/cd-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Moved meshes: <t>/polyMesh/points = the constant points displaced
+    # smoothly (as an adjoint shape optimisation writes them).
+    cat >"$S/move.py" <<'PY'
+import math, os, re, sys
+case, t, a = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sub = os.path.join(sys.argv[4], 'polyMesh') if len(sys.argv) > 4 else 'polyMesh'
+s = open(os.path.join(case, 'constant', sub, 'points')).read()
+j = s.index('\n', s.index('// * * *')) + 1
+pts = re.findall(r'\(([-0-9.e+]+) ([-0-9.e+]+) ([-0-9.e+]+)\)', s[j:])
+out = []
+for x, y, z in pts:
+    x, y, z = float(x), float(y), float(z)
+    out.append('(%.12g %.12g %.12g)' % (x + a * math.sin(7 * y + 3 * z), y + a * math.cos(5 * x),
+                                         z + 0.3 * a * math.sin(11 * x * y)))
+d = os.path.join(case, t, sub)
+os.makedirs(d, exist_ok=True)
+hdr = s[:j].replace('"constant/', '"%s/' % t)
+open(os.path.join(d, 'points'), 'w').write(hdr + '\n\n%d\n(\n' % len(out) + '\n'.join(out) + '\n)\n')
+PY
+    # pitzDaily (2-D, empty frontAndBack): moved at 1 and 2, 3 keeps 2's
+    # points; writePrecision 17.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitz"
+    (cd "$S/pitz" && blockMesh >/dev/null 2>&1 && python3 ../move.py . 1 0.0001 && python3 ../move.py . 2 0.0003 &&
+        mkdir -p 3 && foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # movingCone (wedge + empty), binary output.
+    cp -r "$TUT/compressible/rhoCentralDyMFoam/movingCone" "$S/cone"
+    (cd "$S/cone" && foamDictionary -entry writeFormat -set ascii system/controlDict >/dev/null &&
+        blockMesh >/dev/null 2>&1 && python3 ../move.py . 0.5 0.001 && python3 ../move.py . 1 0.002 &&
+        foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+        foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # A region of multiRegionHeater.
+    cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$S/heater"
+    (cd "$S/heater" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+        splitMeshRegions -cellZones -overwrite >/dev/null 2>&1 && mkdir -p 0 &&
+        python3 ../move.py . 1 0.001 heater && python3 ../move.py . 2 0.002 heater &&
+        foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # Control: VelaCFD's copy has time 2 moved differently.
+    cp -r "$S/pitz" "$S/pitzChanged"
+    (cd "$S/pitzChanged" && python3 ../move.py . 2 0.0002)
+    cdx() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && cumulativeDisplacement "$@" >../$n.log 2>&1) ||
+            { echo "FAIL cumulativeDisplacement_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" cumulativeDisplacement "$@" >../$n.log 2>&1) ||
+            { echo "FAIL cumulativeDisplacement_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1 f files
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | grep -v '^ExecutionTime') \
+            <(grep -v '^ExecutionTime' "$S/vela/$n.log") >/dev/null || ok=0
+        files=$(cd "$S/of/$n" && find . -name '*isplacement' | sort)
+        [ -n "$files" ] || ok=0
+        for f in $files; do
+            cmp -s <(sed -n '/^FoamFile/,$p' "$S/of/$n/$f") <(sed -n '/^FoamFile/,$p' "$S/vela/$n/$f" 2>/dev/null) ||
+                ok=0
+        done
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   cumulativeDisplacement_$n (must-fail control failed as it should)"
+            else echo "FAIL cumulativeDisplacement_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   cumulativeDisplacement_$n"
+        else echo "FAIL cumulativeDisplacement_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    cdx all pitz pitz
+    cdx noZero pitz pitz -noZero
+    cdx latest pitz pitz -latestTime
+    cdx nearest pitz pitz -time 1.4
+    cdx wedgeBinary cone cone
+    cdx region heater heater -region heater
+    cdx control pitz pitzChanged
+    rm -rf "${S:?}"
+fi
+
+if selected snappyRefineMesh; then
+    S=$WORK/snappy-refine-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system" "$S/base/constant/triSurface" "$S/base/0"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/base/system/"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }' 'scale 1;' \
+        'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));' \
+        'blocks (hex (0 1 2 3 4 5 6 7) (10 10 10) simpleGrading (1 1 1));' \
+        'boundary ( lid { type wall; faces ((3 7 6 2)); }' \
+        '  walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7)); } );' \
+        >"$S/base/system/blockMeshDict"
+    # Icospheres (three subdivisions), one scaled into an ellipsoid.
+    python3 - "$S/base/constant/triSurface" <<'EOF'
+import sys, math
+d = sys.argv[1]
+def ico(name, c, r, s):
+    t = (1 + 5 ** 0.5) / 2
+    V = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+         (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    F = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2),
+         (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11),
+         (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    V = [tuple(x / math.sqrt(sum(y * y for y in v)) for x in v) for v in V]
+    for _ in range(3):
+        mid = {}; NF = []
+        def m(a, b):
+            k = (min(a, b), max(a, b))
+            if k not in mid:
+                p = [(V[a][i] + V[b][i]) / 2 for i in range(3)]; l = math.sqrt(sum(x * x for x in p))
+                V.append(tuple(x / l for x in p)); mid[k] = len(V) - 1
+            return mid[k]
+        for a, b, cc in F:
+            ab, bc, ca = m(a, b), m(b, cc), m(cc, a); NF += [(a, ab, ca), (b, bc, ab), (cc, ca, bc), (ab, bc, ca)]
+        F = NF
+    P = [tuple(c[i] + r * s[i] * v[i] for i in range(3)) for v in V]
+    with open(d + '/' + name, 'w') as f:
+        f.write('solid s\n')
+        for a, b, cc in F:
+            f.write(' facet normal 0 0 0\n  outer loop\n')
+            for k in (a, b, cc): f.write('   vertex %.9g %.9g %.9g\n' % P[k])
+            f.write('  endloop\n endfacet\n')
+        f.write('endsolid s\n')
+ico('ball.stl', (0.5, 0.5, 0.5), 0.3, (1, 1, 1))
+ico('off.stl', (0.471, 0.523, 0.552), 0.2713, (1, 1, 1))
+ico('ell.stl', (0.5, 0.45, 0.52), 0.3, (1.2, 0.8, 1.0))
+EOF
+    (cd "$S/base" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL snappyRefineMesh: blockMesh failed"; fail=1; }
+    srm_ok=0
+    # srm expect(pass|fail|refuse|control) name base 'dict sed' ['blockMeshDict sed'] ['controlDict sed']
+    srm() {
+        local expect=$1 n=$2 base=$3 ds=$4 bs=$5 cs=$6 rc=0 orc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$base" "$S/of_$n"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object snappyRefineMeshDict; }' \
+            'surface "constant/triSurface/ball.stl"; nCutLayers 0; cellLimit 200000; selectCut true;' \
+            'selectInside false; selectOutside false; selectHanging false; minEdgeLen 0.03; maxEdgeLen 0.2;' \
+            'curvature 0.9; curvatureDistance -1; outsidePoints ((0.05 0.05 0.05)); splitLevel 2;' \
+            'writeMesh false; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }' \
+            'directions (tan1 tan2 normal); useHexTopology yes; geometricCut no;' \
+            >"$S/of_$n/system/snappyRefineMeshDict"
+        [ -n "$ds" ] && sed -i "$ds" "$S/of_$n/system/snappyRefineMeshDict"
+        [ -n "$cs" ] && sed -i "$cs" "$S/of_$n/system/controlDict"
+        if [ -n "$bs" ]; then
+            sed -i "$bs" "$S/of_$n/system/blockMeshDict"
+            (cd "$S/of_$n" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL snappyRefineMesh_$n: blockMesh"; fail=1; }
+        fi
+        cp -r "$S/of_$n" "$S/vela_$n"
+        [ "$expect" = control ] && sed -i 's/minEdgeLen 0.03/minEdgeLen 0.06/' "$S/vela_$n/system/snappyRefineMeshDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" snappyRefineMesh >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   snappyRefineMesh_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL snappyRefineMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && snappyRefineMesh >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   snappyRefineMesh_$n (both stop)"
+            else echo "FAIL snappyRefineMesh_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL snappyRefineMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL snappyRefineMesh_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | sed "s|$S/of_$n|CASE|g") \
+            <(sed "s|$S/vela_$n|CASE|g" "$S/vela_$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   snappyRefineMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL snappyRefineMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then srm_ok=$((srm_ok + 1))
+        else echo "$res" | head -5; echo "FAIL snappyRefineMesh_$n differs"; fail=1; fi
+    }
+    srm pass ball base ''
+    srm pass noHex base 's/useHexTopology yes/useHexTopology no/'
+    srm pass off base 's|ball.stl|off.stl|'
+    srm pass ell base 's|ball.stl|ell.stl|'
+    srm pass split3 base 's/splitLevel 2/splitLevel 3/'
+    srm pass twoDir base 's/directions (tan1 tan2 normal)/directions (tan1 tan2)/'
+    srm pass tan2 base 's/directions (tan1 tan2 normal)/directions (tan2)/'
+    srm pass insideOutside base 's/selectInside false; selectOutside false/selectInside true; selectOutside true/'
+    srm pass oneRound base 's/minEdgeLen 0.03/minEdgeLen 0.06/'
+    srm pass noRound base 's/minEdgeLen 0.03/minEdgeLen 0.2/'
+    srm pass cellLimit base 's/cellLimit 200000/cellLimit 5000/'
+    srm pass cellLimit0 base 's/cellLimit 200000/cellLimit 2000/'
+    srm pass aniso base '' 's/(10 10 10)/(9 11 13)/'
+    srm pass graded base '' 's/simpleGrading (1 1 1)/simpleGrading (2 0.5 1.5)/'
+    srm pass binary base '' '' 's/^writeFormat .*/writeFormat binary;/'
+    srm pass precision base '' '' 's/^writePrecision .*/writePrecision 12;/'
+    # A second run on the refined mesh (mesh and refinementLevel in 0/).
+    if [ -d "$S/of_ball/0/polyMesh" ]; then
+        rm -rf "$S/again" && cp -r "$S/of_ball" "$S/again"
+        srm pass again again 's/minEdgeLen 0.03/minEdgeLen 0.02/;s/cellLimit 200000/cellLimit 2000000/'
+    fi
+    echo "ok   snappyRefineMesh: $srm_ok runs identical"
+    srm refuse cutLayers base 's/nCutLayers 0/nCutLayers 1/'
+    srm refuse hanging base 's/selectHanging false/selectHanging true/'
+    srm refuse geometric base 's/geometricCut no/geometricCut yes/'
+    srm refuse writeMesh base 's/writeMesh false/writeMesh true/'
+    srm fail pointOutside base 's/outsidePoints ((0.05 0.05 0.05))/outsidePoints ((1.5 0.5 0.5))/'
+    srm control control base ''
+    rm -rf "${S:?}"
+fi
+
 if selected foamToGMV; then
     S=$WORK/gmv-cases
     rm -rf "${S:?}" && mkdir -p "$S"
@@ -8600,6 +9265,44 @@ def wr(fn, hdr, items, tail):
 wr('points', h, ['(%.17g %.17g %.17g)\n' % tuple(p) for p in P], tail)
 wr('faces', hf, ['%d(%s)\n' % (len(f), ' '.join(map(str, f))) for f in F], tf)
 EOF
+    # Face collapsing (collapseFacesCoeffs as the foamyHexMesh tutorials),
+    # with and without mesh-quality control.
+    ce_faces() {  # dir controlMeshQuality(on|off)
+        cp "$TUT/mesh/foamyHexMesh/blob/system/meshQualityDict" "$S/$1/system/"
+        local edges
+        edges=$(grep '^collapseEdgesCoeffs' "$S/$1/system/collapseDict")
+        cat >"$S/$1/system/collapseDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }
+controlMeshQuality $2;
+$edges
+collapseFacesCoeffs { initialFaceLengthFactor 0.5; maxCollapseFaceToPointSideLengthCoeff 0.3;
+    allowEarlyCollapseToPoint on; allowEarlyCollapseCoeff 0.2; guardFraction 0.1; }
+controlMeshQualityCoeffs { #include "meshQualityDict"
+    edgeReductionFactor 0.5; faceReductionFactor 0.5; maximumSmoothingIterations 2;
+    maximumIterations 10; maxPointErrorCount 3; }
+EOF
+    }
+    # A 0.01 thick middle block: its side faces are slivers (collapsed to
+    # edges; the axis-aligned squares print OpenFOAM's complex-eigenvalue
+    # warnings).
+    ce_box thinFaces 'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+ (1.01 0 0) (1.01 1 0) (1.01 0 1) (1.01 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) (1 2 2) simpleGrading (1 1 1)
+ hex (8 12 13 9 10 14 15 11) (2 2 2) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (12 13 15 14)); }
+ sides { type patch; faces ((0 1 5 4) (1 8 10 5) (8 12 14 10) (3 7 6 2) (2 6 11 9) (9 11 15 13) (0 3 2 1)
+ (1 2 9 8) (8 9 13 12) (4 5 6 7) (5 10 11 6) (10 14 15 11)); } );' 1e-6 30
+    ce_faces thinFaces off
+    cp -r "$S/thinFaces" "$S/thinFacesQuality" && ce_faces thinFacesQuality on
+    cp -r "$S/degSets" "$S/degFaces" && ce_faces degFaces on
+    # Vela's own foamyHexMesh blob mesh, collapsed as the tutorial does
+    # (-latestTime -collapseFaces, then -collapseFaceSet indirectPatchFaces
+    # on the result).
+    cp -r "$TUT/mesh/foamyHexMesh/blob" "$S/blob" && chmod -R u+w "$S/blob"
+    cp "$TUT/resources/geometry/blob.stl.gz" "$S/blob/constant/triSurface/"
+    (cd "$S/blob" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1 && rm -f log.foamyHexMesh) ||
+        { echo "FAIL collapseEdges_blob: vela foamyHexMesh failed"; fail=1; }
+    cp -r "$S/blob" "$S/blob1" && (cd "$S/blob1" && collapseEdges -latestTime -collapseFaces >/dev/null 2>&1)
     # pitzDaily: every short edge would collapse a cell.
     cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }\n%s\n' \
@@ -8644,7 +9347,14 @@ EOF
     ce degPriority degPriority degPriority pass -overwrite
     ce merge merge merge pass -overwrite
     ce pitzDaily pd pd pass -overwrite
-    ce collapseFaces deg deg refuse -collapseFaces -overwrite
+    ce thinFaces thinFaces thinFaces pass -collapseFaces -overwrite
+    ce thinFacesQuality thinFacesQuality thinFacesQuality pass -collapseFaces -overwrite
+    ce degFaces degFaces degFaces pass -collapseFaces
+    ce degFaceSet degFaces degFaces pass -collapseFaceSet indirectPatchFaces -overwrite
+    ce blobCollapseFaces blob blob pass -latestTime -collapseFaces
+    ce blobCollapseFacesOverwrite blob blob pass -latestTime -collapseFaces -overwrite
+    ce blobCollapseFaceSet blob1 blob1 pass -latestTime -collapseFaceSet indirectPatchFaces
+    ce noTimeRefused deg deg refuse -time 5 -collapseFaces
     ce control deg degChanged pass -overwrite
     rm -rf "${S:?}"
 fi
@@ -10657,7 +11367,9 @@ if selected snappyHexMesh; then
     # sheared, graded block.
     S=$WORK/snappyHexMesh
     rm -rf "${S:?}" && mkdir -p "$S"
-    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/; s#"[^"]*/system/snappyHexMeshDict#"<dict>#'; }
+    # Residuals below 1e-12 are round-off (the shrinker's solves "converge"
+    # in one iteration against a huge normalisation factor).
+    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/; s#"[^"]*/system/snappyHexMeshDict#"<dict>#; s/(residual = )[0-9.]+e-(1[3-9]|[2-9][0-9]|[1-9][0-9][0-9])/\1~0/g'; }
     shm_pair() {  # name dir [args...]: run both on copies of dir, compare
         local name=$1 dir=$2
         shift 2
@@ -10715,6 +11427,61 @@ if selected snappyHexMesh; then
         (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         SHM_FIELDS="0/cellLevel 0/pointLevel" shm_pair snappyHexMesh_flange "$S/flange" -overwrite
     fi
+    # flange with distance-mode refinement regions: three bands around the
+    # flange surface itself (also a refinement surface: its triangle levels
+    # take the bands), two around a searchableBox and two around the hole
+    # sphere; snapped.
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flangeDist" && chmod -R u+w "$S/flangeDist"
+        mkdir -p "$S/flangeDist/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flangeDist/constant/triSurface/"
+        python3 - "$S/flangeDist/system/snappyHexMeshDict" <<'PYEOF'
+import sys
+f = sys.argv[1]
+s = open(f).read()
+s = s.replace("    refineHole\n    {\n        type    sphere;",
+              "    refineBox\n    {\n        type    searchableBox;\n        min     (-0.01 -0.01 -0.015);\n"
+              "        max     (0.005 0.01 -0.005);\n    }\n    refineHole\n    {\n        type    sphere;", 1)
+i = s.index('    refinementRegions')
+j = s.index('{', i)
+depth = 0
+for m in range(j, len(s)):
+    depth += {'{': 1, '}': -1}.get(s[m], 0)
+    if depth == 0:
+        break
+s = s[:j + 1] + """
+        flange { mode distance; levels ((0.0008 3) (0.002 2) (0.004 1)); }
+        refineBox { mode distance; levels ((0.001 2) (0.003 1)); }
+        refineHole { mode distance; levels ((0.002 3) (0.004 2)); }
+    """ + s[m:]
+s = s.replace('\naddLayers       true;', '\naddLayers       false;')
+open(f, 'w').write(s)
+PYEOF
+        (cd "$S/flangeDist" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_flangeDistanceShells "$S/flangeDist" -overwrite
+    fi
+    # flange with limitRegions: a box of level -1 (its cells removed, with
+    # exposed faces that find no patch), a box capping refinement at level 1
+    # and distance bands around the hole sphere; snapped.
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flangeLimit" && chmod -R u+w "$S/flangeLimit"
+        mkdir -p "$S/flangeLimit/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flangeLimit/constant/triSurface/"
+        python3 - "$S/flangeLimit/system/snappyHexMeshDict" <<'PYEOF'
+import sys
+f = sys.argv[1]
+s = open(f).read()
+s = s.replace("    refineHole\n    {\n        type    sphere;",
+              "    limBox { type searchableBox; min (0.012 -0.03 -0.03); max (0.03 0.03 0.01); }\n"
+              "    capBox { type searchableBox; min (-0.03 -0.03 -0.03); max (-0.01 0.03 0.01); }\n"
+              "    refineHole\n    {\n        type    sphere;", 1)
+s = s.replace("    refinementRegions",
+              "    limitRegions\n    {\n        limBox { mode inside; levels ((1E15 -1)); }\n"
+              "        capBox { mode inside; levels ((1E15 1)); }\n"
+              "        refineHole { mode distance; levels ((0.001 2) (0.002 1)); }\n    }\n\n    refinementRegions", 1)
+open(f, 'w').write(s)
+PYEOF
+        (cd "$S/flangeLimit" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_flangeLimitRegions "$S/flangeLimit" -overwrite
+    fi
     # injectorPipe: patchInfo with patch types, OptimisationSwitches in
     # controlDict, binary output; layers on, but the layer specification
     # matches no patch (warnings, no layers).
@@ -10746,6 +11513,83 @@ if selected snappyHexMesh; then
         cp "$TUT/resources/geometry/motorBike.obj.gz" "$S/intermotorbike/constant/triSurface/"
         (cd "$S/intermotorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_interFoamMotorBike "$S/intermotorbike" -overwrite
+    fi
+    # annularCombustorTurbine (XiDyMFoam) before its createPatch steps:
+    # the surface regions inlet, outlet and walls reuse the blockMesh
+    # patches of the same names (their faces re-intersected).
+    ACT=$TUT/combustion/XiDyMFoam/annularCombustorTurbine
+    if [ -d "$ACT" ]; then
+        cp -r "$ACT" "$S/annularct" && chmod -R u+w "$S/annularct"
+        (cd "$S/annularct" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_annularExistingPatches "$S/annularct" -overwrite
+        # Its real order: createPatch makes the rotational cyclicSlip pair
+        # first. Castellation across the cyclics (snap false), the tutorial
+        # itself (implicit feature snapping across the cyclicSlip pair), and
+        # with its blade layers switched on (medial-axis shrinking across the
+        # pair, rotating zone kept as baffles). Layers on walls, which touch
+        # the cyclics, must be refused.
+        cp -r "$ACT" "$S/annularcyc" && chmod -R u+w "$S/annularcyc"
+        (cd "$S/annularcyc" && blockMesh >log.blockMesh 2>&1 &&
+            createPatch -dict system/createPatchDict.cyclic -overwrite >log.createPatch 2>&1)
+        cp -r "$S/annularcyc" "$S/annularcycsnap"
+        sed -i 's/^snap .*/snap false;/' "$S/annularcyc/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_annularCyclic "$S/annularcyc" -overwrite
+        cp -r "$S/annularcycsnap" "$S/annularcyclayers"
+        cp -r "$S/annularcycsnap" "$S/annularcycwalls"
+        shm_pair snappyHexMesh_annularCyclicSnap "$S/annularcycsnap" -overwrite
+        sed -i 's/^addLayers .*/addLayers true;/' "$S/annularcyclayers/system/snappyHexMeshDict" \
+            "$S/annularcycwalls/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_annularCyclicLayers "$S/annularcyclayers" -overwrite
+        sed -i 's/^\(\s*\)"blade."$/\1"(blade.|walls)"/' "$S/annularcycwalls/system/snappyHexMeshDict"
+        if (cd "$S/annularcycwalls" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+            echo "FAIL snappyHexMesh_cyclicLayersRefused: vela ran"; fail=1
+        elif grep -q "layers on patches that touch cyclic patches" "$S/annularcycwalls/log.shm"; then
+            echo "ok   snappyHexMesh_cyclicLayersRefused"
+        else echo "FAIL snappyHexMesh_cyclicLayersRefused: $(tail -1 "$S/annularcycwalls/log.shm")"; fail=1; fi
+    fi
+    # turbineSiting (simpleFoam) as its Allrun calls it, run serially:
+    # -decomposeParDict is read only in parallel runs.
+    TS=$TUT/incompressible/simpleFoam/turbineSiting
+    if [ -d "$TS" ]; then
+        cp -r "$TS" "$S/turbinesiting" && chmod -R u+w "$S/turbinesiting"
+        (cd "$S/turbinesiting" && rm -rf 0 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_turbineSiting "$S/turbinesiting" -overwrite -decomposeParDict system/decomposeParDict.ptscotch
+    fi
+    # motorBike_leakDetection (serial): the outside location is reachable,
+    # so both stop after writing the shortestPathSet leak path (ensight
+    # tracks) to postProcessing/<instance>; with and without -overwrite.
+    LK=$TUT/mesh/snappyHexMesh/motorBike_leakDetection
+    if [ -d "$LK" ]; then
+        cp -r "$LK" "$S/leak" && chmod -R u+w "$S/leak"
+        (cd "$S/leak" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        for args in -overwrite "" vtk; do
+            inst=constant
+            [ -n "$args" ] || inst=1
+            files="case mesh 000.leakPath"
+            rm -rf "$S/leak.of" "$S/leak.vela" && cp -r "$S/leak" "$S/leak.of" && cp -r "$S/leak" "$S/leak.vela"
+            if [ "$args" = vtk ]; then  # the default setFormat
+                sed -i '/^setFormat /d' "$S/leak.of/system/snappyHexMeshDict" "$S/leak.vela/system/snappyHexMeshDict"
+                args=-overwrite files=vtk
+            fi
+            orc=0 vrc=0
+            (cd "$S/leak.of" && PWD=$S/leak.of snappyHexMesh $args >log.shm 2>&1) || orc=$?
+            (cd "$S/leak.vela" && "$BUILD/vela" snappyHexMesh $args >log.shm 2>&1) || vrc=$?
+            bad=""
+            [ $orc -ne 0 ] && [ $vrc -ne 0 ] || bad="$bad exit($orc,$vrc)"
+            for f in $files; do
+                cmp -s "$S/leak.of/postProcessing/$inst/leakPath_leakPath.$f" \
+                    "$S/leak.vela/postProcessing/$inst/leakPath_leakPath.$f" || bad="$bad $f"
+            done
+            lk_log() { shm_norm "$1" | sed '/FATAL ERROR/,$d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; }
+            diff -q <(lk_log "$S/leak.of/log.shm") <(lk_log "$S/leak.vela/log.shm") >/dev/null || bad="$bad log"
+            lk_msg() { grep -A2 'FATAL ERROR' "$1" | sed -n '2,3p' | sed "s#$2#CASE#"; }
+            [ "$(lk_msg "$S/leak.of/log.shm" "$S/leak.of")" = "$(lk_msg "$S/leak.vela/log.shm" "$S/leak.vela")" ] ||
+                bad="$bad message"
+            name=snappyHexMesh_leakPath_${files%% *}${args:+_overwrite}
+            if [ -n "$bad" ]; then echo "FAIL $name: differs:$bad"; fail=1
+            else echo "ok   $name (postProcessing/$inst)"; fi
+        done
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}/leak.of" "${S:?}/leak.vela"
     fi
     # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
     # edge, where only the octree leaf walk decides hit or miss.
@@ -10783,14 +11627,20 @@ if selected snappyHexMesh; then
     fi
     # iglooWithFridges: a searchableSurfaceCollection of two scaled, moved
     # copies of a box (mergeSubRegions), an unsized edgeMesh feature file
-    # and a regions key that matches no region; layers off (its
-    # displacementMotionSolver shrinker is not ported).
+    # and a regions key that matches no region; then with its layers
+    # (displacementMotionSolver shrinker: displacementLaplacian, quadratic
+    # inverseDistance, OpenFOAM's sequential DICPCG).
     IG=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
     if [ -d "$IG" ]; then
-        cp -r "$IG" "$S/igloo" && chmod -R u+w "$S/igloo"
+        cp -r "$IG" "$S/igloolayers" && chmod -R u+w "$S/igloolayers"
+        (cd "$S/igloolayers" && blockMesh >log.blockMesh 2>&1)
+        cp -r "$S/igloolayers" "$S/igloo"
         sed -i 's/^addLayers .*/addLayers false;/' "$S/igloo/system/snappyHexMeshDict"
-        (cd "$S/igloo" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_iglooWithFridges "$S/igloo" -overwrite
+        shm_pair snappyHexMesh_iglooWithFridgesLayers "$S/igloolayers" -overwrite
+        # The same with the default solverSelection (auto): the shrinker's
+        # sequential PCG keeps its dictionary preconditioner (no GAMG swap).
+        VELA_SOLVER_SELECTION=auto shm_pair snappyHexMesh_iglooWithFridgesLayersAuto "$S/igloolayers" -overwrite
     fi
     # Surface zones: snappyMultiRegionHeater as its Allrun meshes it (5
     # closed multi-region named surfaces, faceZone + cellZone inside,
@@ -11078,6 +11928,9 @@ EOF2
         TRIBALL='ball { type triSurfaceMesh; file "ball.stl"; }'
         TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlOutside plain "$TRIBALL" '' '' -overwrite
         TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlGraded graded "$TRIBALL" '' '' -overwrite
+        # distributedTriSurfaceMesh: in a serial run every query is triSurfaceMesh's.
+        SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlDistributed plain \
+            'ball { type distributedTriSurfaceMesh; file "ball.stl"; distributionType independent; }' '' '' -overwrite
         # With a box shell: coplanar split boundary faces merged, straight
         # edge points removed, merges undone on the graded block (its cells
         # fail minDeterminant), transition refinement at level 3.
@@ -11138,6 +11991,19 @@ EOF2
         SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' shm_variant snapGraded graded "$BALL" '' ''
         SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (2 2); }' shm_variant snapStlGraded graded \
             "$TRIBALL" '' '' -overwrite
+        # Background mesh with split (non-hex) cells, as DTCHull makes with
+        # refineMesh (useHexTopology no, x-y directions): fine while
+        # refinement stays away from them (OpenFOAM aborts otherwise).
+        rm -rf "${S:?}/splitcells" && cp -r "$S/plain" "$S/splitcells"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (-1 -1 -1) (0.1 0.35 2); } } );\n' \
+            >"$S/splitcells/system/topoSetDict"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }\nset c0;\ncoordinateSystem global;\nglobalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }\ndirections ( tan1 tan2 );\nuseHexTopology no;\ngeometricCut yes;\nwriteMesh no;\n' \
+            >"$S/splitcells/system/refineMeshDict"
+        (cd "$S/splitcells" && topoSet >log.topoSet 2>&1 && refineMesh -dict system/refineMeshDict -overwrite >log.refineMesh 2>&1 &&
+            rm -rf constant/polyMesh/sets)
+        SURF='ball { level (1 1); }' LOC=$OUT shm_variant splitCells splitcells "$BALL" '' '' -overwrite
+        SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' LOC=$OUT shm_variant splitCellsSnap splitcells "$BALL" '' '' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant splitCellsLevel2 splitcells "$BALL" '' '' -overwrite
         SNAP=true MINDET=0.001 TRI=$TB/tbox.stl SURF='tbox { level (1 2); }' shm_variant snapStlBox plain "$TBOX" '' '' \
             -overwrite
         SNAP=true MINDET=0.001 TRI=$S/ball2r.stl \
@@ -11179,18 +12045,19 @@ EOF2
         if python3 "$HERE/compare_block_mesh.py" "$S/ctl.of/constant/polyMesh" "$S/ctl.vela/constant/polyMesh" >/dev/null 2>&1; then
             echo "FAIL snappyHexMesh_control: must-fail control passed"; fail=1
         else echo "ok   snappyHexMesh_control (must-fail control failed as it should)"; fi
-        # Not ported yet: the displacementMotionSolver layer shrinker
-        # (iglooWithFridges as its tutorial runs it) is refused, not
-        # approximated.
+        # Not ported yet: mergeAcrossPatches (merging patch faces across
+        # patches) is refused, not approximated.
         IGR=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
         if [ -d "$IGR" ]; then
-            rm -rf "$S/layers" && cp -r "$IGR" "$S/layers" && chmod -R u+w "$S/layers"
-            grep -q 'meshShrinker *displacementMotionSolver' "$S/layers/system/snappyHexMeshDict" ||
-                { echo "FAIL snappyHexMesh_layersRefused: no displacementMotionSolver shrinker"; fail=1; }
-            (cd "$S/layers" && blockMesh >log.blockMesh 2>&1)
-            if (cd "$S/layers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
-                echo "FAIL snappyHexMesh_layersRefused: vela ran"; fail=1
-            else echo "ok   snappyHexMesh_layersRefused"; fi
+            rm -rf "$S/refused" && cp -r "$IGR" "$S/refused" && chmod -R u+w "$S/refused"
+            sed -i 's/^castellatedMesh .*/&\nmergeAcrossPatches true;/' "$S/refused/system/snappyHexMeshDict"
+            grep -q '^mergeAcrossPatches true;' "$S/refused/system/snappyHexMeshDict" ||
+                { echo "FAIL snappyHexMesh_refused: mergeAcrossPatches not set"; fail=1; }
+            (cd "$S/refused" && blockMesh >log.blockMesh 2>&1)
+            if (cd "$S/refused" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+                echo "FAIL snappyHexMesh_refused: vela ran"; fail=1
+            elif grep -q "mergeAcrossPatches" "$S/refused/log.shm"; then echo "ok   snappyHexMesh_refused"
+            else echo "FAIL snappyHexMesh_refused: $(tail -1 "$S/refused/log.shm")"; fail=1; fi
         fi
     fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"

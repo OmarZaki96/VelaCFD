@@ -1,1 +1,0 @@
-- `momentum` function object: sums with the current cell volumes on moving meshes (it kept the start-time volumes), validated against OpenFOAM v1912 on the pimpleFoam movingCone tutorial (gate `cylindricalFO`).

@@ -132,6 +132,38 @@ void alphaRhoU(fv::volVectorField& out, const fv::volScalarField& alpha, const f
     parallel_for(out.boundary().size(), VELA_LAMBDA(label b) { ob[b] = ub[b] * (ab[b] * rb[b]); });
 }
 
+// The contact-line force of the cells that own a contact-angle face
+// (IsothermalFilmSolver::contactForce on the device). contact: the cell has
+// an internal face across which delta crosses deltaWet.
+void contactForceKernel(const FvMeshView m, label nc, const scalar* d, const Vec3* gb, scalar dw, scalar sigma, Vec3 gv,
+                        const label* cellFace, const label* face, const scalar* coeffs, const label* eo,
+                        const Vec3* edges, Vec3* force) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            force[c] = Vec3{};
+            const label j = cellFace[c];
+            if (j < 0) return;
+            bool contact = false;
+            for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = m.cellFaces[k];
+                if (f >= m.nInternalFaces) continue;
+                const label o = m.owner[f], n = m.neighbour[f];
+                if (c == o ? (d[o] > dw && d[n] < dw) : (d[o] < dw && d[n] > dw)) contact = true;
+            }
+            if (!contact) return;
+            const Vec3 g = gb[face[j] - m.nInternalFaces];
+            const Vec3 n = g / (magV(g) + kRootVSmall);
+            const scalar* cf = coeffs + 4 * j;
+            const scalar uCoeff = std::tanh(dotV(n, gv) / cf[3]);
+            const scalar cosTheta =
+                std::cos(cf[0] + (cf[1] - cf[0]) * maxS(uCoeff, scalar(0)) - (cf[2] - cf[0]) * minS(uCoeff, scalar(0)));
+            scalar clen = 0;
+            for (label e = eo[j]; e < eo[j + 1]; ++e) clen += magV(cross(n, edges[e]));
+            clen /= 2;
+            force[c] = n * (sigma * (1 - cosTheta) * clen / m.V[c]);
+        });
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------
@@ -152,6 +184,61 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                                      "not supported yet");
     if (!fvOptions_->empty())
         io::refuse("isothermalFilm", "fvModels/fvConstraints in isothermalFilm cases are not supported yet");
+    {
+        // filmCloudTransfer (the translation of fvModels leaves it out): the
+        // film side of a cloud's film transfer.
+        const std::string fm = case_.constantDir() + "/fvModels";
+        if (io::fileExists(fm)) {
+            const io::Dictionary d = io::readDictionary(fm, case_.parseOptions());
+            for (const io::Entry* e : d.entries()) {
+                if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "filmCloudTransfer") continue;
+                if (!region.empty() && thermal_) {
+                    cloudTransfer_ = true;
+                    if (const io::Dictionary* ej = e->dict().findDict("ejection")) {
+                        const std::string where = "constant/" + region + "/fvModels: " + e->keyword() + ": ejection";
+                        const std::string model = ej->get<std::string>("model");
+                        if (model != "dripping")
+                            io::refuse("filmCloudTransfer", where + ": model " + model +
+                                                                " is not supported yet (dripping)");
+                        // The other models' coefficients are only read when selected.
+                        for (const io::Entry* x : ej->entries())
+                            if (x->isDict() && x->keyword() != "drippingCoeffs") {
+                                const std::function<void(const io::Entry&)> mark = [&](const io::Entry& y) {
+                                    y.markUsed();
+                                    if (y.isDict())
+                                        for (const io::Entry* z : y.dict().entries()) mark(*z);
+                                };
+                                mark(*x);
+                            }
+                        const io::Dictionary* cd = ej->findDict("drippingCoeffs");
+                        if (!cd) cd = ej;
+                        deltaStable_ = cd->get<double>("deltaStable");
+                        minParticlesPerParcel_ = cd->getOrDefault<label>("minParticlesPerParcel", 1);
+                        // distribution::New(dimLength, dict, sampleQ 0, seed 0).
+                        const io::Dictionary& pd = cd->subDict("parcelDistribution");
+                        const std::string type = pd.get<std::string>("type");
+                        dripDist_.rnd = lagrangian::Random13(0);
+                        if (type == "RosinRammler") {
+                            if (pd.get<double>("Q") != 0)
+                                io::refuse("filmCloudTransfer", where + ": parcelDistribution Q other than 0");
+                            dripDist_.setRosinRammler(pd.get<double>("min"), pd.get<double>("max"),
+                                                      pd.get<double>("d"), pd.get<double>("n"));
+                        } else if (type == "fixedValue") {
+                            dripDist_.type = lagrangian::Distribution13::fixedValue;
+                            dripDist_.value = pd.get<double>("value");
+                            pd.findEntry("Q");
+                        } else {
+                            io::refuse("filmCloudTransfer", where + ": parcelDistribution " + type +
+                                                                " is not supported yet (RosinRammler, fixedValue)");
+                        }
+                        ejection_ = true;
+                    }
+                } else {
+                    io::refuse("filmCloudTransfer", "filmCloudTransfer outside a film region of a foamMultiRun case");
+                }
+            }
+        }
+    }
     ctx_->registry().setMassFlux("alphaRhoPhi");
     log_ << "Selecting thermodynamics package \n";
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *p_);
@@ -347,6 +434,7 @@ void IsothermalFilmSolver::initFilmMesh() {
         throw std::runtime_error("The number of film wall faces in the mesh " + std::to_string(nWall) +
                                  " is not equal to the number of cells " + std::to_string(nc));
     if (surfacePatch_ < 0) log_ << "The filmSurface patch is not defined\n";
+    magSfH_.assign(magSf.begin(), magSf.end());
     std::vector<scalar> vbya(static_cast<std::size_t>(nc));
     for (label c = 0; c < nc; ++c) vbya[c] = g.cellVolumes[static_cast<std::size_t>(c)] / magSf[c];
     std::vector<scalar> vbyaB(static_cast<std::size_t>(nb), scalar(0));
@@ -395,7 +483,13 @@ fv::VolField<GradType<T>> IsothermalFilmSolver::filmGrad(const fv::VolField<T>& 
     faceValuesKernel<T>(v.m, nf, vf.internal().data(), boundaryValues.data(), fvals.data());
     fv::VolField<GradType<T>> g(ctx, "grad(" + vf.name() + ")", typename fv::VolField<GradType<T>>::Unset{},
                                 "calculated");
-    filmGaussKernel<T>(v.m, v.boundaryActive, filmFace_.data(), nc, fvals.data(), g.internal().data());
+    // filmGauss (the film patches contribute V*deltaCoeffs/2 along their
+    // normals) only where the case selects it; plain Gauss otherwise.
+    const std::string sch = schemes_.entry("gradSchemes", "grad(" + vf.name() + ")");
+    const bool filmGauss = sch.compare(0, 9, "filmGauss") == 0;
+    const Array<scalar> noFilm(std::vector<scalar>(static_cast<std::size_t>(filmGauss ? 0 : nb), scalar(0)));
+    filmGaussKernel<T>(v.m, v.boundaryActive, filmGauss ? filmFace_.data() : noFilm.data(), nc, fvals.data(),
+                       g.internal().data());
     // snGrad of the field's patches from their coefficients.
     Array<T> gic(nb), gbc(nb), sn(nb);
     vf.gradientInternalCoeffs(gic);
@@ -494,9 +588,13 @@ fv::fvVectorMatrix IsothermalFilmSolver::divDevTau() {
 // contact-line force n sigma (1 - cos(theta)) L / V.
 Array<Vec3> IsothermalFilmSolver::contactForce() const {
     const fv::FvContext& ctx = *ctx_;
-    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nInt = ctx.nInternalFaces();
-    std::vector<Vec3> force(static_cast<std::size_t>(nc), Vec3{});
-    if (contactAngles_.empty()) return Array<Vec3>(force);
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    if (contactAngles_.empty()) {
+        Array<Vec3> zero(nc);
+        Vec3* z = zero.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { z[c] = Vec3{}; });
+        return zero;
+    }
     // grad of delta with zero film-patch values.
     Array<scalar> dB = delta_->boundary().clone();
     {
@@ -508,45 +606,42 @@ Array<Vec3> IsothermalFilmSolver::contactForce() const {
             });
     }
     const fv::volVectorField gd = filmGrad<scalar>(*delta_, dB);
-    const std::vector<scalar> d = delta_->internal().toHost();
-    const std::vector<Vec3> gb = gd.boundary().toHost();
-    const PolyMesh& pm = polyMeshRef();
-    const std::vector<label>& owner = pm.owner;
-    const std::vector<label>& neigh = pm.neighbour;
-    const MeshGeometry& geo = ctx.mesh().hostGeometry();
-    std::vector<char> contact(static_cast<std::size_t>(nc), 0);
-    const scalar dw = deltaWet_;
-    for (label f = 0; f < nInt; ++f) {
-        const label o = owner[static_cast<std::size_t>(f)], n = neigh[static_cast<std::size_t>(f)];
-        if (d[o] > dw && d[n] < dw)
-            contact[o] = 1;
-        else if (d[o] < dw && d[n] > dw)
-            contact[n] = 1;
-    }
-    for (const ContactAngle& ca : contactAngles_) {
-        const Patch& p = ctx.patches()[static_cast<std::size_t>(ca.patch)];
-        for (label k = 0; k < p.size; ++k) {
-            const label f = p.start + k;
-            const label c = owner[static_cast<std::size_t>(f)];
-            if (!contact[c]) continue;
-            const Vec3 g = gb[static_cast<std::size_t>(f - nInt)];
-            const Vec3 n = g / (magV(g) + kRootVSmall);
-            const scalar uCoeff = std::tanh(dotV(n, g_) / ca.gTheta);
-            const scalar cosTheta = std::cos(ca.theta0 + (ca.thetaRec - ca.theta0) * maxS(uCoeff, scalar(0)) -
-                                             (ca.thetaAdv - ca.theta0) * minS(uCoeff, scalar(0)));
-            const label* fp = pm.face(f);
-            const label fs = pm.faceSize(f);
-            scalar clen = 0;
-            for (label i = 0; i < fs; ++i) {
-                const Vec3 e = pm.points[static_cast<std::size_t>(fp[(i + 1) % fs])] -
-                               pm.points[static_cast<std::size_t>(fp[i])];
-                clen += magV(cross(n, e));
+    ContactData& cd = contact_;
+    if (cd.nCells != nc) {
+        // A cell's force is its last contact-angle face's (patch order, then
+        // face order), as the serial loop overwrote it.
+        const PolyMesh& pm = polyMeshRef();
+        std::vector<label> cellFace(static_cast<std::size_t>(nc), -1), faces, eo{0};
+        std::vector<scalar> coeffs;
+        std::vector<Vec3> edges;
+        for (const ContactAngle& ca : contactAngles_) {
+            const Patch& p = ctx.patches()[static_cast<std::size_t>(ca.patch)];
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                cellFace[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] =
+                    static_cast<label>(faces.size());
+                faces.push_back(f);
+                coeffs.insert(coeffs.end(), {ca.theta0, ca.thetaRec, ca.thetaAdv, ca.gTheta});
+                const label* fp = pm.face(f);
+                const label fs = pm.faceSize(f);
+                for (label i = 0; i < fs; ++i)
+                    edges.push_back(pm.points[static_cast<std::size_t>(fp[(i + 1) % fs])] -
+                                    pm.points[static_cast<std::size_t>(fp[i])]);
+                eo.push_back(static_cast<label>(edges.size()));
             }
-            clen /= 2;
-            force[c] = n * (sigma_ * (1 - cosTheta) * clen / geo.cellVolumes[static_cast<std::size_t>(c)]);
         }
+        cd.cellFace = Array<label>(cellFace);
+        cd.face = Array<label>(faces);
+        cd.coeffs = Array<scalar>(coeffs);
+        cd.edgeOffsets = Array<label>(eo);
+        cd.edges = Array<Vec3>(edges);
+        cd.nCells = nc;
     }
-    return Array<Vec3>(force);
+    Array<Vec3> force(nc);
+    contactForceKernel(ctx.view().m, nc, delta_->internal().data(), gd.boundary().data(), deltaWet_, sigma_, g_,
+                       cd.cellFace.data(), cd.face.data(), cd.coeffs.data(), cd.edgeOffsets.data(), cd.edges.data(),
+                       force.data());
+    return force;
 }
 
 const fv::volScalarField* IsothermalFilmSolver::findExtraScalarField(const std::string& name) const {
@@ -643,6 +738,9 @@ void IsothermalFilmSolver::correctContinuityError() {
     const scalar* a = alpha_->internal().data();
     const scalar* a0 = alpha0_.data();
     const scalar* arp = alphaRhoPhi_->values().data();
+    const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+    const scalar dtC = static_cast<scalar>(time_->deltaT());
+    const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
     scalar* ce = contErr_.data();
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
@@ -657,6 +755,8 @@ void IsothermalFilmSolver::correctContinuityError() {
                 }
             }
             ce[c] = rDt * (r[c] * a[c] - r0[c] * a0[c]) + d / m.V[c];
+            // - (fvModels.source(rho, alpha) & alpha)
+            if (cs) ce[c] -= cs[c] / dtC - (er ? er[c] * r[c] * a[c] : scalar(0));
         });
 }
 
@@ -674,6 +774,16 @@ void IsothermalFilmSolver::continuityPredictor() {
             nb, VELA_LAMBDA(label b) {
                 if (film[b] == scalar(0) && vb[b] != scalar(0)) ab[b] = db[b] / vb[b];
             });
+        // OpenFOAM 13's `==`: fixed-value patches take the new values too
+        // (a turbulentInlet delta changes every step).
+        for (label i = 0; i < alpha_->nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&alpha_->patchField(i));
+            if (!mp || mp->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue) continue;
+            const label n = mp->size(), b0 = mp->boundaryStart();
+            if (n == 0) continue;
+            scalar* rv = mp->refValue().data();
+            parallel_for(n, VELA_LAMBDA(label k) { rv[k] = ab[b0 + k]; });
+        }
     }
     // fvm::ddt(rho, alpha) + fvc::div(alphaRhoPhi) == 0: a diagonal equation.
     {
@@ -684,6 +794,9 @@ void IsothermalFilmSolver::continuityPredictor() {
         const scalar* r0 = rho0_.data();
         const scalar* a0 = alpha0_.data();
         const scalar* arp = alphaRhoPhi_->values().data();
+        const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+        const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
+        const scalar dtS = static_cast<scalar>(time_->deltaT());
         scalar* a = alpha_->internal().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -698,8 +811,11 @@ void IsothermalFilmSolver::continuityPredictor() {
                         d += arp[f] * m.faceSign(c, f);
                     }
                 }
-                const scalar src = rDt * r0[c] * a0[c] * V - (d / V) * V;
-                a[c] = src / (rDt * r[c] * V);
+                scalar src = rDt * r0[c] * a0[c] * V - (d / V) * V;
+                if (cs) src += (cs[c] / dtS) * V;
+                // - fvm::Sp(rate rho, alpha) of the ejection
+                const scalar D = er ? rDt * r[c] * V + er[c] * r[c] * V : rDt * r[c] * V;
+                a[c] = src / D;
             });
     }
     log_ << "diagonal:  Solving for alpha, Initial residual = 0, Final residual = 0, No Iterations 0\n";
@@ -753,6 +869,28 @@ void IsothermalFilmSolver::momentumPredictor(bool final) {
         const Array<Vec3> F = contactForce();
         eqn->addSource(F, 1);
     }
+    if (ejRate_.size()) {
+        // - fvm::Sp(alpha rho rate, U) of the ejection
+        const scalar* er = ejRate_.data();
+        const scalar* a = alpha_->internal().data();
+        const scalar* r = rho_->internal().data();
+        scalar* D = eqn->ldu().diag().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) { D[c] += a[c] * r[c] * er[c] * m.V[c]; });
+    }
+    if (cloudTransferred_) {
+        // + the cloud's momentum source without its film-normal part.
+        const Vec3* cu = cloudU_.data();
+        const Vec3* n = nHat_.data();
+        const scalar dtC = static_cast<scalar>(time_->deltaT());
+        Vec3* S = eqn->source().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                Vec3 s = (cu[c] / dtC) * m.V[c];
+                s = s - n[c] * dotV(n[c], s);
+                S[c] += s;
+            });
+    }
     const double rf = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), final);
     if (rf > 0) eqn->relax(static_cast<scalar>(rf));
 
@@ -796,6 +934,7 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     // cell, after the other patches took their (previous) cell values.
     p_->correctBoundaryConditions();
     if (beforePe_) beforePe_();
+    addCloudPressure();
     fv::volScalarField sig(ctx, "sigma", sigma_, "calculated");
     fv::volScalarField lap = fv::fvc::laplacian(sig, *delta_, schemes_.laplacian("laplacian(sigma,delta)"));
     Array<scalar> q(nc), xs(nc);
@@ -813,14 +952,25 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
                 qq[c] = maxS(dotV(n[c], g), scalar(0)) * vb[c];
             });
     }
-    // alpha patches: zero snGrad for zeroGradient ones.
-    std::vector<scalar> zg(static_cast<std::size_t>(nb), scalar(0));
-    for (label i = 0; i < alpha_->nPatches(); ++i) {
-        const fv::PatchField<scalar>& pf = alpha_->patchField(i);
-        if (pf.type() != "zeroGradient") continue;
-        for (label k = 0; k < pf.size(); ++k) zg[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+    // alpha patches: zero snGrad for zeroGradient ones (1). On symmetry
+    // planes (2) every scalar's snGrad is zero (basicSymmetry::snGrad), for
+    // the stored boundary values of p (taken before the mappedFilmPressure
+    // patch updated the cells) too.
+    if (alphaSnGradMask_.size() != nb) {
+        std::vector<scalar> zg(static_cast<std::size_t>(nb), scalar(0));
+        for (label i = 0; i < alpha_->nPatches(); ++i) {
+            const fv::PatchField<scalar>& pf = alpha_->patchField(i);
+            if (pf.type() != "zeroGradient") continue;
+            for (label k = 0; k < pf.size(); ++k)
+                zg[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+        }
+        for (const Patch& pt : ctx.patches()) {
+            if (pt.type != "symmetry" && pt.type != "symmetryPlane") continue;
+            for (label k = 0; k < pt.size; ++k) zg[static_cast<std::size_t>(pt.start - ctx.nInternalFaces() + k)] = 2;
+        }
+        alphaSnGradMask_ = Array<scalar>(zg);
     }
-    Array<scalar> zgA(zg);
+    const Array<scalar>& zgA = alphaSnGradMask_;
     const scalar* x = xs.data();
     const scalar* pc = lap.internal().data();
     const scalar* pi = p_->internal().data();
@@ -837,7 +987,9 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
            *sr = t.snGradRho.data(), *sa = t.snGradAlpha.data(), *af = t.alphaf.data();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
-            const scalar dc = m.deltaCoeffs[f];
+            // OpenFOAM's uncorrected snGrad: nonOrthDeltaCoeffs inside
+            // (1/max(n.d, 0.05|d|): differs from 1/|d| where the film bends).
+            const scalar dc = f < m.nInternalFaces ? m.nonOrthDeltaCoeffs[f] : m.deltaCoeffs[f];
             gs[f] = dotV(g, m.Sf[f]);
             if (f < m.nInternalFaces) {
                 const label o = m.owner[f], n = m.neighbour[f];
@@ -859,6 +1011,10 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
             rf[f] = rb[b];
             pr[f] = qq[o];
             af[f] = ab[b];
+            if (zga[b] == scalar(2)) {
+                sp[f] = sr[f] = sa[f] = 0;
+                return;
+            }
             // (pe + pc) on the boundary: p's value plus the cell's pc.
             sp[f] = dc * ((pb[b] + (-pc[o])) - x[o]);  // pc = -lap
             sr[f] = dc * (rb[b] - ri[o]);
@@ -942,20 +1098,38 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                     r[c] = scalar(1) / a[c];
                     hb[c] = r[c] * h[c];
                 });
-            std::vector<scalar> fixedU(static_cast<std::size_t>(nb), scalar(0));
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.assignable()) continue;
-                for (label k = 0; k < pf.size(); ++k)
-                    fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+            // 1: U's value (not assignable); 2: a symmetry plane, where
+            // rAU*H() takes the constraint (its normal part removed).
+            if (fixedUMask_.size() != nb) {
+                std::vector<scalar> fixedU(static_cast<std::size_t>(nb), scalar(0));
+                for (label i = 0; i < U.nPatches(); ++i) {
+                    const fv::PatchField<Vec3>& pf = U.patchField(i);
+                    const bool sym = pf.type() == "symmetry" || pf.type() == "symmetryPlane";
+                    if (pf.assignable() && !sym) continue;
+                    for (label k = 0; k < pf.size(); ++k)
+                        fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] =
+                            pf.assignable() ? scalar(2) : scalar(1);
+                }
+                fixedUMask_ = Array<scalar>(fixedU);
             }
-            const Array<scalar> fx(fixedU);
+            const Array<scalar>& fx = fixedUMask_;
             const scalar* fxp = fx.data();
             const Vec3* ub = U.boundary().data();
             Vec3* hbb = HbyA.boundary().data();
             const label nInt = m.nInternalFaces;
             parallel_for(
-                nb, VELA_LAMBDA(label b) { hbb[b] = fxp[b] != scalar(0) ? ub[b] : hb[m.owner[nInt + b]]; });
+                nb, VELA_LAMBDA(label b) {
+                    const label f = nInt + b;
+                    const Vec3 hc = hb[m.owner[f]];
+                    if (fxp[b] == scalar(1)) {
+                        hbb[b] = ub[b];
+                    } else if (fxp[b] == scalar(2)) {
+                        const Vec3 n = m.Sf[f] / m.magSf[f];
+                        hbb[b] = hc - n * dotV(n, hc);
+                    } else {
+                        hbb[b] = hc;
+                    }
+                });
         }
         // alphaf, alpharAUf (constrained), phig, phi.
         Array<scalar> alphaf = t.alphaf.clone();
@@ -1034,12 +1208,17 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                 const scalar* r = rho_->internal().data();
                 const scalar* r0 = rho0_.data();
                 const scalar* a0 = alpha0_.data();
+                const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+                const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
+                const scalar dtC = static_cast<scalar>(time_->deltaT());
                 scalar* D = eqn.ldu().diag().data();
                 scalar* S = eqn.source().data();
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         D[c] += rDt * r[c] * m.V[c];
                         S[c] += rDt * r0[c] * a0[c] * m.V[c];
+                        if (cs) S[c] += (cs[c] / dtC) * m.V[c];
+                        if (er) D[c] += er[c] * r[c] * m.V[c];
                     });
             }
             const bool finalIter = finalCorr && no == nNonOrth;
@@ -1178,6 +1357,9 @@ void IsothermalFilmSolver::solveEnergy(bool final) {
         const scalar* r0 = rho0_.data();
         const scalar* h0 = he0_.data();
         const scalar* ce = contErr_.data();
+        const scalar* cs = cloudTransferred_ ? cloudHe_.data() : nullptr;
+        const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
+        const scalar dtC = static_cast<scalar>(time_->deltaT());
         scalar* D = eqn.ldu().diag().data();
         scalar* S = eqn.source().data();
         parallel_for(
@@ -1186,11 +1368,121 @@ void IsothermalFilmSolver::solveEnergy(bool final) {
                 D[c] += rDt * a[c] * r[c] * V;
                 S[c] += rDt * a0[c] * r0[c] * h0[c] * V;
                 D[c] -= ce[c] * V;
+                if (cs) S[c] += (cs[c] / dtC) * V;
+                if (er) D[c] += a[c] * r[c] * er[c] * V;
             });
     }
     const double rf = fv::relaxFactor(case_.fvSolution(), "equations", hn, final);
     if (rf > 0) eqn.relax(static_cast<scalar>(rf));
     logSolve(eqn.solve(linearSolver(final ? hn + "Final" : hn)));
+}
+
+void IsothermalFilmSolver::setCloudTransfer(const std::vector<scalar>& massByArea,
+                                            const std::vector<Vec3>& momentumByArea,
+                                            const std::vector<scalar>& energyByArea) {
+    // filmCloudTransfer::CloudToFilmTransferRate: the face values in the
+    // surface faces' cells, over VbyA (deltaT when used).
+    const label nc = ctx_->nCells();
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    if (static_cast<label>(massByArea.size()) != sp.size || static_cast<label>(momentumByArea.size()) != sp.size ||
+        static_cast<label>(energyByArea.size()) != sp.size)
+        throw std::logic_error("setCloudTransfer: wrong surface patch size");
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<scalar> vbya = VbyA_.toHost();
+    std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0)), e(a);
+    std::vector<Vec3> u(static_cast<std::size_t>(nc), Vec3{});
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        const auto j = static_cast<std::size_t>(k);
+        a[c] = massByArea[j] / vbya[c];
+        u[c] = momentumByArea[j] / vbya[c];
+        e[c] = energyByArea[j] / vbya[c];
+    }
+    cloudAlpha_.assign(a);
+    cloudU_.assign(u);
+    cloudHe_.assign(e);
+    cloudTransferred_ = true;
+    correctEjection_ = true;
+}
+
+void IsothermalFilmSolver::correctEjection() {
+    // dripping::correct: where the film hangs under its wall (nHat & -g >
+    // small) thicker than deltaStable, a parcel diameter from the
+    // distribution, and the rate (delta - deltaStable)/(deltaT delta) if
+    // the dripping mass beats minParticlesPerParcel parcels.
+    if (!ejection_ || !correctEjection_) return;
+    correctEjection_ = false;
+    const label nc = ctx_->nCells();
+    const std::vector<scalar> delta = delta_->internal().toHost();
+    const std::vector<scalar> rho = rho_->internal().toHost();
+    const std::vector<Vec3> nHat = nHat_.toHost();
+    const double deltaT = time_->deltaT();
+    const double piBy6 = 3.14159265358979323846 / 6;
+    const Vec3 mg = Vec3{} - g_;
+    std::vector<scalar> rate(static_cast<std::size_t>(nc), scalar(0));
+    ejDiameter_.assign(static_cast<std::size_t>(nc), 0.0);
+    for (label c = 0; c < nc; ++c) {
+        const auto k = static_cast<std::size_t>(c);
+        const double gnHat = double(dotV(nHat[k], mg));
+        if (gnHat > 1e-15 && double(delta[k]) > deltaStable_) {
+            const double ddelta = double(delta[k]) - deltaStable_;
+            const double massDrip = ddelta * double(rho[k]) * double(magSfH_[k]);
+            const double d = dripDist_.sample();
+            ejDiameter_[k] = d;
+            const double minMass = double(minParticlesPerParcel_) * double(rho[k]) * piBy6 * (d * d * d);
+            if (massDrip > minMass) rate[k] = static_cast<scalar>(ddelta / (deltaT * double(delta[k])));
+        }
+    }
+    ejRate_.assign(rate);
+}
+
+IsothermalFilmSolver::Ejected IsothermalFilmSolver::ejectedToCloud() const {
+    // filmCloudTransfer::ejectedMassToCloud etc.: the surface faces' cell
+    // values (V deltaT alpha rho rate; diameter, U, rho, T, Cp).
+    Ejected out;
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const MeshGeometry& g = ctx_->mesh().hostGeometry();
+    const std::vector<scalar> a = alpha_->internal().toHost();
+    const std::vector<scalar> r = rho_->internal().toHost();
+    const std::vector<scalar> T = thermo_->T().internal().toHost();
+    const std::vector<scalar> pc = p_->internal().toHost();
+    const std::vector<Vec3> U = U_->internal().toHost();
+    const std::vector<scalar> rate = ejRate_.size() ? ejRate_.toHost() : std::vector<scalar>(a.size(), scalar(0));
+    const double dt = time_->deltaT();
+    const thermo::ThermoProperties& tp = thermo_->properties();
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        out.mass.push_back(double(g.cellVolumes[c]) * dt * double(a[c]) * double(r[c]) * double(rate[c]));
+        out.d.push_back(ejDiameter_.empty() ? 0.0 : ejDiameter_[c]);
+        out.U.push_back(U[c]);
+        out.rho.push_back(double(r[c]));
+        out.T.push_back(double(T[c]));
+        out.Cp.push_back(double(tp.Cp(pc[c], T[c])));
+    }
+    return out;
+}
+
+void IsothermalFilmSolver::addCloudPressure() {
+    // pe(): p.internalField() += VbyA (nHat & fvModels.source(alpha, rho, U) & U).
+    if (!cloudTransferred_) return;
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const Vec3* cu = cloudU_.data();
+    const Vec3* n = nHat_.data();
+    const scalar* vb = VbyA_.data();
+    // (source & U) with the ejection: Su - alpha rho rate U.
+    const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
+    const scalar* a = alpha_->internal().data();
+    const scalar* r = rho_->internal().data();
+    const Vec3* U = U_->internal().data();
+    scalar* p = p_->internal().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            Vec3 s = cu[c] / dt;
+            if (er) s = s - U[c] * (a[c] * r[c] * er[c]);
+            p[c] += vb[c] * dotV(n[c], s);
+        });
+    p_->touch();
 }
 
 double IsothermalFilmSolver::maxDeltaT(scalar co) const {

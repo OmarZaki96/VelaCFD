@@ -67,9 +67,11 @@ public:
     // mappedFilmPressure and the fluid's mappedValue velocity.
     void setUpFilmSurfaces();
     struct FilmSurfaceLink;
+    void evolveRegionCloud(Region& r);
     std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
+    cht_detail::ExternalWall parseFoundationExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
     std::shared_ptr<cht_detail::HumidityWall> parseHumidityWall(Region& r, label patchi, const io::Dictionary& pd,
                                                                 const std::string& where);
@@ -97,6 +99,7 @@ private:
     // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
     // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
     std::set<std::string> filmRegionNames_;
+    bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
     // A stop the external program asked for (v1912 Time::stopAt): writeNow

@@ -10,6 +10,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "fa_solver_common.hpp"
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
 #include "vela/io/notices.hpp"
@@ -21,96 +22,7 @@ namespace vela::solvers {
 
 using namespace vela::fa;  // P3 operators
 
-namespace {
-
-double cpuNow() { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; }
-
-std::string num(double v, int precision) {
-    std::string s;
-    io::appendScalar(s, v, precision);
-    return s;
-}
-
-io::DimensionSet dimsOf(std::initializer_list<double> e) {
-    io::DimensionSet d;
-    std::size_t i = 0;
-    for (double x : e) d.exponents[i++] = x;
-    return d;
-}
-
-functionObjects::AreaFieldValues scalarValues(const std::string& name, const std::vector<double>& v) {
-    return {name, 1, v};
-}
-functionObjects::AreaFieldValues vectorValues(const std::string& name, const std::vector<fa::P3>& v) {
-    functionObjects::AreaFieldValues f{name, 3, {}};
-    f.values.reserve(3 * v.size());
-    for (const fa::P3& x : v) f.values.insert(f.values.end(), x.begin(), x.end());
-    return f;
-}
-
-// After the first time step: entries no code has read are reported (and
-// stop the run under -strict).
-void reportNotices(std::ostream& log, bool& scanned) {
-    if (scanned) return;
-    scanned = true;
-    io::notices().scanUnread();
-    io::notices().report(log);
-}
-// faSchemes::read reads each section's default (and fluxRequired) whether
-// or not a term falls back on it.
-void readSchemeDefaults(const io::Dictionary& faSchemes) {
-    for (const char* sec : {"ddtSchemes", "d2dt2Schemes", "interpolationSchemes", "divSchemes", "gradSchemes",
-                            "lnGradSchemes", "laplacianSchemes", "fluxRequired"}) {
-        const io::Entry* e = faSchemes.findEntry(sec);
-        if (!e || !e->isDict()) continue;
-        if (std::string(sec) == "fluxRequired") {
-            for (const std::string& k : e->dict().keys()) (void)e->dict().lookupStream(k);
-        } else if (e->dict().found("default")) {
-            (void)e->dict().lookupStream("default");
-        }
-    }
-}
-void markUsedTree(const io::Entry& e) {
-    e.markUsed();
-    if (e.isDict())
-        for (const std::string& k : e.dict().keys()) markUsedTree(*e.dict().findEntry(k));
-}
-// What OpenFOAM's solution class reads when fvSolution/faSolution is
-// constructed: the solvers dictionary (looked up per field later) and the
-// relaxation factors, all of them.
-void readSolutionCommon(const io::Dictionary& d) {
-    if (const io::Entry* e = d.findEntry("solvers")) e->markUsed();
-    if (const io::Entry* e = d.findEntry("relaxationFactors")) markUsedTree(*e);
-}
-// Reads system/<name> into `d` (a member, so the unread scan can see it).
-void readSystemDict(const io::Case& c, const char* name, io::Dictionary& d) {
-    const std::string path = c.dir() + "/system/" + name;
-    d = io::readDictionary(path, c.parseOptions());
-    io::notices().watch(d, path);
-}
-
-// Time at the start time: a restart continues OpenFOAM's time index (and,
-// with adjustTimeStep, the written time step) from <time>/uniform/time.
-std::unique_ptr<RunTime> startRunTime(const io::Case& c, const io::TimeDir& t0) {
-    const io::ControlDict& control = c.control();
-    long long index = 0;
-    double dt = 0, dt0 = 0;
-    const std::string tf = c.dataDir() + "/" + t0.name + "/uniform/time";
-    if (io::fileExists(tf)) {
-        io::ParseOptions po;
-        po.caseDir = c.dir();
-        const io::Dictionary d = io::readDictionary(tf, po);
-        std::int64_t idx = 0;
-        if (d.readIfPresent("index", idx)) index = std::max<long long>(0, idx);
-        d.readIfPresent("deltaT", dt);
-        d.readIfPresent("deltaT0", dt0);
-    }
-    auto t = std::make_unique<RunTime>(control, t0.value, index);
-    if (control.dict.getOrDefault<bool>("adjustTimeStep", false) && dt > 0) t->setRestartDeltaT(dt, dt0 > 0 ? dt0 : dt);
-    return t;
-}
-
-}  // namespace
+using namespace fa_common;
 
 SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log, bool sphere)
     : log_(log), case_(caseDir), sphere_(sphere) {
@@ -274,23 +186,6 @@ void SurfactantSolver::postProcess(const std::vector<std::string>&) {
 namespace {
 
 constexpr const char* kFilm = "liquidFilmFoam";
-
-// solution::relaxEquation / equationRelaxationFactor of faSolution: the
-// "equations" sub-dictionary, or the flat relaxationFactors dictionary
-// (v1912 backward-compatible form); the field name, else "default".
-double equationRelaxation(const io::Dictionary& faSolution, const std::string& field) {
-    const io::Entry* r = faSolution.findEntry("relaxationFactors");
-    if (!r || !r->isDict()) return 0;
-    const io::Dictionary* d = &r->dict();
-    if (const io::Entry* eq = d->findEntry("equations"); eq && eq->isDict()) {
-        d = &eq->dict();
-    } else if (const io::Entry* fl = d->findEntry("fields"); fl && fl->isDict()) {
-        return 0;  // only field relaxation given: no equation relaxation
-    }
-    if (d->found(field)) return d->get<double>(field);
-    if (d->found("default")) return d->get<double>("default");
-    return 0;
-}
 
 // loopControl(runTime, faSolution, "solution"): the number of iterations
 // at this time (enabled, timeStart, timeEnd), 0 when off.

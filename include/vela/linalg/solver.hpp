@@ -189,5 +189,10 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c);
+// OpenFOAM's serial PCG (DIC, diagonal or no preconditioner) on the host,
+// face loops in face order: OpenFOAM v1912's iterates exactly, for
+// utilities that must follow its path (not its tolerance only). Throws for
+// other solvers and for matrices with interface couplings.
+std::unique_ptr<LinearSolver> makeSequentialSolver(const SolverControls& c);
 
 }  // namespace vela::linalg

@@ -1,1 +1,0 @@
-- `vela objToVTK`: convert an OBJ line file to legacy VTK, matching OpenFOAM v1912 byte for byte.

@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/notices.hpp"
 
-#include "vela/io/file_handler.hpp"
-
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -11,6 +9,7 @@
 #include <set>
 
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -94,7 +93,7 @@ std::string Notices::relative(const std::string& file) const {
     if (fs::path(file).is_relative() && file.rfind(caseDir_, 0) != 0) return file;
     std::error_code ec;
     const fs::path rel = fs::relative(fs::absolute(fs::path(file), ec), fs::absolute(fs::path(caseDir_), ec), ec);
-    if (ec || rel.empty() || rel.native().rfind("..", 0) == 0) return file;
+    if (ec || rel.empty() || rel.generic_string().rfind("..", 0) == 0) return file;
     return rel.generic_string();
 }
 
@@ -361,6 +360,7 @@ bool knownLibraries(const Entry& e) {
                                                     "rigidBodyMeshMotion",
                                                     "sixDoFRigidBodyMotion",
                                                     "snappyHexMesh",
+                                                    "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
                                                     "liquidPropertiesFvPatchFields",
@@ -380,7 +380,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking) {
+                      bool interfaceTracking, bool meshToMesh) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -397,9 +397,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (!vof || field != "p")
                 refuse("fvConstraints", fo.source + ": bound of " + field +
                                             " is supported only on p with the compressibleVoF solver");
-        if (!fo.vofCavitation.empty() && !vof)
-            refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
-                                   " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
+        for (std::size_t i = 0; i < fo.vofCavitation.size(); ++i) {
+            // compressible::VoFCavitation is compressibleVoF's, VoFCavitation
+            // incompressibleVoF's (OpenFOAM 13 has no other).
+            const std::string& t = fo.vofCavitationTypes[i];
+            const std::string want = t == "VoFCavitation" ? "incompressibleVoF" : "compressibleVoF";
+            if (control.getOrDefault<std::string>("solver", "") != want)
+                refuse("fvModels", fo.source + ": " + fo.vofCavitation[i].first + " (" + t +
+                                       ") is supported only with the " + want + " solver");
+        }
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
@@ -449,7 +455,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
         // distributor alone only rebalances a decomposed run's processors
         // (the mesh and the solution are the same).
-        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        // A refiner kept with a motion (readDynamicMeshDict) is read by
+        // solvers that both move and refine meshes.
+        // A solver that swaps meshes but does not refine them takes only the
+        // meshToMesh topology changer.
+        const Dictionary* topo = d.findDict("topoChanger");
+        const bool meshSwap = meshToMesh && topo && topo->getOrDefault<std::string>("type", "") == "meshToMesh";
+        const bool movingRefiner =
+            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && (refiningMesh || meshSwap);
+        const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
             notices().ignored("constant/dynamicMeshDict", "distributor",
@@ -478,8 +492,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // directory under its -roots root.)
         int nProc = fileHandler::nProcessors(c.string());
         if (!fileHandler::settings().roots.empty() || fileHandler::staging()) {
-            const bool missing =
-                !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
+            const bool missing = !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
             nProc = parallel::any(missing) ? 0 : parallel::nRanks();
         }
         if (nProc == 0)
