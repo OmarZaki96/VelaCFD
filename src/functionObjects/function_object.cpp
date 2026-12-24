@@ -217,9 +217,11 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
     }
 }
 
-std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names) const {
+std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing) const {
     const auto& patches = host_.context().patches();
     const auto& info = host_.caseRef().meshExtras().patches;
+    bool anyGroups = false;
+    for (const auto& pi : info) anyGroups = anyGroups || !pi.groups.empty();
     std::vector<bool> sel(patches.size(), false);
     for (const auto& n : names) {
         const bool isRegex = n.find_first_of(".*+?[](){}|^$\\") != std::string::npos;
@@ -235,6 +237,15 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
                 sel[i] = true;
                 any = true;
             }
+        }
+        if (!any && warnMissing) {
+            host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
+                           "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
+                           "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
+                        << (anyGroups ? "1112\n    Cannot find any patch or group names"
+                                      : "1118\n    Cannot find any patch names")
+                        << " matching " << (isRegex ? "\"" + n + "\"" : n) << "\n";
+            continue;
         }
         if (!any) throw std::runtime_error("function object " + name_ + ": no patch matches \"" + n + "\"");
     }

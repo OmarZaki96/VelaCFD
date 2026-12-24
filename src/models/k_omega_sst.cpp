@@ -535,13 +535,15 @@ void KOmegaSST::correct(bool finalIter) {
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     {
         strainRate(gradU, S2);
+        const bool sigma = sigmaS2(gradU, S2);
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
+        const scalar* s2 = S2.internal().data();
         scalar* g0 = GbyNu0.data();
         scalar* g = G.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                g0[c] = devTwoSymmDdot(gu[c]);
+                g0[c] = sigma ? s2[c] : devTwoSymmDdot(gu[c]);
                 g[c] = ni[c] * g0[c];
             });
     }

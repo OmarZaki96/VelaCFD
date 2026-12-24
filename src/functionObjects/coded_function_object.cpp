@@ -37,6 +37,21 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
     if (const std::string dir = host.caseRef().dir() + "/"; file.rfind(dir, 0) == 0) file.erase(0, dir.size());
     src.where = file + ", functions/" + name_;
     src.caseDir = host.caseRef().dir();
+    // Sub-dictionaries (coeffs, codeContext, ...) hold data for the code,
+    // which reads what it needs: their entries are not reported as unread.
+    {
+        auto markAll = [](const io::Dictionary& d, auto& self) -> void {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) self(e->dict(), self);
+            }
+        };
+        for (const io::Entry* e : dict.entries())
+            if (e->isDict()) {
+                e->markUsed();
+                markAll(e->dict(), markAll);
+            }
+    }
     io::notices().ignored(dict, "codeOptions",
                           "VelaCFD compiles the code against its own interface header; compiler options for "
                           "OpenFOAM libraries do not apply");
@@ -144,7 +159,7 @@ int CodedFunctionObject::lookupField(void* host, const char* name, int* nc, cons
 
 int CodedFunctionObject::writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                                       const double* dims, int runField) {
-    return self(host)->write(name, nc, cells, boundary, dims, runField != 0);
+    return self(host)->write(name, nc, cells, boundary, dims, runField);
 }
 
 int CodedFunctionObject::storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary) {
@@ -163,7 +178,17 @@ double CodedFunctionObject::userTimeCb(void* host, double t, int toUser) {
 
 const char* CodedFunctionObject::dictEntryCb(void* host, const char* key) {
     CodedFunctionObject& s = *self(host);
-    const io::Entry* e = s.dict_.findEntry(key);
+    // Scoped keys: "a/b" looks b up in sub-dictionary a; "a/" asks whether
+    // sub-dictionary a exists (an empty text when it does).
+    std::string k = key;
+    const io::Dictionary* d = &s.dict_;
+    for (std::size_t slash; (slash = k.find('/')) != std::string::npos;) {
+        d = d->findDict(k.substr(0, slash));
+        if (!d) return nullptr;
+        k.erase(0, slash + 1);
+    }
+    if (k.empty()) return "";
+    const io::Entry* e = d->findEntry(k);
     if (!e || e->isDict()) return nullptr;
     e->markUsed();
     s.buffers_->dictTexts.push_back(io::toString(e->stream()));
@@ -301,8 +326,12 @@ int CodedFunctionObject::store(const char* name, int nc, const double* cells, do
 }
 
 int CodedFunctionObject::write(const char* name, int nc, const double* cells, const double* boundary,
-                               const double* dims, bool runField) {
+                               const double* dims, int mode) {
     const fv::FvContext& ctx = host_.context();
+    // mode 1: a field of the run; 2: a new field with zeroGradient patches
+    // (evaluated here); 0: calculated patches with the code's values.
+    const bool runField = mode == 1;
+    const bool zeroGradient = mode == 2;
     if (runField) {
         // Written with its own boundary conditions (types of the start
         // time's file when there is one).
@@ -329,12 +358,15 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
     io::DimensionSet d;
     for (int i = 0; i < 7; ++i) d.exponents[static_cast<std::size_t>(i)] = dims[i];
     if (nc == 1) {
-        fv::volScalarField f(ctx, name, scalar(0), "calculated");
+        fv::volScalarField f(ctx, name, scalar(0), zeroGradient ? "zeroGradient" : "calculated");
         std::vector<scalar> in(nCells), b(nB);
         for (std::size_t i = 0; i < nCells; ++i) in[i] = static_cast<scalar>(cells[i]);
         for (std::size_t i = 0; i < nB; ++i) b[i] = static_cast<scalar>(boundary[i]);
         f.setInternal(in);
-        f.boundary().assign(b);
+        if (zeroGradient)
+            f.correctBoundaryConditions();
+        else
+            f.boundary().assign(b);
         writeField(solvers::toFieldData(f, d));
     } else {
         std::vector<Vec3> in(nCells), b(nB);
@@ -343,9 +375,12 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
         };
         for (std::size_t i = 0; i < nCells; ++i) in[i] = vec(cells + 3 * i);
         for (std::size_t i = 0; i < nB; ++i) b[i] = vec(boundary + 3 * i);
-        fv::volVectorField f(ctx, name, Vec3{}, "calculated");
+        fv::volVectorField f(ctx, name, Vec3{}, zeroGradient ? "zeroGradient" : "calculated");
         f.setInternal(in);
-        f.boundary().assign(b);
+        if (zeroGradient)
+            f.correctBoundaryConditions();
+        else
+            f.boundary().assign(b);
         writeField(solvers::toFieldData(f, d));
     }
     return 1;

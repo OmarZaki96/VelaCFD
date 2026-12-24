@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -17,7 +18,9 @@ namespace vela::functionObjects {
 
 // XML PolyData (.vtp) as OpenFOAM v1912's vtk surface writer: Float32
 // points and values, Int32 polygons, six numbers to a line in ascii, one
-// base64 block (8-byte size, then the data) in binary.
+// base64 block (8-byte size, then the data) in binary. connSizeFactor
+// scales the connectivity block's size header (OpenFOAM v2412's
+// vtk::surfaceWriter reports it times sizeof(label)).
 struct VtpArray {
     std::string name;
     std::size_t nc;
@@ -26,6 +29,6 @@ struct VtpArray {
 
 void writeVtp(const std::filesystem::path& path, const std::string& timeName, double time, int P, bool ascii,
               const std::vector<Vec3>& points, const std::vector<label>& conn, const std::vector<label>& offsets,
-              bool pointData, const std::vector<VtpArray>& arrays);
+              bool pointData, const std::vector<VtpArray>& arrays, std::uint64_t connSizeFactor = 1);
 
 }  // namespace vela::functionObjects

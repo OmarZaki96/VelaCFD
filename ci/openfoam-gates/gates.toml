@@ -307,6 +307,13 @@ script = "tests/functionObjects/cylindrical_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "includeFunc"
+title = "OpenFOAM.com #includeFunc templates (etc and <case>/system, positional and named arguments) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/include_func_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412RegionSize"
 title = "regionSizeDistribution in an OpenFOAM v2412 case (raw and gnuplot set writers, pi d^3/6 droplet volume) against stored v2412 output"
 shard = "solvers-2"
@@ -948,6 +955,48 @@ script = "tests/io/file_handler_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "ami2412"
+title = "OpenFOAM v2412 cyclicAMI weights and combined-wall near-wall distance (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/ami2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "periodicAmi2412"
+title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/periodic_ami2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "des2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch), turbulenceFields fd/LESRegion and Curle (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/des2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "fieldAverage2412"
+title = "OpenFOAM v2412 windowed fieldAverage (exact and approximate windows, windowName, useNamePrefix) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/field_average2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "forces2412"
+title = "OpenFOAM v2412 forces and forceCoeffs (coordinate systems, file layout, write times, coefficient selection) against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/forces2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "les2412"
+title = "OpenFOAM v2412 wall distance on non-wall patches, DeltaOmegaTilde/SLADelta, useSigma and IDDES fe (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/les2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "redistributePar"
 title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct"
 shard = "heat-a"
@@ -1544,7 +1593,7 @@ estimate = 20
 
 [[gate]]
 name = "cavitating"
-title = "Cavitation (cavitatingFoam)"
+title = "Cavitation (cavitatingFoam, cavitatingDyMFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
@@ -1642,7 +1691,7 @@ estimate = 3
 
 [[gate]]
 name = "movingSampling"
-title = "probes and surfaces on a moving mesh validation against OpenFOAM"
+title = "probes and surfaces on a moving mesh (invariant surfaces, per-surface surfaceFormat) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/functionObjects/moving_sampling_openfoam_validation.sh"
 estimate = 20

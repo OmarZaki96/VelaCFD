@@ -110,11 +110,10 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     }
     const std::size_t first = i;
     // skewCorrected <scheme>: OpenFOAM adds an explicit skewness correction
-    // to the inner scheme. Only one v1912 tutorial uses it
-    // (contaminatedDroplet2D); it is taken as the inner scheme alone.
+    // to the inner scheme (fv_ops.cpp convectionScheme).
+    bool skew = false;
     if (t[i] == "skewCorrected") {
-        io::notices().approximated("system/fvSchemes", entry,
-                                   "skewCorrected is evaluated as its inner scheme (no skewness correction)");
+        skew = true;
         if (++i >= t.size()) bad("interpolation", entry);
     }
     std::string n = t[i];
@@ -178,6 +177,7 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.gradName = i + 1 < t.size() ? t[i + 1] : "grad";
         ++nUsed;
     }
+    s.skewCorrected = skew;
     if (used) *used = nUsed;
     return s;
 }

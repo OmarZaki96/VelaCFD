@@ -338,8 +338,17 @@ with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
 Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated), and `window`
-averages stop the run with `unsupported [fieldAverageWindow]`.
+averages of an earlier one (reported as approximated).
+
+In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
+`approximate` (the weight becomes dt/w once the averaging time exceeds the
+window) or `exact` (the fields of the steps inside the window are kept and
+averaged exactly, as v2412's fieldAverageItem, on a time or iteration
+base), `windowName` (the means become `<field>Mean_<windowName>`) and
+`useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
+fieldAverage2412). An exact window refuses `allowRestart yes` (the
+intermediate window fields are not written) and `prime2Mean`; in other
+cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
 With `subRegion <surfaces object>.<surface>` the fields sampled on a stored
 surface (a `surfaces` function object with `store true`, before this one)
@@ -1081,6 +1090,17 @@ values from each processor's own faces.
   value is a copy, as v1912. The field exists from the first execute, so a
   probes object asking for it opens its file in that time's directory
   (`probes/<first step>/Curle`), as v1912.
+  In a case with an OpenFOAM v2412 banner, `Curle` is v2412's: the
+  acoustic pressure `p(Curle)` = sum over the patch faces of
+  `(p/|r|^2 + dp/dt/(c0 |r|)) Sf.r/|r|` / (4 pi), at `observerPositions`
+  (`input point`) or at the face centres of a surface file (`input
+  surface`, `surface <file>.obj|.stl`), written per time step as
+  `postProcessing/<name>/<start>/observer<i>.dat` (`output point`) or as a
+  collated EnSight series `postProcessing/<name>/surface/` (`output
+  surface`, `surfaceType ensight`; other surface writers and uncollated
+  EnSight are refused). dp/dt on the patches is `fvc::ddt(p)` on old
+  values of p that start as copies when first asked for (v2412's backward
+  takes deltaT0 = GREAT on the first time step only). Gate `des2412`.
 - `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
   `result`), the field plus `magPerturbation` times a random unit
   direction in each cell (a sign for scalars). The random numbers are

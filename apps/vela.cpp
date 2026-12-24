@@ -262,6 +262,7 @@ enum class Kind {
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
     cavitating,
+    cavitatingDyM,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -374,6 +375,7 @@ const std::vector<Application> applications = {
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"cavitatingFoam", Kind::cavitating,
      "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
+    {"cavitatingDyMFoam", Kind::cavitatingDyM, "cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -886,6 +888,7 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
         throw std::runtime_error("VELA_OPENFOAM_DIALECT must be v1912 or v2412, not '" + forced + "'");
     const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
     io::setEsiVersion(version);
+    io::readOptimisationSwitches(caseDir);
     // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
     // where they differ from v1912's (wall distance across touching wall
     // patches, ...).
@@ -951,6 +954,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str(), out);
             case Kind::cavitating:
                 return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str(), out);
+            case Kind::cavitatingDyM:
+                return apps::runSolver<solvers::CavitatingDyMSolver>(o, label.c_str(), out);
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str(), out);
             case Kind::rhoSimple:
@@ -1202,6 +1207,7 @@ int main(int argc, char** argv) {
         } else {
             // An ESI case's banner release (v2412 forms).
             io::setEsiVersion(io::esiBannerVersion(caseDir));
+            io::readOptimisationSwitches(caseDir);
         }
     }
     if (argc > 1 && std::string(argv[1]) == "ensemble") {

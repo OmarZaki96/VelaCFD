@@ -86,6 +86,11 @@ int esiBannerVersion(const std::string& caseDir);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);
+// OptimisationSwitches of the case's controlDict that change v2412 results:
+// useCombinedWallPatch (cellDistFuncs, default 1). Read when a command
+// starts.
+void readOptimisationSwitches(const std::string& caseDir);
+bool useCombinedWallPatch();
 int esiVersion();
 // The steady OpenFOAM Foundation run maps to a solver that runs every
 // PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
