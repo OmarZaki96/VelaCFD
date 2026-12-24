@@ -61,7 +61,9 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         io::refuse(alg, std::string(app) + ": consistent is not supported yet");
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
     // (reactingParcelFoam: correctPressurePRgh).
-    legacyPressure_ = !rhoThermo && !buoyant;
+    // OpenFOAM Foundation's multicomponentFluid takes the fluid module's
+    // corrector (rhoPimpleFoam's form) whatever the thermo.
+    legacyPressure_ = !rhoThermo && !buoyant && !io::foundationDialect();
     if (!buoyant) setupRadiationOption();
 }
 

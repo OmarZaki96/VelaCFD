@@ -1,0 +1,29 @@
+0: T U p 
+0.02: T uniform 
+0.04: T uniform 
+0.048: uniform 
+mixingQuality = 0
+mixingQuality = 0.15123043668926
+mixingQuality = 0.229602699672172
+mixingQuality = 0.288854313618111
+mixingQuality = 0.338526662439716
+mixingQuality = 0.382098003709771
+mixingQuality = 0.421273465409308
+mixingQuality = 0.457029753873133
+mixingQuality = 0.4899842976176
+mixingQuality = 0.520555821811919
+mixingQuality = 0.549044343909557
+mixingQuality = 0.575674989154748
+mixingQuality = 0.6006236642383
+mixingQuality = 0.624032838953671
+mixingQuality = 0.646021583328376
+mixingQuality = 0.666692111418712
+mixingQuality = 0.686134130022418
+mixingQuality = 0.704427776187005
+mixingQuality = 0.721645632834483
+mixingQuality = 0.737854135147603
+mixingQuality = 0.753114570682869
+mixingQuality = 0.767483806403295
+mixingQuality = 0.781014830688863
+mixingQuality = 0.793757168855006
+mixingQuality = 0.805757211247555

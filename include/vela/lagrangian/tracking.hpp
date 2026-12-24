@@ -20,6 +20,7 @@
 // in OpenFOAM's numbering (TrackMeshView).
 
 #include <cmath>
+#include <limits>
 
 #include "vela/core/config.hpp"
 #include "vela/core/vector.hpp"
@@ -86,6 +87,10 @@ struct TrackMeshView {
     // factor, muH = 1/detA unless detA <= 0, and a tet face is hit only
     // where Tx1 < -detA*SMALL (v1912: any normal negative Tx1).
     bool v2412Hits = false;
+    // OpenFOAM 13 (tracking::toStationaryTri): no negative-space factor,
+    // displacement components below |det A| machine epsilon are not hits,
+    // and a degenerate tet only advances the step fraction.
+    bool of13 = false;
 };
 
 // Particle position state: barycentric coordinates in the tet (cell,
@@ -179,6 +184,16 @@ VELA_HD inline Vec3 position(const TrackMeshView& m, const TrackState& s) {
     return {baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y), baryDot(c.z, b.z, v1.z, v2.z, s.y)};
 }
 
+// particle::position as OpenFOAM writes it: at the end of the step
+// (stepFraction 1) from the current mesh even when it moves.
+VELA_HD inline Vec3 positionAtEnd(const TrackMeshView& m, const TrackState& s) {
+    if (!m.moving || s.stepFraction != scalar(1)) return position(m, s);
+    label tri[3];
+    faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
+    const Vec3 c = m.cellCentres[s.cell], b = m.points[tri[0]], v1 = m.points[tri[1]], v2 = m.points[tri[2]];
+    return {baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y), baryDot(c.z, b.z, v1.z, v2.z, s.y)};
+}
+
 VELA_HD inline Vec3 crossOF(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
@@ -212,7 +227,7 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     const Vec3 bd = A_d - A_b;
     const scalar detA = dotOF(ab, crossOF(ac, ad));
     const Vec3 Ta = crossOF(bd, bc), Tb = crossOF(ac, ad), Tc = crossOF(ad, ab), Td = crossOF(ab, ac);
-    const scalar fac = (detA >= 0 || m.v2412Hits) ? scalar(1) : kNegativeSpaceDisplacementFactor;
+    const scalar fac = (detA >= 0 || m.v2412Hits || m.of13) ? scalar(1) : kNegativeSpaceDisplacementFactor;
     const Vec3 fx1 = fac * x1;
     Bary Tx1;
     Tx1.a = dotOF(fx1, Ta);
@@ -220,18 +235,30 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     Tx1.c = dotOF(fx1, Tc);
     Tx1.d = dotOF(fx1, Td);
     int iH = -1;
-    scalar muH = m.v2412Hits ? (detA <= 0 ? kTrackVGreat : scalar(1) / detA)
-                             : ((std::isnormal(detA) && detA <= 0) ? kTrackVGreat : scalar(1) / detA);
+    constexpr scalar kVSmall13 = std::numeric_limits<scalar>::min();
+    constexpr scalar kVGreat13 = std::numeric_limits<scalar>::max() / 10;
+    constexpr scalar kSmall13 = std::numeric_limits<scalar>::epsilon();
+    scalar muH = m.of13        ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
+                 : m.v2412Hits ? (detA <= 0 ? kTrackVGreat : scalar(1) / detA)
+                               : ((std::isnormal(detA) && detA <= 0) ? kTrackVGreat : scalar(1) / detA);
     const scalar hitTol = -detA * kTrackSmall;
     for (int i = 0; i < 4; ++i) {
         const scalar t = Tx1[i];
-        if (m.v2412Hits ? (t < hitTol) : (std::isnormal(t) && t < 0)) {
+        const bool hit = m.of13        ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13
+                         : m.v2412Hits ? t < hitTol
+                                       : std::isnormal(t) && t < 0;
+        if (hit) {
             const scalar mu = -y0[i] / t;
             if (0 <= mu && mu < muH) {
                 iH = i;
                 muH = mu;
             }
         }
+    }
+    if (m.of13 && iH == -1 && muH == kVGreat13) {
+        s.stepFraction += fraction;
+        tetTri = -1;
+        return scalar(0);
     }
     Bary yH;
     yH.a = y0.a + muH * Tx1.a;
@@ -454,7 +481,8 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
 
 VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction, int& tetTri,
                                  bool& ok) {
-    return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok) : trackToStationaryTri(m, s, x1, fraction, tetTri);
+    return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok)
+                    : trackToStationaryTri(m, s, x1, fraction, tetTri);
 }
 
 // particle::currentTimeFraction.
