@@ -202,6 +202,13 @@ script = "tests/compressible/adiabatic_validation.sh"
 estimate = 33
 
 [[gate]]
+name = "adiabaticDES"
+title = "rhoPimpleAdiabaticFoam with SpalartAllmarasDDES, Spalding walls and pressureInletOutletVelocity, against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/adiabatic_des_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "sonicLiquid"
 title = "Compressible-liquid solver validation against OpenFOAM"
 shard = "multiphase-b"
