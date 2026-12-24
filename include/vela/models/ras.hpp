@@ -116,6 +116,12 @@ std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 // patches). With couplings (from buildCouplings), the wave crosses cyclic
 // patches like OpenFOAM's FaceCellWave, carrying the wall point through the
 // patch transform.
+// The step that creates a field's old level: OpenFOAM copies the field at
+// its first oldTime() call (in the equation's ddt), after the wall function
+// has set the wall cells, so the old level (written as <name>_0) holds the
+// wall-cell values. Copies them into the fresh old level (once).
+void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w);
+
 struct WallDistance {
     std::vector<scalar> cells;          // [nCells]
     std::vector<scalar> boundary;       // [nBoundaryFaces]

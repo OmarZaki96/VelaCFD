@@ -252,6 +252,8 @@ private:
 
     std::string rhoName_ = "rho", solver_ = "Newmark";
     double rhoInf_ = 1, aRelax_ = 1, aDamp_ = 1;
+    // v2412: accelerationRelaxation is a Function1 of time.
+    std::unique_ptr<fv::Function1<scalar>> aRelaxFn_;
     // v2412 cOfGdisplacement: the displacement name and the body whose
     // frame origin (cCofR(bodyIdCofG)) it follows.
     std::string displacementName_;
@@ -446,7 +448,10 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     // v1912 reads rho from the coefficients and rhoInf from the dictionary itself.
     rhoName_ = c.getOrDefault<std::string>("rho", "rho");
     if (rhoName_ == "rhoInf") rhoInf_ = dict.found("rhoInf") ? dict.get<scalar>("rhoInf") : c.get<scalar>("rhoInf");
-    aRelax_ = c.getOrDefault<scalar>("accelerationRelaxation", 1);
+    if (io::v2412Dialect() && c.found("accelerationRelaxation"))
+        aRelaxFn_ = fv::Function1<scalar>::New("accelerationRelaxation", c);
+    else
+        aRelax_ = c.getOrDefault<scalar>("accelerationRelaxation", 1);
     nIter_ = c.getOrDefault<label>("nIter", 1);
     if (nIter_ < 1) throw std::runtime_error(c.path() + "/nIter: must be at least 1");
     // accelerationDamping: v2412 scales the relaxed acceleration by it.
@@ -687,8 +692,9 @@ void RigidBodyMotion::solveStep(double dt, const std::vector<Vec3>& fluidForce, 
             Mo[fb] = vadd(Mo0[fb], vcross(vsub(forceOrigins_[fb], k[forceBodies_[fb]].o), F[fb]));
         return Mo;
     };
+    const scalar aRelax = aRelaxFn_ ? aRelaxFn_->value(time_) : aRelax_;
     const auto relax = [&](const Vn& a) {
-        for (std::size_t i = 0; i < n; ++i) qdd_[i] = aDamp_ * (aRelax_ * a[i] + (1 - aRelax_) * qdd_[i]);
+        for (std::size_t i = 0; i < n; ++i) qdd_[i] = aDamp_ * (aRelax * a[i] + (1 - aRelax) * qdd_[i]);
     };
     if (solver_ == "Newmark") {
         relax(dynamics(q_, qd_, F, moments(q_, qd_)));

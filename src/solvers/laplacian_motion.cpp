@@ -1861,11 +1861,22 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // OpenFOAM 13 (fvPatchDistWave::calculate) takes the wave's cell
         // distances without the near-wall correction, and the boundary faces
         // their owner cell's (zeroGradient y).
+        // OpenFOAM v2412 (patchDistMethod::patchTypes) keeps the wave's face
+        // distances on the listed patches only (fixedValue); the other
+        // patches' y is zeroGradient, so their faces take the owner cell's
+        // (corrected) distance.
         const bool of13 = io::foundationDialect();
+        const bool v2412 = io::v2412Dialect();
+        std::vector<char> listed(static_cast<std::size_t>(nF) - static_cast<std::size_t>(nIn), 0);
+        for (const Patch& p : mesh.patches)
+            if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
+                for (label f = p.start; f < p.start + p.size; ++f) listed[static_cast<std::size_t>(f - nIn)] = 1;
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
-            yf[f] = f < nIn ? interpolate(y.cells, f) : of13 ? y.cells[mesh.owner[f]] : y.boundary[f - nIn];
+            yf[f] = f < nIn                                                         ? interpolate(y.cells, f)
+                    : of13 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
+                                                                                    : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {

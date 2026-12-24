@@ -389,6 +389,7 @@ void VolField<T>::storeOldTime() {
         oldOld_ = std::move(old_);
         oldOldB_ = std::move(oldB_);
     }
+    freshOld_ = nOld_ == 0;
     old_ = internal_.clone();
     oldB_ = boundary_.clone();
     nOld_ = nOld_ >= 1 ? 2 : 1;

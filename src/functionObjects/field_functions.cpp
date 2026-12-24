@@ -1189,6 +1189,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (weightField_ == "none") weightField_.clear();
     }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
+    // writeTotalArea: an OpenFOAM 2.x keyword that v1912, v2412 and
+    // OpenFOAM 13 all ignore (the oscillatingBox tutorials still set it).
+    if (const io::Entry* e = dict.findEntry("writeTotalArea")) e->markUsed();
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
         io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
