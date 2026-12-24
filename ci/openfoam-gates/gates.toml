@@ -1187,7 +1187,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationNonConformal"
-title = "OpenFOAM 13 non-conformal couples (stitched static and moving meshes, fan jump, kEpsilon walls on a sliding couple, rotated couples on a periodic sector, incompressibleFluid and fluid) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 non-conformal couples (stitched static and moving meshes, fan jump, kEpsilon and kOmegaSST walls on a sliding couple, rotated couples on a periodic sector, incompressibleFluid and fluid) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_non_conformal_validation.sh"
 estimate = 3

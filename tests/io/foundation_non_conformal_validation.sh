@@ -60,6 +60,17 @@
 # corrector on the moving mesh and rhoUf mapped across each new stitch.
 # U, p, T, rho, phi, rhoUf and meshPhi. Must-fail control: omega 1 -> 1.001.
 #
+# Eighth case (vof): the rotor case with incompressibleVoF (water below
+# y = -0.2), OpenFOAM 13's interface sub-cycles from the interface Courant
+# number before the move. U, p_rgh, alpha.water, phi, Uf and meshPhi.
+# Must-fail control: omega 2 -> 2.002.
+#
+# Ninth case (sst): the slide case with kOmegaSST and the yPlus function
+# object. OpenFOAM 13's model wall distance leaves out the wall faces the
+# couples cover to below minFaceFraction of their area; yPlus takes the
+# near-wall distance of the wall functions. U, p, phi, k, omega, nut and
+# yPlus (cells and walls). Must-fail control: minFaceFraction 0.1 -> -1.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
@@ -74,6 +85,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationNonConformal"
 FIELDS="$HERE/../solvers/compare_fields.py"
+PATCHES="$HERE/../solvers/compare_patches.py"
 TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
 END=20
 FANEND=0.2
@@ -81,6 +93,7 @@ FANFIELDS="U p phi k epsilon nut"
 ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
+SSTFIELDS="U p phi k omega nut yPlus"
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
 VOFEND=1
 VOFFIELDS="U p_rgh alpha.water phi Uf meshPhi"
@@ -288,6 +301,24 @@ mover
 }
 EOF
     } > "$c/constant/dynamicMeshDict"
+}
+
+# The slide case with kOmegaSST and a yPlus function object: the model's
+# cell wall distance leaves out the wall faces the couples cover to below
+# minFaceFraction (0.1) of their area, the near-wall distance of the wall
+# functions and of yPlus does not.
+sstCase() {  # dir velocity
+    local c=$1
+    slideCase "$c" "$2"
+    rm -f "$c/0/epsilon"
+    turbField omega "[0 0 -1 0 0 0 0]" 1 omegaWallFunction fixedValue
+    { header dictionary momentumTransport; echo 'simulationType RAS; RAS { model kOmegaSST; turbulence on; printCoeffs off; }'; } \
+        > "$c/constant/momentumTransport"
+    sed -i 's/div(phi,epsilon) Gauss upwind;/div(phi,omega) Gauss upwind;/' "$c/system/fvSchemes"
+    echo 'wallDist { method meshWave; }' >> "$c/system/fvSchemes"
+    sed -i 's/"(U|k|epsilon).\*"/"(U|k|omega).*"/; s/equations { epsilon 0.8; }/equations { omega 0.8; }/' "$c/system/fvSolution"
+    echo 'functions { yPlus { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }' \
+        >> "$c/system/controlDict"
 }
 
 # 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
@@ -676,18 +707,19 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid" "$REF/vof"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
     rotorCase "$WORK/refmeshphi" 1 meshphi
     slideCase "$WORK/refslide" 0.25
+    sstCase "$WORK/refsst" 0.25
     fluidCase "$WORK/reffluid" 1
     vofCase "$WORK/refvof" 2
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor refmeshphi refslide reffluid; do
+    for c in ref reffan refrotor refmeshphi refslide refsst reffluid; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
@@ -699,6 +731,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
+    for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsst/$FANEND/$f" > "$REF/sst/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
     for f in $VOFFIELDS; do gzip -9 -n -c "$WORK/refvof/$VOFEND/$f" > "$REF/vof/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -724,6 +757,9 @@ for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
 rl="$WORK/reference/slide/$FANEND"
 mkdir -p "$rl"
 for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
+rt="$WORK/reference/sst/$FANEND"
+mkdir -p "$rt"
+for f in $SSTFIELDS; do gunzip -c "$REF/sst/$f.gz" > "$rt/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
@@ -896,6 +932,28 @@ if python3 "$FIELDS" "$WORK/slidecontrol/$FANEND" "$rl" "$TOL" $SLIDEFIELDS > "$
     echo "must-fail control PASSED: the comparison cannot see the slide"; fail=1
 else
     echo "PASS must-fail control (slide velocity 0.25 -> 0.2525)"
+fi
+
+sstCase "$WORK/sst" 0.25
+runVela "$WORK/sst"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sst/$FANEND" "$rt" "$TOL" $SSTFIELDS &&
+    python3 "$PATCHES" "$WORK/sst/$FANEND" "$rt" "$TOL" yPlus nut omega; then
+    echo "PASS kOmegaSST and yPlus with walls on a sliding non-conformal couple"
+else
+    echo "FAIL kOmegaSST and yPlus with walls on a sliding non-conformal couple"; fail=1
+fi
+
+# Must-fail control: the model's wall distance seeded from every wall face.
+sstCase "$WORK/sstcontrol" 0.25
+sed -i 's/wallDist { method meshWave; }/wallDist { method meshWave; minFaceFraction -1; }/' "$WORK/sstcontrol/system/fvSchemes"
+runVela "$WORK/sstcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sstcontrol/$FANEND" "$rt" "$TOL" $SSTFIELDS > "$WORK/sstcontrol/compare.log" 2>&1; then
+    cat "$WORK/sstcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see minFaceFraction"; fail=1
+else
+    echo "PASS must-fail control (wallDist minFaceFraction 0.1 -> -1)"
 fi
 
 fluidCase "$WORK/fluid" 1

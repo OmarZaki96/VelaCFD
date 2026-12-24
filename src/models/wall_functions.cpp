@@ -212,14 +212,15 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff);
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces);
 
 }  // namespace
 
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff) {
-    WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff);
+                                  scalar yPlusCutOff, const std::vector<char>* skipWallFaces) {
+    WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff,
+                                       skipWallFaces);
     // OpenFOAM v2412 ends meshWave::correct with y.correctBoundaryConditions()
     // (and n's): the patches that are not walls are zeroGradient (symmetry
     // and wedge give the same for y), so they take their cells' distance
@@ -246,7 +247,7 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff) {
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -273,6 +274,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
+            if (skipWallFaces && (*skipWallFaces)[static_cast<std::size_t>(f)]) continue;
             faceInfo[f].origin = Cf[f];
             faceInfo[f].distSqr = 0;
             faceInfo[f].normal = geom.faceAreas[f] / mag(geom.faceAreas[f]);
@@ -910,7 +912,7 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
 }
 
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
-                                   const Couplings* ncc) {
+                                   const Couplings* ncc, const std::vector<char>* skipWallFaces) {
     if (nCorrections <= 0) return;
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
@@ -985,6 +987,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     for (const Patch& p : mesh.patches) {
         if (!isWallPatchType(p.type)) continue;
         for (label f = p.start; f < p.start + p.size; ++f) {
+            if (skipWallFaces && (*skipWallFaces)[static_cast<std::size_t>(f)]) continue;
             faceInfo[f] = {f, 0};
             faceChanged[f] = 1;
             changedFaces.push_back(f);
