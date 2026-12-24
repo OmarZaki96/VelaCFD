@@ -1947,3 +1947,10 @@ title = "decomposePar method scotch (plain, processorWeights, domains tree, cycl
 shard = "utilities"
 script = "tests/utilities/decompose_par_scotch2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "decompositionConstraints2412"
+title = "decomposePar geometric and preserveBaffles constraints, -dry-run with cellDist.vtu, and foamToVTK on 'constant' against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/decomposition_constraints2412_validation.sh"
+estimate = 1

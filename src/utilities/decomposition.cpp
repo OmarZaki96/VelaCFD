@@ -25,16 +25,21 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "tri_surface_io.hpp"
+#include "vela/utilities/topo_sources.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
 #include <cstdint>
@@ -119,12 +124,18 @@ std::vector<std::array<double, 3>> rotated(const std::vector<Vec3>& centres, dou
 // neighbours, in face order, repeats and self links dropped; every vertex
 // weight 1; random state reset; complete-graph target (or weighted with
 // processorWeights); SCOTCH_graphMap.
-std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
-    const label nCells = mesh.nCells;
-    std::vector<std::vector<SCOTCH_Num>> nbr(static_cast<std::size_t>(nCells));
+// globalMeshData::calcCellCells (serial) of the cells agglomerated by
+// `agglom` (nCoarse coarse cells; the identity if empty): per coarse cell
+// the coarse neighbours across internal faces, then across cyclic faces, in
+// face order, duplicates and the cell itself dropped.
+std::vector<std::vector<SCOTCH_Num>> coarseCellCells(const PolyMesh& mesh, const std::vector<label>& agglom,
+                                                     label nCoarse) {
+    auto ag = [&](label c) { return agglom.empty() ? c : agglom[static_cast<std::size_t>(c)]; };
+    std::vector<std::vector<SCOTCH_Num>> nbr(static_cast<std::size_t>(nCoarse));
     for (label f = 0; f < mesh.nInternalFaces(); ++f) {
-        nbr[mesh.owner[f]].push_back(mesh.neighbour[f]);
-        nbr[mesh.neighbour[f]].push_back(mesh.owner[f]);
+        const label o = ag(mesh.owner[f]), n = ag(mesh.neighbour[f]);
+        nbr[o].push_back(n);
+        nbr[n].push_back(o);
     }
     for (const Patch& pp : mesh.patches) {
         if (pp.type != "cyclic" && pp.type != "cyclicSlip") continue;
@@ -132,14 +143,31 @@ std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& m
         for (const Patch& o : mesh.patches)
             if (o.name == pp.coupling.neighbourPatch) q = &o;
         if (!q || q->size != pp.size) throw std::runtime_error("scotch: cyclic patch " + pp.name + " has no partner");
-        for (label i = 0; i < pp.size; ++i) nbr[mesh.owner[pp.start + i]].push_back(mesh.owner[q->start + i]);
+        for (label i = 0; i < pp.size; ++i) {
+            const label o = ag(mesh.owner[pp.start + i]), n = ag(mesh.owner[q->start + i]);
+            if (o != n) nbr[o].push_back(n);
+        }
     }
-    std::vector<SCOTCH_Num> xadj(1, 0), adj;
-    for (label c = 0; c < nCells; ++c) {
+    for (label c = 0; c < nCoarse; ++c) {
         std::vector<SCOTCH_Num>& l = nbr[static_cast<std::size_t>(c)];
         std::unordered_set<SCOTCH_Num> seen{c};
+        std::vector<SCOTCH_Num> kept;
         for (SCOTCH_Num n : l)
-            if (seen.insert(n).second) adj.push_back(n);
+            if (seen.insert(n).second) kept.push_back(n);
+        l = std::move(kept);
+    }
+    return nbr;
+}
+
+// v2412 scotchDecomp::decomposeSerial: `agglom`/`weights` (empty: every
+// cell, weight 1) give the graph's vertices and their weights.
+std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs,
+                                   const std::vector<label>& agglom = {}, const std::vector<double>& weights = {}) {
+    const label nCells = agglom.empty() ? mesh.nCells : static_cast<label>(weights.size());
+    const std::vector<std::vector<SCOTCH_Num>> nbr = coarseCellCells(mesh, agglom, nCells);
+    std::vector<SCOTCH_Num> xadj(1, 0), adj;
+    for (label c = 0; c < nCells; ++c) {
+        for (SCOTCH_Num n : nbr[static_cast<std::size_t>(c)]) adj.push_back(n);
         xadj.push_back(static_cast<SCOTCH_Num>(adj.size()));
     }
     const io::Dictionary* coeffs = methodCoeffs(dict, "scotch");
@@ -175,7 +203,17 @@ std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& m
     }
     if (coeffs && coeffs->getOrDefault<bool>("writeGraph", false))
         io::refuse("decomposePar", "scotchCoeffs writeGraph");
-    const std::vector<SCOTCH_Num> velo(static_cast<std::size_t>(nCells), 1);
+    // Vertex weights: ((w/min - 1) + 1) truncated (no rescaling needed
+    // below the integer range), else 1 each.
+    std::vector<SCOTCH_Num> velo(static_cast<std::size_t>(nCells), 1);
+    if (!weights.empty()) {
+        const double minW = *std::min_element(weights.begin(), weights.end());
+        double sum = 0;
+        for (double w : weights) sum += w / minW;
+        if (minW <= 0 || sum > 0.9 * static_cast<double>(std::numeric_limits<SCOTCH_Num>::max()))
+            io::refuse("decomposePar", "scotch with non-positive or overflowing cell weights");
+        for (std::size_t i = 0; i < weights.size(); ++i) velo[i] = static_cast<SCOTCH_Num>((weights[i] / minW - 1) + 1);
+    }
     SCOTCH_randomReset();
     SCOTCH_Strat strat;
     SCOTCH_stratInit(&strat);
@@ -464,8 +502,99 @@ bool isCyclicType(const std::string& t) {
     return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic";
 }
 
+// decompositionConstraints::geometric::add: the faces the selection's
+// topoSetFaceSources pick are unblocked (removed from the blocked set);
+// with grow, every face of a cell with more than two unblocked faces too.
+void addGeometric2412(const io::Dictionary& c, const io::Dictionary& cc, const std::string& caseDir,
+                      const PolyMesh& mesh, const MeshGeometry& geo, const io::MeshExtras* extras, ConstraintSet& cs) {
+    const label nFaces = mesh.nFaces();
+    auto countUnblocked = [&] {
+        label n = 0;
+        for (char u : cs.unblocked) n += u ? 1 : 0;
+        return n;
+    };
+    const label before = countUnblocked();
+    std::ostringstream log;
+    TopoContext ctx;
+    ctx.mesh = &mesh;
+    ctx.extras = extras;
+    ctx.geometry = &geo;
+    ctx.polyMeshDir = (fs::path(caseDir) / "constant" / "polyMesh").string();
+    fs::path casePath = fs::absolute(caseDir).lexically_normal();
+    if (casePath.filename().empty()) casePath = casePath.parent_path();
+    for (const io::Entry* e : cc.subDict("selection").entries()) {
+        if (!e->isDict()) io::refuse("decomposePar", "geometric constraint: selection entry " + e->keyword());
+        const io::Dictionary& spec = e->dict();
+        std::string src = spec.get<std::string>("source");
+        const io::Dictionary& info = spec.isDict("sourceInfo") ? spec.subDict("sourceInfo") : spec;
+        if (src == "box") src = "boxToFace";
+        if (src == "sphere") src = "sphereToFace";
+        if (src == "cylinder") src = "cylinderToFace";
+        std::vector<char> selected;
+        if (src == "surface" || src == "searchableSurfaceToFace") {
+            // searchableSurfaceToFace: face centres inside a closed surface.
+            const std::string st =
+                info.getOrDefault<std::string>("surfaceType", info.getOrDefault<std::string>("surface", ""));
+            const std::string name = info.getOrDefault<std::string>("surfaceName", casePath.filename().string());
+            if (st == "disk" || st == "searchableDisk" || st == "plate" || st == "searchablePlate" || st == "plane" ||
+                st == "searchablePlane") {
+                const std::string full =
+                    st.rfind("searchable", 0) == 0
+                        ? st
+                        : "searchable" + std::string(1, static_cast<char>(std::toupper(st[0]))) + st.substr(1);
+                log << "--> FOAM Warning : \n    From Foam::searchableSurfaceToFace::searchableSurfaceToFace(const "
+                       "Foam::word&, const Foam::polyMesh&, const Foam::dictionary&)\n    in file "
+                       "topoSet/faceSources/searchableSurfaceToFace/searchableSurfaceToFace.C at line 157\n    \n"
+                       "The surface "
+                    << name << " (type: " << full << ") appears to be unclosed ... ignoring\n\n";
+                continue;
+            }
+            if (st != "triSurfaceMesh" && st != "closedTriSurfaceMesh")
+                io::refuse("decomposePar", "geometric constraint: surface type " + st);
+            const TriSurfaceData d =
+                readTriSurface((fs::path(caseDir) / "constant" / "triSurface" / name).string(), "decomposePar");
+            const std::vector<char> in = triSurfaceCalcInside(d, geo.faceCentres, "decomposePar");
+            log << "    Removing faces enclosed by surface '" << name << "' (type: " << st << ") ...\n";
+            for (label f = 0; f < nFaces; ++f)
+                if (in[static_cast<std::size_t>(f)]) cs.unblocked[static_cast<std::size_t>(f)] = 1;
+            continue;
+        }
+        if (src != "boxToFace" && src != "sphereToFace" && src != "cylinderToFace")
+            io::refuse("decomposePar", "geometric constraint: source " + src);
+        const std::string line = applyTopoSource(src, info, ctx, selected);
+        log << "    " << removingMessage(src, line) << "\n";
+        for (label f = 0; f < nFaces; ++f)
+            if (selected[static_cast<std::size_t>(f)]) cs.unblocked[static_cast<std::size_t>(f)] = 1;
+    }
+    label nChanged = countUnblocked() - before;
+    if (c.getOrDefault<bool>("grow", false)) {
+        // Cells with more than two unblocked faces: all their faces.
+        std::vector<label> nUn(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            if (!cs.unblocked[static_cast<std::size_t>(f)]) continue;
+            ++nUn[static_cast<std::size_t>(mesh.owner[f])];
+            if (f < mesh.nInternalFaces()) ++nUn[static_cast<std::size_t>(mesh.neighbour[f])];
+        }
+        std::vector<char> more(static_cast<std::size_t>(nFaces), 0);
+        for (label f = 0; f < nFaces; ++f)
+            if (nUn[static_cast<std::size_t>(mesh.owner[f])] > 2 ||
+                (f < mesh.nInternalFaces() && nUn[static_cast<std::size_t>(mesh.neighbour[f])] > 2))
+                more[static_cast<std::size_t>(f)] = 1;
+        label nGrown = 0;
+        for (label f = 0; f < nFaces; ++f)
+            if (more[static_cast<std::size_t>(f)] && !cs.unblocked[static_cast<std::size_t>(f)]) {
+                cs.unblocked[static_cast<std::size_t>(f)] = 1;
+                ++nGrown;
+            }
+        log << "geometric : geometric constraint grow added " << nGrown << " faces\n";
+        nChanged += nGrown;
+    }
+    log << "geometric : geometric constraint added for " << nChanged << " faces\n";
+    cs.addLog += log.str();
+}
+
 ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const io::MeshExtras* extras) {
+                                  const MeshGeometry& geo, const io::MeshExtras* extras) {
     ConstraintSet cs;
     cs.unblocked.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
     for (const char* k : {"preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
@@ -492,12 +621,33 @@ ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string&
                       << wordResText(dictWordRes(cc, "zones")) << " on same processor\n";
         else if (type == "refinementHistory")
             std::cout << "refinementHistory : setting constraints to refinement history\n";
+        else if (type == "geometric")
+            std::cout << "geometric : adding " << cc.subDict("selection").entries().size()
+                      << " geometric constraints for faces\n";
+        else if (type == "preserveBaffles")
+            std::cout << "preserveBaffles : setting constraints to preserve baffles\n";
         if (type == "refinementHistory") {
             cs.addLog += "refinementHistory : reading refinementHistory from time \"constant\"\n";
             if (io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory").string()) ||
                 io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory.gz").string()))
                 io::refuse("decomposePar", "refinementHistory constraint with a refinement history");
             continue;  // no history: nothing constrained
+        }
+        if (type == "geometric") {
+            addGeometric2412(c, cc, caseDir, mesh, geo, extras, cs);
+            continue;
+        }
+        if (type == "preserveBaffles") {
+            // localPointRegion::findDuplicateFacePairs: boundary faces on the
+            // same points (none in a mesh without baffles).
+            std::map<std::vector<label>, label> seen;
+            for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+                std::vector<label> key(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                std::sort(key.begin(), key.end());
+                if (!seen.emplace(std::move(key), f).second)
+                    io::refuse("decomposePar", "preserveBaffles constraint on a mesh with baffles");
+            }
+            continue;
         }
         ConstraintSet::Apply ap;
         if (type == "preservePatches") {
@@ -588,7 +738,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
     // each constraint applied.
     const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412 && !parallel;
     ConstraintSet cs;
-    if (esi2412) cs = readConstraints2412(dict, caseDir, mesh, extras);
+    if (esi2412) cs = readConstraints2412(dict, caseDir, mesh, geo, extras);
     std::cout << cs.addLog;
     if (nProcs == 1) return proc;
     if (cs.any) {
@@ -649,6 +799,14 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                 regionProc.assign(static_cast<std::size_t>(nPts), 0);
                 hierarchicalSort(pts, &weights, n, ord, 0, 1, false, sizeTol, all, regionProc);
             }
+        } else if (methodName == "scotch") {
+#ifdef VELA_HAVE_SCOTCH
+            // decompositionMethod::decompose(mesh, fineToCoarse, ...): the
+            // regions' graph (calcCellCells) weighted by their cell counts.
+            regionProc = scotchCells2412(dict, mesh, nProcs, region, weights);
+#else
+            io::refuse("decomposePar", "method scotch needs VelaCFD built with Scotch");
+#endif
         } else {
             io::refuse("decomposePar", "method " + methodName + " with decomposition constraints");
         }

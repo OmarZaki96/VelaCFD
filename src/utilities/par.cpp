@@ -47,7 +47,9 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
+#include "vela/utilities/topo_sources.hpp"
 
 namespace vela::utilities {
 
@@ -505,6 +507,8 @@ struct Args {
     bool rootUniform = false;
     // OpenFOAM v2412 -no-finite-area.
     bool noFiniteArea = false;
+    // OpenFOAM v2412 decomposePar -dry-run.
+    bool dryRun = false;
 };
 
 bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, bool decompose) {
@@ -541,6 +545,8 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.withZero = true;
         else if (s == "-cellDist" && decompose)
             a.cellDist = true;
+        else if (s == "-dry-run" && decompose && !io::foundationDialect() && io::esiVersion() >= 2412)
+            a.dryRun = true;
         else if (s == "-cellProc" && decompose && io::foundationDialect())
             a.cellProc = true;
         else if (s == "-copyZero" && decompose && io::foundationDialect())
@@ -2351,6 +2357,83 @@ int runDecomposePar(const std::vector<std::string>& argv) {
     return 0;
 }
 
+// OpenFOAM v2412 decomposePar -dry-run (domainDecompositionDryRun): the
+// cells are split and the split reported (decompositionInformation
+// summary); with -cellDist the split is written to cellDist.vtu. Nothing
+// else is written.
+int decomposeDryRun2412(const Args& a, const io::Dictionary& dict, int nDomains) {
+    if (!a.region.empty()) io::refuse("decomposePar", "-dry-run with -region");
+    std::cout << "\ndry-run: ignoring -copy*, -fields, -force, time selection\n";
+    std::cout << "dry-run: decomposing mesh region0\n\nCreate mesh..." << std::flush;
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+    std::cout << "\nCalculating distribution of cells. nCells = " << mesh.nCells << "\n";
+    const std::clock_t cpu0 = std::clock();
+    const MeshGeometry geo = computeGeometry(mesh);
+    std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << nDomains
+              << "] (region region0)\n";
+    std::string method;
+    const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nDomains, method, false, &extras);
+    std::cout << "\nFinished decomposition into " << nDomains << " domains in "
+              << double(std::clock() - cpu0) / CLOCKS_PER_SEC << " s\n\n";
+    if (a.cellDist) {
+        fs::path casePath = fs::absolute(a.caseDir).lexically_normal();
+        if (casePath.filename().empty()) casePath = casePath.parent_path();
+        writeCellDistVtu((fs::path(a.caseDir) / "cellDist.vtu").string(), casePath.filename().string(), mesh, cellProc);
+        std::cout << "Wrote decomposition to \"cellDist.vtu\" for visualization.\n\n";
+    }
+    // decompositionInformation: per processor its cells, and per other
+    // processor the cell-cell connections (internal and cyclic, each
+    // neighbouring cell once) into it.
+    std::vector<std::vector<label>> nbr(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        nbr[static_cast<std::size_t>(mesh.owner[f])].push_back(mesh.neighbour[f]);
+        nbr[static_cast<std::size_t>(mesh.neighbour[f])].push_back(mesh.owner[f]);
+    }
+    for (const Patch& pp : mesh.patches) {
+        if (pp.type != "cyclic" && pp.type != "cyclicSlip") continue;
+        for (const Patch& q : mesh.patches)
+            if (q.name == pp.coupling.neighbourPatch && q.size == pp.size)
+                for (label i = 0; i < pp.size; ++i)
+                    nbr[static_cast<std::size_t>(mesh.owner[pp.start + i])].push_back(mesh.owner[q.start + i]);
+    }
+    const std::size_t nD = static_cast<std::size_t>(nDomains);
+    std::vector<std::vector<label>> distrib(nD, std::vector<label>(nD, 0));
+    for (label c = 0; c < mesh.nCells; ++c) {
+        std::vector<label>& l = nbr[static_cast<std::size_t>(c)];
+        std::sort(l.begin(), l.end());
+        l.erase(std::unique(l.begin(), l.end()), l.end());
+        const std::size_t p = static_cast<std::size_t>(cellProc[static_cast<std::size_t>(c)]);
+        ++distrib[p][p];
+        for (label n : l) {
+            if (n == c) continue;
+            const std::size_t q = static_cast<std::size_t>(cellProc[static_cast<std::size_t>(n)]);
+            if (q != p) ++distrib[p][q];
+        }
+    }
+    std::vector<label> cells(nD, 0), neigh(nD, 0), faces(nD, 0);
+    for (std::size_t p = 0; p < nD; ++p) {
+        cells[p] = distrib[p][p];
+        for (std::size_t q = 0; q < nD; ++q)
+            if (q != p && distrib[p][q]) {
+                ++neigh[p];
+                faces[p] += distrib[p][q];
+            }
+    }
+    auto stats = [&](const char* name, std::vector<label> v) {
+        std::sort(v.begin(), v.end());
+        const label mn = v.front(), mx = v.back(), med = v[nD / 2];
+        std::cout << name << " min:" << mn << " max:" << mx << " median:" << med;
+        if (med) std::cout << " (" << formatNumber(double(100 * mx) / double(med)) << "%)";
+        std::cout << "\n";
+    };
+    stats("Cells", cells);
+    stats("Neigh", neigh);
+    stats("Faces", faces);
+    std::cout << "\nEnd\n\n";
+    return 0;
+}
+
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
     const char* tool = hooks ? hooks->tool : "decomposePar";
@@ -2473,6 +2556,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             // OpenFOAM v2412 decomposePar: one pass per region.
             std::cout << "Create time\n\n";
             printOptimisationSwitches(control, tool);
+            if (a.dryRun) return decomposeDryRun2412(a, dict, methodDomains);
             if (!a.region.empty()) std::cout << "Using region: " << a.region << "\n\n";
             std::cout << "\n\nDecomposing mesh" << (a.region.empty() ? "" : " " + a.region) << "\n\n";
             // fileHandler().nProcs: the processor<N> directories (with the
@@ -2778,7 +2862,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             std::string cellDistLog;
             if (a.cellDist) {
                 const io::WriteOptions o = asciiOpts(control);
-                const std::string t = io::startTimeDir(a.caseDir, control).name;
+                // (v2412 with no time directories: the controlDict start time.)
+                const std::string t = esi24 && io::listTimes(a.caseDir).empty()
+                                          ? startTimeOf(control, a.caseDir).name
+                                          : io::startTimeDir(a.caseDir, control).name;
                 io::FieldData f;
                 f.name = "cellDist";
                 f.className = "volScalarField";
@@ -2952,7 +3039,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout << "\n";
                 if (a.cellProc) {
                     // writeDecomposition: cellProc as volScalarField::Internal.
-                    const std::string t = io::startTimeDir(a.caseDir, control).name;
+                    // (v2412 with no time directories: the controlDict start time.)
+                    const std::string t = esi24 && io::listTimes(a.caseDir).empty()
+                                              ? startTimeOf(control, a.caseDir).name
+                                              : io::startTimeDir(a.caseDir, control).name;
                     io::FieldData f;
                     f.name = "cellProc";
                     f.className = "volScalarField::Internal";

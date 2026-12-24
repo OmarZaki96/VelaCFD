@@ -456,6 +456,15 @@ than one cloud, binary or compact cloud files, and processors that get no
 particles. Cyclic AMI/ACMI patches are refused (v2412 logs their AMI
 coverage while reading the mesh). On v1912 cases clouds are refused instead
 of being skipped.
+Decomposition constraints: `geometric` (selections `surface` with a
+closed `triSurfaceMesh`, `box`, `sphere` and `cylinder`, each keeping the
+faces it encloses inside one domain; a `disk`, `plate` or `plane` surface
+gets v2412's "unclosed ... ignoring" warning; `grow`) and `preserveBaffles`
+(refused when the mesh has baffles). The cells joined by the kept faces are
+split as one weighted region each, by Scotch as v2412 does. `-dry-run`
+writes v2412's report (the domain sizes and neighbours) and, with
+`-cellDist`, `cellDist.vtu`, and decomposes nothing. A v2412 case with no
+time directories is decomposed at the controlDict start time.
 A finite-area mesh (`constant/finite-area/faMesh`) is split with the
 volume mesh as v2412's faMeshDecomposition splits it (each area face with
 its volume face; the processor's internal edges, then each patch's, then
