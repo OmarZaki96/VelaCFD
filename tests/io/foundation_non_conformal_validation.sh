@@ -540,7 +540,8 @@ EOF
 }
 
 # The rotor case with incompressibleVoF: water below y = -0.2, air above,
-# the interface crossing the rotating couple (MULES sub-cycles with the
+# the interface crossing the rotating couple (MULES sub-cycles set by the
+# interface Courant number of the step's start, with the
 # semi-implicit correction, and correctMeshPhi).
 vofCase() {  # dir omega
     local c=$1
@@ -577,7 +578,7 @@ solvers
 {
     "alpha.water.*"
     {
-        nAlphaCorr 1; nAlphaSubCycles 2; MULESCorr yes; nLimiterIter 3;
+        nAlphaCorr 1; nAlphaSubCycles polynomial (1 8); MULESCorr yes; nLimiterIter 3;
         solver smoothSolver; smoother symGaussSeidel; tolerance 1e-15; relTol 0; maxIter 5000;
     }
     "(pcorr|p_rgh).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }

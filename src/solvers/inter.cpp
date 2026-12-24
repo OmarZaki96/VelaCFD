@@ -896,9 +896,12 @@ void InterSolver::updateAlphaSubCycles() {
     // fluxes and the time step of the previous step).
     if (!nAlphaSubCyclesFn_ || nAlphaSubCyclesIndex_ == time_->timeIndex()) return;
     nAlphaSubCyclesIndex_ = time_->timeIndex();
-    scalar mean = 0, co = 0;
-    alphaCourantNumber(mean, co);
-    const double co0 = double(co) * time_->deltaT0() / time_->deltaT();
+    double co0 = stepAlphaCo_;
+    if (stepAlphaCoIndex_ != time_->timeIndex()) {
+        scalar mean = 0, co = 0;
+        alphaCourantNumber(mean, co);
+        co0 = double(co) * time_->deltaT0() / time_->deltaT();
+    }
     nAlphaSubCycles_ = std::max<label>(1, static_cast<label>(std::ceil(nAlphaSubCyclesFn_->value(co0))));
 }
 
@@ -1983,6 +1986,9 @@ void InterSolver::setRDeltaT() {
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    // The step's sub-cycle count first: the step-start copies below depend
+    // on it.
+    updateAlphaSubCycles();
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
@@ -2143,6 +2149,11 @@ int InterSolver::run() {
         }
         setDeltaT(false, co, ac);
         time_->increment();
+        if (alphaCourantControl_) {
+            // OpenFOAM 13's alphaCoNum of preSolve: before the mesh moves.
+            stepAlphaCo_ = ac;
+            stepAlphaCoIndex_ = time_->timeIndex();
+        }
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";

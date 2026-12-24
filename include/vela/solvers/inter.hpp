@@ -320,6 +320,10 @@ protected:
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
     long long nAlphaSubCyclesIndex_ = -1;
+    // The interface Courant number of the step's start (before the mesh
+    // moves), at time index stepAlphaCoIndex_.
+    double stepAlphaCo_ = 0;
+    long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
