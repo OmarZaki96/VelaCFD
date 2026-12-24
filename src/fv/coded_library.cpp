@@ -143,14 +143,20 @@ std::string generateSource(const Source& src) {
     const std::string id = identifier(src.name);
     const bool fo = src.kind == Source::Kind::functionObject;
     const bool motion = src.kind == Source::Kind::motionSolver;
+    const bool f1 = src.kind == Source::Kind::function1;
+    const bool pf1 = src.kind == Source::Kind::patchFunction1;
     const char* typeName = src.kind == Source::Kind::fixedValue ? "codedFixedValue"
                            : src.kind == Source::Kind::mixed    ? "codedMixed"
                            : fo                                 ? "coded function object"
+                           : f1                                 ? "coded Function1"
+                           : pf1                                ? "coded PatchFunction1"
                            : motion                             ? "coded motion solver"
                                                                 : "codedSource";
     const std::string base = src.kind == Source::Kind::fixedValue ? "Foam::codedFixedValueBase<" + T + ">"
                              : src.kind == Source::Kind::mixed    ? "Foam::codedMixedBase<" + T + ">"
                              : fo                                 ? std::string("Foam::codedFunctionObjectBase")
+                             : f1                                 ? "Foam::codedFunction1Base<" + T + ">"
+                             : pf1                                ? "Foam::codedPatchFunction1Base<" + T + ">"
                              : motion                             ? std::string("Foam::codedMotionSolverBase")
                                                                   : "Foam::codedSourceBase<" + T + ">";
     const std::string where = escapeLiteral(src.where);
@@ -186,6 +192,10 @@ std::string generateSource(const Source& src) {
         method("void setValue(Foam::fvMatrix<" + T + ">& eqn, const Foam::label fieldi)", "codeSetValue",
                src.codeSetValue);
         method("void correct(Foam::volField<" + T + ">& field)", "codeCorrect", src.codeCorrect);
+    } else if (f1) {
+        method(T + " value(const Foam::scalar x) const", "code", src.code);
+    } else if (pf1) {
+        method("Foam::tmp<Foam::Field<" + T + ">> value(const Foam::scalar x) const", "code", src.code);
     } else if (motion) {
         method("Foam::tmp<Foam::pointField> curPoints() const", "code", src.code);
     } else {

@@ -687,6 +687,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver rescales cyclicACMI faces by their v2412 `scale` at
+        // every time step (fv::AcmiScaling; interFoam).
+        bool acmiScale = false;
         // ... also a moving mesh (an OpenFOAM Foundation mover with the
         // refiner topology changer; validated: incompressibleVoF).
         bool movingRefinement = false;
@@ -714,10 +717,16 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Function objects with `region <name>`: the host of a region this
     // solver owns (a surface film), made on first use; null if none.
-    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& /*primary*/,
-                                                            const std::string& /*region*/) {
-        return nullptr;
+    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary, const std::string& region) {
+        return regionHostHook ? regionHostHook(primary, region) : nullptr;
     }
+
+public:
+    // A multi-region solver's other regions (solid regions of
+    // chtMultiRegionFoam) for the function objects this solver runs.
+    std::function<functionObjects::Host*(functionObjects::Host&, const std::string&)> regionHostHook;
+
+protected:
     // porousSimpleFoam's porosityProperties zones (forces' porosity).
     virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).

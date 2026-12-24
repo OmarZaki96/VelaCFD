@@ -1,0 +1,17 @@
+FoamFile
+{
+    format      ascii;
+    class       LagrangianScalarField;
+    object      d;
+}
+
+dimensions [0 1 0 0 0 0 0];
+internalField uniform 0.5 [mm];
+boundaryField
+{
+    ".*" { type calculated; }
+}
+sources
+{
+    inlet { type distribution; distribution { type RosinRammler; Q 0; min 0.2 [mm]; max 1 [mm]; d 0.5 [mm]; n 2; } }
+}

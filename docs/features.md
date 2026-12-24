@@ -381,7 +381,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |
 | `externalTemperature` | OpenFOAM Foundation multi-region cases |
-| `externalWallHeatFluxTemperature` | multi-region cases |
+| `externalWallHeatFluxTemperature` | multi-region cases; in single-region compressible solvers `mode` power, flux or coefficient (with layers), `kappaMethod fluidThermo`, no `qr`, `emissivity` or `relaxation` |
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |

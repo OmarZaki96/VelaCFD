@@ -505,6 +505,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
     createTurbulence();
+    // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
+    // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
+    temperatureHeatFlux_ = foundationPressureWork_ && turbulenceProps_->temperatureGradientHeatFlux;
+    if (temperatureHeatFlux_) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
     if (turbulence_->findField("nut")) {
         alphatData_ = case_.readField("alphat", startTimeName_);
         alphat_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, alphatData_));
@@ -1216,7 +1220,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     // with those wall temperatures, comes after.
     if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
-    const bool nonUnityLewis = energyDiffusion_ && alphat_ && Sct_ > 0;
+    const bool nonUnityLewis = energyDiffusion_ && ((alphat_ && Sct_ > 0) || temperatureHeatFlux_);
     const Array<scalar> lapKappaEffT = nonUnityLewis ? nonUnityLewisLaplacianT() : Array<scalar>();
     if (radiation_ && radiationInEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     fv::volScalarField& he = thermo_->he();
@@ -1431,8 +1435,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         E.addSource(divf.internal(), -1);
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
-    // RAS thermo.alphaEff(alphat). OpenFOAM 13's nonUnityLewisEddyDiffusivity
-    // has its own heat flux.
+    // RAS thermo.alphaEff(alphat). OpenFOAM 13's eddyDiffusivity, Fourier and
+    // nonUnityLewisEddyDiffusivity have their own heat flux.
     if (nonUnityLewis) {
         addNonUnityLewisHeatFlux(E, lapKappaEffT);
     } else if (energyDiffusion_) {
@@ -1450,14 +1454,23 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (alpha > 0) E.relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(E);
     profileMark("energy assembly");
+    (void)nb;
+    if (energySink_) {
+        // Solved with the other regions' energies (finishEnergy follows).
+        energySink_(std::move(E));
+        return;
+    }
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
-    fvOptions_->correct(he);
+    finishEnergy(finalIter);
+}
+
+void CompressibleSolver::finishEnergy(bool finalIter) {
+    fvOptions_->correct(thermo_->he());
     thermo_->correct();
     if (keepsThermoCp()) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
     if (radiation_ && !radiationBeforeEnergy_ && !radiationInEnergy_)
         radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
-    (void)nb;
 }
 
 // ============================================================== continuity

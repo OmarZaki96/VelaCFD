@@ -1329,6 +1329,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (isCoupledTemperatureType(t)) {
+        if constexpr (std::is_same_v<T, scalar>) {
+            if ((t == radCoupledTemperatureType() || t == coupledTemperatureType()) && mapsToOtherWorld(ctx, patchi))
+                return std::make_unique<WorldCoupledTemperaturePatchField>(ctx, patchi, spec, t);
+        }
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
                                                  " couples the regions of a multi-region case "
@@ -1352,10 +1356,22 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {
-        if (!regionCoupling)
+        if (!regionCoupling && t == foundationExternalTemperatureType())
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
+        if (!regionCoupling) {
+            if constexpr (std::is_same_v<T, scalar>) {
+                if (spec.refValue.empty()) {
+                    spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;
+                    spec.refGradient = {T(0)};
+                    spec.valueFraction = {scalar(1)};
+                }
+                return std::make_unique<ExternalWallHeatFluxTemperaturePatchField>(ctx, patchi, spec);
+            } else {
+                wrongRank<T>(t, p, "scalar");
+            }
+        }
         // As v1912: a restart's refValue/refGradient/valueFraction, else
         // the value with value fraction 1; the solver sets the coefficients.
         if (spec.refValue.empty()) {
@@ -1597,12 +1613,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "pressureInletOutletVelocity" || t == "movingWallSlipVelocity" || t == "flowRateInletVelocity" ||
             t == "surfaceNormalFixedValue" || t == "mappedFlowRate" || t == "freestreamVelocity" ||
-            t == "filmPyrolysisVelocityCoupled" ||
-            t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" || t == "freestreamVelocity" ||
-            t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" ||
-            t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" ||
-            t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" || t == "swirlInletVelocity" ||
-            t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
+            t == "filmPyrolysisVelocityCoupled" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
+            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
+            t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
+            t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
+            t == "swirlInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
             t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity" ||
             t == "rotatingPressureInletOutletVelocity" || t == "pressureInletVelocity" ||
             t == "pressureInletUniformVelocity" || t == "pressureDirectedInletVelocity" ||

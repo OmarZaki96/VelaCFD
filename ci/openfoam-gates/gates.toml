@@ -258,11 +258,25 @@ script = "tests/cht/cht_validation.sh"
 estimate = 440
 
 [[gate]]
+name = "implicitCouplingV2412"
+title = "chtMultiRegionFoam v2412 coupled energy solve (useImplicit) against stored v2412 references"
+shard = "heat-a"
+script = "tests/cht/implicit_coupling_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "chtTwoPhaseEuler"
 title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/two_phase_euler_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "v2412WallBoiling"
+title = "OpenFOAM v2412 chtMultiRegionTwoPhaseEulerFoam solidQuenching2D (v2412 wall boiling, alpha clamp and wall-cell normals) and reactingMultiphaseEulerFoam wallBoiling1D_2phase (multiphase alpha clamp) against stored v2412 results"
+shard = "heat-a"
+script = "tests/cht/v2412_wall_boiling_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "functionObjects"
@@ -724,6 +738,13 @@ script = "tests/coded/openfoam_validation.sh"
 estimate = 9
 
 [[gate]]
+name = "codedFunction1"
+title = "Coded Function1 and PatchFunction1 validation against OpenFOAM 13 and v2412"
+shard = "multiphase-b"
+script = "tests/coded/function1_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
@@ -998,7 +1019,7 @@ estimate = 1
 
 [[gate]]
 name = "multiWorld"
-title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+title = "Multi-world runs (v2412 -world, mappedMixedField directly and through the syncObjects database) against stored OpenFOAM v2412 results"
 shard = "heat-a"
 script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
@@ -1155,6 +1176,83 @@ name = "foundationSteadyHeatTransfer"
 title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_steady_heat_transfer_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ImplicitCyclic"
+title = "OpenFOAM v2412 2DImplicitCyclic (implicit region coupling: useImplicit energies solved as one matrix, cyclic fluid region) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_implicit_cyclic_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ViewFactor"
+title = "OpenFOAM v2412 multiRegionHeaterRadiation, coarse (viewFactor radiation without face agglomeration, stored v2412 view factors) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_view_factor_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412WallHeatFlux"
+title = "externalWallHeatFluxTemperature in rhoSimpleFoam (flux, power, coefficient with layers) and v2412 wall distance on non-wall patches, against stored OpenFOAM v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_wall_heat_flux_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Humidity"
+title = "OpenFOAM v2412 windshieldCondensation dictionaries on a box (humidityTemperatureCoupledMixed, scalarTransport H2O written after it solves, function objects of one region) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_humidity_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "v2412AcmiScale"
+title = "OpenFOAM v2412 cyclicACMI scale (coded, damBreakLeakage form: a baffle that opens) in interFoam, against stored OpenFOAM v2412 results"
+shard = "multiphase-b"
+script = "tests/multiphase/v2412_acmi_scale_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412PatchExpression"
+title = "OpenFOAM v2412 patch expression PatchFunction1 (uniformFixedValue, squareBendLiq form: internalField, snGrad, deltaT, variables) in rhoSimpleFoam, against stored OpenFOAM v2412 results"
+shard = "heat-b"
+script = "tests/solvers/v2412_patch_expression_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412MomentumError"
+title = "momentumError, exprField and Spalart-Allmaras turbulenceFields (simpleFoam, freestream far field) against stored OpenFOAM v2412 results"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_momentum_error_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412AutoPatch"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412WaterCooler"
+title = "OpenFOAM v2412 waterCooler (compressibleInterFoam and solidFoam worlds coupled by turbulentTemperatureRadCoupledMixed through the syncObjects database) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_water_cooler_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412SolidMovingCone"
+title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationCoolingCylinder2D"
+title = "OpenFOAM 13 coolingCylinder2D (foamMultiRun water/solid, kOmegaSST, eddyDiffusivity heat flux in T, coupledTemperature, heatSource) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_cooling_cylinder_2d_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1849,6 +1947,27 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "foundationLagrangianCloud"
+title = "OpenFOAM 13 Lagrangian library (kinematicParticleCloud, patchInjection, SchillerNaumann drag, rebound/escape walls, distribution function objects) against stored OpenFOAM 13 results"
+shard = "solvers-2"
+script = "tests/lagrangian/foundation_lagrangian_cloud_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "foundationStackPlumeCloud"
+title = "OpenFOAM 13 coupled parcel cloud (parcelCloud fvModel: flowRateNumber, normal diameters, gravity, drag, turbulent dispersion, stick walls, cellPoint momentum source) on the stackPlume flow against stored OpenFOAM 13 results"
+shard = "solvers-2"
+script = "tests/lagrangian/foundation_stack_plume_cloud_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "foundationStackPlumeFlow"
+title = "OpenFOAM 13 stackPlume flow (atmospheric inlet, freestream outlet, buoyantKEpsilon, stack inlet) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_stack_plume_flow_validation.sh"
+estimate = 3
 
 [[gate]]
 name = "mapFields2412"
