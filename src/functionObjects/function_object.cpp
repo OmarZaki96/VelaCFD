@@ -108,7 +108,8 @@ std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) 
 std::string Host::regionName() const { return caseRef().region(); }
 
 bool RegionHost::supports(const std::string& type) {
-    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue";
+    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue" ||
+           type == "surfaceFieldValue" || type == "filmFlux";
 }
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
@@ -493,7 +494,13 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             }
         }
         Host* foHost = &host;
-        if (d.findEntry("region")) {
+        if (type == "filmFlux") {
+            // v2412 finds the film by name (surfaceFilmProperties); it runs
+            // on the film's mesh.
+            foHost = host.regionHost(host.filmRegionName());
+            if (!foHost || host.filmRegionName().empty())
+                io::refuse("functionObjects", "functions/" + name + ": filmFlux without a surface film");
+        } else if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
                 Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
@@ -701,6 +708,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "filmFlux",
                                   "fluxSummary",
                                   "flowType",
                                   "forceCoeffs",
@@ -850,6 +858,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
     if (type == "surfaceInterpolate") return std::make_unique<SurfaceInterpolate>(host, name, dict);
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
+    if (type == "filmFlux") return std::make_unique<FilmFlux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);

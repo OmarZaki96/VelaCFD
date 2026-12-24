@@ -64,6 +64,7 @@ interIsoFoam sections below.
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
+| `compressible::thermalShell` (finite-area thermal shell) | the shell temperature `Ts_<region>` on the area mesh of the wall faces, with qr and the faOptions `externalHeatFluxSource` (power, flux, coefficient) and `contactHeatFluxSource` (kappaMethod fluidThermo); each patch of a regex entry gets its own shell, as in v2412 (hotRoomWithThermalShell matches v2412 to 1e-8). `makeFaMesh` reads `polyMeshPatches` as v2412 regular expressions. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 | cyclicACMI `scale` (a `PatchFunction1` of time scaling the overlap, damBreakLeakage) | interFoam on static meshes: at each new time step the masks become clamp(scale(t)*mask, 1e-10, 1 - 1e-10), the coupled faces take the raw area times the mask and their `nonOverlapPatch` faces the raw area times 1 - mask, and the cells next to them get their volumes and centres again (`cyclicACMIPolyPatch::updateAreas`); weights and delta coefficients are kept. The owner patch's scale is used (cloned onto the neighbour patch). Refused in the other solvers, on moving meshes, with alpha sub-cycles and with a wall `nonOverlapPatch`. |
 | `uniformFixedValue` with `uniformValue { type expression; variables (...); expression #{ ... #}; }` (a patch expression `PatchFunction1`, squareBendLiq) | evaluated on the patch at every update with the run's fields, in the language of `exprFixedValue` plus `internalField(f)`, `snGrad(f)`, `deltaT()` and `arg()`. `functions<scalar>`/`functions<vector>` entries are accepted when the expression does not call them and refused by name when it does; `neighbourField()` is refused. |
@@ -438,7 +439,11 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`)
+  `transportProperties`. In `incompressibleVoF` the first step's old
+  density is the density of its first momentum equation, kept by the later
+  outer correctors (OpenFOAM 13 does not store it at start-up), and
+  Crank-Nicolson ddt0 fields advance once per time step (gate of13Waves).
+  In `incompressibleVoF` (as in `compressibleVoF`)
   `div(phi,alpha) Gauss interfaceCompression <scheme> <c>` is OpenFOAM
   13's own: the `<scheme>` face value plus c sign(phi) a(1-a) along the
   interface normal, clipped to [0, 1]. In the other VoF modules it runs as
@@ -746,6 +751,29 @@ switches on round-off and the runs agree to ~1e-6):
   every case (Foundation and v1912 alike).
 - alphat is predicted on the first PIMPLE outer iteration only
   (`transportPredictionFirst`, default on).
+
+### Waves (OpenFOAM 13)
+
+`constant/waveProperties` (Airy, Stokes2, Stokes5, solitary, as setWaves)
+drives OpenFOAM 13's `waveAlpha` and `waveVelocity` conditions (the
+level-set face fractions and averages of the gas and liquid velocities,
+`liquid` switch, fixedValueInletOutlet coefficients) and the
+`isotropicDamping` and `verticalDamping` fvModels (`lambda`,
+`lambdaBoundary`, `scale` Function1s of the distance from each `origin`
+along `direction`). OpenFOAM 13's `pressureInletOutletVelocity`
+`tangentialVelocity` is a Function1 of time; with it `totalPressure` and
+`prghTotalPressure` add `0.5 |tangentialVelocity|^2` on inflow faces, as
+OpenFOAM 13. `CrankNicolson ocCoeff <Function1>` (a ramped off-centring
+coefficient) is evaluated at the current time. The wave and waveSubSurface
+tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves). The `waveForcing`
+fvModel (incompressibleVoF, static meshes, a fixed `lambda`) forces the
+liquid fraction and velocity toward the waves' level-set cell fraction and
+velocity, with the phase-fraction sources in the MULES step and
+`scale (ddt(rho) + div(rhoPhi))` in the momentum equation; the
+forcedUpstreamWave tutorial matches OpenFOAM 13 to 1e-12. Not implemented
+yet: `lambdaCoeff` (a forcing rate from the wave speed), waveForcing on
+moving meshes, `writeForceFields` and the `interfaceHeight` function
+object.
 
 ### incompressibleVoF tutorials (OpenFOAM 13)
 

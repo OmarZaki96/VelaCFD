@@ -263,6 +263,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
     ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
+    if (ctx_->registry().dataDir().empty()) ctx_->registry().setStartTime(case_.dataDir(), startTimeName_);
     ctx_->registry().setBoundaryMuEff([this] { return muEffBoundary(); });
     if (thermo_->nSpecies() > 0) {
         ctx_->registry().setSpeciesFields([this] {
@@ -3044,7 +3045,8 @@ void CompressibleSolver::writeFieldsRho() {
     if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
-    // Objects the boundary conditions keep (v2412 velocityFilmShell films).
+    // Objects the boundary conditions keep (a thermalShell's shell, v2412
+    // velocityFilmShell films).
     ctx_->registry().writeObjects(case_.dataDir() + "/" + time_->timeName(), time_->timeName(),
                                   case_.control().writePrecision);
     case_.purgeOldTimes();

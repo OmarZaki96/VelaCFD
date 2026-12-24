@@ -396,6 +396,28 @@ TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label pat
 
 void TotalPressurePatchField::useDensity() { density_ = true; }
 
+namespace {
+// OpenFOAM 13 totalPressure family: with a pressureInletOutletVelocity U
+// that has a tangentialVelocity, inflow faces also add 0.5 |tv(t)|^2
+// (times the density for a pressure in Pa).
+void addTangentialK(label n, const scalar* phi, const scalar* rho, scalar k2, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar in = phi[i] < 0 ? scalar(1) : scalar(0);
+            out[i] += (rho ? rho[i] : scalar(1)) * ((scalar(0.5) * in) * k2);
+        });
+}
+
+const Function1<Vec3>* piovTangential(const FvContext& ctx, label patchi, const std::string& UName) {
+    if (!io::foundationDialect()) return nullptr;
+    const VolField<Vec3>* U = ctx.registry().vectorField(UName);
+    if (!U) return nullptr;
+    const auto* piov = dynamic_cast<const PressureInletOutletVelocityPatchField*>(&U->patchField(patchi));
+    return piov ? piov->tangentialFunction() : nullptr;
+}
+
+}  // namespace
+
 void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(ctx_.registry().time()));
@@ -413,6 +435,13 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
         Up = Urot_.data();
     }
     totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), Up, rho, psi, gamma_, refValue().data());
+    if (const Function1<Vec3>* tv = piovTangential(ctx_, patchi_, UName_)) {
+        if (psi)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": totalPressure with psi and a tangentialVelocity is not implemented yet");
+        addTangentialK(size_, patchFlux(args, phiName_), rho, magSqr(tv->value(ctx_.registry().time())),
+                       refValue().data());
+    }
 }
 
 // ---------------------------------------------------------- fanPressure
@@ -668,6 +697,9 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
         prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_),
                                 patchFlux(args, phiName_), patchVectorValues(UName_), r.gravity(),
                                 static_cast<scalar>(r.ghRef()), refValue().data());
+        if (const Function1<Vec3>* tv = piovTangential(ctx_, patchi_, UName_))
+            addTangentialK(size_, patchFlux(args, phiName_), patchValues(rhoName_), magSqr(tv->value(r.time())),
+                           refValue().data());
         return;
     }
     prghPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_), r.gravity(),
@@ -1257,7 +1289,7 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     if (spec.dict) {
         if (spec.dict->found("tangentialVelocity")) {
             // OpenFOAM 13: a Function1 of time (uniform over the patch).
-            if (io::foundationDialect()) {
+            if (io::foundationDialect() || spec.dict->findEntry("tangentialVelocity")->isDict()) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
             } else {
@@ -1580,10 +1612,12 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
         if (d.getOrDefault<bool>("extrapolateProfile", false))
             io::refuse("flowRateInletVelocity", "patch " + pn + ": profile with extrapolateProfile");
         profile_ = inletProfile(ctx, patchi, d);
+        profiled_ = true;
     }
     if (d.found("meanVelocity")) {
         flowRate_ = Function1<scalar>::New("meanVelocity", d);
         meanVelocity_ = true;
+        profiled_ = true;
     } else if (d.found("volumetricFlowRate")) {
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
     } else if (d.found("massFlowRate")) {
@@ -1603,7 +1637,9 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     d.found("rhoInlet");  // only used with massFlowRate
     extrapolate_ = d.getOrDefault<bool>("extrapolateProfile", false);
     area_ = patchArea(ctx, patchi);
-    if (!profile_.empty() || meanVelocity_) {
+    // (Decided from the dictionary, not from the face count: a processor
+    // without faces of the patch still joins the profile's sums.)
+    if (profiled_) {
         profileDev_.assign(profile_.empty() ? std::vector<scalar>(static_cast<std::size_t>(size_), scalar(1))
                                             : profile_);
         if (profile_.empty()) profile_.assign(static_cast<std::size_t>(size_), scalar(1));
@@ -1674,7 +1710,7 @@ void FlowRateInletVelocityPatchField::profileUpdate(scalar Q) {
 }
 
 void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
-    if (!profileDev_.empty()) {
+    if (profiled_) {
         if (size_ == 0 && !parallel::active()) return;
         profileUpdate(flowRate_->value(ctx_.registry().time()));
         return;

@@ -133,6 +133,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
+  src/fv/thermal_shell_patch_field.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/vibration_shell_patch_field.cpp
   src/fv/electrostatic_deposition_patch_field.cpp
@@ -145,6 +146,8 @@ set(VELA_CUDA_SOURCES
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
   src/fv/foundation_waves.cpp
+  src/fv/level_set13.cpp
+  src/fv/wave13_patch_fields.cpp
   src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
@@ -166,6 +169,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
@@ -378,6 +382,7 @@ set(VELA_CUDA_SOURCES
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp
+  src/fa/thermal_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/solvers/savage_hutter.cpp

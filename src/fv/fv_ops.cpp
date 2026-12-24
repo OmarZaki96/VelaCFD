@@ -18,6 +18,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -1978,6 +1979,10 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         cn_.offCentre = 0;
         return cn_;
     }
+    // OpenFOAM 13 advances ddt0 once per time step, at its first use.
+    const bool once = io::foundationDialect();
+    if (once && cn_.evaluated == timeIndex_) return cn_;
+    cn_.evaluated = timeIndex_;
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
     advance(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, rDt0);

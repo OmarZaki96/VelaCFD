@@ -1162,6 +1162,23 @@ private:
     io::DimensionSet dims_;
 };
 
+// filmFlux (v2412): the surface film's mass flux per unit film height,
+// phi/interpolate(V/magSf), registered on the film mesh as `result`
+// (default filmFlux:filmFlux... as v2412 scopedName) and written there.
+// Runs on the film region's host.
+class FilmFlux : public FunctionObject {
+public:
+    FilmFlux(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "filmFlux"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string resultName_;
+    std::unique_ptr<fv::volScalarField> height_;
+    std::unique_ptr<fv::surfaceScalarField> result_;
+};
+
 class ContinuityError : public FunctionObject {
 public:
     ContinuityError(Host& host, std::string name, const io::Dictionary& dict);

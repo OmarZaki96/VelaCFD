@@ -3990,12 +3990,21 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order)
                 if (r->vof) r->vof->transportCorrectorStage(finalIter);
         }
+        // Steady: OpenFOAM 13 pimpleMultiRegionControl ends the run once
+        // every region's residualControl is met by the first initial
+        // residual of each field in this iteration.
+        const bool converged = !transient_ && foamMultiRunConverged(order);
+        if (converged) time_->forceWrite();
         if (time_->writeTime()) write();
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
         for (Region* r : order)
             if (r->fluid) r->fluid->executeFunctionObjects();
+        if (converged) {
+            log_ << "\nPIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
+            break;
+        }
     }
     for (Region* r : order)
         if (r->fluid) r->fluid->endFunctionObjects();
@@ -4004,6 +4013,51 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     io::notices().print(std::cerr, io::notices().showAll());
     io::notices().printSummary(log_);
     return 0;
+}
+
+// OpenFOAM 13 pimpleMultiRegionControl in SIMPLE mode: each region's
+// PIMPLE (or SIMPLE) residualControl entries are compared with the initial
+// residual of the field's first solution in this iteration (vectors: the
+// largest component). A field not solved is skipped; converged when at
+// least one field was checked and all checked fields are below. OpenFOAM 13
+// solids solve the internal energy e (Vela names it h).
+bool ChtMultiRegionSolver::foamMultiRunConverged(const std::vector<Region*>& order) {
+    bool checked = false, achieved = true;
+    for (const Region* r : order) {
+        const io::Dictionary* solp = r->cs ? &r->cs->fvSolution() : nullptr;
+        if (!solp) {
+            auto it = regionFvSolution_.find(r->name);
+            if (it == regionFvSolution_.end()) {
+                io::ParseOptions po;
+                po.caseDir = caseDir_;
+                const std::string path = caseDir_ + "/system/" + r->name + "/fvSolution";
+                it = regionFvSolution_
+                         .emplace(r->name, io::fileExists(path) ? io::readDictionary(path, po) : io::Dictionary{})
+                         .first;
+            }
+            solp = &it->second;
+        }
+        const io::Dictionary& sol = *solp;
+        const io::Dictionary* algo = sol.findDict("PIMPLE");
+        if (!algo) algo = sol.findDict("SIMPLE");
+        const io::Dictionary* rc = algo ? algo->findDict("residualControl") : nullptr;
+        if (!rc || rc->entries().empty()) continue;
+        std::map<std::string, scalar> res;
+        if (r->solid) {
+            for (const auto& [field, r0] : r->firstResiduals) res.emplace(field == "h" ? "e" : field, r0);
+        } else if (r->fluid && !r->film13 && !r->vof) {
+            res = r->fluid->initialResiduals();
+        } else {
+            return false;  // film and VoF regions: their residuals are not recorded
+        }
+        for (const auto& [field, r0] : res) {
+            const io::Entry* e = rc->findEntry(field);
+            if (!e || !e->isStream()) continue;
+            checked = true;
+            achieved = achieved && r0 < rc->get<scalar>(field);
+        }
+    }
+    return checked && achieved;
 }
 
 namespace {

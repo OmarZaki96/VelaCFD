@@ -102,10 +102,14 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted. `region` must be the default region, except that
-`fieldExtents` and `fieldMinMax` can name the surface-film region of
-reactingParcelFoam (they then read the film's mesh and fields, such as
-`alpha`, `deltaf` and `Uf`, and write to `postProcessing/<region>/<name>`,
-as v1912's rivuletPanel tutorial). Options that
+`fieldExtents`, `fieldMinMax`, `probes`, `volFieldValue` and
+`surfaceFieldValue` can name the surface-film region of reactingParcelFoam
+(they then read the film's mesh and fields, such as `alpha`, `deltaf`,
+`Uf` and `phi`, and write to `postProcessing/<region>/<name>`, as the
+rivuletPanel tutorial). OpenFOAM v2412's `filmFlux` (no `region`: it finds
+the film itself) writes the film's flux per unit film height,
+`phi/interpolate(V/magSf)`, as the film-region surface field `result`, which
+a film-region `surfaceFieldValue` can then sum over a patch. Options that
 would change the computed numbers (scalarTransport `fvOptions` in
 compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.

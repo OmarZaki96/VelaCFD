@@ -142,6 +142,7 @@ private:
     std::unique_ptr<functionObjects::RegionHost> filmHost_;
     functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary,
                                                     const std::string& region) override;
+    std::string filmRegionName() const override;
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow
