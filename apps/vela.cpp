@@ -793,6 +793,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
     }
     if (module == "fluid" || module == "isothermalFluid") {
+        io::setFoundationIsothermal(module == "isothermalFluid");
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";

@@ -313,6 +313,14 @@ bool& steadyCorrectorsFlag() {
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
+bool& isothermalFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationIsothermal(bool on) { isothermalFlag() = on; }
+bool foundationIsothermal() { return isothermalFlag() && foundationDialect(); }
+namespace {
 int& esiVersionFlag() {
     static int v = 0;
     return v;

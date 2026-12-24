@@ -1278,6 +1278,13 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
 // ============================================================== energy
 
 void CompressibleSolver::solveEnergy(bool finalIter) {
+    // OpenFOAM 13 isothermalFluid: thermophysicalPredictor only corrects the
+    // thermo (no energy equation).
+    if (io::foundationIsothermal()) {
+        thermo_->correct();
+        if (keepsThermoCp()) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
+        return;
+    }
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();

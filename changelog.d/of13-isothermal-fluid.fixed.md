@@ -1,0 +1,1 @@
+- OpenFOAM 13 `isothermalFluid` cases solve no energy equation, as OpenFOAM 13 does, so `potentialFreeSurfaceOscillatingBox` (no `div(phi,e)` scheme) runs instead of stopping.

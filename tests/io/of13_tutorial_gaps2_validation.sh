@@ -57,10 +57,17 @@
 #                  Omega)^2 and the natural-transition part of nutl is
 #                  C12 BetaTS ((lambdaEff/Clambda)^2 Omega)^2/nu (v1912:
 #                  C12 BetaTS ReOmega y^2 Omega).
+#   oscillatingBox isothermalFluid potentialFreeSurfaceOscillatingBox
+#                  (rhoConst, waveSurfacePressure), 3 steps, p only:
+#                  OpenFOAM 13's isothermalFluid solves no energy equation
+#                  (the case has no div(phi,e)); the thermo is corrected with
+#                  the energy as read. p_rgh and U, both close to zero in
+#                  this quiescent tank, differ by 8e-5 of their small
+#                  maxima (open).
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
 # 1000 -> 1001, launderSharma nu x1.01, motorBikeSA nu x1.01,
-# elipsekkLOmega nu x1.01.
+# elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -75,7 +82,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -101,6 +108,7 @@ control() {  # case dir: the must-fail change
         lockExchange) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
         launderSharma) sed -i 's/ 1e-05;/ 1.01e-05;/' "$2/constant/physicalProperties" ;;
         motorBikeSA) sed -i 's/ 1.5e-05;/ 1.515e-05;/' "$2/constant/physicalProperties" ;;
+        oscillatingBox) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
         elipsekkLOmega) sed -i 's/ 1\.86e-05;/ 1.8786e-05;/' "$2/constant/physicalProperties" ;;
     esac
 }
