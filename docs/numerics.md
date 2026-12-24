@@ -75,6 +75,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   `<field>BlendingFactor` that a `stabilityBlendingFactor` function object
   makes (`result UBlendingFactor` for U); without that field the run stops,
   as in v1912.
+  `cellCoBlended <Co1> <scheme1> <Co2> <scheme2>` (OpenFOAM 13) blends
+  them with f = 1 - clamp((Co_f - Co1)/(Co2 - Co1), 0, 1), where Co_f is
+  the linear face interpolate of the cell Courant number
+  0.5 deltaT sum|phi|/V. A mass flux such as rhoPhi is divided by
+  interpolate(rho) first.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.

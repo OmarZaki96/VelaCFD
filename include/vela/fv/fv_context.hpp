@@ -128,7 +128,10 @@ public:
         deltaT0_ = deltaT0;
         timeIndex_ = index;
         timeName_ = std::move(name);
+        timeStepSet_ = true;
     }
+    // Whether the solver passes its time step (setTimeStep) at all.
+    bool hasTimeStep() const { return timeStepSet_; }
     double deltaT() const { return deltaT_; }
     double deltaT0() const { return deltaT0_; }
     long long timeIndex() const { return timeIndex_; }
@@ -359,6 +362,7 @@ private:
     SpeciesFieldsFn speciesFields_;
     std::map<std::string, BoundaryArrayFn> boundaryArrays_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    bool timeStepSet_ = false;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
     double turbulenceNu_ = 0;
