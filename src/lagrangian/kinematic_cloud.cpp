@@ -7758,10 +7758,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const label n = parcels_.size();
         if (n > 0) {
             TrackState* s = parcels_.state.data();
-            parallel_for(n, VELA_LAMBDA(label i) {
-                s[i].stepFraction = 0;
-                resetBehind(s[i]);
-            });
+            parallel_for(
+                n, VELA_LAMBDA(label i) {
+                    s[i].stepFraction = 0;
+                    resetBehind(s[i]);
+                });
         }
     }
     if (film_.interaction >= 0 && film_.patch < 0)
@@ -8196,10 +8197,12 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     lastMoveRemoved_ = false;
     if (n > 0) {
         TrackState* s = parcels_.state.data();
-        if (!foundation_) parallel_for(n, VELA_LAMBDA(label i) {
-                s[i].stepFraction = 0;
-                resetBehind(s[i]);
-            });
+        if (!foundation_)
+            parallel_for(
+                n, VELA_LAMBDA(label i) {
+                    s[i].stepFraction = 0;
+                    resetBehind(s[i]);
+                });
         move(parcels_, dt, false, correct);
     } else {
         parcels_.sw.resize(0);

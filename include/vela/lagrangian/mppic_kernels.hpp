@@ -60,7 +60,7 @@ struct MppicCorrView {
     const scalar* volD = nullptr;
     const scalar* strC = nullptr;  // explicit packing: particle stress
     const scalar* strD = nullptr;
-    const Vec3* faceArea = nullptr;  // implicit packing: face area vectors,
+    const Vec3* faceArea = nullptr;      // implicit packing: face area vectors,
     const scalar* phiCorrect = nullptr;  // corrected face fluxes and
     const Vec3* uCorrect = nullptr;      // their reconstruction
     VELA_HD bool on() const { return damping != 0 || packing != 0; }

@@ -20,7 +20,6 @@
 // round as OpenFOAM's sequential loops do; the random draws run on the
 // host in parcel order with OpenFOAM's generator (random.hpp).
 
-#include "vela/lagrangian/mppic_kernels.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,6 +27,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/lagrangian/mppic_kernels.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"

@@ -195,8 +195,8 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
             // patch starts at inletValue when it has no "value" entry. In
             // v2412 inletOutlet and outletInlet start from the cell values
             // instead (extrapolateInternal), so valueFraction 0.
-            const bool fromCells = spec.value.empty() && io::v2412Dialect() &&
-                                   (spec.type == "inletOutlet" || spec.type == "outletInlet");
+            const bool fromCells =
+                spec.value.empty() && io::v2412Dialect() && (spec.type == "inletOutlet" || spec.type == "outletInlet");
             const scalar vf0 = fromCells ? scalar(0) : scalar(1);
             if (uniform(spec.inletValue, key, true)) {
                 setImplicit(first(spec.inletValue), z, vf0);
