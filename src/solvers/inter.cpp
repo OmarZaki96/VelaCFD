@@ -1169,7 +1169,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                         x += cA * sgn * a * (scalar(1) - a) * nh[f] / v.m.magSf[f];
                     }
                     // MPLIC's upwind base values are not bounded.
-                    if (clamp && plic != 1) x = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
+                    if ((clamp || plic != 0) && plic != 1) x = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
                     o[f] = plic != 0 ? x : ph[f] * x;
                 });
             if (foundationPlic_ != 0) {
