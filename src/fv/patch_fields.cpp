@@ -8,6 +8,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/electrostatic_deposition_patch_field.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
@@ -753,6 +754,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedVelocityFlux",
             "velocityFilmShell (OpenFOAM v2412 kinematicThinFilm)",
             "vibrationShell (OpenFOAM v2412 KirchhoffShell)",
+            "electrostaticDeposition (OpenFOAM v2412)",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
@@ -836,7 +838,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {
-            wrongRank<T>("wedge", p, "scalar, vector, symmetric tensor or tensor");
+            // Gradients of symmTensors (linearUpwind on a stress) are only read on
+            // coupled patches; on a wedge they behave as zeroGradient, as on symmetry.
+            return std::make_unique<SymmetryPatchField<T>>(ctx, patchi, "symmetry");
         } else {
             return std::make_unique<WedgePatchField<T>>(ctx, patchi);
         }
@@ -943,6 +947,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "vector");
         } else {
             return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "electrostaticDeposition") {
+        if constexpr (!std::is_same_v<T, scalar>) {
+            wrongRank<T>(t, p, "scalar");
+        } else {
+            return std::make_unique<ElectrostaticDepositionPatchField>(ctx, patchi, spec);
         }
     }
     if (t == "vibrationShell") {

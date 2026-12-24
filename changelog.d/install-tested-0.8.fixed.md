@@ -1,0 +1,1 @@
+- docs/install.md now records that the 0.8.0 CUDA package was run on an NVIDIA A100 and the released Windows zip under Wine, and drops the note that the zip would be attached later.

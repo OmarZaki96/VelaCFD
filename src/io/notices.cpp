@@ -394,11 +394,17 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
         for (const auto& [field, min] : fo.bounds)
             if (!vof || field != "p")
-                refuse("fvConstraints",
-                       fo.source + ": bound of " + field + " is supported only on p with the compressibleVoF solver");
-        if (!fo.vofCavitation.empty() && !vof)
-            refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
-                                   " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
+                refuse("fvConstraints", fo.source + ": bound of " + field +
+                                            " is supported only on p with the compressibleVoF solver");
+        for (std::size_t i = 0; i < fo.vofCavitation.size(); ++i) {
+            // compressible::VoFCavitation is compressibleVoF's, VoFCavitation
+            // incompressibleVoF's (OpenFOAM 13 has no other).
+            const std::string& t = fo.vofCavitationTypes[i];
+            const std::string want = t == "VoFCavitation" ? "incompressibleVoF" : "compressibleVoF";
+            if (control.getOrDefault<std::string>("solver", "") != want)
+                refuse("fvModels", fo.source + ": " + fo.vofCavitation[i].first + " (" + t +
+                                       ") is supported only with the " + want + " solver");
+        }
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
