@@ -8,14 +8,12 @@
 // for rho, and OpenFOAM's pressure limits. Every field operation is a device
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
-#include "vela/io/case.hpp"
-#include "vela/solvers/pimple_residual_control.hpp"
 #include "vela/solvers/compressible.hpp"
 
-#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -32,12 +30,15 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 
 namespace vela::solvers {
 
@@ -3522,6 +3523,8 @@ bool CompressibleSolver::simpleConverged() const {
 int RhoSimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         storePrevIterRho();
         time_->increment();
@@ -3535,18 +3538,24 @@ int RhoSimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         const bool done = converged();
+        residualHistory.record(algorithmDict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFieldsRho();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) {
+            stopped = !done;
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
     endFunctionObjects();
     reportNotices(true);
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;

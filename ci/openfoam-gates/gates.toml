@@ -1145,7 +1145,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412ComfortHotRoom"
-title = "OpenFOAM v2412 comfortHotRoom first iteration with sequentialDILU (v2412's steady state) against stored v2412 results"
+title = "OpenFOAM v2412 comfortHotRoom first iteration with sequentialDILU (v2412's path to its steady state) against stored v2412 results"
 shard = "heat-a"
 script = "tests/heatTransfer/v2412_comfort_hot_room_validation.sh"
 estimate = 1

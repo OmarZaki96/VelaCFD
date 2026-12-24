@@ -211,6 +211,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/steady_residual_notice.cpp
   src/solvers/srf.cpp
   src/solvers/adjoint_optimisation.cpp
   src/solvers/adjoint_turbulence.cpp
