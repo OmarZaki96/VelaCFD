@@ -14,7 +14,8 @@
 #     wall faces, in LES as in RAS.
 # A square duct (3-D, 1024 cells, walls on four sides) with a turbulentInlet
 # inlet and a smooth non-uniform initial velocity, PIMPLE with backward time stepping, three steps with tight solver
-# tolerances, with kEqn (nutkWallFunction walls), WALE and dynamicKEqn.
+# tolerances, with kEqn (nutkWallFunction walls), WALE and dynamicKEqn
+# (PIMPLE names transportCorrectionFinal, which -strict must accept).
 # Must-fail controls: kEqn Ck 0.094 -> 0.0941, WALE Cw 0.325 -> 0.3251,
 # dynamicKEqn (which computes its coefficients) turbulentInlet alpha
 # 0.1 -> 0.1001.
@@ -113,7 +114,7 @@ solvers
     "p|pFinal" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "(U|k)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; transportCorrectionFinal yes; }
 EOT
     } > "$c/system/fvSolution"
     { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5;'; } \
