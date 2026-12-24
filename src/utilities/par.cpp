@@ -302,6 +302,165 @@ void writeLabelList(const fs::path& path, const char* cls, const std::string& ob
     io::writeFileContents(path.string(), s, opts.compress);
 }
 
+// A v2412 pointMesh/boundary's extra (meshPoint) point patches: the ones
+// after the mesh's own patches, with their points and constraints.
+struct ExtraPointPatch {
+    std::string name;
+    std::vector<label> points;
+    std::vector<std::pair<int, PPoint>> constraints;
+};
+
+std::vector<ExtraPointPatch> readExtraPointPatches(const fs::path& file, const std::vector<Patch>& own,
+                                                   const std::string& tool) {
+    std::set<std::string> names;
+    for (const Patch& p : own) names.insert(p.name);
+    std::vector<ExtraPointPatch> out;
+    for (auto& [name, d] : io::readNamedDictListFile(file.string())) {
+        if (names.count(name)) continue;
+        const std::string type = d.getOrDefault<std::string>("type", "");
+        if (type != "meshPoint") io::refuse(tool, file.string() + ": point patch " + name + " of type " + type);
+        ExtraPointPatch x;
+        x.name = name;
+        // (List<label> N(...) reads as a compound list; List<pointConstraint>
+        // as its tokens: N ( (n (x y z)) ... ) or N{(n (x y z))}.)
+        const io::TokenList& mp = d.lookupStream("meshPoints");
+        if (mp.size() != 1 || !mp[0].compound || !mp[0].compound->isLabel)
+            io::refuse(tool, file.string() + ": point patch " + name + ": meshPoints not a List<label>");
+        for (auto v : mp[0].compound->labels) x.points.push_back(static_cast<label>(v));
+        const io::TokenList& ct = d.lookupStream("constraints");
+        std::vector<double> nums;
+        bool uniform = false;
+        std::size_t i = 0;
+        if (i < ct.size() && ct[i].isWord("List<pointConstraint>")) ++i;
+        if (i >= ct.size() || ct[i].type != io::Token::Type::Label)
+            io::refuse(tool, file.string() + ": point patch " + name + ": constraints not a List<pointConstraint>");
+        const auto n = static_cast<std::size_t>(ct[i++].labelValue);
+        if (i < ct.size() && ct[i].isPunct('{')) uniform = true;
+        for (; i < ct.size(); ++i) {
+            if (ct[i].type == io::Token::Type::Label)
+                nums.push_back(static_cast<double>(ct[i].labelValue));
+            else if (ct[i].type == io::Token::Type::Scalar)
+                nums.push_back(ct[i].scalarValue);
+        }
+        if (nums.size() != (uniform ? 4 : 4 * n))
+            io::refuse(tool, file.string() + ": point patch " + name + ": constraints not as written by OpenFOAM");
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t o = uniform ? 0 : 4 * k;
+            x.constraints.push_back({static_cast<int>(nums[o]), PPoint{nums[o + 1], nums[o + 2], nums[o + 3]}});
+        }
+        if (x.constraints.size() != x.points.size())
+            io::refuse(tool, file.string() + ": point patch " + name + ": meshPoints and constraints differ in size");
+        out.push_back(std::move(x));
+    }
+    return out;
+}
+
+// A processor's pointMesh/boundary and boundaryProcAddressing (v2412
+// decomposePar): the mesh's own point patches, then each extra meshPoint
+// patch with the points this processor holds (in the patch's order, their
+// constraints rebuilt from the directions alone: (1 n)), then the processor
+// patches; written at IOstream::minPrecision(10).
+void writePointBoundary2412(const fs::path& dir, const std::string& location, const ProcMesh& pm,
+                            const std::vector<ExtraPointPatch>& extra, int precision, const io::WriteOptions& opts,
+                            const std::string& tool) {
+    std::unordered_map<label, label> lookup;
+    for (std::size_t i = 0; i < pm.pointAddr.size(); ++i) lookup[pm.pointAddr[i]] = static_cast<label>(i);
+    auto groupsText = [](const std::vector<std::string>& g) {
+        std::string t;
+        if (g.empty()) return t;
+        t = "        inGroups        " + std::to_string(g.size()) + "(";
+        for (std::size_t i = 0; i < g.size(); ++i) t += (i ? " " : "") + g[i];
+        return t + ");\n";
+    };
+    std::string body;
+    std::size_t n = 0;
+    std::vector<label> addr;
+    auto ownPatches = [&](bool processor) {
+        for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
+            const bool isProc = pm.patchAddr[q] < 0;
+            if (isProc != processor) continue;
+            const io::PatchInfo& pi = pm.extras.patches[q];
+            if (!processor && pi.type != "patch" && pi.type != "wall")
+                io::refuse(tool, "a pointMesh/boundary with a " + pi.type + " patch (" + pi.name +
+                                     "): its point patch form is not checked");
+            if (processor && pi.type != "processor")
+                io::refuse(tool, "a pointMesh/boundary with a " + pi.type + " patch (" + pi.name + ")");
+            // (wallPolyPatch is always in the wall group)
+            std::vector<std::string> groups = processor ? std::vector<std::string>{"processor"} : pi.groups;
+            if (pi.type == "wall" && std::find(groups.begin(), groups.end(), "wall") == groups.end())
+                groups.push_back("wall");
+            body += "    " + pi.name + "\n    {\n        type            " + pi.type + ";\n" + groupsText(groups) +
+                    "    }\n";
+            addr.push_back(processor ? -1 : static_cast<label>(n));
+            ++n;
+        }
+    };
+    ownPatches(false);
+    for (const ExtraPointPatch& x : extra) {
+        std::vector<label> pts;
+        std::vector<std::pair<int, PPoint>> cons;
+        for (std::size_t i = 0; i < x.points.size(); ++i)
+            if (const auto it = lookup.find(x.points[i]); it != lookup.end()) {
+                pts.push_back(it->second);
+                cons.push_back({1, x.constraints[i].second});
+            }
+        body += meshPointPatchText(x.name, pts, cons, precision);
+        addr.push_back(static_cast<label>(n));
+        ++n;
+    }
+    ownPatches(true);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    std::string s = io::fileHeader("pointBoundaryMesh", location, "boundary", opts);
+    s += std::to_string(n) + "\n(\n" + body + ")" + io::fileFooter();
+    io::writeFileContents((dir / "boundary").string(), s, false);
+    writeLabelList(dir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", location, addr, opts);
+}
+
+// DebugSwitches pointBoundaryMesh (v2412): the patches of a point mesh as
+// pointBoundaryMesh reports them.
+void printPointPatchList(const std::string& head, const std::vector<std::pair<std::string, std::string>>& list) {
+    std::cout << head;
+    for (std::size_t i = 0; i < list.size(); ++i)
+        std::cout << "    index:" << i << " patch:" << list[i].first << " type:" << list[i].second << "\n";
+}
+
+// v2412 decomposePar's processor point mesh: built from the processor's
+// poly patches, the extra meshPoint patches added (findPatchID reports each
+// missing name) and moved before the processor patches.
+void printProcPointMesh2412(const ProcMesh& pm, const std::vector<ExtraPointPatch>& extra) {
+    std::vector<std::pair<std::string, std::string>> all, own, procs;
+    for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
+        const io::PatchInfo& pi = pm.extras.patches[q];
+        all.push_back({pi.name, pi.type});
+        (pm.patchAddr[q] < 0 ? procs : own).push_back({pi.name, pi.type});
+    }
+    printPointPatchList(
+        "pointBoundaryMesh::pointBoundaryMesh(const pointMesh&, const polyBoundaryMesh&): constructed "
+        "pointBoundaryMesh:\n",
+        all);
+    for (const ExtraPointPatch& x : extra) {
+        std::cout << "label pointBoundaryMesh::findPatchID(const word&) const Patch named " << x.name
+                  << " not found.  Available patch names: " << all.size() << "(";
+        for (std::size_t i = 0; i < all.size(); ++i) std::cout << (i ? " " : "") << all[i].first;
+        std::cout << ")\n";
+        all.push_back({x.name, "meshPoint"});
+        own.push_back({x.name, "meshPoint"});
+    }
+    own.insert(own.end(), procs.begin(), procs.end());
+    printPointPatchList("pointBoundaryMesh::reorder(const labelUList&, const bool): reordered pointBoundaryMesh:\n",
+                        own);
+}
+
+// The same mesh read back from its pointMesh/boundary file.
+void printReadPointMesh2412(const std::vector<std::pair<std::string, std::string>>& list) {
+    const std::string head =
+        "pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): ";
+    printPointPatchList(head + "Constructing from boundary file \"constant/polyMesh/pointMesh/boundary\"\n" + head +
+                            "constructed pointBoundaryMesh:\n",
+                        list);
+}
+
 void copyDir(const fs::path& from, const fs::path& to) {
     std::error_code ec;
     fs::create_directories(to, ec);
@@ -2260,8 +2419,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool esi24 = !io::foundationDialect() && !hooks && io::esiVersion() >= 2412;
         // (v2412 decomposes a pointMesh/boundary's extra point patches and
         // their point field entries; not ported.)
-        if (esi24 && io::fileExists((root / "constant" / rdir / "polyMesh/pointMesh/boundary").string()))
-            io::refuse("decomposePar", "a constant/polyMesh/pointMesh/boundary (v2412's extra point patches)");
+        const fs::path pointBoundaryFile = root / "constant" / rdir / "polyMesh/pointMesh/boundary";
+        const bool hasPointBoundary = esi24 && io::fileExists(pointBoundaryFile.string());
         // Coded patch field libraries the case's Time has loaded.
         std::map<int, std::set<std::string>> codedSeen;
         if (of13) {
@@ -2429,8 +2588,26 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             return m;
         }();
+        // v2412 decomposes a pointMesh/boundary's extra (meshPoint) point
+        // patches (domainDecomposition::writeDecomposition).
+        const std::vector<ExtraPointPatch> extraPointPatches =
+            hasPointBoundary ? readExtraPointPatches(pointBoundaryFile, mesh.patches, tool)
+                             : std::vector<ExtraPointPatch>{};
+        // (DebugSwitches pointBoundaryMesh: v2412 reports each point mesh.)
+        bool pointBoundaryDebug2412 = false;
+        std::set<int> procPointMeshRead;  // processors whose point mesh was read
+        if (const io::Dictionary* ds = control.dict.findDict("DebugSwitches"); esi24 && ds)
+            pointBoundaryDebug2412 = ds->found("pointBoundaryMesh") && ds->get<label>("pointBoundaryMesh") != 0;
+        if (pointBoundaryDebug2412 && !hasPointBoundary)
+            io::refuse(tool, "DebugSwitches pointBoundaryMesh without a pointMesh/boundary file");
         if (esi24) {
             acmiCreationLog2412(mesh);
+            if (pointBoundaryDebug2412) {
+                std::vector<std::pair<std::string, std::string>> list;
+                for (const io::PatchInfo& pi : extras.patches) list.push_back({pi.name, pi.type});
+                for (const ExtraPointPatch& x : extraPointPatches) list.push_back({x.name, "meshPoint"});
+                printReadPointMesh2412(list);
+            }
             std::cout << "\nCalculating distribution of cells\n";
         }
         bool nonConformal = false;
@@ -2702,9 +2879,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
+                if (hasPointBoundary)
+                    writePointBoundary2412(pmDir / "pointMesh", loc + "/pointMesh", pm, extraPointPatches,
+                                           std::max(control.writePrecision, 10), opts, tool);
                 // v2412 constructs each processor's Time (printing the
                 // switches again) before its statistics.
                 if (esi24) printOptimisationSwitches(control, tool);
+                if (pointBoundaryDebug2412) printProcPointMesh2412(pm, extraPointPatches);
                 if (esi24 && pm.mesh.nCells == 0)
                     std::cout << "\nProcessor " << p << ": Number of cells = 0\n";
                 else
@@ -3110,6 +3291,34 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 }
                 if (hooks && hooks->field) hooks->field(f, kind, path, mesh, extras);
                 const int nc = f.nComponents;
+                // v2412's extra (meshPoint) point patches: their patch fields
+                // as generic ones, entries as primitiveEntry writes them.
+                std::vector<io::PatchFieldData> extraFields;
+                if (kind == FieldKind::point && !extraPointPatches.empty()) {
+                    const io::Dictionary pf = io::readDictionary(path);
+                    const io::Dictionary* bf = pf.findDict("boundaryField");
+                    for (const ExtraPointPatch& x : extraPointPatches) {
+                        const io::Dictionary* pd = bf ? bf->findDict(x.name) : nullptr;
+                        if (!pd) io::refuse(tool, path + ": no entry for point patch " + x.name);
+                        if (pd->findEntry("value", false, false))
+                            io::refuse(tool,
+                                       path + ": point patch " + x.name + " (a pointMesh/boundary patch) with a value");
+                        io::PatchFieldData xp;
+                        xp.name = x.name;
+                        xp.dict = *pd;
+                        xp.type = xp.dict.getOrDefault<std::string>("type", "");
+                        xp.typeInPlace = true;
+                        xp.hasValue = false;
+                        std::vector<std::string> keys;
+                        for (const io::Entry* ce : xp.dict.entries()) keys.push_back(ce->keyword());
+                        for (const std::string& k : keys) {
+                            io::Entry* e = xp.dict.findEntry(k, false, false);
+                            if (!e || e->isDict() || k == "type" || e->stream().empty()) continue;
+                            e->stream() = primitiveEntryText(e->stream(), opts);
+                        }
+                        extraFields.push_back(std::move(xp));
+                    }
+                }
                 const auto internal = f.internalValues(static_cast<std::size_t>(nValues));
                 // Full per-face values of the original patches, and their list entries.
                 std::vector<std::vector<double>> pv(mesh.patches.size());
@@ -3163,8 +3372,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         for (label fi = 0; fi < pm.mesh.nInternalFaces(); ++fi)
                             for (int k = 0; k < nc; ++k) out.internal.push_back(internal[pm.faces[fi].orig * nc + k]);
                     }
+                    bool extrasAdded = extraFields.empty();
                     for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
                         const Patch& pp = pm.mesh.patches[q];
+                        if (!extrasAdded && pm.patchAddr[q] < 0) {
+                            // (the extra point patches come before the processor ones)
+                            for (const io::PatchFieldData& x : extraFields) out.patches.push_back(x);
+                            extrasAdded = true;
+                        }
                         io::PatchFieldData pd;
                         pd.name = pp.name;
                         pd.valueUniform = false;
@@ -3407,6 +3622,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         }
                         out.patches.push_back(std::move(pd));
                     }
+                    if (!extrasAdded)
+                        for (const io::PatchFieldData& x : extraFields) out.patches.push_back(x);
                     const fs::path pdir = root / ("processor" + std::to_string(p)) / t / rdir;
                     fs::create_directories(pdir, ec);
                     io::writeField((pdir / name).string(), out, t + rsuf, opts);
@@ -3466,6 +3683,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // the controlDict's switches again.)
                     if (t == times.front()) printOptimisationSwitches(control, tool);
                     const fs::path proc = root / ("processor" + std::to_string(p));
+                    if (pointBoundaryDebug2412 && !procPointMeshRead.count(p) &&
+                        std::any_of(ordered.begin(), ordered.end(),
+                                    [&](const auto& o) { return kindOf(o.second) == FieldKind::point; })) {
+                        // (the processor point mesh, read for its point fields)
+                        procPointMeshRead.insert(p);
+                        const ProcMesh& pm = procs[p];
+                        std::vector<std::pair<std::string, std::string>> list, tail;
+                        for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q)
+                            (pm.patchAddr[q] < 0 ? tail : list)
+                                .push_back({pm.extras.patches[q].name, pm.extras.patches[q].type});
+                        for (const ExtraPointPatch& x : extraPointPatches) list.push_back({x.name, "meshPoint"});
+                        list.insert(list.end(), tail.begin(), tail.end());
+                        printReadPointMesh2412(list);
+                    }
                     if (hasUniform)
                         uniformTo(tdir / "uniform", fs::path(t) / rdir, proc / t / rdir, a.region.empty() ? 2 : 3);
                     if (rootUniform) uniformTo(root / t / "uniform", fs::path(t), proc / t, 2);

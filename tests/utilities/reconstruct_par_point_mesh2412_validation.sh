@@ -11,14 +11,15 @@
 # a pointDisplacement field with patch fields on the two meshPoint patches
 # (generic ones, written as v2412's primitive entries), and
 # DebugSwitches pointBoundaryMesh 1 (each point mesh reported as built).
-# The processors' 0/ is copied to 0.25/ (processor1's first value changed)
-# and reconstructed with -time 0.25. vela decomposePar refuses a
-# pointMesh/boundary, so the processor point meshes and 0.25/ fields v2412's
-# decomposePar wrote are stored with the reference and put in place over
-# vela's mesh decomposition.
+# decomposePar decomposes the extra point patches (each processor's
+# pointMesh/boundary and boundaryProcAddressing, the patch fields of the
+# point fields); the processors' 0/ is then copied to 0.25/ (processor1's
+# first value changed) and reconstructed with -time 0.25.
 #
-# The log from "Create time" on (the case path masked) and 0.25/ (from the
-# FoamFile line) must be identical.
+# The decomposePar and reconstructPar logs from "Create time" on (the case
+# path and the decomposition time masked), each processor's point mesh files
+# and 0.25/ fields, and the reconstructed 0.25/ (from the FoamFile line) must
+# be identical.
 # Must-fail control: one meshPoint patch field's velocity changed on
 # processor0 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -87,7 +88,13 @@ make_case() {  # dir
           '        velocity        (0.1 0.2 0.3);' '    }' '}'; } > "$d/0/pointDisplacement"
 }
 
-if [ "${MAKE_REFERENCE:-}" = 1 ]; then RECONSTRUCT=(reconstructPar); else RECONSTRUCT=("$BUILD/vela" reconstructPar); fi
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    DECOMPOSE=(decomposePar)
+    RECONSTRUCT=(reconstructPar)
+else
+    DECOMPOSE=("$BUILD/vela" decomposePar)
+    RECONSTRUCT=("$BUILD/vela" reconstructPar)
+fi
 
 # Each processor's 0/ as 0.25/, processor1's first internal value changed.
 later() {  # case dir, control (1: processor0's edgeLine velocity changed)
@@ -106,41 +113,29 @@ if n == 1:
         text = re.sub(r"internalField\s+uniform \(0 0 0\);",
                       "internalField   uniform (0.5 0.25 0.125);", text, count=1)
 if n == 0 and control:
-    text = text.replace("(0.1 0.1 0.1)", "(0.1 0.1 0.15)", 1)
+    text = text.replace("( 0.1 0.1 0.1 )", "( 0.1 0.1 0.15 )", 1)
 open(path, "w").write(text)
 EOF
     done
 }
 
 run() {  # case dir, control
-    local p
     if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-        # v2412 decomposes the extra point patches and their field entries.
-        (cd "$1" && blockMesh > log.blockMesh 2>&1 && mkdir -p constant/polyMesh/pointMesh &&
-            cp pointMeshBoundary constant/polyMesh/pointMesh/boundary &&
-            decomposePar > log.decomposePar 2>&1) || return 1
-        later "$1" "$2"
+        (cd "$1" && blockMesh > log.blockMesh 2>&1) || return 1
     else
-        # (vela decomposePar refuses a pointMesh/boundary: the mesh is
-        # decomposed without it, then v2412's processor point meshes and
-        # 0.25/ fields, stored with the reference, put in place.)
-        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
-            return 1
-        mkdir -p "$1/constant/polyMesh/pointMesh"
-        cp "$1/pointMeshBoundary" "$1/constant/polyMesh/pointMesh/boundary"
-        for p in 0 1; do
-            mkdir -p "$1/processor$p/constant/polyMesh/pointMesh" "$1/processor$p/0.25"
-            cp "$REF/processor$p/boundary" "$REF/processor$p/boundaryProcAddressing" \
-                "$1/processor$p/constant/polyMesh/pointMesh/"
-            cp "$REF/processor$p/pointDisplacement" "$1/processor$p/0.25/"
-        done
-        [ "$2" = 1 ] && sed -i '0,/( 0.1 0.1 0.1 )/s//( 0.1 0.1 0.15 )/' "$1/processor0/0.25/pointDisplacement"
+        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || return 1
     fi
+    mkdir -p "$1/constant/polyMesh/pointMesh"
+    cp "$1/pointMeshBoundary" "$1/constant/polyMesh/pointMesh/boundary"
+    (cd "$1" && "${DECOMPOSE[@]}" > log.decomposePar 2>&1) || return 1
+    later "$1" "$2"
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 > log.reconstructPar 2>&1)
 }
 
-logpart() {  # case dir
-    sed -n '/^Create time/,$p' "$1/log.reconstructPar" | sed -e "s|$1|CASE|g" -e '/^ExecutionTime/d' -e '/^$/N;/^\n$/D'
+logpart() {  # case dir, utility
+    sed -n '/^Create time/,$p' "$1/log.$2" |
+        sed -e "s|$1|CASE|g" -e '/^ExecutionTime/d' -e 's/^Finished decomposition in .* s$/Finished decomposition in T s/' |
+        sed -e '/^$/N;/^\n$/D'
 }
 body() { sed -n '/^FoamFile/,$p' "$1"; }
 
@@ -158,7 +153,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             "$WORK/case/processor$p/constant/polyMesh/pointMesh/boundaryProcAddressing" \
             "$WORK/case/processor$p/0.25/pointDisplacement" "$REF/processor$p/"
     done
-    logpart "$WORK/case" > "$REF/log.reconstructPar"
+    logpart "$WORK/case" decomposePar > "$REF/log.decomposePar"
+    logpart "$WORK/case" reconstructPar > "$REF/log.reconstructPar"
     body "$WORK/case/0.25/pointDisplacement" > "$REF/pointDisplacement"
     echo "reference written to $REF"
     exit 0
@@ -166,8 +162,18 @@ fi
 
 compare() {  # case dir -> 0 when the log and 0.25/ match the reference
     local r=0
-    cmp -s "$REF/log.reconstructPar" <(logpart "$1") ||
-        { echo "  log differs:"; diff "$REF/log.reconstructPar" <(logpart "$1") | head -10; r=1; }
+    local u p f
+    for u in decomposePar reconstructPar; do
+        cmp -s "$REF/log.$u" <(logpart "$1" $u) ||
+            { echo "  $u log differs:"; diff "$REF/log.$u" <(logpart "$1" $u) | head -10; r=1; }
+    done
+    for p in 0 1; do
+        for f in constant/polyMesh/pointMesh/boundary constant/polyMesh/pointMesh/boundaryProcAddressing \
+            0.25/pointDisplacement; do
+            cmp -s <(body "$REF/processor$p/${f##*/}") <(body "$1/processor$p/$f") ||
+                { echo "  processor$p/$f differs:"; diff <(body "$REF/processor$p/${f##*/}") <(body "$1/processor$p/$f") | head -6; r=1; }
+        done
+    done
     cmp -s "$REF/pointDisplacement" <(body "$1/0.25/pointDisplacement") ||
         { echo "  0.25/pointDisplacement differs:";
           diff "$REF/pointDisplacement" <(body "$1/0.25/pointDisplacement") | head -10; r=1; }

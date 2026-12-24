@@ -1873,7 +1873,7 @@ estimate = 1
 
 [[gate]]
 name = "reconstructPointMesh2412"
-title = "reconstructPar with v2412 meshPoint point patches (pointMesh/boundary) against stored v2412 output"
+title = "decomposePar and reconstructPar with v2412 meshPoint point patches (pointMesh/boundary) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/reconstruct_par_point_mesh2412_validation.sh"
 estimate = 1
