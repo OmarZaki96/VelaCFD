@@ -3258,7 +3258,7 @@ std::vector<std::array<double, 3>> wallOnSurface(const PolyMesh& mesh, const std
 // firstSurfacePatch (the domain box's sides) only join faces of their own
 // patch.
 std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::vector<char>& keepPatch = {},
-                                 label firstSurfacePatch = -1) {
+                                 label firstSurfacePatch = -1, bool internalToo = false) {
     std::size_t total = 0;
     for (int pass = 0; pass < 4; ++pass) {
         const auto nF = static_cast<std::size_t>(m.nFaces());
@@ -3538,7 +3538,10 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
                 if (touched[static_cast<std::size_t>(n)] || std::find(cand.begin(), cand.end(), n) != cand.end())
                     continue;
                 bool sharesPoint = false;
-                for (label q : pts(h)) sharesPoint = sharesPoint || std::find(vi.begin(), vi.end(), q) != vi.end();
+                const label* hv = m.face(static_cast<label>(h));
+                const label hn = m.faceSize(static_cast<label>(h));
+                for (label k = 0; k < hn; ++k)
+                    sharesPoint = sharesPoint || std::find(vi.begin(), vi.end(), hv[k]) != vi.end();
                 if (sharesPoint) cand.push_back(n);
             }
             for (label n : cand) {
@@ -3579,6 +3582,80 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
             for (std::size_t k = 1; k < bestG.size(); ++k) into[static_cast<std::size_t>(bestG[k])] = c;
             ++nMerge;
         }
+        // Skewed internal faces (a small cell beside a cut cell, a layer
+        // cell under one): the two cells merge when the merged cell is
+        // valid as above (positive pyramids, no face more skewed than it
+        // was or than checkMesh allows).
+        if (internalToo)
+            for (std::size_t i = 0; i < nInt; ++i) {
+                const label c = m.owner[i], n = m.neighbour[i];
+                if (touched[static_cast<std::size_t>(c)] || touched[static_cast<std::size_t>(n)]) continue;
+                const double si = intSkew(i, CC(static_cast<std::size_t>(c)), CC(static_cast<std::size_t>(n)));
+                if (si <= 4) continue;
+                // Merged cell of group g valid: positive pyramids, no face
+                // more skewed than before or than 4. Returns face i's new
+                // skewness (0 when it is inside the group), else infinity.
+                auto tryInternal = [&](const std::vector<label>& g) {
+                    auto inG = [&](label x) { return std::find(g.begin(), g.end(), x) != g.end(); };
+                    for (label x : g)
+                        if (touched[static_cast<std::size_t>(x)]) return 1e300;
+                    std::vector<std::pair<std::size_t, label>> fs;
+                    for (label x : g)
+                        for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
+                            if (k >= nInt || !inG(other(k, x))) fs.emplace_back(k, x);
+                    D3 mc;
+                    double vol;
+                    centreOf(fs, mc, vol);
+                    if (vol <= 0) return 1e300;
+                    double sNew = 0;
+                    for (const auto& [k, x] : fs) {
+                        const double sign = own(k) == x ? 1.0 : -1.0;
+                        if (sign * dot(FA(k), sub(FC(k), mc)) <= 1e-3 * std::sqrt(dot(FA(k), FA(k))) * std::cbrt(vol))
+                            return 1e300;
+                        if (k < nInt && touched[static_cast<std::size_t>(other(k, x))]) return 1e300;
+                        const double s1 = skewOf(k, x, mc);
+                        if (k == i) {
+                            sNew = s1;
+                            continue;
+                        }
+                        if (s1 > std::max(4.0, skewOf(k, x, CC(static_cast<std::size_t>(x))))) return 1e300;
+                    }
+                    return sNew;
+                };
+                // The pair itself, else either cell with one of its other
+                // neighbours (a thin layer cell with the cell above it).
+                std::vector<std::vector<label>> groups{{c, n}};
+                for (label a : {c, n})
+                    for (std::size_t h : facesOf(static_cast<std::size_t>(a))) {
+                        if (h >= nInt || h == i) continue;
+                        const label x = other(h, a);
+                        if (x == c || x == n) continue;
+                        groups.push_back({std::min(a, x), std::max(a, x)});
+                    }
+                double best = std::min(si, 4.0);
+                std::vector<label> bestG;
+                for (const auto& g : groups) {
+                    const double sm = tryInternal(g);
+                    if (sm < best ||
+                        (sm <= best && bestG.empty() && sm < 1e300 && g.size() == 2 &&
+                         std::find(g.begin(), g.end(), c) != g.end() && std::find(g.begin(), g.end(), n) != g.end())) {
+                        best = sm;
+                        bestG = g;
+                    }
+                }
+                if (bestG.empty()) {
+                    if (std::getenv("VELA_PHC_SKEWDBG"))
+                        std::cerr << "skewed internal face " << i << " at " << FC(i)[0] << " " << FC(i)[1] << " "
+                                  << FC(i)[2] << " skew " << si << " not merged (" << groups.size() << " groups)\n";
+                    continue;
+                }
+                for (label x : bestG)
+                    for (std::size_t k : facesOf(static_cast<std::size_t>(x)))
+                        if (k < nInt) touched[static_cast<std::size_t>(other(k, x))] = 1;
+                for (label x : bestG) touched[static_cast<std::size_t>(x)] = 1;
+                into[static_cast<std::size_t>(bestG[1])] = bestG[0];
+                ++nMerge;
+            }
         if (nMerge == 0) break;
         total += nMerge;
         // The merged mesh: cells renumbered, faces between a merged pair
@@ -5718,8 +5795,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         mesh.patches[p].name == patchNames[static_cast<std::size_t>(z.patchIn)])
                         keepPatch[p] = 1;
             // The box's sides too (a baffle ending on one cuts small faces there).
-            if (const std::size_t nm = mergeSkewedWallCells(mesh, 0, keepPatch, firstWall))
-                std::cout << "Skewed wall faces: " << nm << " joined to a neighbour face or cell\n";
+            if (const std::size_t nm = mergeSkewedWallCells(mesh, 0, keepPatch, firstWall, true))
+                std::cout << "Skewed faces: " << nm << " joined to a neighbour face or cell\n";
         }
         // Box side faces lying on a surface (an inlet given as a surface on
         // the block's side, as snappyHexMesh cases do) take that
