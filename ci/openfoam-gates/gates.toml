@@ -2248,6 +2248,8 @@ title = "isoSurfaceCell sampled surfaces (v2412 porousDamBreak form) under -stri
 shard = "multiphase-a"
 script = "tests/solvers/v2412_iso_surface_cell_validation.sh"
 estimate = 8
+
+[[gate]]
 name = "foundationComfort"
 title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force relaxation, alphatJayatilleke) with the age and comfort function objects against stored OpenFOAM 13 results"
 shard = "heat-b"
