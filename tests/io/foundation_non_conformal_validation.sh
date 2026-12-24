@@ -96,6 +96,12 @@ SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
 SSTFIELDS="U p phi k omega nut yPlus"
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
 VOFEND=1
+CAVEND=0.04
+CAVFIELDS="U p_rgh alpha.water phi"
+# Schnerr-Sauer rates grow as the cube root of alpha near 0: round-off in
+# nearly empty cells grows (OpenFOAM 13 itself moves 1e-8 of U with points
+# perturbed by 3e-16 over a few steps).
+CAVTOL=1e-7
 VOFFIELDS="U p_rgh alpha.water phi Uf meshPhi"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
@@ -642,6 +648,29 @@ EOF
       printf '}\n'; } > "$c/0/alpha.water"
 }
 
+# The vof case with OpenFOAM 13's VoFCavitation (Schnerr-Sauer, pSat 100 Pa)
+# on the rotating mesh: the low-pressure cells vaporise. OpenFOAM 13 keeps
+# div(absolute phi) of the mesh before the motion for CorrectPhi, adds the
+# mesh flux to the alpha predictor's divU, takes the old density times
+# V0/V in the momentum continuity source and sets no pressure level at
+# start-up. One outer corrector (two step the cavitation round-off up).
+cavCase() {  # dir omega Cv
+    local c=$1
+    vofCase "$c" "$2"
+    sed -i "s/endTime 1;/endTime $CAVEND;/; s/writeInterval 50;/writeInterval 1;/" "$c/system/controlDict"
+    sed -i 's/nOuterCorrectors 2; nCorrectors 2;/nOuterCorrectors 1; nCorrectors 2;/' "$c/system/fvSolution"
+    { header dictionary fvModels
+      cat <<'EOF'
+VoFCavitation
+{
+    type VoFCavitation;
+    model SchnerrSauer;
+    SchnerrSauerCoeffs { pSat 100; liquid water; n 1.6e+13; dNuc 2.0e-06; Cc 0.001; Cv CVVALUE; }
+}
+EOF
+    } | sed "s/CVVALUE/${3:-0.001}/" > "$c/constant/fvModels"
+}
+
 # The patches createNonConformalCouples adds (zero faces, at the end of the
 # boundary; the faces stay on the original patches).
 addCouplePatches() {  # dir
@@ -707,7 +736,7 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
@@ -717,6 +746,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     sstCase "$WORK/refsst" 0.25
     fluidCase "$WORK/reffluid" 1
     vofCase "$WORK/refvof" 2
+    cavCase "$WORK/refcav" 2
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
     for c in ref reffan refrotor refmeshphi refslide refsst reffluid; do
@@ -725,6 +755,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     done
     (cd "$WORK/refvof" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
         setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refvof"; exit 1; }
+    (cd "$WORK/refcav" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refcav"; exit 1; }
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
@@ -734,6 +766,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsst/$FANEND/$f" > "$REF/sst/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
     for f in $VOFFIELDS; do gzip -9 -n -c "$WORK/refvof/$VOFEND/$f" > "$REF/vof/$f.gz"; done
+    for f in $CAVFIELDS; do gzip -9 -n -c "$WORK/refcav/$CAVEND/$f" > "$REF/cav/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -766,6 +799,9 @@ for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
 rv="$WORK/reference/vof/$VOFEND"
 mkdir -p "$rv"
 for f in $VOFFIELDS; do gunzip -c "$REF/vof/$f.gz" > "$rv/$f"; done
+rcav="$WORK/reference/cav/$CAVEND"
+mkdir -p "$rcav"
+for f in $CAVFIELDS; do gunzip -c "$REF/cav/$f.gz" > "$rcav/$f"; done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -992,6 +1028,25 @@ if python3 "$FIELDS" "$WORK/vofcontrol/$VOFEND" "$rv" "$ROTTOL" $VOFFIELDS > "$W
     echo "must-fail control PASSED: the comparison cannot see the VoF case's rotation"; fail=1
 else
     echo "PASS must-fail control (VoF omega 2 -> 2.002)"
+fi
+
+cavCase "$WORK/cav" 2
+runVela "$WORK/cav"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/cav/$CAVEND" "$rcav" "$CAVTOL" $CAVFIELDS; then
+    echo "PASS incompressibleVoF VoFCavitation on a rotating non-conformal couple"
+else
+    echo "FAIL incompressibleVoF VoFCavitation on a rotating non-conformal couple"; fail=1
+fi
+
+cavCase "$WORK/cavcontrol" 2 0.0011
+runVela "$WORK/cavcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/cavcontrol/$CAVEND" "$rcav" "$CAVTOL" $CAVFIELDS > "$WORK/cavcontrol/compare.log" 2>&1; then
+    cat "$WORK/cavcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the vaporisation rate"; fail=1
+else
+    echo "PASS must-fail control (VoFCavitation Cv 0.001 -> 0.0011)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }
