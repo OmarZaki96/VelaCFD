@@ -491,8 +491,8 @@ const std::vector<Application> applications = {
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
-     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, "
-     "RAS)"},
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee and (v2412) kinetic gas evaporation, "
+     "melting solids, moving meshes (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
