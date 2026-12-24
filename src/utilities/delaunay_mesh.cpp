@@ -1393,17 +1393,10 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                         flipped.insert(e);
                     }
                 }
-                for (std::uint64_t e : missingEdges) {
-                    if (flipped.count(e)) continue;
-                    const int a = static_cast<int>(e >> 32), b = static_cast<int>(e & 0xFFFFFFFFu);
-                    const D3 m = mul(0.5, add(sp[static_cast<std::size_t>(a)], sp[static_cast<std::size_t>(b)]));
-                    if (!clearBall(m, 0.5 * len(a, b))) {
-                        midpointOf(a, b);
-                        split = true;
-                    }
-                }
-                if (split) splitMarked(false);
-                if (!split && flipped.empty()) {
+                // Missing triangles whose edges are all there are handled in
+                // the same round as missing edges (they used to wait until
+                // no edge was missing: 9 extra rounds on the motorBike).
+                {
                     std::vector<std::array<int, 3>> nt;
                     std::vector<int> nr;
                     std::vector<char> splitFace(st.size(), 0);
@@ -1439,6 +1432,16 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                     st.swap(nt);
                     sr.swap(nr);
                 }
+                for (std::uint64_t e : missingEdges) {
+                    if (flipped.count(e)) continue;
+                    const int a = static_cast<int>(e >> 32), b = static_cast<int>(e & 0xFFFFFFFFu);
+                    const D3 m = mul(0.5, add(sp[static_cast<std::size_t>(a)], sp[static_cast<std::size_t>(b)]));
+                    if (!clearBall(m, 0.5 * len(a, b))) {
+                        midpointOf(a, b);
+                        split = true;
+                    }
+                }
+                if (split) splitMarked(false);
             }
             std::cout << "Conforming after " << round << " rounds: " << st.size() << " surface triangles, " << elapsed()
                       << " s\n";

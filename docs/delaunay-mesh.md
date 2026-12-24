@@ -49,7 +49,8 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
    tetrahedralisation. Where one is missing, interior points inside the
    sphere on its missing edge or face are removed; if none is there, the
    missing edge is split at its midpoint (with the two triangles on it),
-   or the missing face at its centroid. The tetrahedralisation is redone
+   or the missing face at its centroid. Missing edges and missing faces
+   are handled in the same round. The tetrahedralisation is redone
    until every surface triangle is present. On flat stretches, where four
    points on a circle make the choice of diagonal a tie, a missing edge
    between two coplanar triangles is swapped for the other diagonal
@@ -162,4 +163,5 @@ refine that far. It keeps splitting while it makes progress: it stops
 after 20 rounds without fewer missing pieces, or 120 rounds in all. Cells
 closed in on all sides by walls (a pocket between parts) are dropped,
 because the pressure equation has no handle on them. One core; the repeated tetrahedralisation is most of the
-time (about 11 s per rebuild at 340k points).
+time (about 11 s per rebuild at 340k points). The wrapped motorBike
+(3.48M tetrahedra) needs 9 rounds and meshes in 171 s.
