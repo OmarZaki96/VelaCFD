@@ -209,6 +209,9 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // No reference level even when no boundary fixes the pressure
+        // (OpenFOAM 13's incompressibleMultiphaseVoF).
+        bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
         // A region of a multi-region case (its files under the region's

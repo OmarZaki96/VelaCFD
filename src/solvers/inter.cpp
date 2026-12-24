@@ -218,6 +218,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
           Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
+          s.noPressureReference = d.noPressureReference;
           s.movingMesh = d.movingMesh;
           s.refiningMesh = d.refiningMesh;
           s.layerChanges = d.layerChanges;
