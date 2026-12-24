@@ -1,0 +1,1 @@
+- OpenFOAM 13 wall distances on moving non-conformal couples: the wave now crosses a sliding `nonConformalCyclic` face one side at a time, so a cell keeps its nearer wall unless the other side's wall is more than 1 % nearer at the face (it could pick a wall across the couple that OpenFOAM 13 does not, 1e-3 in epsilon at corner cells).

@@ -149,7 +149,7 @@ void lsGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
 }
 
 template <class T>
-void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradType<T>* g) {
+void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, scalar small, GradType<T>* g) {
     constexpr int nc = FieldTraits<T>::nComponents;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -191,9 +191,11 @@ void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradTyp
                 const T ext = dotGrad(v.m.Cf[f] - v.m.C[c], G);
                 for (int d = 0; d < nc; ++d) {
                     const scalar e = FieldTraits<T>::cmpt(ext, d);
-                    if (e > mx[d] + scalar(1e-300))
+                    // cellLimitedGrad::limitFaceCmpt (minmod): extrapolations
+                    // within small of zero are not limited
+                    if (e > small)
                         lim[d] = minS(lim[d], mx[d] / e);
-                    else if (e < mn[d] - scalar(1e-300))
+                    else if (e < -small)
                         lim[d] = minS(lim[d], mn[d] / e);
                 }
             }
@@ -1525,7 +1527,12 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
-        cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
+        // the ESI versions (FLT_EPSILON / 1e-6 in single precision).
+        const scalar small = io::foundationDialect()
+                                 ? std::numeric_limits<scalar>::epsilon()
+                                 : (sizeof(scalar) == sizeof(double) ? scalar(1e-15) : scalar(1e-6));
+        cellLimitKernel(v, vi, vb, s.limitCoeff, small, g.internal().data());
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates

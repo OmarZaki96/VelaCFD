@@ -40,6 +40,9 @@
 #include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/geometry_kernels.hpp"
+#include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
@@ -72,6 +75,13 @@ struct ChtMultiRegionSolver::Coupling {
     // that list, and nbrT/nbrKDelta hold, per face of this patch, the
     // neighbour's face-cell T and kappa*deltaCoeffs.
     bool gathered = false;
+    // OpenFOAM 13 mapped `method intersection`: per face, the neighbour
+    // patch faces it overlaps (local indices, CSR) and the overlap areas;
+    // the neighbour's values are area-weighted (nbrT, nbrKDelta as for a
+    // gathered coupling). Recomputed when the meshes move.
+    bool intersection = false;
+    std::vector<label> xOffsets, xFaces;
+    std::vector<double> xAreas;
     std::vector<label> nbrFaceHost;
     // sampleMode nearestPatchFaceAMI (gathered too): per face of this
     // patch, the overlapped faces of that list and their weights (CSR).
@@ -161,6 +171,17 @@ struct LumpedMassWall {
 };
 }  // namespace cht_detail
 
+namespace {
+// OpenFOAM 13: whether constant/<region>/dynamicMeshDict selects a mover.
+bool regionMeshMoves(const std::string& caseDir, const std::string& region) {
+    const std::string f = caseDir + "/constant/" + region + "/dynamicMeshDict";
+    if (!io::fileExists(f)) return false;
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    return io::readDictionary(f, po).found("mover");
+}
+}  // namespace
+
 struct ChtMultiRegionSolver::Region {
     std::string name;
     bool solid = true;
@@ -231,6 +252,12 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<fv::volScalarField> rho;
     std::unique_ptr<fv::OptionsHost> optionsHost;
     std::unique_ptr<fv::FvOptions> options;
+    // OpenFOAM 13 moving solid regions (constant/<region>/dynamicMeshDict):
+    // the motion and the mesh at the current points.
+    std::vector<Vec3> stepStart;  // its points at the start of the time step
+    // A region whose non-conformal couples with other regions are stitched
+    // again at each move (some region of the case moves).
+    bool restitch = false;
 
     // The region's finite-volume options (the fluid solver's in a fluid).
     const fv::FvOptions* fvOptions() const { return fluid ? &fluid->fvOptions() : options.get(); }
@@ -1598,7 +1625,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             d.readIfPresent("deltaT0", restartDt0);
         }
     }
-    time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    // OpenFOAM 13 engine user time (crank-angle degrees): time names, the
+    // time step and uniform/time in user time, the run in seconds.
+    const double userScale = foundationUserTimeScale(control);
+    if (userScale != 1) {
+        case_->setUserTimeScale(userScale);
+        restartDt /= userScale;
+        restartDt0 /= userScale;
+    }
+    time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     if (control.adjustTimeStep && restartDt > 0)
         time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
     log_ << "Create time\n\n";
@@ -1629,6 +1664,31 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         }
     }
     if (regions_.empty()) throw std::runtime_error("constant/regionProperties lists no regions");
+    // OpenFOAM 13 regions that move (a mover in constant/<region>/
+    // dynamicMeshDict): every region's couples with other regions are then
+    // stitched again at each move.
+    movingRegions_ = false;
+    if (io::foundationDialect())
+        for (const auto& rp : regions_) movingRegions_ = movingRegions_ || regionMeshMoves(caseDir, rp->name);
+    allowMovingRegionCouples(movingRegions_);
+    if (movingRegions_ && !transient_) io::refuse("dynamicMesh", "moving regions in a steady foamMultiRun case");
+    // OpenFOAM 13 non-conformal couples between regions are stitched with
+    // the neighbour regions' meshes: at their current points once they are
+    // built, as stored in the case before.
+    setNonConformalRegionMeshReader([this, caseDir](const std::string& region) -> std::shared_ptr<const PolyMesh> {
+        for (const auto& rp : regions_) {
+            if (rp->name != region) continue;
+            const PolyMesh* m = nullptr;
+            if (rp->pimple)
+                m = &rp->pimple->currentPolyMesh();
+            else if (rp->moved)
+                m = rp->moved.get();
+            else if (rp->cs && rp->mesh)
+                m = &rp->cs->polyMesh();  // a static solid: as read at the start
+            if (m) return std::shared_ptr<const PolyMesh>(std::shared_ptr<const PolyMesh>{}, m);
+        }
+        return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
+    });
 
     for (auto& rp : regions_) {
         Region& r = *rp;
@@ -1729,7 +1789,31 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (multicomponent && !transient_)
             io::refuse("foundationDialect", "region " + r.name + ": steady multicomponentFluid regions are not supported yet");
         if (transient_) {
-            r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
+            r.pimple = std::make_unique<BuoyantPimpleSolver>(
+                caseDir, log_, r.name, io::foundationDialect() && regionMeshMoves(caseDir, r.name));
+            r.restitch = movingRegions_;
+            // movingMappedWallVelocity: (Cf - Cf0)/deltaT of the neighbour
+            // region's original faces, from its points now and at the start
+            // of the step.
+            r.pimple->setMappedWallVelocity([this](const std::string& region, const std::vector<int>& faces, double dt,
+                                                   std::vector<Vec3>& Up) {
+                for (const auto& rp : regions_) {
+                    if (rp->name != region) continue;
+                    if (!rp->moved) return false;
+                    const PolyMesh& m = *rp->moved;
+                    Up.resize(faces.size());
+                    for (std::size_t k = 0; k < faces.size(); ++k) {
+                        const label f = faces[k];
+                        Vec3 c, c0, a;
+                        geom::faceCentreAndArea(m.face(f), m.faceSize(f), m.points.data(), foundationGeometry(), c, a);
+                        geom::faceCentreAndArea(m.face(f), m.faceSize(f), rp->stepStart.data(), foundationGeometry(),
+                                                c0, a);
+                        Up[k] = (c - c0) / static_cast<scalar>(dt);
+                    }
+                    return true;
+                }
+                return false;
+            });
             r.fluid = r.pimple.get();
             if (clouds) r.pimple->setUpFoundationCloud();
         } else {
@@ -1752,8 +1836,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (!r.solid) continue;
         log_ << "Create solid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
+        r.cs->setUserTimeScale(case_->userTimeScale());
         const PolyMesh& pm = r.cs->readMesh();
         if (solidFoam_) r.motion = fv::MeshMotion::New(caseDir, pm, r.cs->meshExtras());
+        r.restitch = movingRegions_;
+        if (!solidFoam_ && movingRegions_ && regionMeshMoves(caseDir, r.name)) {
+            r.motion = fv::MeshMotion::New(caseDir, pm, r.cs->meshExtras(), r.name);
+            if (!r.motion || !r.motion->solidBody() || r.motion->multi() || r.motion->list())
+                io::refuse("dynamicMesh",
+                           "region " + r.name +
+                               ": moving solid regions other than one solidBody motion are not supported "
+                               "yet");
+            r.moved = std::make_unique<PolyMesh>(pm);
+        }
         for (const Patch& p : pm.patches) {
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
@@ -1781,7 +1876,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                     haloOffset);
         r.ctx->registry().setTime(t0.value);
         r.schemes = std::make_unique<fv::FvSchemes>(r.cs->fvSchemes());
-        if (r.motion) setUpSolidMotion(r, t0.name, t0.value);
+        if (solidFoam_ && r.motion) setUpSolidMotion(r, t0.name, t0.value);
 
         log_ << "*** Reading solid mesh thermophysical properties for region " << r.name << "\n\n";
         if (io::foundationDialect() && !r.cs->hasField("p", t0.name)) {
@@ -1881,11 +1976,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (mp.sampleRegion.empty() || mp.samplePatch.empty())
                 throw std::runtime_error("region " + r.name + ", patch " + p.name + ": " + pf.type() +
                                          " needs a mappedWall patch with sampleRegion and samplePatch");
-            if (mp.sampleMode != "nearestPatchFace" && mp.sampleMode != "nearestPatchFaceAMI")
+            if (mp.sampleMode != "nearestPatchFace" && mp.sampleMode != "nearestPatchFaceAMI" &&
+                mp.sampleMode != "intersection")
                 io::refuse("mappedSampleMode", "region " + r.name + ", patch " + p.name + ": sampleMode " +
                                                    mp.sampleMode +
-                                                   " between regions (nearestPatchFace and nearestPatchFaceAMI are "
-                                                   "supported)");
+                                                   " between regions (nearestPatchFace, nearestPatchFaceAMI and "
+                                                   "OpenFOAM 13's method intersection are supported)");
             // Settings of the condition: the plain solid-solid form.
             const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(i)].dict;
             const std::string where = "region " + r.name + ", patch " + p.name + ": ";
@@ -2062,7 +2158,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             std::vector<int> counts;
             if (c.gathered) candidates = parallel::allGathervOf(candidates, &counts);
             std::vector<label> map(static_cast<std::size_t>(p.size));
-            for (label k = 0; k < p.size; ++k) {
+            // OpenFOAM 13 couples between regions: the stitched faces of
+            // both patches correspond one to one.
+            const bool nonConformal = p.type == "nonConformalMappedWall";
+            if (nonConformal && (c.gathered || q.type != p.type || q.size != p.size))
+                io::refuse("multiRegionCoupled", where + "the non-conformal couple with " + q.name + " of region " +
+                                                     s.name +
+                                                     (c.gathered ? " in a decomposed run" : ": face counts differ"));
+            for (label k = 0; k < p.size && nonConformal; ++k) map[static_cast<std::size_t>(k)] = q.start + k;
+            for (label k = 0; k < p.size && !nonConformal; ++k) {
                 const Vec3 x = Cme[static_cast<std::size_t>(k)];
                 scalar best = std::numeric_limits<scalar>::max();
                 label arg = -1;
@@ -2078,6 +2182,11 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                              " of region " + s.name + " has no faces");
                 map[static_cast<std::size_t>(k)] = c.gathered ? arg : q.start + arg;
             }
+            c.intersection = mp.sampleMode == "intersection";
+            if (c.intersection && (c.gathered || nonConformal))
+                io::refuse("mappedSampleMode",
+                           where + "method intersection" +
+                               (c.gathered ? " in a decomposed run" : " on a non-conformal couple"));
             if (c.gathered && c.implicit) {
                 // v2412 (lduPrimitiveMeshAssembly) assembles one energy
                 // matrix per processor: both sides of every implicitly
@@ -2108,10 +2217,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             } else {
                 c.nbrFace.assign(map);
             }
+            if (c.intersection) {
+                c.nbrT.resize(p.size);
+                c.nbrKDelta.resize(p.size);
+            }
             if (pf.type() == fv::humidityCoupledTemperatureType()) {
                 c.humidity = parseHumidityWall(r, i, pd, where);
             }
             r.couplings.push_back(std::move(c));
+            if (r.couplings.back().intersection) intersectCoupling(r, r.couplings.back());
         }
     }
     for (auto& rp : regions_) {
@@ -3072,6 +3186,59 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             }
             continue;
         }
+        if (c.intersection) {
+            // OpenFOAM 13 coupledTemperature with an intersection mapping:
+            // the neighbour's kappa*deltaCoeffs*T and kappa*deltaCoeffs,
+            // each area-weighted (fromNeighbour), give refValue and the
+            // value fraction.
+            if (mp.size() == 0) continue;
+            if (c.thermalInertia)
+                io::refuse("coupledTemperature", "region " + r.name + ", patch " + r.ctx->patches()[c.patch].name +
+                                                     ": thermalInertia with method intersection");
+            updateBoundaryKappa(s);
+            const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+            Array<scalar> Tq(q.size), Kq(q.size);
+            sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.thermo->T().internal().data(),
+                              s.thermo->T().boundary().data(), c.contactRes > 0, Tq.data(), Kq.data());
+            const std::vector<scalar> Th = Tq.toHost(), Kh = Kq.toHost();
+            std::vector<scalar> qh;
+            if (c.qrNbr) {
+                const std::vector<scalar> qb = c.qrNbr->boundary().toHost();
+                const auto b0 = static_cast<std::ptrdiff_t>(q.start - s.ctx->nInternalFaces());
+                qh.assign(qb.begin() + b0, qb.begin() + b0 + q.size);
+            }
+            const std::size_t n = static_cast<std::size_t>(mp.size());
+            std::vector<scalar> Tf(n), Kf(n), Qf(qh.empty() ? 0 : n);
+            for (std::size_t k = 0; k < n; ++k) {
+                double w = 0, kt = 0, kd = 0, qq = 0;
+                for (label i = c.xOffsets[k]; i < c.xOffsets[k + 1]; ++i) {
+                    const auto j = static_cast<std::size_t>(c.xFaces[static_cast<std::size_t>(i)]);
+                    const double a = c.xAreas[static_cast<std::size_t>(i)];
+                    w += a;
+                    kt += a * Kh[j] * Th[j];
+                    kd += a * Kh[j];
+                    if (!qh.empty()) qq += a * qh[j];
+                }
+                if (!(w > 0))
+                    throw std::runtime_error("region " + r.name + ", patch " + r.ctx->patches()[c.patch].name +
+                                             ": face " + std::to_string(k) + " overlaps no face of " + q.name);
+                Kf[k] = static_cast<scalar>(kd / w);
+                Tf[k] = static_cast<scalar>(kt / kd);
+                if (!qh.empty()) Qf[k] = static_cast<scalar>(qq / w);
+            }
+            c.nbrT.assign(Tf);
+            c.nbrKDelta.assign(Kf);
+            if (c.qrNbr) {
+                c.nbrQr.resize(mp.size());
+                c.nbrQr.assign(Qf);
+            }
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
+                                             c.qr ? c.qr->boundary().data() : nullptr,
+                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data());
+            continue;
+        }
         if (mp.size() == 0) continue;
         updateBoundaryKappa(s);
         const fv::volScalarField& Tn = s.temperature();
@@ -3505,10 +3672,10 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                 rho = betavRho.data();
             }
             solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
-                           E.ldu().diag().data(), E.source().data(), r.moved != nullptr);
+                           E.ldu().diag().data(), E.source().data(), solidFoam_ && r.moved != nullptr);
         }
         r.options->addSup(E);  // == fvOptions(rho, h)
-        if (r.moved && r.meshFluxCorr) {
+        if (solidFoam_ && r.moved && r.meshFluxCorr) {
             // hEqn -= fvc::div(fvc::interpolate(betav*rho*h)*mesh.phi()).
             fv::volScalarField rh(*r.ctx, "rhoh", fv::volScalarField::Unset{}, "calculated");
             rh.internal() = h.internal().clone();
@@ -3624,8 +3791,7 @@ void ChtMultiRegionSolver::write() {
         if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
-            r.fluid->writeFoundationCloud(case_->dataDir() + "/" + io::timeName(time_->value(), case_->control()) +
-                                          "/" + r.name);
+            r.fluid->writeFoundationCloud(case_->dataDir() + "/" + time_->timeName() + "/" + r.name);
             continue;
         }
         if (r.euler) {
@@ -3653,20 +3819,29 @@ void ChtMultiRegionSolver::write() {
         for (const auto& d : od) fields.push_back(&d);
         std::vector<io::FieldData> md;
         if (r.lapMotion) md = r.lapMotion->writeData();
-        if (r.moved) {
+        if (solidFoam_ && r.moved) {
             fv::surfaceScalarField mp(*r.ctx, "meshPhi");
             mp.values() = r.meshPhi.clone();
             md.push_back(toFieldData(mp, dimensions(0, 3, -1)));
         }
         for (const auto& d : md) fields.push_back(&d);
         r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
-        if (r.moved) {
-            // The moved points: <time>/polyMesh/points, as OpenFOAM.
-            const std::string tn = io::timeName(time_->value(), case_->control());
-            io::writePoints(r.moved->points, r.cs->dir() + "/" + tn + "/polyMesh", tn + "/polyMesh",
-                            case_->control().writeOptions());
+        if (solidFoam_) {
+            if (r.moved) {
+                // The moved points: <time>/polyMesh/points, as OpenFOAM.
+                const std::string tn = io::timeName(time_->value(), case_->control());
+                io::writePoints(r.moved->points, r.cs->dir() + "/" + tn + "/polyMesh", tn + "/polyMesh",
+                                case_->control().writeOptions());
+            }
+            r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
+        } else {
+            r.options->write(r.cs->dir() + "/" + time_->timeName() + "/" + r.name);
+            // A moving solid's points, as OpenFOAM 13 writes them.
+            if (r.moved) {
+                const std::string rel = time_->timeName() + "/" + r.name + "/polyMesh";
+                io::writePoints(r.moved->points, case_->dataDir() + "/" + rel, rel, case_->control().writeOptions());
+            }
         }
-        r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
     }
 }
 
@@ -3782,7 +3957,7 @@ int ChtMultiRegionSolver::run() {
                 if (!rp->solid) continue;
                 // solidFoam: mesh.controlledUpdate() at the first outer
                 // corrector (moveMeshOuterCorrectors: every one).
-                if (rp->moved && (outer == 0 || moveMeshOuterCorrectors_)) moveSolidMesh(*rp, finalIter);
+                if (solidFoam_ && rp->moved && (outer == 0 || moveMeshOuterCorrectors_)) moveSolidMesh(*rp, finalIter);
                 log_ << "\nSolving for solid region " << rp->name << "\n";
                 solveSolid(*rp, finalIter);
             }
@@ -3946,7 +4121,8 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
             if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
         }
-        log_ << "Time = " << time_->timeName() << "s\n\n";
+        // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
+        log_ << "Time = " << time_->timeName() << (case_->userTimeScale() != 1 ? "CAD" : "s") << "\n\n";
         mem::orderFreeBlocks();
         for (Region* r : order) {
             if (r->solid && transient_) r->thermo->storeOldTimes();
@@ -3958,6 +4134,9 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
+            // foamMultiRun moveMesh: the regions move, then their couples are
+            // stitched again on the new points of all of them.
+            if (outer == 0 && movingRegions_) moveRegions(finalIter);
             // fvModels.correct(): the clouds evolve once per time step.
             for (Region* r : order) {
                 if (outer == 0) evolveRegionCloud(*r);
@@ -4169,6 +4348,77 @@ void ChtMultiRegionSolver::energyCouplingLoops(const io::Dictionary& d, bool fin
 // corrector (continuity on the first one, then momentum, energy, the
 // pressure correctors and turbulence: v1912 corrects the turbulence on
 // every outer corrector, whatever turbOnFinalIterOnly says).
+// OpenFOAM 13 foamMultiRun moveMesh with moving regions: fvMesh::move of
+// each region; the stitcher connects the regions' non-conformal couples
+// once every connected region has moved, on all the new points. Here the
+// solid regions take their new points first, the fluid region moves and
+// stitches with them, then the solid regions stitch with the moved fluid.
+void ChtMultiRegionSolver::intersectCoupling(Region& r, Coupling& c) {
+    const auto polyOf = [](const Region& g) -> const PolyMesh& {
+        if (g.pimple) return g.pimple->currentPolyMesh();
+        if (g.moved) return *g.moved;
+        return g.cs->polyMesh();
+    };
+    Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+    const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+    const PolyMesh& pm = polyOf(r);
+    const PolyMesh& qm = polyOf(s);
+    // The centres and areas of the poly faces of the two patches (the fv
+    // mesh numbers its faces differently with non-conformal couples).
+    const auto patchGeometry = [](const PolyMesh& m, const Patch& pp) {
+        MeshGeometry g;
+        g.faceAreas.resize(static_cast<std::size_t>(m.nFaces()));
+        g.faceCentres.resize(static_cast<std::size_t>(m.nFaces()));
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            geom::faceCentreAndArea(m.face(f), m.faceSize(f), m.points.data(), foundationGeometry(),
+                                    g.faceCentres[static_cast<std::size_t>(f)],
+                                    g.faceAreas[static_cast<std::size_t>(f)]);
+        return g;
+    };
+    const MeshGeometry gp = patchGeometry(pm, pm.patches[static_cast<std::size_t>(c.patch)]);
+    const MeshGeometry gq = patchGeometry(qm, qm.patches[static_cast<std::size_t>(c.nbrPatch)]);
+    MeshOverlaps o = patchOverlapAreas(pm, gp, pm.patches[static_cast<std::size_t>(c.patch)], qm, gq,
+                                       qm.patches[static_cast<std::size_t>(c.nbrPatch)], true);
+    if (static_cast<label>(o.offsets.size()) != p.size + 1 ||
+        pm.patches[static_cast<std::size_t>(c.patch)].size != p.size ||
+        qm.patches[static_cast<std::size_t>(c.nbrPatch)].size != q.size)
+        throw std::logic_error("intersectCoupling: patch sizes");
+    c.xOffsets = std::move(o.offsets);
+    c.xFaces = std::move(o.items);
+    c.xAreas = std::move(o.amounts);
+}
+
+void ChtMultiRegionSolver::moveRegions(bool finalIter) {
+    for (std::size_t i = 0; i < regions_.size(); ++i) {
+        Region& r = *regions_[i];
+        if (!r.moved) continue;
+        r.stepStart = r.moved->points;
+        std::vector<Vec3> p = r.motion->points(time_->value());
+        r.moved->points.swap(p);
+    }
+    label movingFluids = 0;
+    for (auto& rp : regions_)
+        if (rp->pimple && rp->pimple->meshMoving()) ++movingFluids;
+    if (movingFluids > 1) io::refuse("dynamicMesh", "more than one moving fluid region in a foamMultiRun case");
+    for (auto& rp : regions_)
+        if (rp->pimple) rp->pimple->foundationMoveMesh(finalIter);
+    for (std::size_t i = 0; i < regions_.size(); ++i) {
+        Region& r = *regions_[i];
+        if (!r.solid || !r.restitch || !r.mesh) continue;
+        // (a static solid: the mesh it read at the start, not read again)
+        const PolyMesh& m = r.moved ? *r.moved : r.cs->polyMesh();
+        const NonConformalStitchLayout before = nonConformalStitchLayout(*r.mesh);
+        r.mesh->movePoints(m, r.moved ? r.stepStart : m.points, true);
+        remapNonConformalMappedPatchFields(*r.ctx, before, nonConformalStitchLayout(*r.mesh));
+        r.ctx->meshMoved();
+    }
+    // OpenFOAM 13 recomputes the mapping of moved mapped patches.
+    for (auto& rp : regions_)
+        for (Coupling& c : rp->couplings)
+            if (c.intersection) intersectCoupling(*rp, c);
+}
+
 void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter) {
     if (r.euler) {
         // solveFluid.H of chtMultiRegionTwoPhaseEulerFoam: fluid.solve(),

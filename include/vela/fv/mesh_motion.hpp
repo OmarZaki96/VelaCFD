@@ -92,8 +92,9 @@ class MeshMotion {
 public:
     // Null when the case has no dynamicMeshDict or it selects a static mesh.
     // Refuses (io::refuse) motions VelaCFD cannot do.
+    // A region's motion (foamMultiRun): constant/<region>/dynamicMeshDict.
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
-                                           const io::MeshExtras& extras);
+                                           const io::MeshExtras& extras, const std::string& region = "");
     // moveMesh (OpenFOAM's utility): New reads only the motionSolver of
     // dynamicMeshDict, whatever its dynamicFvMesh selects. Process-wide.
     static bool& motionSolverOnly();

@@ -1116,6 +1116,20 @@ script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationNonConformal"
+title = "OpenFOAM 13 non-conformal couples (stitched static and moving meshes, fan jump, kEpsilon walls on a sliding couple, rotated couples on a periodic sector, incompressibleFluid and fluid) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_non_conformal_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "foundationMultiValveEngine"
+title = "OpenFOAM 13 multiValveEngine mover (piston and valve) in the engine user time, fluid on the deforming mesh, against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_multi_valve_engine_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVolumeBlockage"
 title = "OpenFOAM 13 volumeBlockage and volumeSource fvModels (incompressibleFluid, scalarTransport) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1243,7 +1257,7 @@ estimate = 3
 
 [[gate]]
 name = "foundationMeshToMesh"
-title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping; incompressibleFluid and fluid) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_mesh_to_mesh_validation.sh"
 estimate = 1
@@ -1281,6 +1295,27 @@ name = "foundationReverseBurner"
 title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_reverse_burner_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationNonBuoyantRegion"
+title = "OpenFOAM 13 foamMultiRun fluid region without p_rgh (p solved, g ignored) beside a solid against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_non_buoyant_region_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationRegionNcc"
+title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces, static and sliding with kEpsilon) in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_region_ncc_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationEngineRegions"
+title = "OpenFOAM 13 engine foamMultiRun regions (engine user time, sliding solid with a crankConnectingRodMotion scale Function1 from another file, intersection mapped walls, non-buoyant fluid with a csv table inlet) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_engine_regions_validation.sh"
 estimate = 1
 
 [[gate]]

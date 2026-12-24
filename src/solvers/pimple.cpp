@@ -4,6 +4,7 @@
 // Transient PISO / PIMPLE loop (OpenFOAM pimpleFoam; with
 // nOuterCorrectors 1 it is the PISO algorithm of pisoFoam/icoFoam).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <typeinfo>
@@ -35,6 +36,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           s.refiningMesh = movingMesh;
           s.interfaceTracking = movingMesh;
           s.layerChanges = movingMesh;
+          s.stitchMovingCouples = movingMesh;
           s.meshToMesh = movingMesh;
           return s;
       }()) {}
@@ -149,24 +151,25 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
-    const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
-    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
     const double dt = time_->deltaT();
     if (io::foundationDialect()) {
-        // OpenFOAM 13 foamRun (setDeltaT/adjustDeltaT): the step limited by
-        // maxDeltaT and the Courant number, growing by at most deltaTFactor;
-        // unchanged (not even landed on a write time) without a limit.
-        double lim = maxDeltaT;
-        if (co > std::numeric_limits<double>::epsilon()) lim = std::min(lim, maxCo / co * dt);
-        if (!(lim < 1e150)) return;
-        if (initial) {
-            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, lim));
-            return;
-        }
-        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
-        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        // OpenFOAM 13 foamRun (setDeltaT, adjustDeltaT): the limit is
+        // maxDeltaT (none by default) and maxCo (none by default) once the
+        // Courant number is above small; without a limit the step stays as
+        // it is (not even fitted to the write times). The first step is only
+        // lowered, later ones grow by at most deltaTFactor (1.2).
+        const double vGreat = std::numeric_limits<double>::max() / 10;
+        const double maxCo = c.dict.getOrDefault<double>("maxCo", vGreat);
+        double lim = c.dict.getOrDefault<double>("maxDeltaT", vGreat);
+        if (maxCo < vGreat && co > std::numeric_limits<double>::epsilon()) lim = std::min(lim, maxCo / co * dt);
+        if (initial && time_->timeIndex() != 0) return;
+        if (!(lim < std::sqrt(vGreat))) return;
+        time_->setDeltaT(std::min(initial ? dt : c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        if (!initial) log_ << "deltaT = " << num(time_->deltaT()) << "\n";
         return;
     }
+    const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
+    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
     if (initial) {
         if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;
