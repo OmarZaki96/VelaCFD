@@ -8378,6 +8378,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         };
                         std::vector<label> maxFeatureLevel(static_cast<std::size_t>(mesh.nCells), -1);
                         const auto& cl = hex.cellLevel();
+                        // v2412 particle tracking (lagrangian::trackToFace2412).
+                        const bool v2412Track = !of13Mode() && io::v2412Dialect();
                         // OpenFOAM 13 trackedParticle::move (tracking13.hpp): the
                         // remaining fraction of the edge scales each track to a
                         // face; false when it stops on the boundary.
@@ -8416,7 +8418,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 const double f = 1 - p.st.stepFraction;
                                 const Vec3 sv = p.end - p.start;
                                 bool ok = true;
-                                lagrangian::trackToFace(view, p.st, Vec3{f * sv.x, f * sv.y, f * sv.z}, f, ok);
+                                if (v2412Track) {
+                                    lagrangian::Behind2412 bh{p.behind, p.nBehind};
+                                    lagrangian::trackToFace2412(view, p.st, Vec3{f * sv.x, f * sv.y, f * sv.z}, f, bh,
+                                                                ok);
+                                    p.behind = bh.behind;
+                                    p.nBehind = bh.nBehind;
+                                } else {
+                                    lagrangian::trackToFace(view, p.st, Vec3{f * sv.x, f * sv.y, f * sv.z}, f, ok);
+                                }
                                 if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
                                 if (lagrangian::onInternalFace(view, p.st))
                                     lagrangian::changeCell(view, p.st);
@@ -8436,6 +8446,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const label celli = tm.findCell(location);
                             if (celli != -1) {
                                 lagrangian::TrackState st0;
+                                lagrangian::Behind2412 bh0;
                                 if (of13Mode()) {
                                     tracking13::Particle q;
                                     q.st.stepFraction = 1;
@@ -8443,6 +8454,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     tracking13::locate(tm, view, location, celli, q, ok);
                                     if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
                                     st0 = q.st;
+                                } else if (v2412Track) {
+                                    bool ok = true;
+                                    st0.stepFraction = 1;
+                                    lagrangian::locate2412(view, st0, location, celli, bh0, ok);
+                                    if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
                                 } else {
                                     st0 = lagrangian::locateFromCellCentre(tm, view, location, celli);
                                 }
@@ -8471,6 +8487,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     auto seed = [&](label pointi) {
                                         Tp p;
                                         p.st = st0;
+                                        p.behind = bh0.behind;
+                                        p.nBehind = bh0.nBehind;
                                         p.start = of13Mode() ? location : lagrangian::position(view, p.st);
                                         p.end = ft.pts[static_cast<std::size_t>(pointi)];
                                         p.level = ft.levels[0];

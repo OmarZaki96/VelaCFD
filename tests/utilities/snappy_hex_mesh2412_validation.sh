@@ -29,7 +29,8 @@
 # frozen points the snap keeps, the leak path in v2412's ensight layout and
 # the closure-face .vtp; case paths in the log masked) and "hole" (the same
 # with a wider hole: closure faces with inner frozen points that the buffer
-# layers skip, so an exposed face takes the nearest patch).
+# layers skip, so an exposed face takes the nearest patch) and "track"
+# (explicit feature edges on mesh faces: v2412's particle tracking).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -74,7 +75,7 @@ addLayers true;' grow='' free=true plate=''
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra='' solvers=''
-    local leaky=false
+    local leaky=false feats='' keep=''
     if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
         # mesh is kept inside it, so the outside point leaks in through the
@@ -101,6 +102,26 @@ addLayers false;'
         steps='castellatedMesh true;
 snap false;
 addLayers false;'
+        free=false
+    elif [ "$zone" = track ]; then
+        # "track": castellation only; explicit feature edges (an edgeMesh
+        # of a box's 12 edges and a line on the domain's -z wall) lying on
+        # mesh faces, refined to level 1 by v2412's particle tracking
+        # (its locate and tet-face hit tolerance decide the cell of a
+        # track along a face), with two keep points (locationsInMesh).
+        ball="ball { type searchableBox; min (-0.4 -0.4 -0.4); max (0.4 0.4 0.4); }"
+        surf='ball { level (0 0); }'
+        steps='castellatedMesh true;
+snap false;
+addLayers false;'
+        mkdir -p "$d/constant/triSurface"
+        { header featureEdgeMesh
+          printf '%s\n' '10 ((-0.4 -0.4 -0.4) (0.4 -0.4 -0.4) (0.4 0.4 -0.4) (-0.4 0.4 -0.4)' \
+              '(-0.4 -0.4 0.4) (0.4 -0.4 0.4) (0.4 0.4 0.4) (-0.4 0.4 0.4) (-0.8 0.4 -0.8) (0.8 0.4 -0.8))' \
+              '13 ((0 1) (1 2) (2 3) (3 0) (4 5) (5 6) (6 7) (7 4) (0 4) (1 5) (2 6) (3 7) (8 9))'
+        } > "$d/constant/triSurface/box.eMesh"
+        feats='{ file "box.eMesh"; level 1; }'
+        keep='locationsInMesh (((0.61 0.63 0.57) outer) ((0.03 0.02 0.01) inner));'
         free=false
     elif [ "$zone" = gap ]; then
         # "gap": castellation only; two boxes (the "ball" and the "plate")
@@ -224,9 +245,9 @@ addLayers false;'
       printf '%s\n' "$steps" \
           "geometry { $ball $plate }" \
           'castellatedMeshControls {' '    maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;' \
-          '    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ();' \
+          "    maxLoadUnbalance 0.1; nCellsBetweenLevels 1; features ($feats);" \
           "    refinementSurfaces { $surf }" \
-          "    resolveFeatureAngle 30; refinementRegions {}; locationInMesh ($( [ $leaky = true ] && echo '0.03 0.02' || echo '0.61 0.63') $loc); $grow $extra" \
+          "    resolveFeatureAngle 30; refinementRegions {}; ${keep:-locationInMesh ($( [ $leaky = true ] && echo '0.03 0.02' || echo '0.61 0.63') $loc);} $grow $extra" \
           "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
           "    nFeatureSnapIter $nfs;" \
@@ -261,7 +282,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -271,18 +292,19 @@ make_case "$WORK/strict" 0.42 strict
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
+make_case "$WORK/track" 0.42 track
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -312,7 +334,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

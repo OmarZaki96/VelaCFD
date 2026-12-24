@@ -608,6 +608,156 @@ VELA_HD inline scalar track(const TrackMeshView& m, TrackState& s, const Vec3& d
     return f;
 }
 
+// OpenFOAM v2412 tracking on a static mesh. Unlike v1912, the
+// displacement is not enlarged in negative-space tets, a tet face is hit
+// only when its component is below -detA*SMALL, and the part of the
+// track that goes backwards is counted (particle::behind_, nBehind_):
+// after 10 such tet tracks in a row the particle ends its step.
+struct Behind2412 {
+    scalar behind = 0;
+    label nBehind = 0;
+};
+constexpr label kMaxNBehind2412 = 10;
+
+VELA_HD inline scalar trackToStationaryTri2412(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction,
+                                               int& tetTri, Behind2412& bh) {
+    const Bary y0 = s.y;
+    Vec3 A_a, A_b, A_c, A_d;
+    tetGeometry(m, s, A_a, A_b, A_c, A_d);
+    const Vec3 ab = A_b - A_a;
+    const Vec3 ac = A_c - A_a;
+    const Vec3 ad = A_d - A_a;
+    const Vec3 bc = A_c - A_b;
+    const Vec3 bd = A_d - A_b;
+    const scalar detA = dotOF(ab, crossOF(ac, ad));
+    const Vec3 Ta = crossOF(bd, bc), Tb = crossOF(ac, ad), Tc = crossOF(ad, ab), Td = crossOF(ab, ac);
+    Bary Tx1;
+    Tx1.a = dotOF(x1, Ta);
+    Tx1.b = dotOF(x1, Tb);
+    Tx1.c = dotOF(x1, Tc);
+    Tx1.d = dotOF(x1, Td);
+    int iH = -1;
+    scalar muH = detA <= 0 ? kTrackVGreat : scalar(1) / detA;
+    for (int i = 0; i < 4; ++i) {
+        const scalar t = Tx1[i];
+        if (t < -detA * kTrackSmall) {
+            const scalar mu = -y0[i] / t;
+            if (0 <= mu && mu < muH) {
+                iH = i;
+                muH = mu;
+            }
+        }
+    }
+    Bary yH;
+    yH.a = y0.a + muH * Tx1.a;
+    yH.b = y0.b + muH * Tx1.b;
+    yH.c = y0.c + muH * Tx1.c;
+    yH.d = y0.d + muH * Tx1.d;
+    for (int i = 0; i < 4; ++i) {
+        const scalar v = yH[i];
+        yH.set(i, i == iH ? scalar(0) : (v > 0 ? v : scalar(0)));
+    }
+    if (iH == -1) {
+        scalar sum = yH.a;
+        sum += yH.b;
+        sum += yH.c;
+        sum += yH.d;
+        yH.a /= sum;
+        yH.b /= sum;
+        yH.c /= sum;
+        yH.d /= sum;
+    }
+    s.y = yH;
+    tetTri = iH;
+    s.stepFraction += fraction * muH * detA;
+    if (detA <= 0 || bh.nBehind > 0) {
+        bh.behind += muH * detA * std::sqrt(dotOF(x1, x1));
+        if (bh.behind > 0) {
+            bh.behind = 0;
+            bh.nBehind = 0;
+        } else {
+            ++bh.nBehind;
+        }
+    }
+    return iH != -1 ? scalar(1) - muH * detA : scalar(0);
+}
+
+// v2412 particle::trackToFace. `stuck`: set when the particle stopped
+// after kMaxNBehind2412 backward tracks (OpenFOAM warns "got stuck").
+VELA_HD inline scalar trackToFace2412(const TrackMeshView& m, TrackState& s, const Vec3& displacement, scalar fraction,
+                                      Behind2412& bh, bool& ok, bool* stuck = nullptr) {
+    scalar f = 1;
+    int tetTri = onFace(s) ? 0 : -1;
+    s.face = -1;
+    while (bh.nBehind < kMaxNBehind2412) {
+        f *= trackToStationaryTri2412(m, s, f * displacement, f * fraction, tetTri, bh);
+        if (tetTri == -1) return 0;
+        if (tetTri == 0) {
+            s.face = s.tetFace;
+            return f;
+        }
+        if (!changeTet(m, s, tetTri)) {
+            ok = false;
+            return 0;
+        }
+    }
+    if (stuck) *stuck = true;
+    s.stepFraction += f * fraction;
+    bh.behind = 0;
+    bh.nBehind = 0;
+    return 0;
+}
+
+// v2412 particle::track.
+VELA_HD inline scalar track2412(const TrackMeshView& m, TrackState& s, const Vec3& displacement, scalar fraction,
+                                Behind2412& bh, bool& ok) {
+    scalar f = trackToFace2412(m, s, displacement, fraction, bh, ok);
+    for (int iter = 0; ok && onInternalFace(m, s) && iter < 1000000; ++iter) {
+        changeCell(m, s);
+        f *= trackToFace2412(m, s, f * displacement, f * fraction, bh, ok);
+    }
+    return f;
+}
+
+// v2412 particle::locate in a known cell: from the cell centre (plus
+// VSMALL in each direction) every tet of the cell is tried in face order;
+// the first one that holds the position is taken, else the track
+// continues in the tet that got furthest. Returns false if that track
+// ends on a boundary face.
+VELA_HD inline bool locate2412(const TrackMeshView& m, TrackState& s, const Vec3& pos, label cell, Behind2412& bh,
+                               bool& ok) {
+    s.cell = cell;
+    const Vec3 cc = m.cellCentres[cell];
+    const scalar vs = scalar(1e-300);
+    const Vec3 disp{(pos.x - cc.x) + vs, (pos.y - cc.y) + vs, (pos.z - cc.z) + vs};
+    scalar minF = kTrackVGreat;
+    label minFace = -1, minPt = -1;
+    for (label k = m.cellOffsets[cell]; k < m.cellOffsets[cell + 1]; ++k) {
+        const label fi = m.cellFaces[k];
+        const label nfp = m.faceOffsets[fi + 1] - m.faceOffsets[fi];
+        for (label tp = 1; tp < nfp - 1; ++tp) {
+            s.y = Bary{1, 0, 0, 0};
+            s.tetFace = fi;
+            s.tetPt = tp;
+            s.face = -1;
+            int tetTri = -1;
+            const scalar f = trackToStationaryTri2412(m, s, disp, 0, tetTri, bh);
+            if (tetTri == -1) return true;
+            if (f < minF) {
+                minF = f;
+                minFace = fi;
+                minPt = tp;
+            }
+        }
+    }
+    s.y = Bary{1, 0, 0, 0};
+    s.tetFace = minFace;
+    s.tetPt = minPt;
+    s.face = -1;
+    track2412(m, s, disp, 0, bh, ok);
+    return !onFace(s);
+}
+
 // particle::locate during a track (hitCyclicAMIPatch): from (almost) the
 // centre of `cell` to `pos`, at the particle's current step fraction; if
 // that track ends on a boundary face, it is redone from the centre of the
