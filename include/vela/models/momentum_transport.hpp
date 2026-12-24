@@ -254,8 +254,10 @@ public:
         return LaminarStokes::findField(name);
     }
 
-private:
+    // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
     void update();
+
+private:
     fv::volScalarField gnNu_;
     scalar n_ = 1, nuMin_ = 0, nuMax_ = 0;
 };

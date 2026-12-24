@@ -105,6 +105,13 @@ private:
     std::string name_;
 };
 
+// The face cells of patch faces start .. start + n (a free function: nvcc
+// takes no extended __device__ lambda in a constructor).
+void faceCellsOf(const FvContext& ctx, label start, label n, label* fc) {
+    const auto m = ctx.mesh().view();
+    parallel_for(n, VELA_LAMBDA(label i) { fc[i] = m.owner[start + i]; });
+}
+
 }  // namespace
 
 SpeciesSorptionPatchField::~SpeciesSorptionPatchField() {
@@ -135,10 +142,7 @@ SpeciesSorptionPatchField::SpeciesSorptionPatchField(const FvContext& ctx, label
     dfldp_.assign(lazyList(d, "dfldp", size_));
     mass_.assign(lazyList(d, "mass", size_));
     cells_ = Array<label>(static_cast<std::size_t>(size_));
-    const auto m = ctx.mesh().view();
-    const label start = start_;
-    label* fc = cells_.data();
-    parallel_for(size_, VELA_LAMBDA(label i) { fc[i] = m.owner[start + i]; });
+    faceCellsOf(ctx, start_, size_, cells_.data());
     FieldRegistry& reg = ctx.registry();
     const std::string on = "absorbedMass" + fieldName_;
     auto o = std::dynamic_pointer_cast<AbsorbedMassField>(reg.object(on));

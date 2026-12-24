@@ -375,9 +375,10 @@ public:
     std::vector<std::pair<std::string, std::string>> stateEntries() const override;
     Array<scalar> patchSource() const override;
     const Array<scalar>& mass() const { return mass_; }
+    // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
+    void update(const scalar* internal) const;
 
 private:
-    void update(const scalar* internal) const;
 
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
