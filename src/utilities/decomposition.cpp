@@ -42,6 +42,7 @@
 extern "C" {
 #include <scotch.h>
 }
+#include <unordered_set>
 #endif
 
 #include "vela/io/case.hpp"
@@ -113,6 +114,109 @@ std::vector<std::array<double, 3>> rotated(const std::vector<Vec3>& centres, dou
 // faces), every cell weight 1. The random seed is fixed so a case always
 // gets the same split. OpenFOAM v1912 builds its graph and strategy its own
 // way, so the split is balanced and valid but not OpenFOAM's.
+// OpenFOAM v2412 scotchDecomp (serial decomposePar) with the same Scotch
+// library: graph = per cell its internal-face neighbours, then its cyclic
+// neighbours, in face order, repeats and self links dropped; every vertex
+// weight 1; random state reset; complete-graph target (or weighted with
+// processorWeights); SCOTCH_graphMap.
+std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
+    const label nCells = mesh.nCells;
+    std::vector<std::vector<SCOTCH_Num>> nbr(static_cast<std::size_t>(nCells));
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        nbr[mesh.owner[f]].push_back(mesh.neighbour[f]);
+        nbr[mesh.neighbour[f]].push_back(mesh.owner[f]);
+    }
+    for (const Patch& pp : mesh.patches) {
+        if (pp.type != "cyclic" && pp.type != "cyclicSlip") continue;
+        const Patch* q = nullptr;
+        for (const Patch& o : mesh.patches)
+            if (o.name == pp.coupling.neighbourPatch) q = &o;
+        if (!q || q->size != pp.size) throw std::runtime_error("scotch: cyclic patch " + pp.name + " has no partner");
+        for (label i = 0; i < pp.size; ++i) nbr[mesh.owner[pp.start + i]].push_back(mesh.owner[q->start + i]);
+    }
+    std::vector<SCOTCH_Num> xadj(1, 0), adj;
+    for (label c = 0; c < nCells; ++c) {
+        std::vector<SCOTCH_Num>& l = nbr[static_cast<std::size_t>(c)];
+        std::unordered_set<SCOTCH_Num> seen{c};
+        for (SCOTCH_Num n : l)
+            if (seen.insert(n).second) adj.push_back(n);
+        xadj.push_back(static_cast<SCOTCH_Num>(adj.size()));
+    }
+    const io::Dictionary* coeffs = methodCoeffs(dict, "scotch");
+    std::string strategy;
+    if (coeffs) coeffs->readIfPresent("strategy", strategy);
+    std::vector<SCOTCH_Num> procWeights;
+    if (coeffs && coeffs->found("processorWeights")) {
+        for (double w : coeffs->get<std::vector<double>>("processorWeights"))
+            procWeights.push_back(static_cast<SCOTCH_Num>(w));
+        if (static_cast<int>(procWeights.size()) != nProcs)
+            throw std::runtime_error(coeffs->path() + "/processorWeights: " + std::to_string(procWeights.size()) +
+                                     " weights for " + std::to_string(nProcs) + " domains");
+    }
+    // domains + domainWeights: a tree-leaf target, a missing top level of
+    // nProcs/product domains (link weight 1) added in front.
+    std::vector<SCOTCH_Num> domains, domainWeights;
+    if (procWeights.empty() && coeffs && coeffs->found("domains") && coeffs->found("domainWeights")) {
+        std::vector<double> dw = coeffs->get<std::vector<double>>("domainWeights");
+        for (double d : coeffs->get<std::vector<double>>("domains")) domains.push_back(static_cast<SCOTCH_Num>(d));
+        if (dw.size() != domains.size())
+            throw std::runtime_error(coeffs->path() + ": domains and domainWeights differ in size");
+        SCOTCH_Num total = 1;
+        for (SCOTCH_Num d : domains) total *= d;
+        if (total < nProcs) {
+            if (nProcs % total)
+                throw std::runtime_error(coeffs->path() + "/domains: " + std::to_string(nProcs) +
+                                         " domains is not a multiple of their product " + std::to_string(total));
+            domains.insert(domains.begin(), nProcs / total);
+            dw.insert(dw.begin(), 1.0);
+        }
+        const double minW = *std::min_element(dw.begin(), dw.end());
+        for (double w : dw) domainWeights.push_back(static_cast<SCOTCH_Num>((w / minW - 1) + 1));
+    }
+    if (coeffs && coeffs->getOrDefault<bool>("writeGraph", false))
+        io::refuse("decomposePar", "scotchCoeffs writeGraph");
+    const std::vector<SCOTCH_Num> velo(static_cast<std::size_t>(nCells), 1);
+    SCOTCH_randomReset();
+    SCOTCH_Strat strat;
+    SCOTCH_stratInit(&strat);
+    if (!strategy.empty() && SCOTCH_stratGraphMap(&strat, strategy.c_str()) != 0) {
+        SCOTCH_stratExit(&strat);
+        throw std::runtime_error(dict.path() + "/scotchCoeffs/strategy: Scotch rejected \"" + strategy + "\"");
+    }
+    SCOTCH_Graph graph;
+    SCOTCH_graphInit(&graph);
+    const SCOTCH_Num dummy[2] = {0, 0};
+    int rc = SCOTCH_graphBuild(&graph, 0, nCells, nCells ? xadj.data() : dummy, nullptr, velo.data(), nullptr,
+                               static_cast<SCOTCH_Num>(adj.size()), adj.empty() ? dummy : adj.data(), nullptr);
+    if (rc == 0) rc = SCOTCH_graphCheck(&graph);
+    SCOTCH_Arch arch;
+    SCOTCH_archInit(&arch);
+    if (rc == 0)
+        rc = !procWeights.empty() ? SCOTCH_archCmpltw(&arch, nProcs, procWeights.data())
+             : !domains.empty()   ? SCOTCH_archTleaf(&arch, static_cast<SCOTCH_Num>(domains.size()), domains.data(),
+                                                     domainWeights.data())
+                                  : SCOTCH_archCmplt(&arch, nProcs);
+    // One Scotch thread: v2412 run on several threads gives a different
+    // split each run; on one (SCOTCH_PTHREAD_NUMBER=1) it is repeatable and
+    // this one.
+    SCOTCH_Context context;
+    SCOTCH_Graph bound;
+    SCOTCH_contextInit(&context);
+    SCOTCH_graphInit(&bound);
+    if (rc == 0) rc = SCOTCH_contextThreadSpawn(&context, 1, nullptr);
+    if (rc == 0) rc = SCOTCH_contextBindGraph(&context, &graph, &bound);
+    std::vector<SCOTCH_Num> part(static_cast<std::size_t>(std::max<label>(nCells, 1)), 0);
+    if (rc == 0) rc = SCOTCH_graphMap(&bound, &arch, &strat, part.data());
+    SCOTCH_graphExit(&bound);
+    SCOTCH_contextExit(&context);
+    SCOTCH_graphExit(&graph);
+    SCOTCH_stratExit(&strat);
+    SCOTCH_archExit(&arch);
+    if (rc != 0) throw std::runtime_error("scotch: SCOTCH_graphMap failed");
+    part.resize(static_cast<std::size_t>(nCells));
+    return std::vector<label>(part.begin(), part.end());
+}
+
 std::vector<label> scotchCells(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
     const label nCells = mesh.nCells;
     std::vector<SCOTCH_Num> xadj(static_cast<std::size_t>(nCells) + 1, 0), adj;
@@ -604,6 +708,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
     }
     if (methodName == "scotch") {
 #ifdef VELA_HAVE_SCOTCH
+        if (esi2412) return scotchCells2412(dict, mesh, nProcs);
         return scotchCells(dict, mesh, nProcs);
 #else
         io::refuse("decomposePar",

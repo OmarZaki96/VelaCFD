@@ -278,6 +278,17 @@ valid but not the split OpenFOAM's scotch makes (the log says so with an
 `approximated [method scotch]` note); results of the parallel run differ
 from those of an OpenFOAM-decomposed run only by solver round-off.
 
+On an OpenFOAM v2412 case, scotch makes v2412's split, given the same
+Scotch library (Ubuntu's libscotch 7.0, which the openfoam2412 package
+links): the graph as v2412 builds it (per cell its internal-face then
+cyclic neighbours in face order, repeats dropped, every cell weight 1),
+Scotch's random state reset, a complete-graph target (weighted with
+`processorWeights`, or a tree with `domains` and `domainWeights`) and
+`SCOTCH_graphMap` on one Scotch thread. v2412 itself gives this split only
+on one Scotch thread (`SCOTCH_PTHREAD_NUMBER=1`); on several it changes from
+run to run. Checked identical on sphere7, iglooWithFridges, chokedNozzle,
+nanoNozzle, cavity_parProfiling and fork-uneven. `writeGraph` is refused.
+
 The geometric methods rotate the cell centres by geomDecomp's `delta`
 tensor term for term and sort them stably, so cells whose rotated centres
 tie (diagonals of a uniform grid) go where OpenFOAM puts them.

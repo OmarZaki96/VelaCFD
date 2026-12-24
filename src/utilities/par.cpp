@@ -2545,7 +2545,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             } else if (!esi24) {
                 std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
             }
-            if (method == "scotch") {
+            if (method == "scotch" && !(esi24 && !hooks)) {
                 std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
                              "OpenFOAM's scotch would choose\n\n";
             }

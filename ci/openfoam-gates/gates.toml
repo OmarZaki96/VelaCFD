@@ -1814,3 +1814,10 @@ title = "OpenFOAM v2412 DMD function object (STDMD: tables, modes, snapshot0) on
 shard = "heat-a"
 script = "tests/solvers/dmd2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "decomposeParScotch2412"
+title = "decomposePar method scotch (plain, processorWeights, domains tree, cyclic) against stored v2412 cell decompositions"
+shard = "utilities"
+script = "tests/utilities/decompose_par_scotch2412_validation.sh"
+estimate = 1
