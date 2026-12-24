@@ -263,6 +263,15 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
                 if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+                // A transform condition (symmetry, wedge, partialSlip, ...)
+                // takes an assignment by evaluating itself from the new
+                // internal values, so its normal component is removed.
+                const std::string t = pf.type();
+                if (t == "symmetry" || t == "symmetryPlane" || t == "wedge" || t == "partialSlip" ||
+                    t == "fixedNormalSlip" || t == "directionMixed") {
+                    pf.evaluate(HbyA.internal().data(), hbb);
+                    continue;
+                }
                 pf.assign(hbb, hbb);
             }
             // The overset patches (coupled, weights 1) carry the rAU*H
@@ -321,6 +330,7 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         scaleKernelOI(nf, fm.data(), phig.values().data());
     }
     phigKernelOI(v, rAUf.values().data(), phig.values().data(), phiHbyA.values().data());
+    static int dbgK = 0;
     if (v24_ && adjustFringe_) overset_->adjustPhiV2412(phiHbyA.values().data(), ctx.nInternalFaces(), adjustZone_);
 
     // constrainPressure (fixedFluxPressure).
