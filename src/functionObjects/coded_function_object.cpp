@@ -7,18 +7,112 @@
 // (cell centres and volumes, the boundary patches), the fields of the run
 // (copied to the host for each call), the time (and can set the next time
 // step) and can write volume fields.
+#include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
+
+namespace {
+
+// OpenFOAM 13 expands $variables of the function object's dictionary in the
+// code (stringOps::inplaceExpandCodeString): in codeRead the code reads the
+// value from `dict` (substituted here exactly), elsewhere a single-token
+// value is read back from its text written in scientific notation with 6
+// digits (Foam::read<type>("...")), a longer one is written in place.
+// Unknown names stay as they are.
+std::string expandCodeVariables13(const std::string& code, const io::Dictionary& dict, bool exact) {
+    std::string s = code;
+    std::size_t beg = 0;
+    while ((beg = s.find('$', beg)) != std::string::npos && beg + 1 < s.size()) {
+        if (beg > 0 && s[beg - 1] == '\\') {
+            ++beg;
+            continue;
+        }
+        std::size_t p = beg + 1;
+        std::string type;
+        if (s[p] == '<') {
+            const std::size_t e = s.find('>', p);
+            if (e == std::string::npos) break;
+            type = s.substr(p + 1, e - p - 1);
+            p = e + 1;
+        }
+        std::size_t end;  // one past the variable
+        std::string name;
+        if (p < s.size() && s[p] == '{') {
+            const std::size_t e = s.find('}', p);
+            if (e == std::string::npos) break;
+            name = s.substr(p + 1, e - p - 1);
+            end = e + 1;
+        } else {
+            end = p;
+            while (end < s.size() && (std::isalnum(static_cast<unsigned char>(s[end])) || s[end] == '/' ||
+                                      s[end] == '!' || s[end] == '.' || s[end] == ':' || s[end] == '_'))
+                ++end;
+            name = s.substr(p, end - p);
+        }
+        const io::Entry* e = name.empty() ? nullptr : dict.findScoped(name, false);
+        if (!e || e->isDict()) {
+            beg = end;
+            continue;
+        }
+        const auto& toks = e->stream();
+        std::ostringstream buf;
+        auto write = [&](const io::Token& t) {
+            if (t.type == io::Token::Type::Scalar) {
+                if (exact) {
+                    buf << std::setprecision(17) << t.scalarValue;
+                } else {
+                    buf << std::scientific << std::setprecision(6) << t.scalarValue;
+                }
+            } else if (t.type == io::Token::Type::String) {
+                buf << '"' << t.text << '"';
+            } else {
+                buf << t.toString();
+            }
+        };
+        if (toks.size() == 1) {
+            const io::Token& t = toks[0];
+            if (type.empty())
+                type = t.type == io::Token::Type::Scalar  ? "scalar"
+                       : t.type == io::Token::Type::Label ? "label"
+                       : t.type == io::Token::Type::Word  ? "word"
+                                                          : "string";
+            if (type == "word" || type == "string") {
+                buf << "Foam::word(\"" << t.text << "\")";
+            } else {
+                buf << "Foam::" << type << "(";
+                write(t);
+                buf << ")";
+            }
+        } else {
+            for (std::size_t k = 0; k < toks.size(); ++k) {
+                if (k) buf << ' ';
+                write(toks[k]);
+            }
+        }
+        const std::string v = buf.str();
+        s.replace(beg, end - beg, v);
+        beg += v.size();
+    }
+    return s;
+}
+
+}  // namespace
 
 CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
@@ -33,13 +127,47 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
     src.codeEnd = codeEntry(dict, "codeEnd");
     src.codeInclude = codeEntry(dict, "codeInclude");
     src.localCode = codeEntry(dict, "localCode");
+    if (io::foundationDialect()) {
+        for (std::string* c :
+             {&src.codeData, &src.codeExecute, &src.codeWrite, &src.codeEnd, &src.codeInclude, &src.localCode})
+            *c = expandCodeVariables13(*c, dict, false);
+        src.codeRead = expandCodeVariables13(src.codeRead, dict, true);
+    }
     std::string file = dict.sourceName().empty() ? std::string("system/controlDict") : dict.sourceName();
     if (const std::string dir = host.caseRef().dir() + "/"; file.rfind(dir, 0) == 0) file.erase(0, dir.size());
     src.where = file + ", functions/" + name_;
     src.caseDir = host.caseRef().dir();
-    io::notices().ignored(dict, "codeOptions",
-                          "VelaCFD compiles the code against its own interface header; compiler options for "
-                          "OpenFOAM libraries do not apply");
+    // Sub-dictionaries (coeffs, codeContext, ...) hold data for the code,
+    // which reads what it needs: their entries are not reported as unread.
+    {
+        auto markAll = [](const io::Dictionary& d, auto& self) -> void {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) self(e->dict(), self);
+            }
+        };
+        for (const io::Entry* e : dict.entries())
+            if (e->isDict()) {
+                e->markUsed();
+                markAll(e->dict(), markAll);
+            }
+    }
+    // Include paths alone (-I$(LIB_SRC)/finiteVolume/lnInclude) change
+    // nothing: the headers they reach map to VelaCFD's interface.
+    {
+        const std::string opts = codeEntry(dict, "codeOptions");
+        std::istringstream words(opts);
+        bool onlyIncludes = true;
+        for (std::string w; words >> w;)
+            if (w.rfind("-I", 0) != 0 && w != "\\") onlyIncludes = false;
+        if (!onlyIncludes)
+            io::notices().ignored(dict, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options "
+                                  "for OpenFOAM libraries do not apply");
+    }
+    // OpenFOAM 13's codeFields names the fields foamPostProcess reads for
+    // the code; VelaCFD's function objects look them up in the run.
+    codeEntry(dict, "codeFields");
     io::notices().ignored(dict, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded function objects");
     // v1912 does not read `code` in a function object.
     if (codeEntry(dict, "code").find_first_not_of(" \t\r\n") != std::string::npos)
@@ -130,6 +258,20 @@ void CodedFunctionObject::updateGeometry() {
         zoneCells_.insert(zoneCells_.end(), z.labels.begin(), z.labels.end());
         zoneStart_.push_back(static_cast<long>(zoneCells_.size()));
     }
+    magSfAll_.resize(geo.faceAreas.size());
+    for (std::size_t f = 0; f < magSfAll_.size(); ++f) magSfAll_[f] = mag(geo.faceAreas[f]);
+    faceZoneNames_.clear();
+    faceZoneStart_.assign(1, 0);
+    faceZoneFaces_.clear();
+    faceZoneFlip_.clear();
+    for (const io::Zone& z : host_.caseRef().meshExtras().faceZones) {
+        faceZoneNames_.push_back(z.name);
+        for (std::size_t k = 0; k < z.labels.size(); ++k) {
+            faceZoneFaces_.push_back(z.labels[k]);
+            faceZoneFlip_.push_back(k < z.flipMap.size() && z.flipMap[k] ? 1 : 0);
+        }
+        faceZoneStart_.push_back(static_cast<long>(faceZoneFaces_.size()));
+    }
     geometryValid_ = true;
 }
 
@@ -144,7 +286,7 @@ int CodedFunctionObject::lookupField(void* host, const char* name, int* nc, cons
 
 int CodedFunctionObject::writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                                       const double* dims, int runField) {
-    return self(host)->write(name, nc, cells, boundary, dims, runField != 0);
+    return self(host)->write(name, nc, cells, boundary, dims, runField);
 }
 
 int CodedFunctionObject::storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary) {
@@ -156,6 +298,8 @@ void CodedFunctionObject::setDeltaTCb(void* host, double dt) {
         throw std::runtime_error("setDeltaT: this run does not let function objects set the time step");
 }
 
+void CodedFunctionObject::writeAndEndCb(void* host) { self(host)->host_.requestStop(Host::StopAt::now); }
+
 double CodedFunctionObject::userTimeCb(void* host, double t, int toUser) {
     const Host& h = self(host)->host_;
     return toUser ? h.timeToUserTime(t) : h.userTimeToTime(t);
@@ -163,16 +307,83 @@ double CodedFunctionObject::userTimeCb(void* host, double t, int toUser) {
 
 const char* CodedFunctionObject::dictEntryCb(void* host, const char* key) {
     CodedFunctionObject& s = *self(host);
-    const io::Entry* e = s.dict_.findEntry(key);
+    // Scoped keys: "a/b" looks b up in sub-dictionary a; "a/" asks whether
+    // sub-dictionary a exists (an empty text when it does).
+    std::string k = key;
+    const io::Dictionary* d = &s.dict_;
+    for (std::size_t slash; (slash = k.find('/')) != std::string::npos;) {
+        d = d->findDict(k.substr(0, slash));
+        if (!d) return nullptr;
+        k.erase(0, slash + 1);
+    }
+    if (k.empty()) return "";
+    const io::Entry* e = d->findEntry(k);
     if (!e || e->isDict()) return nullptr;
     e->markUsed();
     s.buffers_->dictTexts.push_back(io::toString(e->stream()));
     return s.buffers_->dictTexts.back().c_str();
 }
 
-int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, const double* cells,
-                                         const double* dims, const char* patchType) {
+int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
+                                         const char* patchType) {
     return self(host)->registerField(name, nc, cells, dims, patchType);
+}
+
+int CodedFunctionObject::gradFieldCb(void* host, const char* name, int* nc, const double** cells,
+                                     const double** boundary) {
+    return self(host)->gradient(name, nc, cells, boundary);
+}
+
+int CodedFunctionObject::gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                                      const double** gradCells, const double** gradBoundary) {
+    return self(host)->gradValues(name, nc, cells, boundary, gradCells, gradBoundary);
+}
+
+int CodedFunctionObject::surfaceFieldCb(void* host, const char* name, int op, const double** faces,
+                                        const double** dims) {
+    return self(host)->surfaceField(name, op, faces, dims);
+}
+
+int CodedFunctionObject::surfaceField(const char* name, int op, const double** faces, const double** dims) {
+    // Values of the FvMesh faces moved to their polyMesh face (zero on the
+    // faces the FvMesh leaves out: empty patches).
+    const fv::FvContext& ctx = host_.context();
+    const std::vector<label>& poly = ctx.mesh().polyFaces();
+    const PolyMesh& pm = host_.polyMesh();
+    const std::vector<char> active = [&] {
+        std::vector<char> a(static_cast<std::size_t>(ctx.nFaces()), 1);
+        for (const Patch& p : ctx.patches())
+            if (p.type == "empty")
+                for (label k = 0; k < p.size; ++k) a[static_cast<std::size_t>(p.start + k)] = 0;
+        return a;
+    }();
+    auto toPoly = [&](const std::vector<scalar>& v) {
+        std::vector<double> r(static_cast<std::size_t>(pm.nFaces()), 0.0);
+        for (std::size_t f = 0; f < v.size() && f < poly.size(); ++f)
+            if (active[f] && poly[f] >= 0 && poly[f] < pm.nFaces()) r[static_cast<std::size_t>(poly[f])] = v[f];
+        return r;
+    };
+    std::vector<double> out;
+    io::DimensionSet d;
+    if (op == 0) {
+        const fv::volScalarField* f = scalarField(name);
+        if (!f) return 0;
+        out = toPoly(fv::fvc::interpolate(*f).toHost());
+        d = dimensionsOf(name);
+    } else {
+        const std::string n(name);
+        const fv::surfaceScalarField* sf = n == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(n);
+        if (!sf) return 0;
+        out = toPoly(sf->toHost());
+        d = host_.compressible() || n.rfind("rhoPhi", 0) == 0 ? io::DimensionSet{{1, 0, -1}}
+                                                              : io::DimensionSet{{0, 3, -1}};
+    }
+    std::vector<double> dv(d.exponents.begin(), d.exponents.end());
+    buffers_->store.push_back(std::move(out));
+    *faces = buffers_->store.back().data();
+    buffers_->store.push_back(std::move(dv));
+    *dims = buffers_->store.back().data();
+    return 1;
 }
 
 int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells, const double** boundary,
@@ -211,6 +422,23 @@ int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells,
         *dims = keep(dv);
         return 1;
     }
+    // Symmetric-tensor fields of the run (turbulenceFields R, fieldAverage
+    // Prime2Mean, a Reynolds-stress model's R) exist but are not handed to
+    // coded code: 6 components, no values.
+    bool symm = host_.functionObjectSymmTensors.count(name) || host_.functionObjectDeviceSymmTensors.count(name);
+    if (!symm && std::string(name) == "R") {
+        try {
+            symm = dynamic_cast<const models::ReynoldsStress*>(&host_.turbulence()) != nullptr;
+        } catch (const std::exception&) {
+        }
+    }
+    if (symm) {
+        *nc = 6;
+        *cells = nullptr;
+        *boundary = nullptr;
+        *dims = keep(dv);
+        return 1;
+    }
     return 0;
 }
 
@@ -246,6 +474,74 @@ void flatten(const std::vector<T>& v, double* out) {
     }
 }
 }  // namespace
+
+int CodedFunctionObject::gradValues(const char* name, int nc, const double* cells, const double* boundary,
+                                    const double** gradCells, const double** gradBoundary) {
+    // A field the code made: calculated patches holding its boundary
+    // values (empty patches have none).
+    const fv::FvContext& ctx = host_.context();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
+    int ncOut = 0;
+    if (nc == 1) {
+        fv::volScalarField f(ctx, name, scalar(0), "calculated");
+        f.setInternal(unflatten<scalar>(cells, nCells));
+        f.boundary().assign(unflatten<scalar>(boundary, nB));
+        return gradient(f, &ncOut, gradCells, gradBoundary);
+    }
+    if (nc == 3) {
+        fv::volVectorField f(ctx, name, Vec3{}, "calculated");
+        f.setInternal(unflatten<Vec3>(cells, nCells));
+        f.boundary().assign(unflatten<Vec3>(boundary, nB));
+        return gradient(f, &ncOut, gradCells, gradBoundary);
+    }
+    return 0;
+}
+
+int CodedFunctionObject::gradient(const char* name, int* nc, const double** cells, const double** boundary) {
+    if (const fv::volScalarField* f = scalarField(name)) return gradient(*f, nc, cells, boundary);
+    if (const fv::volVectorField* f = vectorField(name)) return gradient(*f, nc, cells, boundary);
+    return 0;
+}
+
+template <class F>
+int CodedFunctionObject::gradient(const F& field, int* nc, const double** cells, const double** boundary) {
+    auto keep = [&](std::vector<double> v) -> const double* {
+        buffers_->store.push_back(std::move(v));
+        return buffers_->store.back().data();
+    };
+    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
+    const fv::GradScheme scheme = host_.schemes().grad("grad(" + field.name() + ")");
+    if constexpr (std::is_same_v<F, fv::volScalarField>) {
+        const auto G = fv::fvc::grad(field, scheme);
+        auto flat = [](std::vector<Vec3> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(3 * v.size());
+            for (const Vec3& x : v) r.insert(r.end(), {double(x.x), double(x.y), double(x.z)});
+            return r;
+        };
+        *nc = 3;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    } else {
+        const auto G = fv::fvc::grad(field, scheme);
+        auto flat = [](std::vector<Tensor> v, std::size_t n) {
+            if (n) v.resize(n);
+            std::vector<double> r;
+            r.reserve(9 * v.size());
+            for (const Tensor& t : v)
+                r.insert(r.end(), {double(t.xx), double(t.xy), double(t.xz), double(t.yx), double(t.yy), double(t.yz),
+                                   double(t.zx), double(t.zy), double(t.zz)});
+            return r;
+        };
+        *nc = 9;
+        *cells = keep(flat(G.internalToHost(), nCells));
+        *boundary = keep(flat(G.boundaryToHost(), 0));
+        return 1;
+    }
+}
 
 int CodedFunctionObject::registerField(const char* name, int nc, const double* cells, const double* dims,
                                        const char* patchType) {
@@ -301,8 +597,12 @@ int CodedFunctionObject::store(const char* name, int nc, const double* cells, do
 }
 
 int CodedFunctionObject::write(const char* name, int nc, const double* cells, const double* boundary,
-                               const double* dims, bool runField) {
+                               const double* dims, int mode) {
     const fv::FvContext& ctx = host_.context();
+    // mode 1: a field of the run; 2: a new field with zeroGradient patches
+    // (evaluated here); 0: calculated patches with the code's values.
+    const bool runField = mode == 1;
+    const bool zeroGradient = mode == 2;
     if (runField) {
         // Written with its own boundary conditions (types of the start
         // time's file when there is one).
@@ -329,10 +629,26 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
     io::DimensionSet d;
     for (int i = 0; i < 7; ++i) d.exponents[static_cast<std::size_t>(i)] = dims[i];
     if (nc == 1) {
-        fv::volScalarField f(ctx, name, scalar(0), "calculated");
+        fv::volScalarField f(ctx, name, scalar(0), zeroGradient ? "zeroGradient" : "calculated");
         std::vector<scalar> in(nCells), b(nB);
         for (std::size_t i = 0; i < nCells; ++i) in[i] = static_cast<scalar>(cells[i]);
         for (std::size_t i = 0; i < nB; ++i) b[i] = static_cast<scalar>(boundary[i]);
+        f.setInternal(in);
+        if (zeroGradient)
+            f.correctBoundaryConditions();
+        else
+            f.boundary().assign(b);
+        writeField(solvers::toFieldData(f, d));
+    } else if (nc == 9) {
+        auto ten = [](const double* x) {
+            Tensor t;
+            for (int k = 0; k < 9; ++k) t[k] = static_cast<scalar>(x[k]);
+            return t;
+        };
+        std::vector<Tensor> in(nCells), b(nB);
+        for (std::size_t i = 0; i < nCells; ++i) in[i] = ten(cells + 9 * i);
+        for (std::size_t i = 0; i < nB; ++i) b[i] = ten(boundary + 9 * i);
+        fv::volTensorField f(ctx, name, Tensor{}, "calculated");
         f.setInternal(in);
         f.boundary().assign(b);
         writeField(solvers::toFieldData(f, d));
@@ -343,9 +659,12 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
         };
         for (std::size_t i = 0; i < nCells; ++i) in[i] = vec(cells + 3 * i);
         for (std::size_t i = 0; i < nB; ++i) b[i] = vec(boundary + 3 * i);
-        fv::volVectorField f(ctx, name, Vec3{}, "calculated");
+        fv::volVectorField f(ctx, name, Vec3{}, zeroGradient ? "zeroGradient" : "calculated");
         f.setInternal(in);
-        f.boundary().assign(b);
+        if (zeroGradient)
+            f.correctBoundaryConditions();
+        else
+            f.boundary().assign(b);
         writeField(solvers::toFieldData(f, d));
     }
     return 1;
@@ -390,6 +709,41 @@ void CodedFunctionObject::call(int kind) {
     c.cellZoneStart = zoneStart_.data();
     c.cellZoneCells = zoneCells_.data();
     c.registerField = &CodedFunctionObject::registerFieldCb;
+    c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
+    c.gradField = &CodedFunctionObject::gradFieldCb;
+    c.gradValues = &CodedFunctionObject::gradValuesCb;
+    c.surfaceField = &CodedFunctionObject::surfaceFieldCb;
+    c.nAllFaces = static_cast<long>(host_.polyMesh().nFaces());
+    c.nInternalFaces = static_cast<long>(host_.polyMesh().nInternalFaces());
+    c.magSfAll = magSfAll_.data();
+    std::vector<const char*> faceZoneNames;
+    for (const std::string& z : faceZoneNames_) faceZoneNames.push_back(z.c_str());
+    c.nFaceZones = static_cast<int>(faceZoneNames.size());
+    c.faceZoneNames = faceZoneNames.data();
+    c.faceZoneStart = faceZoneStart_.data();
+    c.faceZoneFaces = faceZoneFaces_.data();
+    c.faceZoneFlip = faceZoneFlip_.data();
+    if (caseDirAbs_.empty()) {
+        caseDirAbs_ = std::filesystem::absolute(host_.caseRef().dir()).lexically_normal().string();
+        while (caseDirAbs_.size() > 1 && caseDirAbs_.back() == '/') caseDirAbs_.pop_back();
+        const std::filesystem::path gp = std::filesystem::path(host_.caseRef().dir()) / "constant" / "g";
+        if (std::filesystem::exists(gp)) {
+            const io::Dictionary gd = io::readDictionary(gp.string());
+            const io::Entry* e = gd.findEntry("value");
+            if (e && e->isStream()) {
+                std::vector<double> v;
+                for (const auto& t : e->stream())
+                    if (t.isNumber()) v.push_back(t.number());
+                if (v.size() >= 3) g_.assign(v.end() - 3, v.end());
+            }
+        }
+    }
+    c.caseDir = caseDirAbs_.c_str();
+    c.rank = parallel::myRank();
+    c.writePrecision = host_.caseRef().control().writePrecision;
+    c.g = g_.empty() ? nullptr : g_.data();
+    c.writeTime = host_.writeTime() ? 1 : 0;
+    if (io::foundationDialect()) c.infoPrecision = host_.caseRef().control().writePrecision;
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
         fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(), host_.deltaT(),

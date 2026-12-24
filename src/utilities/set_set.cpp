@@ -486,12 +486,14 @@ void doCommand(State& S, const std::string& setTypeName, const SetType& st, cons
             line.replace(pos, 1, "\n    ");
         std::cout << "    " << line << "\n";
         for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
+        std::cout << takeAfterMessage();
         if (action == "new") std::fill(in.begin(), in.end(), 0);
         for (std::size_t i = 0; i < n; ++i) {
             if (action == "subset") {
                 in[i] = in[i] && sel[i];
             } else if (action == "subtract") {
                 if (sel[i]) in[i] = 0;
+                if (source == "planeToFaceZone") flip[i] = selFlip[i];  // re-oriented
             } else if (sel[i]) {
                 if (!in[i]) flip[i] = selFlip[i];
                 in[i] = 1;
@@ -611,6 +613,7 @@ int runSetSet(const std::vector<std::string>& args) {
 
         const io::ControlDict control = io::readControlDict(S.caseDir);
         S.wo = control.writeOptions();
+        setFormatNumberPrecision(S.wo.precision > 0 ? S.wo.precision : 6);
         S.pmDir = io::polyMeshDir(S.caseDir);
         S.mesh = io::readPolyMesh(S.pmDir, &S.extras);
         S.geo = computeGeometry(S.mesh);

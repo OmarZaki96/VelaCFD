@@ -27,6 +27,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -62,8 +63,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             return;
         }
     }
-    if (t0 != 0) {
-        // A restart: the points written at the start time (as OpenFOAM
+    if (t0 != 0 && !io::caseOverlay()) {
+        // A restart (not a solver rebuilt after a refinement, which starts
+        // from the current points): the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {
@@ -117,8 +119,9 @@ void IncompressibleSolver::setupMeshMotion() {
             }
             if (motion_->interfaceTracking()) {
                 if (!laplacianMotion_ || motion_->solver() != "velocityLaplacian")
-                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only the velocityLaplacian motion "
-                                                    "solver is supported yet");
+                    io::refuse("interfaceTracking",
+                               "interfaceTrackingFvMesh: only the velocityLaplacian motion "
+                               "solver is supported yet");
                 if (turbulenceProps_ && turbulenceProps_->simulationType != "laminar")
                     io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only laminar flow is supported yet");
                 if (nuIsField_)
@@ -148,12 +151,10 @@ void IncompressibleSolver::setupMeshMotion() {
         scalar* m = meshPhi_.data();
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { m[f] = 0; });
     }
-    meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
     // A restart: the mesh flux written at the start time.
     if (case_.hasField("meshPhi", startTimeName_)) {
         const fv::surfaceScalarField m = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
-        meshPhiHost_ = m.values().toHost();
-        meshPhi_.assign(meshPhiHost_);
+        meshPhi_.assign(m.values().toHost());
     }
     // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
     {
@@ -167,6 +168,7 @@ void IncompressibleSolver::setupMeshMotion() {
         meshPhiOld_ = meshPhi_.clone();
         meshPhiCNStart_ = meshPhiCNHold_ = -1;
         meshPhiCNExists_ = false;
+        meshPhiOldSeen_ = false;
         // A restart: meshPhiCN_0 is read as a DDt0Field (full off-centring
         // at once, not advanced in the start step).
         if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_)) {
@@ -174,6 +176,7 @@ void IncompressibleSolver::setupMeshMotion() {
             meshPhiCNHold_ = time_->timeIndex();
             meshPhiCNStart_ = meshPhiCNHold_ - 2;
             meshPhiCNExists_ = true;
+            meshPhiOldSeen_ = true;
         }
     }
     // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
@@ -185,7 +188,7 @@ void IncompressibleSolver::setupMeshMotion() {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(setup_.ufName, startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
-        const auto Ui = fv::fvc::interpolate(*U_);
+        const auto Ui = fv::fvc::interpolateDefault(*U_);
         const Vec3* ui = Ui.values().data();
         Vec3* uf = Uf_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
@@ -242,10 +245,18 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
         scalar* m0 = meshPhiCN0_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
     } else if (ti != meshPhiCNHold_) {
-        // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0
+        // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0;
+        // OpenFOAM 13 once per step (the assignment updates the field's
+        // time index), v1912 at every call.
+        if (io::foundationDialect()) meshPhiCNHold_ = ti;
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
-        const scalar* po = meshPhiOld_.data();
+        // OpenFOAM 13 keeps meshPhi's old level only once it has been asked
+        // for: the first evaluation (the step after creation) creates it as
+        // a copy of the current mesh flux. v1912 stores it at every move.
+        const bool lazyOld = io::foundationDialect() && !meshPhiOldSeen_;
+        meshPhiOldSeen_ = true;
+        const scalar* po = lazyOld ? meshPhi_.data() : meshPhiOld_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = c0 * po[f] - oc * m0[f]; });
     }
     // coef meshPhi - ocCoeff meshPhiCN_0
@@ -273,14 +284,13 @@ void IncompressibleSolver::restartMovingWalls() {
 // per patch). atRest: the old face centres are the current ones (Up = Un n).
 bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
     const double dt = time_->deltaT();
-    const MeshGeometry& g = mesh_->hostGeometry();
-    const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
     fv::volVectorField& U = *U_;
     bool any = false;
     for (label i = 0; i < U.nPatches(); ++i) {
         // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
         if (auto* ws = dynamic_cast<fv::MovingWallSlipVelocityPatchField*>(&U.patchField(i))) {
             any = true;
+            const MeshGeometry& g = mesh_->hostGeometry();
             const std::vector<scalar> mph = ddtMeshPhi().toHost();
             const label s0 = ws->start();
             std::vector<Vec3> nUn(static_cast<std::size_t>(ws->size()));
@@ -293,21 +303,18 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
             continue;
         }
         auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
-        if (!mp || mp->type() != "movingWallVelocity") continue;
+        // OpenFOAM 13 noSlip on a moving mesh: n Un, the mesh-flux velocity
+        // normal to the wall (v1912: zero).
+        const bool noSlip = mp && io::foundationDialect() && mp->type() == "noSlip";
+        if (!mp || (mp->type() != "movingWallVelocity" && !noSlip)) continue;
         any = true;
-        const std::vector<scalar> mph = ddtMeshPhi().toHost();
         if (mp->size() == 0) continue;
-        const label s0 = mp->start();
-        std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
-        for (label k = 0; k < mp->size(); ++k) {
-            const label f = s0 + k;
-            const Vec3 Uc = atRest ? Vec3{} : (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
-            const scalar magSf = mag(g.faceAreas[f]);
-            const Vec3 n = g.faceAreas[f] / magSf;
-            const scalar Un = mph[f] / (magSf + kVSmallMotion);
-            up[k] = Uc + n * (Un - dot(n, Uc));
-        }
-        mp->refValue().assign(up);
+        // On the device, where the moved mesh's geometry is (the same
+        // arithmetic as the host's, bit for bit).
+        const FvMeshView v = mesh_->view();
+        Array<Vec3>& up = mp->refValue();
+        movingWallVelocity(v.Cf, mesh_->oldFaceCentresDevice().data(), v.Sf, ddtMeshPhi().data(), mp->start(),
+                           mp->size(), static_cast<scalar>(dt), atRest || noSlip, up.data());
     }
     return any;
 }
@@ -322,6 +329,34 @@ void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
 
+// The services the motion solvers use: linear solvers, logging (off for
+// a solve whose result is not the step's motion), the function-object host
+// and the patch forces of sixDoFRigidBodyDisplacement conditions.
+MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
+    MotionSolveServices services;
+    services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+    services.log = [this, logSolves](const std::vector<linalg::SolverPerformance>& perf) {
+        if (logSolves) logSolve(perf, false);
+    };
+    services.host = &functionObjectHost();
+    services.deltaT0 = time_->deltaT0();
+    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& F,
+                                 Vec3& M) {
+        std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
+        if (!pf) {
+            if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
+                throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
+                                         ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+            }
+            pf =
+                std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch}, rhoName,
+                                                               static_cast<scalar>(rhoInf), forceDensityField());
+        }
+        pf->compute(cofR, F, M);
+    };
+    return services;
+}
+
 void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const double dt = time_->deltaT();
     // Moves within one time step (moveMeshOuterCorrectors) all sweep from
@@ -333,25 +368,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         meshPhiPrev_ = meshPhi_.clone();
     }
     const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
-    MotionSolveServices services;
-    services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
-    services.host = &functionObjectHost();
-    services.deltaT0 = time_->deltaT0();
-    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
-                                 Vec3& F, Vec3& M) {
-        std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
-        if (!pf) {
-            if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
-                throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
-                                         ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
-            }
-            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch},
-                                                                rhoName, static_cast<scalar>(rhoInf),
-                                                                forceDensityField());
-        }
-        pf->compute(cofR, F, M);
-    };
+    MotionSolveServices services = motionServices(true);
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows
@@ -398,9 +415,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             // The free-surface points follow the flux through the surface.
             const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
             const double dt0 = time_->deltaT0();
-            const double c = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2
-                                 ? 1.0 + dt / (dt + dt0)
-                                 : 1.0;
+            const double c =
+                ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 ? 1.0 + dt / (dt + dt0) : 1.0;
             interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, newStep,
                                                  *laplacianMotion_);
         }
@@ -462,18 +478,19 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             const scalar* m0 = meshPhiPrev_.data();
             scalar* md = meshPhiDdt_.data();
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { md[f] = c * m[f] - c00 * m0[f]; });
-            meshPhiHost_ = meshPhiDdt_.toHost();
-        } else {
-            meshPhiHost_ = meshPhi_.toHost();
         }
     }
 
     // dynamicMotionSolverFvMesh::update: U.correctBoundaryConditions().
     fv::volVectorField& U = *U_;
-    const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
+    // (OpenFOAM 13's functions module only moves the mesh: U keeps the
+    // boundary values it was read with.)
+    const bool walls = functionsModule_         ? false
+                       : crankNicolsonMeshPhi() ? refreshMovingWallsCN(true)
+                                                : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
-    if (walls && !correctPhi) U.correctFixedValueBoundaries();
+    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
@@ -544,8 +561,14 @@ void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bod
 
 std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
     if (!bodyMotion_) {
-        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_,
-                                      meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        // Rebuilt after a refinement: the run's start time (pointDisplacement
+        // conditions), then the body's state as it was.
+        bodyMotion_ =
+            BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_, case_,
+                            bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_, gravityRead_ ? &g_ : nullptr);
+        if (!carriedBodyWeights_.empty()) bodyMotion_->setWeights(carriedBodyWeights_);
+        if (!carriedBodyDisplacement_.empty()) bodyMotion_->setHeldDisplacement(carriedBodyDisplacement_);
+        if (!carriedBodyState_.empty()) bodyMotion_->setState(carriedBodyState_);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
@@ -642,6 +665,13 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
+    std::unique_ptr<fv::surfaceScalarField> rhof;
+    if (correctPhiRho_) {
+        rhof = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(*correctPhiRho_));
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] *= r[f]; });
+    }
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         fv::volScalarField divPhi = fv::fvc::div(*phi_);
         if (correctPhiDivU_) {
@@ -659,7 +689,15 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    correctPhiContinuityErrors();
+    if (rhof) {
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(
+            v.m.nFaces, VELA_LAMBDA(label f) {
+                if (v.active(f) != 0) ph[f] /= r[f];
+            });
+    }
+    if (correctPhiContinuityErrs_) correctPhiContinuityErrors();
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
@@ -724,7 +762,7 @@ void IncompressibleSolver::writeMovedPoints() const {
 
 void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {
     const fv::FvView v = ctx_->view();
-    const auto Ui = fv::fvc::interpolate(*U_);
+    const auto Ui = fv::fvc::interpolateDefault(*U_);
     const Vec3* ui = Ui.values().data();
     const scalar* ph = (phiAbsolute ? phiAbsolute : phi_.get())->values().data();
     Vec3* uf = Uf_.data();

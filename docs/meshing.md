@@ -43,30 +43,297 @@ fixes and the GPU paths are still to come. What is implemented:
   next to the wall shrink; thicknesses halve where cells go bad.
   Results (3 layers, `finalLayerThickness 0.3`, `expansionRatio 1.2`):
   sphere 100% of the wall faces layered (61% with `layerMethod cells`).
-  motorBike: 58% of the wall faces, 469k cells in 33 s; OpenFOAM simpleFoam
-  runs 100 iterations stably (max |U| 31.5) and velaSimple k-omega SST 300
-  (Cd 0.454 over the last 50 iterations; the same mesh without layers
-  0.437). With `layerMethod cells` 2 or 3 layers diverge on motorBike;
+  motorBike: 61% of the wall faces without thin sheets, 474k cells in 42 s;
+  OpenFOAM simpleFoam runs 100 iterations stably and velaSimple k-omega SST
+  300 (Cd 0.427 over the last 50 iterations; the same mesh without
+  layers 0.427; before thin sheets were kept, 0.455 and 0.438, see "Thin
+  sheets" below). With `layerMethod cells` 2 or 3 layers diverge on motorBike;
   1 layer runs (48% of the wall faces, Cd 0.429; snappyHexMesh tutorial
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
 
-The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
-`searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
-`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
+`box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
+`searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
+and placed by `transform { origin e1 e3 }`, one region per instance: walls,
+triangulated to a third of the finest cube, when listed under refinement
+surfaces; a box otherwise is a refinement region), `domain { min max cellSize patches { zMin { name ground; type wall; } } }` (cellSize h, or (hx hy hz)
+for box-shaped cells: meshed as cubes in coordinates stretched per axis and
+stretched back; layer thicknesses are then relative to the cell's extent
+along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
+file <name>; regions { <region> { name <patch>; } } }` as in
+snappyHexMesh,
+`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`
+(a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
+cubes of level min up to max are split until a gap between facing walls
+holds n cubes, measured from the surface across to the facing one as
+snappyHexMesh's small-gap refinement; a max above 12 means 12;
+`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
-`crossingClamp` (0.02) at the top level; `addLayers` (false),
-`layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
+`crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
+`layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { layerMethod surface; expansionRatio 1.2;
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
-mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
-maxSlope 0.25; }` (featureAngle to maxSlope: the offset surface). The
+mixedFaceLayers 0; featureAngle 60; convexFeatureAngle 60; maxGapFraction 0.4;
+nSmoothNormals 3; maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
-Known limits: thin or open parts of a surface (motorBike's mud guards) still
-give some inverted face pyramids and skewed wall faces; `cutCells false`
-writes the staircase core only.
+No domain box: `domain { cellSize h; }` without `min`/`max` takes the
+surfaces' bounding box grown by 1.5 cells, for a mesh inside the surfaces
+(foamyHexMesh's blob and flange: Mesh OK, volume within 0.15% and 0.04%
+of the STL's at levels (2 3) and (1 2)).
+
+Tutorials poly-hexcore does not mesh: annularCombustorTurbine's sector
+sides are a rotational cyclic pair (createPatch runs before
+snappyHexMesh), and the cut cannot keep two rotated sides' faces matched
+on a cube lattice; addLayersToFaceZone only adds layers to an existing
+blockMesh mesh (castellatedMesh false), which is snappyHexMesh's job, not
+a mesher's.
+
+Background meshes of any shape: `domain { background true; cellSize h;
+level (a b); }` meshes inside the mesh already in `constant/polyMesh` (as
+blockMesh makes it for snappyHexMesh) instead of a box: its boundary faces
+become a surface (fan triangles) whose patches keep their names and types,
+refined to `level` (default (0 0)); the box is its bounding box grown by
+0.6 of a cell, and the box sides, outside it, go. Patches of other types
+than patch, wall and symmetry(Plane) are refused (cyclics would need
+matching cuts on both sides). The cut rounds the mesh's sharp edges and
+corners as it does a wall's: a turned 2 m block meshed at 12.5 cm keeps
+99.3% of its volume, the curved squareBend duct 99.9%. Block cell zones
+are not carried over.
+
+Zone surfaces: `refinement { surfaces { <name> { level (a b); faceZone
+<fz>; cellZone <cz>; cellZoneInside inside; faceType internal; } } }`
+(snappyHexMesh's keys) makes a surface a zone instead of a wall, for MRF,
+porous zones, AMI and the like. It is meshed as a thin sheet (below),
+then the two walls on each of its faces are joined into one internal
+face. On a closed surface the cell zone is the cells whose centre it
+encloses (`cellZoneInside inside`), or the rest (`outside`), or the side
+holding `insidePoint` (`cellZoneInside insidePoint; insidePoint (x y z);`).
+An open surface (a membrane across a pipe, an AMI cylinder ending on the
+walls) needs `insidePoint`: the cell zone is then the cells reached from
+it without crossing the surface, which with the walls must close it off
+(else it is refused). The face zone is the zone surface's faces, oriented
+along its normals (out of the inside); cube faces lying on the surface
+(as where a flat surface snaps onto a cell-face plane) belong to it too.
+`faceType baffle` then makes each zone face two walls, `<patch>` on the
+inside cell and `<patch>_slave` on the other, copies of each other, of
+the surface's patchInfo type (wall by default), both in the face zone;
+`faceType boundary` (for AMI) also gives the two sides their own points.
+A zone inside another (relativeMotion's dualWing inside its rotor): each
+cell is in one zone, the inner one. Walls left without a partner that lie
+on another surface, as where an AMI cylinder ends on the inlets, take that
+surface's patch. Gate checks: a sphere zone holds the wall sphere's
+volume (to 1e-6), with insidePoint inside and outside, as baffles and
+boundaries, nested in a second sphere zone, and an open sheet across the
+box (exact volume). Against snappyHexMesh, the cell zone's share of the
+domain: membrane 24.37% (snappy 24.41%), annularThermalMixer 21.99%
+(21.97%); relativeMotion's rotor zone is the exact cylinder's to six
+digits. Limits: along a sharp zone edge (a cylinder's rim) the cut leaves
+some cubes whole, so there the face zone steps along cell faces (3% of an
+MRF cylinder's zone faces at three levels), and checkMesh may report its
+edges there as shared by more than two zone faces; baffle and boundary
+zones need a surface of one region; no prism layers on zone surfaces.
+Surfaces' `patchInfo { type patch; inGroups (inlet); }` (and per
+region) sets their patches' types and groups, as in snappyHexMesh. Faces
+on the domain box's sides that lie on a surface (an inlet given on the
+block's side), or that snapping moved onto one, take that surface's patch,
+and box-side patches left without faces are dropped, so a snappyHexMesh
+case's 0/ files fit.
+
+Sharp edges (`sharpEdgeAngle`, default 45 degrees; 0 turns it off):
+triangle edges where the surface turns by more than that angle, or where
+two patches meet, are kept in the cut. Where such an edge crosses a cube
+face, the face's chord between the two crossings is bent through the
+point where the edge crosses, on both cubes of the face; the wall in the
+cube is then split along the edge into one face on each side, where the
+cell stays convex across it (around a convex solid corner the fluid cell
+is reflex, and a split there inverts face pyramids, so the wall stays one
+face). Zone surfaces get the same treatment on both sides. With layers
+grown from the surface (`layerMethod surface`) the option is off by
+default. Set explicitly, it keeps only the edges where the solid is
+concave, because where it is convex the bent wall keeps the layer columns
+from forming (the gate's cube fell from 99% to 75% coverage). Even so, on
+motorBike it raised Cd from 0.425 to 0.444 (snappyHexMesh: 0.414) and the
+skewed faces from 2 to 6.
+
+Surface points lying on a side of the domain box (an inlet given on the
+block's side) are moved just outside it before the lattice shift, so
+walls ending there reach the side.
+
+After meshing, the area of every surface patch is compared with its
+triangles' area inside the mesh's bounding box; the five patches furthest
+short (more than 10%) are named in a warning. Thin parts and edges
+smaller than the cells are what is lost: refine there.
+
+Solver checks (2026-12-23), against snappyHexMesh:
+
+- membrane (cell and face zones): inlet and outlet areas within 1% of the
+  STL. Where the open membrane ends on the pipe and sleeve walls, the cut
+  can leave a cell on both sides of its end; faces between a cell zone's
+  cells and the rest that the surface missed therefore join its face zone
+  (membrane 7.70 against the STL's 7.53, a few faces stepping along the
+  cells). Sleeve outlet 2.64 kg/s against snappyHexMesh's 2.67, pipe outlet
+  0.54 against 0.52.
+- rotatingFanInRoom (rotating AMI zone): a closed zone's cells are found
+  by flooding from the cells on either side of its joined faces (each
+  connected region taking the side most of its centres are on), not by a
+  test of each cell centre, so its faces are exactly the surface's. At the
+  cylinder's rims the zone's walls bend through the rim instead of being
+  split there (a split leaves cells with inverted face pyramids on the
+  reflex side), so the rims' tiny faces are gone and the run needs no
+  `lowWeightCorrection` (tutorial mesh: 0.5 s; level 3: 0.1 s, both meshers).
+  Fan torque over 0.05-0.1 s: tutorial levels (2) poly-hexcore -0.476 N m
+  against snappyHexMesh's -0.592 (the thin blades come out 15% short of the
+  STL's area, snappyHexMesh 10%); the tutorial's suggested level 3,
+  -0.667 against -0.656 (+1.7%; blade area 5% short, snappyHexMesh 10%).
+  Poly-hexcore needs the finer level on the blades. (13.5% of the STL's
+  blade area is inside the hub, see Overlapping parts below; leaving it out,
+  the tutorial-level blades are 11% short. The level 3 torque did not
+  change with that fix: -0.667.)
+
+Analytic cylinders are sampled only where they can reach the domain box
+(their caps cut to two cells beyond it), along their axis at the cell
+size there, so a 20 m cylinder through a 0.1 m thick 2-D domain is not
+sampled along its whole length (3.6M triangles before, 64k now).
+
+Overlapping parts: a surface made of closed parts pushed into each other
+(rotatingFanInRoom's four box blades sunk into the hub) has regions
+inside two parts. Flipping inside/outside on every crossing would make
+those fluid, so crossings of a closed part (every edge used twice) count
+in and out instead, oriented by the part's signed volume: a lattice point
+is fluid only when it is inside no part and has crossed open surfaces an
+even number of times. Open parts, sheets and zones still flip the parity.
+The area check leaves out triangles whose centre is inside another closed
+part (13.5% of the fan's STL area is inside the hub); a part around
+locationInMesh (the room) holds the fluid and does not count. Fan, level
+3: blade walls 1.056 m2 before (about 0.07 m2 of them around fluid cells
+inside the hub), 0.981 m2 now, against about 0.96 m2 of wetted STL area.
+
+Thin-part refinement: a part thinner than its cubes (gap_detection's 20 mm
+plates in 25 mm cubes), or a slot narrower than them, can lose a whole
+side in the cut: no lattice point falls inside it, so nothing marks it as
+solid or fluid. After the cut, the surface is sampled about half a cube
+apart; a sample next to the fluid (an uncut kept cube beside its cube)
+with no wall within half a cube counts as lost if another part of the
+surface faces it across within a cube (a plate or slot thinner than the
+cubes). Walls lost for other reasons are left alone: leakDetection's bike
+has a hole, so its rider, seats and tank fill with fluid and lose 72-92%
+of their walls, and refining those bodies (as the first version did) took
+the mesh from 477k to 1.07M cells with 612 skewed faces. A patch that lost
+more than `minLostFraction` (0.1) of its area this way gets a warning,
+and with `refinement { thinRefinement { levels 2; } }` the cubes of its
+lost samples are split that many times (only the 2:1 balance around them,
+not nCellsBetweenLevels) and the cut is redone once. Zero-thickness
+sheets are left out (their free edges are extended instead). It meshes
+gap_detection's plates (6.7k cells with 32% of the surface lost and a
+third of the solid counted as fluid; 15.5k cells, Mesh OK). It is off by
+default: on across the tutorial survey it changes three cases, gap_detection
+(fixed), leakDetection (2 to 20 skewed faces) and interFoam's motorBike
+(Mesh OK to 3 skewed faces); simpleFoam's motorBike loses almost no wall
+area (its thin parts are double-sided sheets), so it is unchanged. The
+check alone costs little.
+
+Open surfaces: a connected part of a surface with free edges (edges of one
+triangle) that lie inside the domain and on no other surface, and whose
+free edges are long against its size (free length at least the square root
+of its area), cannot bound the fluid: fluid reaches both of its sides
+around those edges. It is meshed as a baffle, a thin sheet whose reversed
+copy keeps the same patch, as snappyHexMesh does (opposite_walls' plates,
+the end of injectorPipe's air pipe inside the main pipe). A part whose free
+edges all lie on the domain's sides or on other surfaces (terrain, an inlet
+disc meeting a pipe wall) still bounds the fluid, and so does a nearly
+closed body with a small gap in its triangulation (motorBike's parts). The
+area check counts a baffle's area once, as it may be wetted on one side
+only, and leaves out triangles lying on the domain's sides (a car's bottom
+on the ground is wetted by nothing).
+
+Thin sheets: a zero-thickness part given as a surface and its reversed
+copy (coincident triangles with opposite normals, as motorBike's fairing,
+windshield, mud guards and brake disk, regions `X` and `X-shadow`) is
+meshed with fluid on both sides. The sheet takes no part in the
+inside/outside parity; every cube edge it crosses once (between two fluid
+points) gets a crossing point, a cube face with two of them is cut along
+the chord between them, and the chords of a cube that close into loops
+separate its fluid into one cell per side, each with a wall face. The
+cell on the side a triangle's normal points to takes that triangle's
+patch. Lattice points whose sheet crossings are close (as `snapFraction`)
+move onto the sheet, so no slivers are cut off. Sheet patches get no prism
+layers. The cubes the sheet's free edge ends in keep one cell and no wall,
+so a rim up to one cube wide would be lost (a curved test plate about 17
+cubes across kept 87% of its area). To make up for it the sheets are
+extended past their free edges, in their own plane, by
+`sheetEdgeExtension` (0.5) of the edge's finest cube; the plate now keeps
+98.5%. Before this, these parts mostly vanished:
+motorBike kept 8.4 m² of its 12.1 m² of wall (snappyHexMesh 11.2 m²), and
+its drag was too high, because the air passed through the fairing (with the
+parts removed snappyHexMesh's mesh gives Cd 0.494 instead of 0.414). Now
+10.9 m² are kept and Cd drops to 0.427, with 3 prism layers or without
+(snappyHexMesh 0.414, 3% lower), and 0.422 with the edge extension. One
+level finer (surface level (6 7)) poly-hexcore gives 0.404 and
+snappyHexMesh 0.413: snappyHexMesh is mesh-converged at the tutorial's
+levels and poly-hexcore is not yet. The front fairing carries about 3 N
+more pressure drag than on snappyHexMesh's mesh at both levels, with or
+without the extension; that difference is not explained yet. In practice,
+give poly-hexcore one surface level more than a snappyHexMesh mesh of the
+same body to reach the same accuracy (it meshes much faster: 140 s
+against 19 min at level (6 7) on motorBike); see "Matching
+snappyHexMesh's accuracy" below for the cheapest setting. A copy that is not exactly coincident
+(even 1e-4 apart) is not a sheet and still vanishes.
+
+Cells that still have an inverted face pyramid after the wall faces are
+split (cells wrapped around a part thinner than a cube), and cells with
+fewer than four faces or not closed (faces joined across a fold), are
+dropped, as snappyHexMesh drops cells that fail its checks; their faces
+with kept cells become walls (33 cells of 435k on motorBike). A `locationInMesh` in a cube a
+surface crosses seeds the mesh from the nearest uncut cube that a straight
+segment reaches without crossing a surface.
+
+Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
+automatically: geometry, surface, box and gap levels, locationInMesh,
+layers with the largest count everywhere; features, zones and other
+geometry types left out): of 40 cases (the two foamyHexMesh ones need no
+snappy), 38 mesh and none has an inverted face pyramid; 31 pass every
+checkMesh test and the other 7 fail only on skewness (the motorBike
+variants and one igloo case; 1-13 faces, maximum 4.2-16). A highly skewed wall face (above 4) is joined to an adjacent
+wall face of its cell within 45 degrees when that lowers its skewness and
+keeps the cell valid; if it stays skewed, its cell merges with the
+neighbour that moves the centre over it, when every face of the merged
+cell keeps a pyramid of at least a tenth of the cell size (so moving the
+wall points for layers cannot invert it). Once the mesh is finished
+(after layers, whose point moves skew more wall faces, and in the real
+coordinates of box cells) the same two steps run again, measured exactly
+as checkMesh does, with joins up to 70 degrees and no margin, and where no
+single neighbour gives a valid cell (the merged cell would be concave), with
+two neighbours at once. motorBike: 249 skewed faces to 2. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+lattice. Layers grow on surfaces that run through the domain's sides (2-D
+aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
+annularCombustorTurbine (its cylindrical background would need over 1e9
+cubes, refused) and addLayersToFaceZone (castellatedMesh false).
+
+Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 206 s with 5.5 GB peak memory;
+snappyHexMesh 3.24M cells in 1372 s with 4.6 GB. `VELA_PHC_TIMING=1` prints the time of
+each cut-cell stage.
+
+Zone faces near the surface: where a zone meets a wall (propeller's
+caps), the cut leaves some faces a little off the zone surface, on the
+wall's crossings of the next lattice plane. A face whose points all lie
+within a tenth of its size of the zone, between cells on the zone's two
+sides, joins the zone too; before, the zone's two sides met there
+(propeller: 328 zone faces off the surface, now none). At a closed zone's
+sharp rims the two sides can still meet (mixerVesselAMI's rotating
+cylinder); the zone then falls back to the cell-centre test, which gives
+the right cells but faceZone faces that step round the rims.
+
+Skewed faces on the box's sides: a baffle ending on a side of the domain
+box cuts small faces there; they join a neighbouring face of their own
+patch like any skewed wall face (opposite_walls now passes checkMesh).
+
+Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell
+(mixerVesselAMI: 2 faces at skewness 4.35 where the vessel's top rim meets the outlet); `cutCells
+false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
 closed triangulated surfaces:
@@ -85,6 +352,57 @@ the volume, polyhedra only where the geometry needs them, every face shared
 by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
+
+### Matching snappyHexMesh's accuracy
+
+motorBike (simpleFoam tutorial, velaSimple 300 iterations on 4 CPU
+threads, Cd over the last 50; converged Cd about 0.413, from
+snappyHexMesh at the tutorial's levels and one level finer):
+
+| Mesh | Cells | Meshing | Solve | Cd | vs 0.413 |
+|---|---|---|---|---|---|
+| snappyHexMesh, tutorial: surface (5 6), feature edges 6 | 354k | 208 s | 236 s | 0.4135 | +0.1% |
+| snappyHexMesh, surface (6 7) | 999k | 19 min | 17 min | 0.4130 | 0.0% |
+| poly-hexcore, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
+| poly-hexcore, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
+| poly-hexcore, surface (6 7) | 1.27M | 76 s | 978 s | 0.4103 | -0.7% |
+| poly-hexcore, (6 6), nCellsBetweenLevels 1 | 301k | 31 s | 222 s | 0.4301 | +4.1% |
+| poly-hexcore, (6 7), nCellsBetweenLevels 1 | 508k | 84 s | 460 s | 0.4233 | +2.5% |
+
+(snappyHexMesh times are Vela's port; layers: 3 on both meshers.)
+
+Advice: give poly-hexcore the body's finest level everywhere on its
+surface, (b b) where snappyHexMesh has (a b), since snappyHexMesh's
+feature-edge refinement and snapping put that resolution on the body
+where poly-hexcore's cut cells do not. Keep nCellsBetweenLevels at 3: a
+thinner refined band (1) saves cells but loses the accuracy (the wake
+just off the body needs the fine cells too). At (6 6) poly-hexcore has
+1.5 times snappyHexMesh's cells and takes 1.55 times as long to solve, but
+meshes 7 times faster; the total time to a drag within about 1% is about
+the same (6.6 min against 7.4 min). Per cell the solver costs the same on
+both meshes: the pressure GAMG needs as many iterations (plain GAMG 4.35
+against 4.08 per step, OpenFOAM's GAMG 4.1 against 4.15), and a step
+takes 1.83 against 1.74 ms per thousand cells.
+
+On CPU builds `solverSelection auto` (the default) is slower here than
+plain GAMG: its GAMG-preconditioned CG, chosen for GPUs, took 0.87 s a
+step on the snappyHexMesh mesh against 0.62 s with `solverSelection
+exact`, and 1.00 s against 0.95 s on poly-hexcore (6 6). The times in
+the table use the default.
+
+windAroundBuildings (simpleFoam tutorial, 400 iterations, building drag
+Fx mean over the last 100):
+
+| Mesh | Cells | Meshing | Solve | Fx (N) |
+|---|---|---|---|---|
+| snappyHexMesh, tutorial: surface (3 3), feature edges 1 | 185k | 60 s | 125 s | 893k |
+| snappyHexMesh, surface (4 4), feature edges 2 | 522k | 239 s | 433 s | 905k |
+| poly-hexcore, surface (3 3) | 259k | 14 s | 142 s | 852k |
+| poly-hexcore, surface (4 4) | 750k | 25 s | 528 s | 888k |
+
+The same rule holds: snappyHexMesh moves 1.3% with one more level,
+poly-hexcore 4.2%, and needs the finer level to come within 2% of
+snappyHexMesh's finer value (here from below; on motorBike from above).
 
 ### Why cut cells rather than a tetrahedral gap
 
@@ -203,7 +521,12 @@ surface triangulation first:
    `expansionRatio` and the cube edge at the triangle; at most
    `maxGapFraction` of the free distance along the normal to the nearest
    other triangle (ray cast); zero at open, non-manifold and feature edges
-   (`featureAngle`) and next to triangles without layers; smoothed, then
+   (`featureAngle`; `convexFeatureAngle` instead where the surface bends
+   away from the fluid, so layers can fan round outward corners: a wrapped
+   motorBike at 2 cm went from 53% to 69% of its wall faces layered with
+   `featureAngle 75; convexFeatureAngle 120;`, without inverted cells,
+   while 90 for both inverted one cell) and next to triangles without
+   layers; smoothed, then
    limited to change by at most `maxSlope` per unit length along the
    surface (so the layers end in ramps however small the triangles are);
    triangles that would flip shrink their vertices until none do.
@@ -249,3 +572,34 @@ There is no OpenFOAM result to match, so each stage is tested on:
 
 Determinism: the same input gives the same mesh, on CPU and GPU, so the
 mesher can run in the validation gates.
+
+## cfMesh-compatible tools
+
+OpenFOAM v2412 ships cfMesh, and its tutorials (the adjoint topology
+optimisation cases) call `surfaceToFMS`, `FMSToSurface` and
+`cartesian2DMesh`. Vela runs them in place of cfMesh.
+
+- **`vela surfaceToFMS <surface.stl>`** writes `<surface>.fms`, and
+  **`vela FMSToSurface <in.fms> <out.stl|obj|vtk>`** writes a surface from
+  an FMS file. Both give the same files as v2412 byte for byte (apart from
+  the date line of OBJ and VTK files). Reading surfaces other than STL, and
+  the `-exportSubsets` and `-exportFeatureEdges` options, are refused.
+- **`vela cartesian2DMesh`** reads cfMesh's `system/meshDict`
+  (`surfaceFile`, `maxCellSize`, `boundaryCellSize`,
+  `boundaryCellSizeRefinementThickness`, and `boundaryLayers` with
+  `patchBoundaryLayers` `nLayers` and `thicknessRatio`; other entries are
+  refused) and meshes the region inside a surface extruded in z. The mesh
+  is not cfMesh's: cfMesh's algorithm is its own (and GPL), so Vela builds
+  an equivalent mesh with the poly-hexcore mesher. The outline of the
+  surface is meshed in a slab one `maxCellSize` thick, refined to
+  `boundaryCellSize` within `boundaryCellSizeRefinementThickness` of the
+  walls, with layers grown along the slab's front and back
+  (`layerControls slidePatches`); the slab's bottom faces are the 2-D cells,
+  extruded to the surface's full height. Patches are the FMS patches (types
+  from the file) plus `bottomEmptyFaces` and `topEmptyFaces` (type empty),
+  as cfMesh names them. On the final surface of the adjoint
+  `R_05x_NB_01x` case it makes 33,719 cells in 1.8 s (cfMesh: 33,902 cells
+  in 2.4 s), layers on 99% of the wall, `Mesh OK.`
+
+The gate `tests/meshing/cfmesh_validation.sh` checks the FMS tools against
+files written by v2412 and the 2-D meshes with checkMesh.

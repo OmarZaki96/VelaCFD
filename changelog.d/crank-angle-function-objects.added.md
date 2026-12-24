@@ -1,1 +1,0 @@
-- Engine solvers with crank-angle time (crankConRod): `coded` and `momentum` function objects run, with OpenFOAM's user-time conversions (timeStart/timeEnd, runTime intervals, coded `timeToUserTime`/`userTimeToTime`/`setDeltaT`), so the kivaTest tutorial runs with its own function objects.

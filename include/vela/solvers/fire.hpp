@@ -36,6 +36,8 @@ struct SingleStepReaction {
     scalar s = 0, stoicRatio = 0, qFuel = 0;
     // Molar weight per specie.
     std::vector<double> W;
+    // The reaction's own (molar) coefficients of its right side.
+    std::vector<double> rhsMolar;
 };
 
 // FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.
@@ -84,6 +86,7 @@ public:
     void updateFilmSources();
     void addFilmSource(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const;
     Pyrolysis::FilmPatchData filmPatchData(label gasPatch) const;
+    void coupleFilmVelocity();
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }

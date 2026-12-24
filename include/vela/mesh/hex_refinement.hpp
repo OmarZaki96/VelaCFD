@@ -57,6 +57,15 @@ struct HexRefinementMap {
     std::vector<char> addedCell;
     // New point -> old point (-1 for a new point).
     std::vector<label> pointMap;
+    // A refinement's new points: the old point OpenFOAM's hexRef8 names as
+    // their master (whose point-field values they copy): an edge's lower
+    // point, a face's first point, the first point of a cell's first face.
+    std::vector<label> pointMaster;
+    // An unrefinement: the split points removed (old labels).
+    std::vector<label> splitPoints;
+    // A refinement: the old internal faces OpenFOAM's hexRef8 names as the
+    // master of a new face inside a refined cell (sorted).
+    std::vector<label> masterFaces;
 };
 
 class HexRefinement {
@@ -79,6 +88,9 @@ public:
     HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
+    // A moving mesh: the current positions of mesh().points (the next
+    // refinement places its new points from them).
+    void setPoints(std::vector<Vec3> points);
     // Moves the mesh out (the engine is unusable afterwards).
     PolyMesh takeMesh() { return std::move(mesh_); }
     // One-shot mode, for a single refinement that maps no fields and is
@@ -100,6 +112,15 @@ public:
     // (one flag per cell) until no face separates cells whose levels after
     // refinement differ by more than one.
     void consistentRefinement(std::vector<char>& refine) const;
+    // Strict: a protected cell that would have to be refined (flagged, or
+    // needed by the 2:1 rule) throws std::runtime_error instead of being
+    // left out (OpenFOAM 13 snappyHexMesh's hexRef8 stops there).
+    void setStrictProtected(bool on) { strictProtected_ = on; }
+    // snappyHexMesh: OpenFOAM's hexRef8 has no protected cells there and
+    // aborts when it has to split a cell without 8 anchors, so
+    // consistentRefinement throws std::runtime_error instead of keeping
+    // such a cell (and its neighbour) unrefined.
+    void setRefuseProtected(bool on) { refuseProtected_ = on; }
     // Refines the given cells (with consistentRefinement already applied).
     // cellCentres/faceCentres: the geometry of the current mesh.
     HexRefinementMap refine(const std::vector<label>& cells, const std::vector<Vec3>& cellCentres,
@@ -140,6 +161,20 @@ public:
     void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
                            std::vector<label>& visibleCells) const;
 
+    // Coupled (cyclic) refinement, as hexRef8 does it: the new edge
+    // midpoints of a coupled edge pair and the new centres of a coupled
+    // face pair are made consistent by the caller (OpenFOAM's
+    // syncEdgePositions / syncBoundaryFacePositions with maxEqOp). The
+    // edge callback gets the two edges (p q, partner p partner q) and both
+    // midpoints; the face callback the two old face labels and both
+    // centres. Without callbacks each side keeps its own value.
+    using EdgeSync = std::function<void(label, label, label, label, Vec3&, Vec3&)>;
+    using FaceSync = std::function<void(label, label, Vec3&, Vec3&)>;
+    void setCoupledPositionSync(EdgeSync e, FaceSync f) {
+        edgeSync_ = std::move(e);
+        faceSync_ = std::move(f);
+    }
+
     // Cells on the two sides of each coupled (cyclic) face pair of the
     // current mesh.
     void forCoupledCells(const std::function<void(label, label)>& f) const;
@@ -149,6 +184,7 @@ public:
     std::vector<std::vector<label>> pointCells() const;
 
 private:
+    bool strictProtected_ = false;
     using Key = std::array<label, 4>;  // sorted corner labels of a face (-1 first for a triangle)
     struct KeyHash {
         std::size_t operator()(const Key& k) const;
@@ -195,6 +231,18 @@ private:
     std::vector<std::array<label, 8>> anchors_;                 // per cell (unused for protected cells)
     std::vector<label> frozen_;                                 // per cell: index in frozenFaces_, -1 for a hex
     std::vector<std::vector<std::vector<label>>> frozenFaces_;  // protected cells: corners of each face, outward
+    // The first point OpenFOAM gives a new face inside a refined cell: per
+    // face, the cell, its parent edge (two anchors, or an existing middle
+    // and -1) and that point (an existing point, or -(old face + 2) for a
+    // face middle added now).
+    struct InternalFaceStart {
+        label cell;
+        std::pair<label, label> edge;
+        label start, other;  // the face middles: where the face starts, the other one
+    };
+    std::vector<label> internalFaceMasters(const std::vector<label>& cells,
+                                           std::vector<InternalFaceStart>* starts = nullptr) const;
+
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)
@@ -214,6 +262,7 @@ private:
     void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
     KeyMap<label> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
+    bool refuseProtected_ = false;
     scalar level0Edge_ = 0;
     bool oneShot_ = false;
 
@@ -221,6 +270,8 @@ private:
     // face k of the second. A split coupled face splits its partner too
     // (the partner cell keeps its level and its face is emitted in parts), and 2:1 consistency holds across the
     // coupling.
+    EdgeSync edgeSync_;
+    FaceSync faceSync_;
     std::vector<std::pair<label, label>> couples_;
     std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
     std::unordered_map<label, label> pointPartner_;  // coupled points, both ways

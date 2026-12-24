@@ -39,6 +39,38 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
 // (1 - exp(-y/(y* Aplus))) y), with y and the nearest wall's y* = nu/u_tau
 // from a wall-distance wave cut off at y+ = 500. It depends on the flow, so
 // it is recomputed on the host every calcInterval time steps.
+// The v2412 vorticity-based deltas (OpenFOAM v2412 DeltaOmegaTilde and
+// SLADelta): deltaCoeff times the largest 2 |nVort x (face centre - cell
+// centre)| over the cell's faces, nVort the unit vorticity; SLADelta scales
+// it by FKH, a ramp of the neighbour-averaged vortex tilting measure, held
+// at 1 where its own DDES shielding function shields the cell. Both depend
+// on the flow and are recomputed at the start of every correct(), on the
+// device. DeltaOmegaTilde is also computed at construction; SLADelta keeps
+// its initial SMALL until the first correct(). SLADelta's neighbour
+// average takes cyclic neighbours (after the internal faces, as OpenFOAM);
+// other coupled patches are refused.
+class VorticityDelta {
+public:
+    VorticityDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+    static bool handles(const std::string& type) { return type == "DeltaOmegaTilde" || type == "SLADelta"; }
+    bool computedAtConstruction() const { return !sla_; }
+    // gradCurl: grad(U) of the curl ("curl(U)" scheme); gradU: grad(U).
+    // nut, nu (nuCells or the constant nu0) and y are cell values.
+    void compute(const fv::volTensorField& gradCurl, const fv::volTensorField& gradU, const scalar* nut, scalar nu0,
+                 const scalar* nuCells, const scalar* y, Array<scalar>& delta) const;
+
+private:
+    bool sla_ = false;
+    label nCells_ = 0;
+    scalar deltaCoeff_ = 1.035, FKHmin_ = 0.1, FKHmax_ = 1, a1_ = 0.15, a2_ = 0.3, epsilon_ = 0.01, kappa_ = 0.41,
+           Cd1_ = 20, Cd2_ = 3;
+    bool shielding_ = true;
+    Array<label> faceOff_;     // [nCells + 1] into rel_
+    Array<Vec3> rel_;          // face centre - cell centre, per cell face
+    Array<label> nbrOff_;      // [nCells + 1] into nbr_ (SLADelta)
+    Array<label> nbr_;         // neighbour cells in face order (SLADelta)
+};
+
 class VanDriestDelta {
 public:
     VanDriestDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
@@ -108,6 +140,7 @@ public:
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
+    bool registersField(const std::string& name) const override { return name != "k"; }
     std::vector<io::FieldData> writeData() const override;
 
 protected:
@@ -143,6 +176,7 @@ public:
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
+    bool registersField(const std::string& name) const override { return name != "k"; }
     std::vector<io::FieldData> writeData() const override;
 
 private:

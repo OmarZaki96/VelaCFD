@@ -1,1 +1,0 @@
-- `vela surfaceMeshExtract <output>` writes boundary patches and faceZones as an OBJ or STL surface, matching OpenFOAM v1912's surfaceMeshExtract log and file.

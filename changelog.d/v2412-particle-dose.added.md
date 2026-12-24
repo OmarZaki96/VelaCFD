@@ -1,0 +1,1 @@
+- The v2412 `particleDose` cloud function: each parcel's dose `D` adds the named field (`GName`, default `G`) in its cell times the time step after every evolve, and is written with the cloud. The v2412 `adjustable` spelling of `adjustableRunTime` is accepted for function-object controls (coalChemistryFoam/simplifiedSiwek uses both).

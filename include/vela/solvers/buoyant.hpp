@@ -17,6 +17,23 @@
 
 namespace vela::solvers {
 
+class BuoyantSolver;
+class ExternalCoupled;
+// OpenFOAM 13 externalTemperature walls of a single-region fluid case: the
+// mixed coefficients from the fluid's kappaEff, set before each energy
+// equation as in a region of foamMultiRun (cht_multi_region.cpp).
+class FoundationExternalTemperatures {
+public:
+    explicit FoundationExternalTemperatures(BuoyantSolver& fluid);
+    ~FoundationExternalTemperatures();
+    bool empty() const;
+    void update(double time);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
@@ -52,13 +69,69 @@ public:
     // Returns false when the dictionary does not ask for it.
     bool foundationHydrostaticInitialisation();
 
+    // OpenFOAM 13 clouds fvModel in a multicomponentFluid region: the cloud
+    // "cloud" of constant/<region>/cloudProperties. setUp once; evolve is
+    // clouds::correct (once per time step, before the predictors); write
+    // into <time>/<region>.
+    void setUpFoundationCloud();
+    lagrangian::KinematicCloud* foundationCloud();
+    void evolveFoundationCloud();
+    void writeFoundationCloud(const std::string& regionTimeDir) const;
+    // A coupled region cloud's sources (the clouds fvModel's addSup, explicit
+    // schemes): SU(U) in the momentum, Sh(he) in the energy, SYi in the
+    // species; V Srho (null without a coupled cloud) in rhoEqn and the p_rgh
+    // equation.
+    void addMomentumSource(fv::fvVectorMatrix& UEqn) override;
+    void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
+    const scalar* regionCloudRhoSource() const;
+    bool regionCloudCoupled() const;
+    // rho (U.g) and the coupled region cloud's Sh(he).
+    void addCloudEnergySource(fv::fvScalarMatrix& E);
+    // OpenFOAM 13 parcelCloud fvModel (the Lagrangian library's coupled
+    // parcel cloud) in a single-region fluid case: solved at the start of
+    // the time step (its correct, before the first PIMPLE iteration's
+    // continuity); its momentum source enters every UEqn; written with the
+    // fields.
+    void setUpParcelCloud(const std::string& name);
+    void evolveParcelCloud();
+    void writeParcelCloud() const;
+    void clearParcelCloudSource();
+    bool hasParcelCloud() const { return parcelCloud_ != nullptr; }
+
+    // OpenFOAM 13 foamMultiRun stages of one outer corrector (transient)
+    // or iteration (steady, its PIMPLE loop in SIMPLE mode): transport
+    // predictor (alphat from nut), momentum predictor, energy (and
+    // species), pressure corrector (with turbulence).
+    void foundationTransportPredict(bool firstOuter);
+    void foundationMomentum(bool final);
+    void foundationEnergy(bool final);
+    void foundationPressure(bool final, bool turbulence);
+
 protected:
+    std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
+    struct RegionCloud;
+    std::shared_ptr<RegionCloud> regionCloud_;
+    struct ParcelCloud;
+    std::shared_ptr<ParcelCloud> parcelCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool qrRegistered_ = false;  // qr added to the field registry
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
+    // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
+    // values themselves (one per commsDir and file), before the energy
+    // equation once per time step.
+    std::vector<std::unique_ptr<ExternalCoupled>> conditionCouplings_;
+    long long lastConditionCoupling_ = -1;
+    void setupConditionCouplings();
+
+public:
+    // The wall heat flux alphaEff snGrad(he) on patch patchi.
+    void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
@@ -66,19 +139,16 @@ public:
     BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
     int run() override;
     void iterate();
+    // iterate() in two halves (v2412 chtMultiRegionSimpleFoam with
+    // implicitly coupled energies solves the energy of all regions between
+    // them): momentum and energy, then the pressure corrector and turbulence.
+    void iterateBeforePressure();
+    void iteratePressure();
     bool converged() const { return simpleConverged(); }
 };
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
-    // OpenFOAM 13 foamMultiRun stages of one outer corrector (outerCorrector
-    // split): momentum predictor, energy (and species), pressure corrector
-    // (with turbulence).
-    // OpenFOAM 13 thermophysicalTransportPredictor (alphat from nut).
-    void foundationTransportPredict(bool firstOuter);
-    void foundationMomentum(bool final);
-    void foundationEnergy(bool final);
-    void foundationPressure(bool final, bool turbulence);
     BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
                         bool movingMesh = false, bool overset = false, bool reacting = false);
     int run() override;
@@ -88,8 +158,10 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
-private:
-    std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
+    // outerCorrector in two halves (momentum, species and energy; then the
+    // pressure correctors and turbulence).
+    void outerCorrectorBeforePressure(bool final);
+    void outerCorrectorPressure(bool final, bool turbulence);
 };
 
 // rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one

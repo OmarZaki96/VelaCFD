@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -19,7 +21,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
-}
+}  // namespace vela::io
 
 namespace vela::parallel {
 class ProcessorHalo;
@@ -241,14 +243,25 @@ public:
     void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
+    void add(const std::string& name, const SurfaceField<scalar>& f) { surfaces_[name] = &f; }
     void add(const VolField<Tensor>& f);
+    void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
+    // OpenFOAM 13 fvModel sources (<model><field>Su, cell values only):
+    // writeObjects writes them as OpenFOAM 13 does, "tmp<name>" of class
+    // vol<Type>Field::Internal, with these dimension exponents.
+    void setModelSource(const std::string& name, const std::array<double, 7>& dims) { modelSources_[name] = dims; }
+    const std::array<double, 7>* modelSource(const std::string& name) const {
+        const auto it = modelSources_.find(name);
+        return it == modelSources_.end() ? nullptr : &it->second;
+    }
 
     // Null if no field of that name and type is registered.
     const VolField<scalar>* scalarField(const std::string& name) const;
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    const VolField<SymmTensor>* symmTensorField(const std::string& name) const;
     // Every registered field, by registered name (aliases included).
     const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
     const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
@@ -272,6 +285,12 @@ public:
     }
     void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
     const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
+    // The surface film over a pyrolysis region on a gas patch
+    // (filmPyrolysisVelocityCoupled): `what` "alpha" (one value per face of
+    // `patchi`) or "Us" (three per face), host values. Set by fireFoam.
+    using FilmPatchFn = std::function<std::vector<double>(label patchi, const std::string& what)>;
+    void setFilmPatchData(FilmPatchFn f) { filmPatchData_ = std::move(f); }
+    const FilmPatchFn& filmPatchData() const { return filmPatchData_; }
 
     // The thermophysicalProperties dictionary of the solver's thermo, for
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
@@ -297,6 +316,17 @@ public:
     using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
     void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
     const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
+    // Named boundary arrays (all boundary faces) of the solver's
+    // thermophysical transport, for OpenFOAM 13's specieTransfer conditions:
+    // "DEff" (specie diffusivity), "alphaEff", "kappaEff", and "hei"/"hsi"
+    // (arg = specie index: the specie's energy and sensible enthalpy at the
+    // boundary p and T). Null if the solver does not provide the name.
+    using BoundaryArrayFn = std::function<Array<scalar>(label arg)>;
+    void setBoundaryArray(const std::string& name, BoundaryArrayFn f) { boundaryArrays_[name] = std::move(f); }
+    const BoundaryArrayFn* boundaryArray(const std::string& name) const {
+        const auto it = boundaryArrays_.find(name);
+        return it == boundaryArrays_.end() ? nullptr : &it->second;
+    }
 
     // Shared objects by name (null if absent).
     std::shared_ptr<RegistryObject> object(const std::string& name) const {
@@ -326,12 +356,14 @@ private:
     std::map<std::string, CachedGrad> gradCache_;
     RegionPatchValuesFn regionPatchValues_;
     MappedFluxFn mappedFlux_;
+    FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
     std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
+    std::map<std::string, BoundaryArrayFn> boundaryArrays_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
@@ -354,8 +386,10 @@ private:
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
+    std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
+    std::map<std::string, const VolField<SymmTensor>*> symmTensors_;
 };
 
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,
@@ -434,6 +468,10 @@ public:
     // mesh flux allow fvm::ddt backward on a moving mesh.
     void setBackwardOnMovingMesh(bool b) { backwardMoving_ = b; }
     bool backwardOnMovingMesh() const { return backwardMoving_; }
+    // interpolationSchemes default skewCorrected linear: fvc::flux and
+    // fvc::interpolateDefault add OpenFOAM's skewness correction.
+    void setSkewCorrectedInterpolation(bool b) { skewInterp_ = b; }
+    bool skewCorrectedInterpolation() const { return skewInterp_; }
     // Overset meshes (vela/fv/overset.hpp): set by the overset solvers.
     void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
     const Overset* overset() const { return overset_.get(); }
@@ -442,10 +480,19 @@ private:
     const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     bool backwardMoving_ = false;
+    bool skewInterp_ = false;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
+    // Host copies of the internal owners and neighbours (buildAddressing),
+    // for FvMesh::topologyVersion hostAddressingVersion_.
+    std::vector<label> hostOwner_, hostNeighbour_;
+    std::uint64_t hostAddressingVersion_ = ~std::uint64_t(0);
+    // The internal faces' addressing without interface entries (moving
+    // meshes with coupled patches add their new entries to it).
+    std::unique_ptr<linalg::LduAddressing> faceAddressing_;
+    std::uint64_t faceAddressingVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;

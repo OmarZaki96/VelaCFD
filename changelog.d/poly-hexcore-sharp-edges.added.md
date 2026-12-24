@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: sharp surface edges (`sharpEdgeAngle`, default 45 degrees) are kept in the cut: cube faces bend through the edge and walls split along it, on walls and zone surfaces (not yet with surface-grown layers). The mesher warns when patches come out more than 10% short of their surface's area.

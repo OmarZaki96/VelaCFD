@@ -48,6 +48,12 @@ struct RigidTransform {
         Vec3 y = mag(t) > 1e-300 ? x - t : x;
         return rotate ? transform(R, y) : y;
     }
+    // The point that apply() moves to y.
+    Vec3 invApply(const Vec3& y) const {
+        if (general) return transform(transpose(R), y - origin - translation) + origin;
+        const Vec3 x = rotate ? transform(transpose(R), y) : y;
+        return mag(t) > 1e-300 ? x + t : x;
+    }
 };
 
 // OpenFOAM solidBodyMotionFunction: the transformation of the initial
@@ -99,6 +105,19 @@ public:
     // Solid-body motion (also under solidBodyDisplacementLaplacian): the
     // points at time t.
     std::vector<Vec3> points(double t) const;
+    // Solid-body motion: the initial points (which points(t) transforms),
+    // replaced after a topology change; the transformation of the initial
+    // points at time t (one function: no multiSolidBodyMotionSolver).
+    const std::vector<Vec3>& points0() const { return points0_; }
+    void setPoints0(std::vector<Vec3> p) { points0_ = std::move(p); }
+    RigidTransform transformation(double t) const { return function_->transformation(t); }
+    std::size_t nMovingPoints() const { return moving_.size(); }
+    // OpenFOAM Foundation `mover` with a `topoChanger { type refiner; }`:
+    // the motion is this one's, the solver refines (dictionary topoChanger).
+    bool refiner() const { return refiner_; }
+    // ... with `topoChanger { type meshToMesh; }`: the solver swaps to the
+    // meshes of constant/meshes/<time> (dictionary topoChanger).
+    bool meshToMesh() const { return meshToMesh_; }
     // Laplacian motion solvers (velocityComponentLaplacian,
     // displacementLaplacian): solved by the flow solver on its mesh
     // (solvers::LaplacianMotion), with these settings.
@@ -164,6 +183,8 @@ private:
     bool list_ = false;
     std::string caseDir_;
     bool topoChanger_ = false;
+    bool refiner_ = false;
+    bool meshToMesh_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

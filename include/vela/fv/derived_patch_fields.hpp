@@ -9,11 +9,14 @@
 // settings and do host-side setup (nvcc does not allow device lambdas in
 // constructors), the kernels live in free functions.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vela/fv/coded_patch_function1.hpp"
+#include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/patch_fields.hpp"
 
@@ -160,6 +163,76 @@ private:
     Array<scalar> sum_, part_;
 };
 
+// OpenFOAM 13's specieTransfer conditions (multicomponentFluid membrane):
+// semiPermeableBaffleMassFraction sets mixed coefficients so that
+// convection and diffusion together carry the specie flux phiYp through
+// the face, phiYp = magSf/(1/c + 1/(DEff deltaCoeffs) + 1/(DEff
+// deltaCoeffs)_nbr) (Yc - Yc_nbr) (mass fractions; computed once per time
+// step); specieTransferVelocity is a fixed value whose normal component
+// carries sum_i phiYp_i (inflow: fixed value, outflow: fixed gradient in
+// convection), and specieTransferTemperature (calculated temperature) sets
+// the energy's mixed coefficients from sum_i phiYp_i hei.
+class SpecieTransferMassFraction13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferMassFraction13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad: always from the coefficients (the inert
+    // specie, never solved, keeps its constructed ones: zero).
+    bool snGradFromValue() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The specie mass flux through each face (device, patch size), from
+    // the cell values Y of its field; computed at the first call of a time
+    // step.
+    const Array<scalar>& phiYp(const scalar* Y) const;
+
+private:
+    scalar c_ = 0;
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<label> nbrFaces_;  // mesh face of the neighbour patch, per face
+    mutable Array<scalar> phiYp_;
+    mutable double phiYpTime_ = 0;
+    mutable bool phiYpSet_ = false;
+};
+
+class SpecieTransferVelocity13PatchField : public MixedPatchField<Vec3> {
+public:
+    SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // sum_i phiYp_i (device, patch size).
+    Array<scalar> phip() const;
+
+private:
+    const scalar* flux() const;
+    std::string phiName_ = "phi", rhoName_ = "rho";
+};
+
+class SpecieTransferTemperature13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferTemperature13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // Calculated: the thermo sets the values from the energy.
+    bool fixesValue() const override { return false; }
+    bool assignable() const override { return true; }
+    // calculated: snGrad = (value - cell) deltaCoeffs.
+    bool snGradFromValue() const override { return true; }
+    bool snGradZero() const override { return false; }
+    void assign(const scalar* values, scalar* boundary) const override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    // The energy's mixed coefficients (device, patch size), set by
+    // updateCoeffs.
+    const Array<scalar>& heValueFraction() const { return heVf_; }
+    const Array<scalar>& heRefValue() const { return heRv_; }
+    const Array<scalar>& heRefGrad() const { return heRg_; }
+
+private:
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<scalar> heVf_, heRv_, heRg_;
+};
+
 // mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
 // the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
 // when phi is a mass flux). The coupled region's solver provides the flux
@@ -172,6 +245,18 @@ public:
 private:
     std::string nbrPhiName_ = "phi", phiName_ = "phi", rhoName_ = "rho";
     Array<scalar> nbrPhi_;
+};
+
+// filmPyrolysisVelocityCoupled (fireFoam, a surface film over a pyrolysis
+// region): alpha Us + (1 - alpha) (-phiGas/(rho magSf)) nf from the film's
+// wet fraction and surface velocity and the pyrolysis gas flux.
+class FilmPyrolysisVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FilmPyrolysisVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string phiName_ = "phi", rhoName_ = "rho";
 };
 
 class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
@@ -367,6 +452,31 @@ public:
 private:
     scalar mass_ = 0, Cp_ = 0;
     long long timeIndex_ = -1;
+};
+
+// externalWallHeatFluxTemperature outside multi-region cases (the
+// multi-region solvers update it themselves): a wall given a power Q (W, a
+// Function1 of time, spread over the patch area), a flux q (W/m^2) or a heat
+// transfer coefficient h to an ambient Ta through optional layers
+// (thicknessLayers/kappaLayers). Every update recomputes the coefficients
+// from the fluid's kappaEff on the face (kappaMethod fluidThermo): power and
+// flux give refGrad = q/kappaEff and valueFraction 0; coefficient gives
+// hp = 1/(1/h + sum t/k), refValue Ta, refGrad 0 and valueFraction
+// hp/(hp + kappaEff deltaCoeffs).
+class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    Array<scalar> q_, h_;
+    // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
+    // every update (it may look up the temperature itself).
+    std::unique_ptr<CodedPatchFunction1<scalar>> hCoded_;
+    std::string fieldName_;
+    scalar area_ = 0, solidRes_ = 0;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
@@ -586,8 +696,12 @@ public:
     // inflow indicator (1 where phi < 0).
     Array<Vec3>& refValue() { return refValue_; }
     Array<scalar>& inflow() { return inflow_; }
+    // OpenFOAM 13: tangentialVelocity is a Function1 of time (null when the
+    // entry is absent or a v1912/v2412 field).
+    const Function1<Vec3>* tangentialFunction() const { return tangentialFn_.get(); }
 
 private:
+    std::unique_ptr<Function1<Vec3>> tangentialFn_;  // OpenFOAM 13 tangentialVelocity
     Array<Vec3> refValue_;
     Array<scalar> inflow_;
     std::string phiName_;
@@ -715,6 +829,7 @@ public:
     std::vector<scalar> profile_;  // host, one per face (empty: uniform)
     Array<scalar> profileDev_;
     bool meanVelocity_ = false;
+    bool profiled_ = false;  // a profile or meanVelocity (profileUpdate)
 
     // Public only because it holds extended __device__ lambdas (nvcc).
     void profileUpdate(scalar Q);
@@ -958,6 +1073,9 @@ public:
     enum class Quantity { velocity, k, epsilon };
     AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // OpenFOAM 13 constructs it with valueFraction 1: before the first
+    // update an assignment leaves the profile (refValue).
+    void assign(const T* values, T* boundary) const override;
 
 private:
     std::vector<T> profile() const;
@@ -975,10 +1093,17 @@ template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {
 public:
     UniformFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~UniformFixedValuePatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
+    void setFromPatchFunction();
     std::unique_ptr<Function1<T>> uniformValue_;
+    // OpenFOAM.com: uniformValue is a PatchFunction1; a coded one gives
+    // values per face.
+    std::unique_ptr<CodedPatchFunction1<T>> patchFunction_;
+    // OpenFOAM v2412: an expression uniformValue is a patch expression.
+    std::unique_ptr<PatchExpression<T>> patchExpr_;
     bool set_ = false;
 };
 
@@ -993,11 +1118,15 @@ class FixedMeanPatchField : public MixedPatchField<T> {
 public:
     FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
     bool initialValueFromFile() const override { return true; }
+    // fixedMean without a "value" entry is evaluated at construction
+    // (OpenFOAM 13; v1912 requires the entry).
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     std::unique_ptr<Function1<T>> meanValue_;
     scalar area_ = 0;
     bool outletInlet_ = false;
+    bool evaluateAtStart_ = false;
 };
 
 // uniformFixedGradient: fixed gradient uniformGradient(t), a Function1 of
@@ -1164,7 +1293,7 @@ public:
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
 
 private:
-    std::string phiName_;
+    std::string phiName_, rhoName_;
 };
 
 // freestreamVelocity: mixed condition blending continuously from fixed value
@@ -1259,6 +1388,9 @@ class FreestreamPressurePatchField : public MixedPatchField<scalar> {
 public:
     FreestreamPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad comes from the coefficients, also after a
+    // field relaxation blended the face values (simpleFoam p.relax()).
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
@@ -1285,7 +1417,10 @@ public:
     // Until its first update in the time loop the snGrad is OpenFOAM's
     // constructor coefficients' (valueFraction 0, refGradient 0): zero,
     // whatever the face values (an explicit laplacian of the first step).
-    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    // In the loop it is the mixed condition's, from the current refValue
+    // and valueFraction: an update changes them before the face values are
+    // evaluated (the gradient of the momentum equation's explicit stress).
+    bool snGradFromValue() const override { return false; }
     void snGrad(const T* internal, T* out) const override;
 
 private:
@@ -1496,6 +1631,34 @@ private:
     std::string dictName_;
 };
 
+// OpenFOAM 13's (Foundation) waveVelocity and waveAlpha: the patch faces
+// take the level-set average of the gas and liquid velocities / the liquid
+// (or gas, `liquid false`) fraction of the wave superposition of
+// constant/waveProperties (vela/fv/foundation_waves.hpp), cut on the faces'
+// triangles. fixedValueInletOutlet: a fixed value, but where the flux
+// leaves (phi >= 0) the value coefficients are those of a fixed gradient,
+// value - cell value (OpenFOAM 13 fixedValueInletOutletFvPatchField).
+template <class T>
+class Wave13PatchField : public MixedPatchField<T> {
+public:
+    Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
+    ~Wave13PatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+private:
+    void updateValues(double t);
+    bool liquid_ = true;
+    std::string phiName_ = "phi";
+    Array<scalar> outflow_;  // pos0(phi) per face
+    bool cached_ = false;    // refValue holds the waves at cachedTime_
+    double cachedTime_ = 0;
+    std::uint64_t cachedGeneration_ = 0;
+};
+extern template class Wave13PatchField<scalar>;
+extern template class Wave13PatchField<Vec3>;
+
 // externalCoupled and externalCoupledTemperature: mixed conditions whose
 // coefficients the externalCoupled function object sets from the external
 // program's files (vela/solvers/external_coupled.hpp). As v1912,
@@ -1512,10 +1675,19 @@ public:
     bool fluidOutput() const { return fluidOutput_; }
     bool userReference() const { return userRef_; }
     scalar Tref() const { return Tref_; }
+    // OpenFOAM 13's own coupling settings (the condition exchanges its
+    // values itself, before the energy equation): commsDir, file,
+    // initByExternal and log; commsDir() is empty without them.
+    const std::string& commsDir() const { return commsDir_; }
+    const std::string& file() const { return file_; }
+    bool initByExternal() const { return initByExternal_; }
+    bool logExchange() const { return logExchange_; }
 
 private:
     bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
     scalar Tref_ = 0;
+    std::string commsDir_, file_;
+    bool initByExternal_ = false, logExchange_ = false;
 };
 
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);

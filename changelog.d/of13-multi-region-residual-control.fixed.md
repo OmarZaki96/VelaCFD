@@ -1,0 +1,1 @@
+- OpenFOAM 13 steady `foamMultiRun` cases stop when every region's `residualControl` is met, as OpenFOAM 13 does ("PIMPLE solution converged in N iterations"). Solid regions are checked under `e`. Before, Vela ran them to `endTime` (circuitBoardCooling: 5000 iterations where OpenFOAM 13 stops at 1946).

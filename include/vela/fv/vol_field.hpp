@@ -157,6 +157,9 @@ public:
         scalar coef = 1, offCentre = 0;
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
+        // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
+        // so it advances once per time step (at its first use).
+        long long evaluated = -1;
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).
@@ -180,6 +183,19 @@ public:
     std::vector<T> internalToHost() const;
     std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
 
+    // OpenFOAM's processor patch values are those of the field's last
+    // evaluation: changes to the cells since (a wall function setting its
+    // cells) reach the neighbouring processor only at the next evaluation.
+    // freezeGhosts(slots) fills the ghosts once and keeps these ghost slots
+    // (the processor ones) at their current values in every later fill
+    // until thawGhosts().
+    void freezeGhosts(const Array<label>& slots);
+    void thawGhosts() {
+        frozenSlots_ = Array<label>();
+        frozenValues_ = Array<T>();
+    }
+    bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
+
 private:
     // Applies op to every patch: runs of plain mixed patches in one kernel
     // (mixedBatch), any other patch through single(patch), in patch order.
@@ -193,6 +209,8 @@ private:
     Array<T> internal_, boundary_;
     std::vector<std::unique_ptr<PatchField<T>>> patches_;
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
+    Array<label> frozenSlots_;       // freezeGhosts
+    Array<T> frozenValues_;
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     Array<T> restartOld_, restartOldB_;

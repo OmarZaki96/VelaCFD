@@ -4,11 +4,19 @@
 """Cases for the polyHexcoreMesh gate.
 
 usage: poly_hexcore_cases.py sphere <case> <subdivisions>
+       poly_hexcore_cases.py sheet <case> <shadow-offset>
        poly_hexcore_cases.py volume <case>
+       poly_hexcore_cases.py areas <case>
 
 sphere: writes <case>/constant/triSurface/sphere.obj (an icosphere of radius
 0.5 at the origin) and prints its enclosed volume (divergence theorem over
 the facets).
+sheet: adds a thin sheet to that sphere.obj: a curved plate in front of the
+sphere (a section of a cylinder) as region "plate" and its reversed copy as
+region "plate-shadow", moved by <shadow-offset> along x (0: coincident, a
+zero-thickness part); prints the plate's area.
+areas: prints, per boundary patch, its name, number of faces, summed face
+area and summed area vector.
 volume: prints the total cell volume and the summed area of the sphere
 patch of <case>/constant/polyMesh, computed as OpenFOAM's primitiveMesh does
 (face triangles around the face average, cell pyramids around the mean of
@@ -76,6 +84,141 @@ if sys.argv[1] == 'sphere':
             o.write('f %d %d %d\n' % tuple(i + 1 for i in f))
     vol = sum(sum(a * b for a, b in zip(V[f[0]], cross(V[f[1]], V[f[2]]))) for f in F) / 6
     print('%.17g' % vol)
+elif sys.argv[1] == 'box':
+    # A cube of side 0.8 (centre (0.013 0.011 0.007), off the lattice),
+    # each side split into k x k squares of two triangles, in place of the
+    # sphere: twelve 90-degree convex edges.
+    case, k = sys.argv[2], int(sys.argv[3])
+    c, h = (0.013, 0.011, 0.007), 0.4
+    V, F, ids = [], [], {}
+
+    def vid(p):
+        if p not in ids:
+            ids[p] = len(V)
+            V.append(tuple(c[i] + h * (2.0 * p[i] / k - 1) for i in range(3)))
+        return ids[p]
+
+    for a in range(3):
+        b, e = (a + 1) % 3, (a + 2) % 3
+        for side in (0, k):
+            for i in range(k):
+                for j in range(k):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = [0, 0, 0]
+                        p[a], p[b], p[e] = side, i + di, j + dj
+                        q.append(vid(tuple(p)))
+                    if side == 0:
+                        q.reverse()
+                    F += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    d = os.path.join(case, 'constant', 'triSurface')
+    with open(os.path.join(d, 'sphere.obj'), 'w') as o:
+        for v in V:
+            o.write('v %.17g %.17g %.17g\n' % v)
+        o.write('g sphere\n')
+        for f in F:
+            o.write('f %d %d %d\n' % tuple(i + 1 for i in f))
+    vol = sum(sum(x * y for x, y in zip(V[f[0]], cross(V[f[1]], V[f[2]]))) for f in F) / 6
+    print('%.17g' % vol)
+elif sys.argv[1] == 'sheet':
+    case, offset = sys.argv[2], float(sys.argv[3])
+    path = os.path.join(case, 'constant', 'triSurface', 'sphere.obj')
+    lines = open(path).read().splitlines()
+    nv = sum(1 for x in lines if x.startswith('v '))
+    na, nz = 24, 16
+    V = []
+    for j in range(nz + 1):
+        z = -0.551 + 1.164 * j / nz
+        for i in range(na + 1):
+            th = math.radians(150 + 60 * i / na)
+            V.append((math.cos(th), 0.9 * math.sin(th) + 0.05, z))
+    F = []
+    for j in range(nz):
+        for i in range(na):
+            a = j * (na + 1) + i
+            F += [(a, a + 1, a + na + 2), (a, a + na + 2, a + na + 1)]
+    with open(path, 'a') as o:
+        for v in V:
+            o.write('v %.17g %.17g %.17g\n' % v)
+        for v in V:
+            o.write('v %.17g %.17g %.17g\n' % (v[0] + offset, v[1], v[2]))
+        o.write('g plate\n')
+        for f in F:
+            o.write('f %d %d %d\n' % tuple(nv + 1 + i for i in f))
+        o.write('g plate-shadow\n')
+        for f in F:
+            o.write('f %d %d %d\n' % tuple(nv + len(V) + 1 + i for i in (f[0], f[2], f[1])))
+    area = 0.0
+    for f in F:
+        n = cross(sub(V[f[1]], V[f[0]]), sub(V[f[2]], V[f[0]]))
+        area += 0.5 * math.sqrt(sum(x * x for x in n))
+    print('%.17g' % area)
+elif sys.argv[1] == 'areas':
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
+    for name, n, s in bnd:
+        total, vec = 0.0, [0.0, 0.0, 0.0]
+        for i in range(int(s), int(s) + int(n)):
+            p = [pts[k] for k in faces[i]]
+            avg = tuple(sum(q[k] for q in p) / len(p) for k in range(3))
+            a = [0.0, 0.0, 0.0]
+            for k in range(len(p)):
+                c = cross(sub(p[k], avg), sub(p[(k + 1) % len(p)], avg))
+                for j in range(3):
+                    a[j] += 0.5 * c[j]
+            total += math.sqrt(sum(x * x for x in a))
+            for j in range(3):
+                vec[j] += a[j]
+        print('%s %s %.17g %.17g %.17g %.17g' % (name, n, total, vec[0], vec[1], vec[2]))
+elif sys.argv[1] == 'zone':
+    # The volume of the first cell zone, and of what the first face zone
+    # encloses by its oriented faces (divergence theorem, positive when the
+    # zone's orientation points out of it), and the face zone's area.
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
+    nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
+
+    def zoneList(path, key):
+        b = body(path)
+        m = re.search(key + r'\s+List<\w+>\s*(\d+)\s*\((.*?)\)', b, re.S)
+        return [int(x) for x in m.group(2).split()]
+
+    cells = set(zoneList(d + '/cellZones', 'cellLabels'))
+    flabels = zoneList(d + '/faceZones', 'faceLabels')
+    flips = zoneList(d + '/faceZones', 'flipMap')
+
+    def geom(f):
+        p = [pts[i] for i in f]
+        avg = tuple(sum(q[k] for q in p) / len(p) for k in range(3))
+        area = [0.0, 0.0, 0.0]
+        for k in range(len(p)):
+            n = cross(sub(p[k], avg), sub(p[(k + 1) % len(p)], avg))
+            for j in range(3):
+                area[j] += 0.5 * n[j]
+        return avg, area
+
+    # Cell zone volume: the zone's closed surface (faces between a zone
+    # cell and a non-zone cell or the boundary, outward from the zone).
+    vol = 0.0
+    for i, f in enumerate(faces):
+        a = own[i] in cells
+        b = (nei[i] in cells) if i < len(nei) else False
+        if a == b:
+            continue
+        c, n = geom(f)
+        sign = 1 if a else -1
+        vol += sign * sum(n[j] * c[j] for j in range(3)) / 3
+    enc, area = 0.0, 0.0
+    for f, fl in zip(flabels, flips):
+        c, n = geom(faces[f])
+        sign = -1 if fl else 1
+        enc += sign * sum(n[j] * c[j] for j in range(3)) / 3
+        area += math.sqrt(sum(x * x for x in n))
+    print('%.17g %.17g %.17g' % (vol, enc, area))
 elif sys.argv[1] == 'volume':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]

@@ -212,7 +212,7 @@ void testCodedSource() {
     const auto t = T.internal().toHost();
     CHECK_NEAR(t[1], 3 * (V[1] + V[5] + V[9] + V[13]), kTol);
     CHECK_NEAR(t[2], 4, 0);
-    CHECK(std::filesystem::exists(std::filesystem::path(s.dir.str()) / "dynamicCode" / "testSrc" / "code.C"));
+    CHECK(std::filesystem::exists(std::filesystem::path(s.dir.str()) / "dynamicCode" / "_vela" / "testSrc" / "code.C"));
 }
 
 }  // namespace

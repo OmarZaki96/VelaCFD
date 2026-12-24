@@ -50,11 +50,20 @@ struct Couplings {
     std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+    // Per donor, index into transforms (-1 for none), applied to the
+    // donor's value before the weighting; empty when no donor has one
+    // (OpenFOAM v2412 cyclicPeriodicAMI with a rotational periodic patch:
+    // values of rank > 0 interpolated in cylindrical coordinates).
+    std::vector<label> donorTransform;
 
     // cyclicACMI faces without overlap: their ghost is zero (one donor,
     // weight 0) but the matrix coefficient still goes on the owner's
     // diagonal (OpenFOAM's coupled internalCoeffs).
     std::vector<label> uncoveredGhosts;
+    // Ghosts whose donor weights are not normalised (OpenFOAM v2412
+    // cyclicPeriodicAMI: overlap area over face area): the face's whole
+    // coefficient still goes to the diagonal, shared by w / sum(w).
+    std::vector<label> rawWeightGhosts;
 
     // Per mesh patch, cyclicAMI only: the translation t of the point map
     // x -> R x + t taking the neighbour side's points onto this side (R the
@@ -124,6 +133,28 @@ AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, la
 // Area of the overlap of two planar polygons projected onto the plane with
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
+
+// Face-area-weighted AMI weights of the target faces onto each source face
+// (OpenFOAM faceAreaWeightAMI with requireMatch: the overlap areas, each
+// face's normalised by their sum), found by brute force over bounding boxes.
+// CSR: offsets (src.size() + 1 entries), faces (target indices), weights.
+// A source face that overlaps no target face has no entries.
+struct FaceAreaWeights {
+    std::vector<label> offsets, faces;
+    std::vector<double> weights;
+};
+// requireMatch false: the overlaps over the source face's own area instead
+// (uncovered parts then lower the weights). maxDistance2 > 0 skips target
+// faces whose centre lies that far (squared, along the source normal) from
+// the source face's plane; minCosAngle > -1 those whose normal, reversed,
+// makes a smaller cosine with the source normal (OpenFOAM advancingFrontAMI).
+struct FaceAreaWeightControls {
+    bool requireMatch = true;
+    double maxDistance2 = -1;
+    double minCosAngle = -1;
+};
+FaceAreaWeights faceAreaWeights(const std::vector<std::vector<Vec3>>& src, const std::vector<std::vector<Vec3>>& tgt,
+                                const FaceAreaWeightControls& controls = {});
 
 // Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
 Tensor rotationAbout(const Vec3& axis, scalar angle);

@@ -30,15 +30,19 @@
 #include <limits>
 #include <map>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
@@ -257,9 +261,487 @@ std::vector<double> boundaryValues(const MeshData& s, const io::FieldData& f, co
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// OpenFOAM v2412 mapFields without -consistent (system/mapFieldsDict):
+// meshToMesh0 with its cell addressing walk, the volume fields the target
+// has interpolated (patches untouched: patchMap and cuttingPatches must be
+// empty), surface and point fields renamed .unmapped, and the Lagrangian
+// clouds: each parcel tracked from the centres of the target cells whose
+// centres lie in its source cell (ascending) to its position, the first
+// track that ends off a face placing it, then its fields copied.
+
+// primitiveMesh::cellCells: per cell its face neighbours, by face.
+std::vector<std::vector<label>> cellCellsOf(const PolyMesh& m) {
+    std::vector<std::vector<label>> cc(static_cast<std::size_t>(m.nCells));
+    for (label f = 0; f < m.nInternalFaces(); ++f) {
+        cc[static_cast<std::size_t>(m.owner[f])].push_back(m.neighbour[f]);
+        cc[static_cast<std::size_t>(m.neighbour[f])].push_back(m.owner[f]);
+    }
+    return cc;
+}
+
+// meshToMesh0::cellAddresses: the walk to the nearest source centre from
+// the previous point's cell, then the cell (or a neighbour, or one of
+// theirs) whose tets contain the point; the octree search is the one cell
+// that contains it (refused when several do).
+std::vector<label> cellAddresses2412(const MeshData& S, const lagrangian::TrackMesh& tm,
+                                     const std::vector<std::vector<label>>& cc, const std::vector<Vec3>& points) {
+    const label nCells = S.mesh.nCells;
+    std::vector<char> boundaryCell(static_cast<std::size_t>(nCells), 0);
+    for (label f = S.mesh.nInternalFaces(); f < S.mesh.nFaces(); ++f)
+        boundaryCell[static_cast<std::size_t>(S.mesh.owner[f])] = 1;
+    auto findInside = [&](const Vec3& p) {
+        label found = -1;
+        for (label c = 0; c < nCells; ++c)
+            if (tm.insideCellTets(c, p)) {
+                if (found >= 0)
+                    io::refuse("mapFields", "a target point inside several source cells (OpenFOAM's octree picks one)");
+                found = c;
+            }
+        return found;
+    };
+    const auto& C = S.geo.cellCentres;
+    auto distSqr = [](const Vec3& a, const Vec3& b) {
+        const double x = double(a.x) - double(b.x), y = double(a.y) - double(b.y), z = double(a.z) - double(b.z);
+        return x * x + y * y + z * z;
+    };
+    std::vector<label> out(points.size(), -1);
+    label cur = 0;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Vec3& p = points[i];
+        double d = distSqr(p, C[static_cast<std::size_t>(cur)]);
+        bool closer;
+        do {
+            closer = false;
+            for (label n : cc[static_cast<std::size_t>(cur)]) {
+                const double dn = distSqr(p, C[static_cast<std::size_t>(n)]);
+                if (dn < (1 - 1e-15) * d) {
+                    cur = n;
+                    d = dn;
+                    closer = true;
+                }
+            }
+        } while (closer);
+        if (tm.insideCellTets(cur, p)) {
+            out[i] = cur;
+            continue;
+        }
+        if (boundaryCell[static_cast<std::size_t>(cur)]) {
+            out[i] = findInside(p);
+            if (out[i] >= 0) cur = out[i];
+            continue;
+        }
+        bool found = false;
+        for (label n : cc[static_cast<std::size_t>(cur)])
+            if (tm.insideCellTets(n, p)) {
+                out[i] = n;
+                found = true;
+                break;
+            }
+        if (!found)
+            for (label n : cc[static_cast<std::size_t>(cur)]) {
+                for (label nn : cc[static_cast<std::size_t>(n)])
+                    if (tm.insideCellTets(nn, p)) {
+                        out[i] = nn;
+                        found = true;
+                        break;
+                    }
+                if (found) break;
+            }
+        if (!found) {
+            out[i] = findInside(p);
+            if (out[i] >= 0) cur = out[i];
+        }
+    }
+    return out;
+}
+
+// A parsed list item: numbers (a label, scalar or tensor) or, for a
+// FieldField, a list of such items.
+struct ListItem {
+    std::vector<double> v;
+    std::vector<ListItem> sub;
+};
+
+// Parses an OpenFOAM ASCII list (N(..), N{..}, "N\n(..)") of items of
+// `width` numbers; nested: a list of such lists.
+std::vector<ListItem> parseFoamList(const std::vector<std::string>& tok, std::size_t& i, int width, bool nested) {
+    const std::size_t n = static_cast<std::size_t>(std::stoll(tok.at(i++)));
+    std::vector<ListItem> out;
+    auto item = [&]() {
+        ListItem it;
+        if (nested) {
+            it.sub = parseFoamList(tok, i, width, false);
+            return it;
+        }
+        if (width > 1 || tok.at(i) == "(") {
+            if (tok.at(i++) != "(") throw std::runtime_error("bad list item");
+            for (int k = 0; k < width; ++k) it.v.push_back(lagrangian::readOfScalar(tok.at(i++)));
+            if (tok.at(i++) != ")") throw std::runtime_error("bad list item");
+        } else {
+            it.v.push_back(lagrangian::readOfScalar(tok.at(i++)));
+        }
+        return it;
+    };
+    if (tok.at(i) == "{") {
+        ++i;
+        const ListItem one = item();
+        if (tok.at(i++) != "}") throw std::runtime_error("bad uniform list");
+        out.assign(n, one);
+        return out;
+    }
+    if (tok.at(i++) != "(") throw std::runtime_error("bad list");
+    for (std::size_t k = 0; k < n; ++k) out.push_back(item());
+    if (tok.at(i++) != ")") throw std::runtime_error("bad list end");
+    return out;
+}
+
+std::string itemText(const ListItem& it, bool label, int prec) {
+    auto num = [&](double x) {
+        return label ? std::to_string(static_cast<long long>(x)) : lagrangian::cloudNumber(x, prec);
+    };
+    if (it.v.size() == 1) return num(it.v[0]);
+    std::string s = "(";
+    for (std::size_t k = 0; k < it.v.size(); ++k) s += (k ? " " : "") + num(it.v[k]);
+    return s + ")";
+}
+
+// UList::writeList of contiguous items: "N{x}" when two or more are equal,
+// up to 10 on one line, else one per line (the long form starts with a new
+// line when nested in another list).
+std::string innerListText(const std::vector<ListItem>& items, bool label, int prec) {
+    std::vector<std::string> t;
+    for (const ListItem& it : items) t.push_back(itemText(it, label, prec));
+    bool uniform = t.size() > 1;
+    for (const auto& x : t) uniform = uniform && x == t[0];
+    if (uniform) return std::to_string(t.size()) + "{" + t[0] + "}";
+    if (t.size() <= 10) {
+        std::string s = std::to_string(t.size()) + "(";
+        for (std::size_t k = 0; k < t.size(); ++k) s += (k ? " " : "") + t[k];
+        return s + ")";
+    }
+    std::string s = "\n" + std::to_string(t.size()) + "\n(\n";
+    for (const auto& x : t) s += x + "\n";
+    return s + ")";
+}
+
+int componentsOfClass(const std::string& type) {
+    if (type == "label" || type == "scalar") return 1;
+    if (type == "vector") return 3;
+    if (type == "sphericalTensor") return 1;
+    if (type == "symmTensor") return 6;
+    if (type == "tensor") return 9;
+    return 0;
+}
+
+// Classes of the files of a directory (name -> class).
+std::map<std::string, std::string> classesIn(const fs::path& dir) {
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        const std::string name = e.path().filename().string();
+        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) continue;
+        const std::string cls = fileClass(e.path());
+        if (!cls.empty()) out[name] = cls;
+    }
+    return out;
+}
+
+std::string quotedPath(const fs::path& p) {
+    std::string s = p.lexically_normal().string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return "\"" + s + "\"";
+}
+
+int mapSubMesh2412(const std::string& caseDir, const std::string& source, const std::string& sourceTime,
+                   const std::string& method, bool methodGiven) {
+    if (method != "interpolate" && method != "mapNearest")
+        io::refuse("mapFields", "-mapMethod " + method + " without -consistent");
+    const fs::path cwd = fs::current_path();
+    const fs::path target = fs::absolute(fs::path(caseDir)).lexically_normal();
+    fs::path tgt = target;
+    if (tgt.filename().empty()) tgt = tgt.parent_path();
+    // The source: relative to the working directory, as OpenFOAM's argList.
+    fs::path srcAbs = fs::absolute(fs::path(source)).lexically_normal();
+    if (srcAbs.filename().empty()) srcAbs = srcAbs.parent_path();
+    std::cout << "Source: " << quotedPath(srcAbs.parent_path()) << " \"" << srcAbs.filename().string() << "\"\n";
+    std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
+    if (methodGiven) std::cout << "Mapping method: " << method << "\n";
+    const std::string src = srcAbs.string();
+    const io::ControlDict srcControl = io::readControlDict(src);
+    const io::ControlDict tgtControl = io::readControlDict(tgt.string());
+    // Each Time prints its switch overrides.
+    std::cout << "\nCreate databases as time\n";
+    printOptimisationSwitches(srcControl, "mapFields");
+    printOptimisationSwitches(tgtControl, "mapFields");
+    std::cout << "\n";
+
+    // system/mapFieldsDict: only empty patchMap and cuttingPatches.
+    const io::Dictionary mfd = io::readDictionary((tgt / "system" / "mapFieldsDict").string());
+    for (const char* key : {"patchMap", "cuttingPatches"}) {
+        const io::Entry* e = mfd.findEntry(key, false, false);
+        if (!e) throw std::runtime_error(std::string("system/mapFieldsDict: keyword ") + key + " is undefined");
+        bool empty = e->isStream();
+        if (empty)
+            for (const io::Token& t : e->stream())
+                if (!t.isPunct('(') && !t.isPunct(')') && !(t.isLabel() && t.text == "0")) empty = false;
+        if (!empty) io::refuse("mapFields", std::string("mapFieldsDict ") + key + " entries (not ported yet)");
+    }
+
+    std::string sTime;
+    if (sourceTime.empty()) {
+        sTime = io::startTimeDir(src, srcControl).name;
+    } else if (sourceTime == "latestTime") {
+        const auto all = io::listTimes(src);
+        if (all.empty()) throw std::runtime_error(src + ": no time directories");
+        sTime = all.back().name;
+    } else {
+        const double v = std::stod(sourceTime);
+        for (const auto& t : io::listTimes(src))
+            if (std::abs(t.value - v) <= 1e-12 * std::max(1.0, std::abs(v))) sTime = t.name;
+        if (sTime.empty()) throw std::runtime_error(src + ": no time " + sourceTime);
+    }
+    const std::string tTime = io::startTimeDir(tgt.string(), tgtControl).name;
+    std::cout << "Source time: " << sTime << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+    for (const fs::path& d : {fs::path(src), tgt})
+        for (const auto& t : io::listTimes(d.string()))
+            if (fs::exists(d / t.name / "polyMesh")) io::refuse("mapFields", "a mesh in a time directory");
+    const MeshData S = readMesh(src);
+    const MeshData T = readMesh(tgt.string());
+    std::cout << "Source mesh size: " << S.mesh.nCells << "\tTarget mesh size: " << T.mesh.nCells << "\n\n";
+    std::cout << "\nMapping fields for time " << sTime << "\n\n";
+
+    const lagrangian::TrackMesh sTrack(S.mesh, S.geo);
+    const lagrangian::TrackMesh tTrack(T.mesh, T.geo);
+    const auto scc = cellCellsOf(S.mesh);
+    const std::vector<Vec3> tCentres(T.geo.cellCentres.begin(), T.geo.cellCentres.end());
+    const std::vector<label> cellAddr = cellAddresses2412(S, sTrack, scc, tCentres);
+
+    // Inverse-distance weights (calculateInverseDistanceWeights).
+    std::vector<std::vector<double>> weights(static_cast<std::size_t>(T.mesh.nCells));
+    if (method == "interpolate")
+        for (label c = 0; c < T.mesh.nCells; ++c) {
+            const label s = cellAddr[static_cast<std::size_t>(c)];
+            if (s < 0) continue;
+            const Vec3& x = T.geo.cellCentres[c];
+            const auto& nb = scc[static_cast<std::size_t>(s)];
+            const double m = mag(x - S.geo.cellCentres[s]);
+            if (m < 1e-5 || nb.empty()) {
+                weights[static_cast<std::size_t>(c)] = {1.0};
+                continue;
+            }
+            std::vector<double> w{1.0 / m};
+            double sum = w[0];
+            for (label n : nb) {
+                const double nm = mag(x - S.geo.cellCentres[n]);
+                if (nm < 1e-5)
+                    io::refuse("mapFields",
+                               "a target cell centre on a neighbouring source cell's centre (OpenFOAM "
+                               "stores that weight under the wrong cell)");
+                w.push_back(1.0 / nm);
+                sum += w.back();
+            }
+            for (double& v : w) v /= sum;
+            weights[static_cast<std::size_t>(c)] = std::move(w);
+        }
+
+    const io::WriteOptions opts = tgtControl.writeOptions();
+    const fs::path sdir = fs::path(src) / sTime, tdir = tgt / tTime;
+    const auto sClasses = classesIn(sdir);
+    const auto tClasses = classesIn(tdir);
+    for (const char* type : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+        const std::string cls = std::string("vol") + type + "Field";
+        for (const auto& [name, c] : sClasses) {
+            if (c != cls) continue;
+            const auto it = tClasses.find(name);
+            if (it == tClasses.end() || it->second != cls) continue;
+            std::cout << "    interpolating " << name << "\n";
+            const io::FieldData sf = io::readField((sdir / name).string(), &S.extras.patches, &S.sizes, S.mesh.nCells);
+            io::FieldData tf = io::readField((tdir / name).string(), &T.extras.patches, &T.sizes, T.mesh.nCells);
+            const int nc = sf.nComponents;
+            const auto sc = sf.internalValues(static_cast<std::size_t>(S.mesh.nCells));
+            std::vector<double> cells = tf.internalValues(static_cast<std::size_t>(T.mesh.nCells));
+            // The patches as reading the target field left them.
+            tf.internal = cells;
+            rewritePatchesAsRead(tf, cells, nc, T.mesh, opts, (tdir / name).string(), "mapFields", name);
+            for (label c = 0; c < T.mesh.nCells; ++c) {
+                const label s = cellAddr[static_cast<std::size_t>(c)];
+                if (s < 0) continue;
+                for (int k = 0; k < nc; ++k) {
+                    double v = sc[static_cast<std::size_t>(s) * nc + k];
+                    if (method == "interpolate") {
+                        const auto& w = weights[static_cast<std::size_t>(c)];
+                        v = v * w[0];
+                        for (std::size_t n = 1; n < w.size(); ++n)
+                            v += sc[static_cast<std::size_t>(scc[static_cast<std::size_t>(s)][n - 1]) * nc + k] * w[n];
+                    }
+                    cells[static_cast<std::size_t>(c) * nc + k] = v;
+                }
+            }
+            tf.internal = std::move(cells);
+            tf.internalUniform = false;
+            io::writeField((tdir / name).string(), tf, tTime, opts);
+        }
+    }
+    // Surface and point fields of the target: renamed <name>.unmapped.
+    for (const auto& [name, c] : tClasses)
+        if ((c.rfind("surface", 0) == 0 || c.rfind("point", 0) == 0) && c.size() > 5 &&
+            c.compare(c.size() - 5, 5, "Field") == 0) {
+            if (fs::exists(tdir / (name + ".unmapped"))) io::refuse("mapFields", "an existing " + name + ".unmapped");
+            fs::rename(tdir / name, tdir / (name + ".unmapped"));
+        }
+
+    // Lagrangian clouds.
+    const fs::path lagDir = sdir / "lagrangian";
+    std::vector<std::string> clouds;
+    std::error_code ec;
+    if (fs::is_directory(lagDir, ec))
+        for (const auto& e : fs::directory_iterator(lagDir, ec))
+            if (e.is_directory(ec)) clouds.push_back(e.path().filename().string());
+    if (clouds.size() > 1) io::refuse("mapFields", "several clouds (OpenFOAM takes them in directory order)");
+    if (!clouds.empty()) {
+        // invertOneToMany: per source cell its target cells, ascending.
+        std::vector<std::vector<label>> sourceToTargets(static_cast<std::size_t>(S.mesh.nCells));
+        for (label c = 0; c < T.mesh.nCells; ++c)
+            if (cellAddr[static_cast<std::size_t>(c)] >= 0)
+                sourceToTargets[static_cast<std::size_t>(cellAddr[static_cast<std::size_t>(c)])].push_back(c);
+        const lagrangian::TrackMeshView sv = sTrack.hostView();
+        const lagrangian::TrackMeshView tv = tTrack.hostView();
+        for (const std::string& cloud : clouds) {
+            const fs::path cdir = lagDir / cloud;
+            const auto objs = classesIn(cdir);
+            if (!objs.count("coordinates")) {
+                if (objs.count("positions")) io::refuse("mapFields", "a cloud with positions only (no coordinates)");
+                continue;
+            }
+            std::cout << "\n    processing cloud \"" << cloud << "\"\n";
+            if (srcControl.writeOptions().binary) io::refuse("mapFields", "a binary source cloud");
+            const auto tok = lagrangian::cloudListTokens((cdir / "coordinates").string());
+            std::size_t i = 0;
+            const std::size_t n = static_cast<std::size_t>(std::stoll(tok.at(i++)));
+            if (n > 0 && tok.at(i++) != "(") throw std::runtime_error("coordinates: bad list");
+            std::vector<lagrangian::TrackState> parcels(n);
+            for (std::size_t k = 0; k < n; ++k) {
+                lagrangian::TrackState& st = parcels[k];
+                if (tok.at(i++) != "(") throw std::runtime_error("coordinates: bad entry");
+                const double a = lagrangian::readOfScalar(tok.at(i++)), b = lagrangian::readOfScalar(tok.at(i++));
+                const double c = lagrangian::readOfScalar(tok.at(i++)), d = lagrangian::readOfScalar(tok.at(i++));
+                st.y = lagrangian::Bary{static_cast<scalar>(a), static_cast<scalar>(b), static_cast<scalar>(c),
+                                        static_cast<scalar>(d)};
+                if (tok.at(i++) != ")") throw std::runtime_error("coordinates: bad entry");
+                st.cell = static_cast<label>(std::stoll(tok.at(i++)));
+                st.tetFace = static_cast<label>(std::stoll(tok.at(i++)));
+                st.tetPt = static_cast<label>(std::stoll(tok.at(i++)));
+            }
+            std::cout << "    read " << n << " parcels from source mesh.\n";
+            std::vector<label> add;
+            std::vector<lagrangian::TrackState> placed;
+            for (std::size_t k = 0; k < n; ++k) {
+                const lagrangian::TrackState& sp = parcels[k];
+                bool found = false;
+                if (sp.cell >= 0) {
+                    const Vec3 pos = lagrangian::position(sv, sp);
+                    for (label t : sourceToTargets[static_cast<std::size_t>(sp.cell)]) {
+                        lagrangian::TrackState s;
+                        s.y = lagrangian::Bary{1, 0, 0, 0};
+                        s.cell = t;
+                        s.tetFace = tTrack.cellFaces()[static_cast<std::size_t>(
+                            tTrack.cellOffsets()[static_cast<std::size_t>(t)])];
+                        s.tetPt = 1;
+                        s.face = -1;
+                        bool ok = true;
+                        lagrangian::track(tv, s, pos - lagrangian::position(tv, s), 0, ok);
+                        if (!ok) io::refuse("mapFields", "a parcel track that fails in the target mesh");
+                        if (!lagrangian::onFace(s)) {
+                            found = true;
+                            add.push_back(static_cast<label>(k));
+                            placed.push_back(s);
+                            break;
+                        }
+                    }
+                }
+                if (!found)
+                    io::refuse("mapFields",
+                               "a parcel not found from its source cell's target cells (OpenFOAM's "
+                               "further mesh search is not ported)");
+            }
+            std::cout << "    after meshToMesh0 addressing found " << placed.size() << " parcels in target mesh.\n";
+            std::cout << "    after additional mesh searching found " << placed.size() << " parcels in target mesh.\n";
+            if (add.empty()) continue;
+            const fs::path out = tdir / "lagrangian" / cloud;
+            if (fs::exists(out)) io::refuse("mapFields", "an existing target cloud directory " + out.string());
+            fs::create_directories(out);
+            const std::string loc = tTime + "/lagrangian/" + cloud;
+            const int prec = tgtControl.writePrecision;
+            io::WriteOptions ascii = opts;
+            ascii.binary = false;
+            ascii.compress = false;
+            if (opts.binary || opts.compress) io::refuse("mapFields", "a binary or compressed target cloud");
+            // IOList layout: a long list after a blank line, a short or
+            // uniform one on the line.
+            auto ioList = [&](const std::string& body) {
+                if (!body.empty() && body[0] == '\n') return body + "\n";
+                return body;
+            };
+            {
+                std::string text = io::fileHeader("Cloud<passiveParticle>", loc, "coordinates", ascii);
+                // (IOPosition: no blank line before the size)
+                std::string body = std::to_string(placed.size()) + "\n(\n";
+                for (const auto& st : placed)
+                    body += "(" + lagrangian::cloudNumber(st.y.a, prec) + " " + lagrangian::cloudNumber(st.y.b, prec) +
+                            " " + lagrangian::cloudNumber(st.y.c, prec) + " " + lagrangian::cloudNumber(st.y.d, prec) +
+                            ") " + std::to_string(st.cell) + " " + std::to_string(st.tetFace) + " " +
+                            std::to_string(st.tetPt) + "\n";
+                body += ")\n";
+                text += body + io::fileFooter();
+                io::writeFileContents((out / "coordinates").string(), text, false);
+            }
+            for (const char* type : {"label", "scalar", "vector", "sphericalTensor", "symmTensor", "tensor"}) {
+                const int width = componentsOfClass(type);
+                for (const char* kind : {"Field", "FieldField"}) {
+                    const std::string cls = std::string(type) + (std::string(kind) == "Field" ? "Field" : "FieldField");
+                    for (const auto& [name, c] : objs) {
+                        if (c == std::string(type) + "FieldCompactIOField")
+                            io::refuse("mapFields", "the compact cloud field " + name);
+                        if (c != cls) continue;
+                        std::cout << "    mapping lagrangian " << kind << " " << name << "\n";
+                        const auto ft = lagrangian::cloudListTokens((cdir / name).string());
+                        std::size_t j = 0;
+                        const auto items = parseFoamList(ft, j, width, std::string(kind) == "FieldField");
+                        std::vector<ListItem> sel;
+                        if (!items.empty())
+                            for (label k : add) sel.push_back(items.at(static_cast<std::size_t>(k)));
+                        const bool isLabel = std::string(type) == "label";
+                        std::string body;
+                        if (std::string(kind) == "Field") {
+                            body = innerListText(sel, isLabel, prec);
+                        } else {
+                            body = "\n" + std::to_string(sel.size()) + "\n(\n";
+                            // A nested long list ends with its own new line.
+                            for (const ListItem& it : sel) {
+                                const std::string inner = innerListText(it.sub, isLabel, prec);
+                                body += inner + (inner[0] == '\n' ? "\n\n" : "\n");
+                            }
+                            body += ")";
+                        }
+                        std::string text = io::fileHeader(cls, loc, name, ascii);
+                        text += ioList(body) + io::fileFooter();
+                        io::writeFileContents((out / name).string(), text, false);
+                    }
+                }
+            }
+        }
+    }
+    (void)cwd;
+    std::cout << "\nEnd\n\n";
+    return 0;
+}
+
 struct Args {
     std::string caseDir = ".", source, sourceTime, method = "interpolate";
     bool consistent = false;
+    bool methodGiven = false;
 };
 
 }  // namespace
@@ -277,9 +759,10 @@ int runMapFields(const std::vector<std::string>& argv) {
                 a.caseDir = value();
             else if (s == "-consistent")
                 a.consistent = true;
-            else if (s == "-mapMethod")
+            else if (s == "-mapMethod") {
                 a.method = value();
-            else if (s == "-sourceTime")
+                a.methodGiven = true;
+            } else if (s == "-sourceTime")
                 a.sourceTime = value();
             else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela mapFields <source case> -consistent [-case <dir>]\n"
@@ -306,6 +789,8 @@ int runMapFields(const std::vector<std::string>& argv) {
         // A relative source case is relative to the target case, as in OpenFOAM.
         fs::path src(a.source);
         if (src.is_relative()) src = fs::path(a.caseDir) / src;
+        if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
+            return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
         if (!a.consistent) {
             io::refuse("mapFields",
                        "mapping without -consistent (system/mapFieldsDict patchMap and cuttingPatches) is not "

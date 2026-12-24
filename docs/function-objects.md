@@ -64,7 +64,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. The weights come from v1912's own algorithm and face-area intersection, so counts and weight sums match OpenFOAM v1912 (the `.dat` is identical on the snapped pimpleFoam/RAS/propeller interface, where v1912 counts some overlaps twice). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
 | `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
 | `sixDoFRigidBodyState` | `sixDoFRigidBodyState.dat` at each write | the `sixDoFRigidBodyMotion` body's centre of rotation, centre of mass, orientation as XYZ Euler angles, velocity and angular velocity (`angleFormat` radians, the default, or degrees), as v1912's library of that name (`libs (sixDoFRigidBodyState)` is accepted). Matches v1912 to about 5e-13 on the sixDoFNewmark and sixDoFCrankNicolson gates (tests/solvers). Any other mesh motion stops the run with an error, as in OpenFOAM |
-| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
+| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. with `solver` `RKCK45` or `rodas23` Vela takes OpenFOAM's adaptive steps (`absTol`, `relTol`, `maxSteps`, `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale`), so the bead temperature carries OpenFOAM's truncation error and matches it to round-off; other solvers integrate to round-off (a notice); `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `psiReactionThermoMoleFractions`, `rhoReactionThermoMoleFractions` | `X_<specie>` fields | [details](#mole-fractions-and-specie-reaction-rates) |
@@ -102,10 +102,14 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted. `region` must be the default region, except that
-`fieldExtents` and `fieldMinMax` can name the surface-film region of
-reactingParcelFoam (they then read the film's mesh and fields, such as
-`alpha`, `deltaf` and `Uf`, and write to `postProcessing/<region>/<name>`,
-as v1912's rivuletPanel tutorial). Options that
+`fieldExtents`, `fieldMinMax`, `probes`, `volFieldValue` and
+`surfaceFieldValue` can name the surface-film region of reactingParcelFoam
+(they then read the film's mesh and fields, such as `alpha`, `deltaf`,
+`Uf` and `phi`, and write to `postProcessing/<region>/<name>`, as the
+rivuletPanel tutorial). OpenFOAM v2412's `filmFlux` (no `region`: it finds
+the film itself) writes the film's flux per unit film height,
+`phi/interpolate(V/magSf)`, as the film-region surface field `result`, which
+a film-region `surfaceFieldValue` can then sum over a patch. Options that
 would change the computed numbers (scalarTransport `fvOptions` in
 compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
@@ -234,6 +238,13 @@ patch.
 on the wall patches, or on `patches` when given; `wallShearStress.dat`
 holds the component-wise minimum and maximum per patch.
 
+The Debian OpenFOAM v1912 build computes this product with its defective
+`vector & symmTensor` (the result written into the vector's storage, so on
+every odd face of a patch y uses the new x, and z the new x and y). With
+`VELA_EMULATE_V1912_ALIASING` set, for validation only, Vela repeats that;
+the turbulentFlatPlate gate (`tests/solvers/turbulent_flat_plate_validation.sh`)
+compares against that build this way.
+
 In compressible solvers (rhoSimpleFoam, rhoPimpleFoam) nu is the wall's
 mu/rho and nuEff = mu/rho + nut, and `wallShearStress` is in Pa: (mu + rho
 nut) (n & dev(twoSymm(grad(U)))), as OpenFOAM v1912.
@@ -285,7 +296,9 @@ approximated). `patchProbes` keep their start faces on a moving mesh
 registers: `rhoPhi` of the VOF solvers) or `regionType faceZone` (the
 fluxes only, as in OpenFOAM v1912, which stops on volume fields there),
 with `name`, `operation`, `fields`, `weightField` for the weighted
-operations, and `scaleFactor`. faceZone values follow the zone's flipMap
+operations, and `scaleFactor`. OpenFOAM v2412's `names` (words or quoted
+regular expressions) select every matching patch, in patch order, under the
+region name `name` or else the first plain word of `names`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
 faces on processor boundaries count once, as in OpenFOAM's decomposed run;
 zone faces on cyclic patches are left out with an approximated notice.
@@ -329,8 +342,17 @@ with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
 Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated), and `window`
-averages stop the run with `unsupported [fieldAverageWindow]`.
+averages of an earlier one (reported as approximated).
+
+In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
+`approximate` (the weight becomes dt/w once the averaging time exceeds the
+window) or `exact` (the fields of the steps inside the window are kept and
+averaged exactly, as v2412's fieldAverageItem, on a time or iteration
+base), `windowName` (the means become `<field>Mean_<windowName>`) and
+`useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
+fieldAverage2412). An exact window refuses `allowRestart yes` (the
+intermediate window fields are not written) and `prime2Mean`; in other
+cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
 With `subRegion <surfaces object>.<surface>` the fields sampled on a stored
 surface (a `surfaces` function object with `store true`, before this one)
@@ -348,9 +370,12 @@ type ...; axis ...; ... } )`, written to
 `<set>_<vector fields>.xy` at write times, in OpenFOAM's raw layout. Set
 types: `uniform` (`start`, `end`, `nPoints`), `face` (where the line
 crosses faces), `midPoint` (the middle of each cell the line crosses),
-`midPointAndFace` and `cloud` (`points`); `axis` is `x`, `y`, `z`, `xyz` or
+`midPointAndFace`, `cloud` (`points`) and `cellCentre` (every cell centre,
+inside `bounds (min) (max)` if given; `axis` defaults to `xyz`, and its
+`distance` is the global cell index); `axis` is `x`, `y`, `z`, `xyz` or
 `distance`. As in OpenFOAM v1912, a line set starts at the first face after
-`start` and, when `end` is inside the mesh, finishes the cell that holds
+`start` (or at `start` itself when it lies on a face of its cell) and, when
+`end` is inside the mesh and not on a face, finishes the cell that holds
 it, and a uniform point on a face takes the cell the line enters. Values
 are cell values (`interpolationScheme cell`) or `cellPoint` values; the
 other interpolation schemes are reported as approximated. Other set types and
@@ -555,6 +580,39 @@ order its particles stopped. This is the order OpenFOAM v1912 writes them
 in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
 of a serial run.
 
+## streamlines (OpenFOAM 13)
+
+In OpenFOAM 13 cases (`#includeFunc streamlinesLine(...)` or `type
+streamlines`): `fields`, `U` (default `U`), `writeAge` (default yes),
+`direction` (`forward`, `backward` or `both`), `lifeTime`, either
+`nSubCycle` or `trackLength`, `interpolationScheme` (`cellPoint`, the
+default, or `cell`), a `seedSampleSet` of type `lineUniform`, and
+`setFormat vtk`, written to `postProcessing/<name>/<time>/tracks.vtk`
+(legacy ASCII POLYDATA: the points as floats, single-point tracks as
+VERTICES, the others as LINES, then the age and the scalar fields, then the
+vector fields). It follows OpenFOAM 13's streamlinesParticle (matched to
+the byte against OpenFOAM 13's tracks):
+
+- particles start at the seeds and are tracked through the tetrahedral
+  decomposition of the cells along the unit vector of the interpolated
+  velocity, sampled at the start of every step and once more where they
+  stop on a wall, symmetry, wedge or open patch; a stagnant particle
+  (|U| below machine epsilon) or one that runs out of `lifeTime` keeps its
+  samples so far;
+- in each cell, the first step is 1/nSubCycle of the distance to the cell
+  face along the line, the next ones keep that length, and the last goes
+  on to the face; with `trackLength`, every step has that length and is
+  cut at cell faces;
+- `both` tracks backward first, then forward, and joins each track's two
+  parts at the seed; the tracks are written in seed order;
+- a track stuck behind its step (OpenFOAM's 48-track limit) gets OpenFOAM's
+  "Track got stuck" warning and the step is taken as done, as OpenFOAM
+  does.
+
+Refused: decomposed runs, tracks crossing cyclic, processor or
+non-conformal patches, `outside yes`, other seed set types and formats,
+binary vtk, tensor fields.
+
 ## wallBoundedStreamLine
 
 `U` (default `U`, usually a near-wall field made by `nearWallFields`),
@@ -674,7 +732,49 @@ nuTilda = k/omega take epsilon's, `R` = 2/3 k I - nut dev(twoSymm(grad U))
 takes k's, and `devReff` = -nuEff dev(twoSymm(grad U)), `L` = Cmu^0.75
 k^1.5/epsilon and `I` = sqrt(2k/3)/max(|U|, sqrt(2k/3)) are `calculated`
 (Cmu = 0.09), all as OpenFOAM v1912. For k-omega models epsilon = Cmu k
-omega keeps omega's boundary types (approximated).
+omega keeps omega's boundary types (approximated). OpenFOAM v2412 also
+estimates k and epsilon of Spalart-Allmaras (cases with a v2412 banner):
+k = cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad U)| and
+epsilon = sqrt(fv1) (sqrt(Cmu) k)^2 / (nuTilda + nut), with `calculated`
+patches, and adds SMALL to the denominators of `L` and `I` (v1912 too).
+`mag` and `magSqr` also take the symmetric tensors turbulenceFields writes
+(`turbulenceProperties:R`): sqrt(t && t).
+
+## momentumError and exprField (OpenFOAM v2412)
+
+`momentumError` writes `momentError` = div(phi, U) + grad(p) +
+divDevRhoReff, the residual of the steady momentum equation, with the
+divDevRhoReff of the run's model (- div(nuEff dev2(T(grad U))) -
+laplacian(nuEff, U), times rho in compressible solvers) and the case's
+`div(phi,U)`, `grad(p)`, `div((nuEff*dev2(T(grad(U)))))` and
+`laplacian(nuEff,U)` schemes, as v2412's incompressible/simpleFoam/airFoil2D
+tutorial. Its boundary values are those of the terms (grad(p) corrected by
+each patch's snGrad). `p`, `U` and `phi` name other fields. With
+`cellZones` (names or regular expressions) and `nLayers` it is computed on
+a sub-mesh, as v2412's zoneSubSet: the zones' cells grown by nLayers layers
+of face neighbours, with the fields' cell, face and patch values copied and
+the exposed faces in an empty patch (so the terms see nothing there). It
+writes `momentErrorMap`: the result on the zones' cells, zero elsewhere and
+in the added layers (rhoSimpleFoam/aerofoilNACA0012 matches v2412 to
+2e-13). The sub-mesh helper (`src/functionObjects/zone_sub_mesh.hpp`)
+serves other function objects too; decomposed runs and sub-meshes that cut
+a coupled patch are refused.
+
+`exprField` makes a field from an expression of the run's fields, in the
+expression language of setExprFields (`pos()`, `mag`, `magSqr`, `vector(...)`,
+`variables`, ...) plus `cellZone(<name>)` selections: `action new` (the
+default) creates `field` with zeroGradient patches, dimensionless unless
+`dimensions` is given; `action modify` sets an earlier exprField's field
+from the expression in the cells where the logical `fieldMask` holds and
+logs "set N of M values". It is evaluated at execute times and again at
+write times, as v2412 (compressible/rhoSimpleFoam/squareBend's total
+pressure). Refused: modifying the solver's own fields, `autowrite true`,
+`store false`, `functions<...>` entries and logical results.
+
+`syncObjects` exchanges the database values of `mappedMixedField`
+couplings with `sampleDatabase true` between the worlds of a multi-world
+run after each time step (see [parallel.md](parallel.md)); `root` is
+refused.
 
 `Lambda2` is computed exactly. The Ubuntu OpenFOAM v1912 package's own
 `Lambda2` differs from the exact value in part of the cells of 2D cases
@@ -820,6 +920,18 @@ from its first step. Other condition types are refused.
   combines the two results of each field. The regions write their own
   tables under `<name>.region1` and `<name>.region2` (a volFieldValue
   region without a header and with right-aligned times, as v1912).
+- `multiFieldValue` (OpenFOAM v2412; `operation` sum, add, subtract, divide,
+  cmptDivide, min, max or average; `functions`: function object
+  dictionaries with scalar or vector results, such as surfaceFieldValue
+  and volFieldValue, each optionally with `resultFields`): runs the
+  functions at its own write times and combines their result entries in
+  turn (entry i of every function), writing `multiFieldValue.dat` with one
+  `Group<i>` column per entry. A function's entries are its results grouped
+  by type (scalars first when its first result is a scalar), as v2412 lists
+  them; vector results take writePrecision significant digits, as v2412
+  reads them back. divide divides by |value| + SMALL, cmptDivide each
+  component by itself ± SMALL. `writeToFile no` (any function object)
+  writes no table.
 
 ## limitFields, reference, momentum, abort, setTimeStep and other utilities
 
@@ -1015,6 +1127,17 @@ values from each processor's own faces.
   value is a copy, as v1912. The field exists from the first execute, so a
   probes object asking for it opens its file in that time's directory
   (`probes/<first step>/Curle`), as v1912.
+  In a case with an OpenFOAM v2412 banner, `Curle` is v2412's: the
+  acoustic pressure `p(Curle)` = sum over the patch faces of
+  `(p/|r|^2 + dp/dt/(c0 |r|)) Sf.r/|r|` / (4 pi), at `observerPositions`
+  (`input point`) or at the face centres of a surface file (`input
+  surface`, `surface <file>.obj|.stl`), written per time step as
+  `postProcessing/<name>/<start>/observer<i>.dat` (`output point`) or as a
+  collated EnSight series `postProcessing/<name>/surface/` (`output
+  surface`, `surfaceType ensight`; other surface writers and uncollated
+  EnSight are refused). dp/dt on the patches is `fvc::ddt(p)` on old
+  values of p that start as copies when first asked for (v2412's backward
+  takes deltaT0 = GREAT on the first time step only). Gate `des2412`.
 - `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
   `result`), the field plus `magPerturbation` times a random unit
   direction in each cell (a sign for scalars). The random numbers are
@@ -1256,7 +1379,10 @@ sprayFoam) and of icoUncoupledKinematicCloud:
 - `cloudInfo` (`clouds`, required) writes at each write the parcel count,
   the mass in the system, the largest diameter, D10 and D32 to
   `postProcessing/<name>/<start>/<cloud>.dat`. Like v1912, D10 and D32 are
-  sum(n d^i) / sum(n d^j) (no root).
+  sum(n d^i) / sum(n d^j) (no root). With a `selection` (OpenFOAM v2412,
+  the same actions as dataCloud's) the totals are of the chosen parcels:
+  mass pi/6 sum(n rho d^3), and zeros when none is chosen. Not in
+  decomposed runs.
 - `dataCloud` (`cloud` or `clouds`, `field`, `precision`, `width`,
   `directory`, `selection`) writes `# x y z <field>` and one line per
   parcel to `postProcessing/<name>/<cloud>_<timeIndex>.dat`; nothing when
@@ -1353,6 +1479,42 @@ and flux are those from before the initialisation, as in v1912.
 hot box (compressible, pInf with a restart, incompressiblePerfectGas):
 initial and final fields within 1e-9 of v1912's.
 
+## electricPotential, graphFunctionObject and runTimePostProcessing (OpenFOAM v2412)
+
+- `electricPotential` (`phases` with `sigma` and, with
+  `writeDerivedFields`, `epsilonr` per phase fraction, or single `sigma`
+  and `epsilonr`; `V`, `E`, `nCorr`, `tolerance`, `writeDerivedFields`,
+  `electricField`): solves -laplacian(sigma, V) = 0 for
+  `electricPotential:V` with the phase-fraction-weighted conductivity,
+  relaxed with the `electricPotential:V` equation factor of fvSolution.
+  `writeDerivedFields` writes the current density
+  `electricPotential:J` = -sigma grad(V) and the charge density
+  `electricPotential:rho` = div(eps0 epsilonr (-grad(V))); `electricField`
+  writes `electricPotential:E` = -grad(V). Its fields are written after it
+  runs at write times, as v2412. fvOptions in the function object are
+  refused.
+- The `electrostaticDeposition` wall condition of `electricPotential:V`
+  (`h`, `CoulombicEfficiency`, `resistivity`, `phases` with `sigma`,
+  optional `jMin`, `qMin`, `Rbody`, `Vi`, `Vanode`, `qCumulative`,
+  `Vfilm`; uniform or nonuniform values) grows the coating thickness h
+  from the current density once per time step and raises the wall
+  potential with the film and body resistance, capped at `Vanode`. It
+  writes its state as v2412 (constant coefficients as `constant`, defaults
+  left out) and the field `electrostaticDeposition:h`.
+- `graphFunctionObject` (`functions` with `object`, `entry`, `title`,
+  `colour`, `dashes`; `xMin`, `xMax`, `yMin`, `yMax`, `xlabel`, `ylabel`,
+  `width`, `height`, `strokeWidth`, `logScaleX`, `logScaleY`, `drawGrid`,
+  `writePrecision`): plots results of other function objects (solverInfo
+  `<field>_initial`, `_final`, `_iters`; forceCoeffs, surfaceFieldValue
+  and volFieldValue results) against time, written as
+  `postProcessing/<name>/<time>/<name>.svg` at its write times, byte for
+  byte as v2412. Where v2412 stops with a floating-point exception (an axis
+  range that is empty or reversed, such as `logScaleX` with times below 1
+  and no `xMin`), VelaCFD stops with an error.
+- `runTimePostProcessing` is **not supported**: the case runs, but VelaCFD
+  does not render these images, and says so in the log. ParaView can make
+  them from the written results.
+
 ## Running function objects on existing results (-postProcess)
 
 `vela -postProcess` (or `velaSimple -postProcess`, ...) runs the
@@ -1419,7 +1581,7 @@ and compares every output:
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
-| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
+| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud, cellCentre; lines starting inside and outside the mesh, a line ending on a face) | 1.2e-10 |
 | pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
 | pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |

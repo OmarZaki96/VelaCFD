@@ -82,9 +82,13 @@ their patch-internal values and delta coefficients and set
 `refValue` = the neighbour's interpolated value, `refGradient` = 0 and
 `valueFraction` = nbrDelta / (nbrDelta + myDelta), as v2412. Supported:
 `sampleMode nearestPatchFaceAMI`, zero `offset`, `sampleRegion region0`,
-scalar and vector fields; refused: `weightField`, `sampleDatabase` (the
-exchange through the `syncObjects` function object of multiWorld1's second
-run), sampling the own world. `value`, `refValue`, `refGradient` and
+scalar and vector fields, and `sampleDatabase true` (multiWorld1's second
+run): then each update keeps this side's values to send and uses the
+neighbour's values of the last exchange, which the `syncObjects` function
+object makes after each time step (the worlds see each other one step
+late); before the first exchange a patch uses its own patch-internal values
+with valueFraction 0.5, as v2412. Refused: `weightField`, sampling the own
+world. `value`, `refValue`, `refGradient` and
 `valueFraction` are required, as in v2412. An error in one world stops all
 of them.
 
@@ -93,8 +97,34 @@ generated cases, two worlds with non-matching faces (3 against 2 per side)
 and three worlds each coupled to both others, against results stored from
 OpenFOAM v2412 (agreement ~1e-15, must-fail controls on a diffusivity and on
 a boundary value seen only through the couplings). The multiWorld1 and
-multiWorld2 tutorials themselves match v2412 to 1e-15 with tight solver
+multiWorld2 tutorials themselves, also their second runs through the database
+(Allrun.addDatabase), match v2412 to 1e-15 with tight solver
 tolerances.
+
+### Temperature coupled between worlds (waterCooler)
+
+`compressible::turbulentTemperatureRadCoupledMixed` and
+`compressible::turbulentTemperatureCoupledBaffleMixed` on a `mappedWall`
+whose `sampleWorld` is another world couple the temperatures of two cases,
+as v2412's waterCooler tutorial does (compressibleInterFoam above
+solidFoam). Each update keeps this side's patch-internal T, patch T and
+kappa*deltaCoeffs (with its face centres) and sets, from what the
+neighbour kept at the last `syncObjects` exchange (the neighbour's face
+nearest to each face centre), valueFraction = KDeltaNbr / (KDeltaNbr +
+kappa (1 + KDeltaNbr/GREAT) deltaCoeffs), refValue = the neighbour's
+patch-internal T and refGradient = 0; before the first exchange a patch
+uses its own values, as v2412. The exchange carries each coupling under its
+own key, so a field one side does not store (v2412 gives compressibleInterFoam's
+T.water and T.air the same condition) simply receives nothing. kappa is the
+solver's: kappaMethod solidThermo in solidFoam, fluidThermo in
+compressibleInterFoam (the phase-fraction-weighted conductivities, laminar
+only). Supported: `sampleMode nearestPatchFace`, `sampleDatabase true`, zero
+offsets; refused: `qr`/`qrNbr`, contact layers, `useImplicit`, `verbose`,
+`thermalInertia` (fatal in v2412 too), turbulent compressibleInterFoam and
+`sampleDatabase false`. `tests/heatTransfer/v2412_water_cooler_validation.sh`
+(gate `v2412WaterCooler`) runs the tutorial for four steps against stored
+v2412 results (temperatures ~1e-11, flow ~1e-12); the full tutorial matches
+v2412 to 2e-12 with tight solver tolerances.
 
 ## Building
 
@@ -294,13 +324,34 @@ serial run), and the periodic channel with its cyclic split between
 processors (3), meeting the processor faces (2), and both (6).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
-Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
-and SST wall functions, split cyclics, the AMI pipe split along its axis)
-the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
-VelaCFD's serial run, since its wall distance next to an AMI deliberately
-differs from OpenFOAM's (docs/solvers.md), and so is the SST rotational
-pipe, which amplifies round-off so strongly that the two serial runs end
-1e-6 apart after agreeing to round-off in the first iteration. The mixer
+Where OpenFOAM's own decomposed run differs from its serial one (split
+cyclics, the AMI pipe split along its axis) the reference is OpenFOAM's
+serial run. The wall-function models are the exception: VelaCFD
+reproduces v1912's decomposed forms, so the k-epsilon and SST cases
+(pitzDaily, the SST duct) are compared with OpenFOAM's decomposed run.
+With an epsilonWallFunction, epsilon's processor values stay those of its
+last solve while the wall function changes the wall cells, so the epsilon
+equation's convection limiter and gradients see the old ones (VelaCFD
+keeps those ghost values, VolField::freezeGhosts, until the solve; the
+k-epsilon family of v1912 models, not the OpenFOAM 13 ones);
+`VELA_PROCESSOR_V1912=0` keeps the fresh values. OpenFOAM's pitzDaily
+k-epsilon on 4 processors ends 1e-3 in k from its serial run, VelaCFD's
+decomposed run 2e-9 from OpenFOAM's. In v1912 F1's value on
+a processor patch takes the processor face's own wall distance (meshWave's
+patch distance) rather than the neighbour cell's, and omega's processor
+patch values are those its last solve left: the wall function then changes
+omega in the wall cells, and grad(omega) (in CDkOmega and in the omega
+equation's non-orthogonal correction) and F1 on the processor faces still
+see the old values. The diffusivities DkEff and DomegaEff on processor
+faces are interpolated with those patch values. OpenFOAM's pitzDaily SST
+on 4 processors ends 7e-3 in k from its serial run; VelaCFD's decomposed
+run is 1e-7 from OpenFOAM's. `VELA_SST_PROCESSOR_V1912=0` keeps the
+serial forms on processor faces (validation only): the SST AMI pipe is
+compared that way with VelaCFD's serial run, since its wall distance next
+to an AMI deliberately differs from OpenFOAM's (docs/solvers.md), and so
+is the SST rotational pipe, which amplifies round-off so strongly that the
+two serial runs end 1e-6 apart after agreeing to round-off in the first
+iteration. The mixer
 matches OpenFOAM's decomposed run to 1e-11, but no serial run: its walls
 leave p without a fixed level, pRefCell 0 is a different cell on processor
 0, and on a moving mesh the reference cell is not a mere constant
@@ -326,14 +377,12 @@ The finite-area solvers' decomposed runs (processor area patches) are
 gated in `tests/finiteArea/finite_area_validation.sh`; see
 docs/finite-area.md.
 
-For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
-OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
-starting in the wall-function cells next to processor boundaries, while
-VelaCFD's decomposed run reproduces the serial solution. The same holds
-for the periodic channel and the SST duct once a cyclic is split between
-processors: OpenFOAM's decomposed channel differs from its serial run by up
-to 3e-3 in U from the first time step (cut in y, without processorCyclic
-patches, it matches to 1e-11), and its SST duct by 1e-4 in k.
+The periodic channel is compared with OpenFOAM's serial run once a cyclic
+is split between processors:
+OpenFOAM's decomposed channel differs from its serial run by up to 3e-3 in
+U from the first time step (cut in y, without processorCyclic patches, it
+matches to 1e-11). Its SST duct (1e-4 in k from the serial run) is matched
+as described above.
 
 Limited convection schemes (`limitedLinear`, `vanLeer`, ...) on a uniform
 or nearly uniform field are sensitive to round-off, in VelaCFD as in

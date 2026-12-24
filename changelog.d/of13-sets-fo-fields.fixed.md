@@ -1,0 +1,1 @@
+- OpenFOAM 13 `sets` sampling now finds fields that an earlier function object stores, such as `wallHeatFlux` (biconic25-55Run35 samples it); before, it warned that it could not find them and left the column out.

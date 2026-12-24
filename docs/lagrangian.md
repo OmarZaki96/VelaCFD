@@ -22,8 +22,8 @@ summary and patch statistics are copied back to the host.
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
-| `vela` | `sprayDyMFoam` | done: sprayFoam on a moving mesh (`dynamicMeshDict`; no mesh refinement), with `rhoUf`, CorrectPhi and the mesh-relative flux; validated on the reduced aachenBomb with a compressing piston (velocityComponentLaplacian), a translation, a restart and correctPhi off |
-| `vela` | `engineFoam` | done: sprayFoam on a layered engine mesh (`engineGeometry`, crank-angle time): the piston motion, injection times in crank-angle degrees, sprayDyMFoam's pressure equation and the `logSummary` engine summary; validated on the kivaTest engine with aachenBomb's spray, and a restart |
+| `vela` | `sprayDyMFoam` | done: sprayFoam on a moving mesh (`dynamicMeshDict`; no mesh refinement), with `rhoUf`, CorrectPhi and the mesh-relative flux; validated on the reduced aachenBomb with a compressing piston (velocityComponentLaplacian), a translation, a restart, correctPhi off and decomposed (`-parallel`) |
+| `vela` | `engineFoam` | done: sprayFoam on a layered engine mesh (`engineGeometry`, crank-angle time): the piston motion, injection times in crank-angle degrees, sprayDyMFoam's pressure equation and the `logSummary` engine summary; validated on the kivaTest engine with aachenBomb's spray, a restart and decomposed (`-parallel`; each processor writes its own `logSummary`, as v1912) |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady coal cloud (devolatilisation, char burnout, parcel radiation in P1); validated on a channel with the simplifiedSiwek coal physics (v1912 has no tutorial) |
 | `vela` | `MPPICInterFoam` | two immiscible incompressible fluids (VOF, as interFoam) carrying an MPPIC cloud, two-way coupled, with the interface force; laminar, kEpsilon or kOmegaSST mixture; validated on the twoPhasePachuka tutorial's physics |
@@ -61,11 +61,15 @@ moves through it. Supported:
   `poissonsRatio` are only used by collision models);
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
-  carrier volume fraction `alphac` of DPMFoam), and `gravity`;
+  carrier volume fraction `alphac` of DPMFoam), `TomiyamaDrag` (v2412,
+  kinematic clouds), and `gravity`;
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
-  quadrilaterals) models, with `fixedValue` or `normal` sizes and
+  quadrilaterals; v2412's `velocityType` `fixedValue` (`U0`), `patchValue`
+  (the carrier's value on the injection face) or `zeroGradient` (its value
+  in the face's cell); in a v2412 case the random point on a face triangle
+  draws its two numbers in v2412's order) models, with `fixedValue` or `normal` sizes and
   `parcelBasisType fixed`, `number` or `mass`. The models run in
   dictionary order and draw from the cloud's random numbers (OpenFOAM's
   generator, seed 0, on the host, in OpenFOAM's order). Parcels are placed
@@ -94,6 +98,18 @@ moves through it. Supported:
   reaching a non-wall patch without a rule leave the domain, as in
   OpenFOAM (and are counted as escaped by the system even when a local
   rule rebounds them, as OpenFOAM does);
+- OpenFOAM v2412's `multiInteraction` with a `standardWallInteraction`
+  and a `recycleInteraction` sub-model (in either order;
+  `oneInteractionOnly` is read). `recycleInteraction` removes a parcel at
+  each outlet of `recyclePatches ((outlet inlet) ...)` and, after the
+  step's report, puts it back at a random point of the inlet patch
+  (drawn as v2412's patch injection does) with `nParticle` times
+  `recycleFraction` and the carrier velocity of its cell. The log reports
+  each sub-model as v2412 does (removed and injected parcels and mass per
+  patch), and the counters are kept in the cloud's OutputProperties for
+  restarts. Not supported yet: steady or decomposed clouds, pair
+  collisions or MPPIC, `outputByInjectorId`, outlets that are walls, and
+  other sub-models;
 - `solution coupled yes` (two-way coupling, used by DPMFoam): the momentum
   each parcel gives the carrier (`UTrans`) and its implicit coefficient
   (`UCoeff`) per cell, `sourceTerms schemes U semiImplicit` or `explicit`
@@ -145,10 +161,24 @@ share become one, kept by the lowest-numbered processor, and the faces
 and their values follow in processor order. Pair collisions and MPPIC
 clouds run decomposed too (see their sections); `processorCyclic` patches
 are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
-(MPPICFoam column) and `dpmCollide` (DPMFoam, parcels in contact across
-the processor boundary and with the walls next to it) in
-`tests/parallel/parallel_validation.sh` compare decomposed runs parcel by
-parcel with OpenFOAM's on every processor.
+(MPPICFoam column), `dpmCollide` (DPMFoam, parcels in contact across
+the processor boundary and with the walls next to it) and `coalSiwek`
+(coalChemistryFoam) in `tests/parallel/parallel_validation.sh` compare
+decomposed runs parcel by parcel with OpenFOAM's on every processor.
+coalChemistryFoam's `cellSet` fvOptions read each processor's own sets,
+and its P1 radiation takes v1912's processor-face gammaRad: the clouds'
+absorption has zero values on processor patches, so the face value there
+is not the neighbour cell's. The cloud summaries (temperature range,
+transferred masses, particles per parcel) are those of all processors.
+Steady clouds (simpleReactingParcelFoam, simpleSprayFoam,
+simpleCoalParcelFoam) run decomposed as well: the steady injection's
+parcel count and the spray's average parcel mass come from the master's
+draw, the restored cloud's generator is reseeded with the processor
+number (v1912 `Random(rnd, true)`), and when a cloud function's per-parcel
+hit slots overflow every processor starts the evolve again together. The
+`parallel`, `parallelSpray` (simple_reacting_validation.sh) and `parallel`
+(simple_coal_validation.sh) cases compare them with OpenFOAM `-parallel`,
+the channel split across its central inlet.
 OpenFOAM 13 clouds (the `clouds` fvModel) run decomposed as OpenFOAM 13
 does: each processor's generators are seeded with
 (UINT64_MAX/nProcs)*myProcNo added, the patch area fraction and the disc
@@ -168,8 +198,48 @@ write, sampled on the face before the patch interaction, one line each
 (time, processor, then every property of OpenFOAM's `writeProperties`, or
 those matching `fields`), under a header naming them, as OpenFOAM v1912
 (steady clouds: the samples of the write iteration's evolve only). Kinematic,
-thermo and reacting (single or multiphase) clouds; colliding, MPPIC and
+thermo and reacting (single or multiphase) clouds, and colliding clouds
+without a collision model; colliding clouds with collisions, MPPIC and
 heterogeneous clouds and sprays with child parcels refuse them for now.
+OpenFOAM v2412's `particlePostProcessing` (its `patches` form) writes the
+same samples, with the parcel's `UCorrect`, as v2412 does:
+`<patch>.dat`, a `# Time` header padded to the write precision followed by
+the property names as a quoted string, and each line's time in scientific
+notation, a tab, then the record.
+
+The v2412 `ReynoldsNumber` and `WeberNumber` cloud functions (`sigma`) of
+kinematic clouds write the `Re` and `We` parcel fields at write times. As in
+v2412, every parcel's number uses the carrier density, velocity and
+viscosity left in the evolve's tracking data, which are those of the last
+parcel moved, not its own (with collisions: the last parcel moved in the
+last move-collide sub-cycle's linear track). Thermo, reacting, spray and
+MPPIC clouds refuse them for now. Thermo, reacting and spray clouds use
+v2412's thermo forms: `ReynoldsNumber` with the parcel's surface values
+(the trackingData's temperature, density and heat capacity, the viscosity
+and conductivity in the parcel's cell), `NusseltNumber` (RanzMarshall) and
+`HeatTransferCoeff` (`Nu kappas/d`), and, in reacting and spray clouds,
+`WeberNumber` with the carrier interpolated at the parcel and the liquids'
+surface tension (`tests/lagrangian/spray_numbers_v2412_validation.sh`).
+Multiphase and heterogeneous clouds refuse them.
+
+The v2412 `patchInteractionFields` cloud function writes
+`<cloud>:<name>:mass` and `<cloud>:<name>:count`, the parcels' mass
+(`nParticle` times the parcel mass) and number hitting each boundary face,
+at write times. As in v2412, `resetMode` zeroes only the internal field, so
+the hits accumulate in every mode. `particleHistogram` (on `patches`; its
+`faceZones` form is refused) bins the diameters of the first
+`maxStoredParcels` parcels hitting each patch between writes into `nBins`
+bins of [`min`, `max`], weighted by `nParticle`, with a running total, in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.dat`.
+`particleZoneInfo` (`writer vtk`) records every parcel that moves in its
+`cellZone`: as in v2412, the first sub-step there sets `time0` (the time
+value plus the sub-step), `d0` and `mass0`, and every later one adds its
+time to `age` and replaces the position, `d` and `mass`. At write times it
+writes `particles.dat` and `zoneParticles.vtp` in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/` and keeps the list in
+the cloud's OutputProperties, from which a restart continues. Steady
+clouds, decomposed runs, other writers and `formatOptions` are refused. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
 master gathers the processors' `patchPostProcessing` samples (processor
@@ -283,8 +353,10 @@ v1912 details reproduced: the `O2` coefficient is not read (the carrier
 specie must be named O2); each `F<i>` file holds the last parcel's value
 for every parcel; a restart reads `F0` only and every parcel burns again
 (`canCombust 1`); the reaction mass is written as
-`heterogeneousReactionModel { mass ...; }`. Not supported: other
-heterogeneous models, surface films and `-parallel`.
+`heterogeneousReactionModel { mass ...; }`. Decomposed runs (`-parallel`)
+are supported; each processor's `F<i>` files hold its own last parcel's
+value, as v1912's. Not supported: other heterogeneous models and surface
+films.
 
 ## Particle collisions (pairCollision)
 
@@ -451,8 +523,10 @@ sub-cycle of the first step (the time index continues from
 `uniform/time` on restart); and `ddt(alphac rho, U)` takes its first old
 level from `alphac` as read (zero on a fresh start).
 
-Refused: local time stepping, time schemes other than Euler, moving
-meshes, `fvOptions`, coupled patches and `-parallel`.
+Decomposed runs (`-parallel`) are supported and follow OpenFOAM v1912's
+(a processor without parcels still takes part in the stochastic isotropy
+model's averages). Refused: local time stepping, time schemes other than
+Euler, moving meshes, `fvOptions` and coupled (cyclic, AMI) patches.
 
 The twoPhasePachuka tutorial's curved mesh cannot serve as a reference:
 OpenFOAM v1912 diverges on it within two steps. The gate uses the
@@ -502,7 +576,17 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 - `heatTransferModel RanzMarshall` (with or without `BirdCorrection`), Euler or
   analytical integration of `T`;
 - `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
-  `enthalpyTransfer latentHeat` or `enthalpyDifference`;
+  `enthalpyTransfer latentHeat` or `enthalpyDifference`; OpenFOAM v2412's
+  `liquidEvapFuchsKnudsen` (evaporation and condensation of a `(liquid
+  solid)` `solution`: `gamma`, `alpham`, `activityCoefficient Hoff` with
+  `ic`; it also runs on a parcel without liquid, and condensation is not
+  limited);
+- OpenFOAM v2412's `volumeUpdateMethod constantRho`, `constantVolume` or
+  `updateRhoAndVol` (the volume changes by each phase's mass change over
+  its density; the solid term adds the solid mass change, as v2412 does),
+  and no `rho0`: the parcel density is then the composition's
+  (`CompositionModel::rho`, the components' densities weighted by their
+  mole fractions, solids with `W`) at `T0` and the cell pressure;
 - carrier `T`, `Cp`, `kappa`, `p`, `rho` and `thermo:mu` interpolated with
   `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes;
 - two-way coupling (`coupled yes`): each parcel's evaporated mass (per
@@ -765,10 +849,17 @@ parcel state):
   their number at a random angle in the cone), as in hotBoxes;
 - `coneNozzleInjection` (`injectionMethod disc` or `point`, `flowType
   constantVelocity` or `flowRateAndDischarge`),
-  with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,
+  with a `table` flow rate profile, `RosinRammler` (v1912's `d`, or v2412's
+  `lambda` sampled by v2412's formula; or `uniform`, `normal`,
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
-  mass, as OpenFOAM;
+  mass, as OpenFOAM. v2412's moving injector: `position` and `direction`
+  as `table`s of the time since SOI (point injectors); each parcel is
+  placed at the table's position at its injection time and gets the
+  injector velocity (position(t) - position(t0))/(t - t0) since the
+  previous parcel, a direction table gets new tangents per parcel, and
+  `t0` is written to the OutputProperties (movingInjectorBox matches
+  v2412);
 - `injectedParticleInjection` (`cloud`, `positionOffset`,
   `ignoreOutOfBounds`; parcel basis `fixed`): replays an injectedParticle
   cloud (the output of the `extractEulerianParticles` function object, in
@@ -825,7 +916,64 @@ injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
 
+## OpenFOAM 13 Lagrangian library (kinematicParticleCloud)
+
+OpenFOAM 13's new Lagrangian library (`libLagrangianCloud`, the
+incompressibleFluid TJunction tutorial) runs as the `kinematicParticleCloud`
+function object, with `cloudAge` after it. The cloud reads
+`constant/Lagrangian/<cloud>/{physicalProperties,LagrangianModels}`,
+`system/Lagrangian/<cloud>/{LagrangianSchemes,LagrangianSolution}` and the
+`0/Lagrangian/<cloud>/{U,d}` fields, and writes cell, face, faceTri,
+coordinates, U, d and age to `<time>/Lagrangian/<cloud>` after each write
+time's step, as OpenFOAM 13 does. Supported: `patchInjection` with a
+`numberRate` Function1 (OpenFOAM 13's random streams and patch area search),
+`SchillerNaumannDrag`, `linear` tracking with `maxTimeStepFraction`,
+`maxCellLengthScaleFraction` and `nCorrectors`, Euler ddt, implicit
+`Sp(D,U)`, `cell` or `cellPoint` interpolation of the carrier velocity,
+`escapeVelocity` and `reboundVelocity` (e, mu) conditions, U sources
+`carrier` and `uniformFixedValue`, d sources `distribution` and
+`uniformFixedValue`. Anything else is refused by name, as are decomposed
+runs, moving meshes, compressible or field-viscosity carriers and restarts
+from written particles. The `LagrangianDistribution` (PDF and CDF of d, U
+or age at the write times) and `cloudSurfaceDistribution` (the same of the
+particles injected on or crossing a patch, summed over the run) function
+objects write OpenFOAM 13's raw `.xy` files, with optional scalar weight
+fields; `faceZone` and `faceSet` selections and restarts of
+cloudSurfaceDistribution are refused. The full TJunction tutorial runs with
+`-strict`.
+
+### Coupled parcel cloud (parcelCloud fvModel)
+
+The same library's coupled parcel cloud, `#includeModel
+parcelCloud(name=<cloud>)` in `constant/fvModels` (the fluid/stackPlume
+tutorial), runs in a single-region transient `fluid` case. The cloud moves
+at the start of each time step (the first PIMPLE iteration, before the
+continuity equation) and its momentum source enters the carrier's momentum
+equation through cellPoint accumulation. As in OpenFOAM 13 with
+`outerCorrectors off`, the source reaches only the first PIMPLE iteration:
+the cloud clears its carrier equations at the start of every iteration and
+moves only in the first. Beyond the function-object cloud it supports the
+`number` field with a `flowRateNumber` source (`massFlowRate` or
+`volumetricFlowRate`, any `uniformSize`), the `rho` field
+(uniform), `distributionDiameter` with a `normal` distribution, the
+`gravity` and `turbulentDispersion` models (`Cmu`, `maxDiscreteEddies`),
+explicit `Sp(D,Uc)`, `stickVelocity` walls and patch-group entries in the
+field files, and writes number, rho, fractionTurb, tTurb and Uturb as well.
+It needs `accumulationSchemes` cellPoint, `outerCorrectors off` and
+`nCorrectors 0`; a multi-region, steady, moving-mesh, decomposed or
+multicomponent case is refused by name. The full stackPlume tutorial runs
+with `-strict`; with upwind convection and tight solvers its flow and
+particles match OpenFOAM 13 to 1e-11 after 4 steps.
+
 ## Validation
+
+`tests/lagrangian/foundation_stack_plume_cloud_validation.sh <build-dir>`
+(about 4 s) runs the parcelCloud fvModel on the foundationStackPlumeFlow
+gate's 9-block stackPlume flow, with the stack's mass flow rate raised to
+4 kg/s so that the momentum source shows, for 10 steps with
+nOuterCorrectors 1 (all fields) and 2 (U); the flow and every particle field
+match stored OpenFOAM 13 results to 1e-13 (cell, face and tet labels
+exactly), and a run with 4.4 kg/s must fail.
 
 `tests/lagrangian/kinematic_validation.sh <build-dir>` runs OpenFOAM v1912
 and VelaCFD on the hopperInitialState tutorial (3300 parcels) with the

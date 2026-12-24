@@ -22,12 +22,14 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
@@ -175,6 +177,28 @@ void fixedEnergyLookupKernel(Array<scalar>& mask, Array<scalar>& value, const Ce
         });
 }
 
+// OpenFOAM 13 fvMatrix::setValues with a fraction f of the way to the fixed
+// value (0 < f < 1): psi = (1 - f) psi + f v, and the diagonal less its
+// time-derivative part ddtDiag gains f/(1 - f) of itself, with source the
+// same times v. mask/value as fixedEnergy*Kernel.
+void partialFixKernel(fvScalarMatrix& eqn, const Array<scalar>& mask, const Array<scalar>& value, scalar f,
+                      scalar ddtRDt) {
+    const FvView v = eqn.context().view();
+    const scalar* m = mask.data();
+    const scalar* vv = value.data();
+    scalar* psi = eqn.psi().internal().data();
+    scalar* d = eqn.ldu().diag().data();
+    scalar* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            if (m[c] == 0) return;
+            psi[c] = (1 - f) * psi[c] + f * vv[c];
+            const scalar coeff = f / (1 - f) * (d[c] - ddtRDt * v.m.V[c]);
+            d[c] += coeff;
+            src[c] += coeff * vv[c];
+        });
+}
+
 // fixedTemperatureConstraint: mode uniform (temperature, a Function1 of
 // time) or lookup (the temperature field named by T, default "T").
 class FixedTemperatureConstraint final : public FvOption {
@@ -194,6 +218,12 @@ public:
         setFieldNames({energyFieldName(host, type_)});
         mask_.resize(host.ctx.nCells());
         value_.resize(host.ctx.nCells());
+        // OpenFOAM 13: the fraction of the way to the fixed temperature, a
+        // Function1 of time (1 fixes it, 0 leaves the equation alone).
+        if (coeffs().found("fraction")) {
+            fraction_ = Function1<scalar>::New("fraction", coeffs());
+            readFractionTerms();
+        }
     }
     void constrain(fvScalarMatrix& eqn, label) override {
         const thermo::FluidThermo& th = requireThermo(host_, type_);
@@ -206,13 +236,50 @@ public:
             if (!Tf) throw std::runtime_error(name_ + ": temperature field " + TName_ + " not found");
             fixedEnergyLookupKernel(mask_, value_, sel_, p, Tf->internal().data(), th.mixtureView());
         }
-        eqn.setValues(mask_, value_);
+        if (!fraction_) {
+            eqn.setValues(mask_, value_);
+            return;
+        }
+        // OpenFOAM 13's thresholds: within rootSmall of 0 or 1.
+        const scalar rootSmall =
+            std::sqrt(std::numeric_limits<scalar>::epsilon() < 1e-10 ? scalar(1e-15) : scalar(1e-6));
+        const scalar f = static_cast<scalar>(fraction_->value(host_.time()));
+        if (-rootSmall < f && f < rootSmall) return;
+        if (1 - rootSmall < f && f < 1 + rootSmall) {
+            eqn.setValues(mask_, value_);
+            return;
+        }
+        const scalar rDt = ddtEuler_ ? static_cast<scalar>(1.0 / host_.ctx.registry().deltaT()) : scalar(0);
+        partialFixKernel(eqn, mask_, value_, f, rDt);
     }
 
 private:
+    // The part of the diagonal OpenFOAM leaves out of the partial fix: the
+    // plain fvm::ddt(he) coefficient (Euler V/deltaT, steadyState none) and
+    // (1 - alpha) of it for a relaxed equation (refused here).
+    void readFractionTerms() {
+        const std::string he = energyFieldName(host_, type_);
+        if (!host_.schemes) io::refuse("fvConstraints", name_ + "/fraction: needs the region's fvSchemes");
+        const DdtScheme s = host_.schemes->ddt("ddt(" + he + ")");
+        if (s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::steadyState)
+            io::refuse("ddtSchemes", name_ + "/fraction: a ddt scheme other than Euler or steadyState for " + he);
+        ddtEuler_ = s.kind == DdtScheme::Kind::Euler;
+        io::ParseOptions po;
+        po.caseDir = host_.caseDir;
+        const io::Dictionary sol = io::readDictionary(host_.dir("system") + "/fvSolution", po);
+        for (bool fin : {false, true}) {
+            const double a = relaxFactor(sol, "equations", he, fin);
+            if (a > 0 && a != 1)
+                io::refuse("fvConstraints", name_ + "/fraction: an under-relaxed " + he + " equation (factor " +
+                                                std::to_string(a) + ")");
+        }
+    }
+
     CellSelection sel_;
     std::string mode_, TName_ = "T";
     std::unique_ptr<Function1<scalar>> T_;
+    std::unique_ptr<Function1<scalar>> fraction_;
+    bool ddtEuler_ = true;
     Array<scalar> mask_, value_;
 };
 
@@ -426,10 +493,22 @@ public:
         out.internalUniform = false;
         for (scalar x : alpha1_.toHost()) out.internal.push_back(static_cast<double>(x));
         const auto& patches = host_.ctx.patches();
+        const PolyMesh& pm = host_.polyMesh;
         for (std::size_t i = 0; i < patches.size(); ++i) {
             io::PatchFieldData pd;
             pd.name = patches[i].name;
-            pd.type = patches[i].type == "empty" ? "empty" : "zeroGradient";
+            // Constraint patches keep their own type (reconstructPar reads
+            // the processors' files); a processor patch writes the value of
+            // its face cells (alpha1 is zero-gradient).
+            pd.type = isConstraintPatchType(patches[i].type) ? patches[i].type : "zeroGradient";
+            if (patches[i].type == "processor" || patches[i].type == "processorCyclic") {
+                const Patch& pp = pm.patches[i];
+                pd.hasValue = true;
+                pd.valueUniform = false;
+                for (label k = 0; k < pp.size; ++k)
+                    pd.value.push_back(
+                        out.internal[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)])]);
+            }
             out.patches.push_back(std::move(pd));
         }
         return {out};

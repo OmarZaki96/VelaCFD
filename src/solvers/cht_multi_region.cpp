@@ -5,8 +5,6 @@
 // chtMultiRegionFoam cases with solid regions.
 #include "vela/solvers/cht_multi_region.hpp"
 
-#include "vela/fv/derived_patch_fields.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -14,6 +12,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <ostream>
@@ -22,28 +21,37 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/linalg/solver.hpp"
+#include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/cell_volume_weights.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/external_coupled.hpp"
 #include "vela/solvers/isothermal_film.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
+#include "vela/thermo/thermo_kernels.hpp"
 
 namespace vela::solvers {
 
@@ -58,12 +66,18 @@ struct ChtMultiRegionSolver::Coupling {
     // thicknessLayers/kappaLayers: 1/sum(thickness/kappa), which replaces
     // the neighbour's kappa*deltaCoeffs (0: no layers).
     scalar contactRes = 0;
+    bool layersInSeries = false;  // v2412: layers in series with the neighbour
     // Decomposed runs: the sample patch faces of all processors, gathered in
     // rank order each time the condition is updated; nbrFace then indexes
     // that list, and nbrT/nbrKDelta hold, per face of this patch, the
     // neighbour's face-cell T and kappa*deltaCoeffs.
     bool gathered = false;
     std::vector<label> nbrFaceHost;
+    // sampleMode nearestPatchFaceAMI (gathered too): per face of this
+    // patch, the overlapped faces of that list and their weights (CSR).
+    bool ami = false;
+    std::vector<label> amiOffsets, amiFaces;
+    std::vector<double> amiWeights;
     Array<scalar> nbrT, nbrKDelta, nbrQr;
     // turbulentTemperatureRadCoupledMixed: the radiative fluxes of this
     // side (qr) and of the neighbour (qrNbr) enter the gradient
@@ -84,6 +98,18 @@ struct ChtMultiRegionSolver::Coupling {
     // phases of the two-phase Euler region (this one or the neighbour).
     bool twoPhase = false;
     int liquid = -1, vapour = -1;
+    // OpenFOAM v2412 useImplicit: the wall joins the two regions' cells in
+    // one energy system (ChtMultiRegionSolver::solveCoupledEnergy).
+    bool implicit = false;
+    // The wall temperature before the last update: OpenFOAM's energy jump
+    // (deltaH) reads the patch value as it was when updateCoeffs started.
+    Array<scalar> TpPrev;
+};
+
+// One region's energy equation in the implicitly coupled system.
+struct ChtMultiRegionSolver::EnergyBlock {
+    Region* region = nullptr;
+    std::unique_ptr<fv::fvScalarMatrix> E;
 };
 
 namespace cht_detail {
@@ -120,6 +146,11 @@ struct ExternalWall {
     bool wantQr = false;
     const fv::volScalarField* qr = nullptr;
     Array<scalar> qrPrevious;
+    // OpenFOAM 13 externalTemperature: uniform Function1s of time for the
+    // power Q, the flux q and the coefficient h, any of them together.
+    bool foundation = false, haveEmissivity = false;
+    std::unique_ptr<fv::Function1<scalar>> Qfn, qfn, hfn;
+    scalar area = 0;
 };
 // lumpedMassWallTemperature: a wall of lumped heat capacity mass*Cp whose
 // uniform temperature changes once per time step by the heat it exchanges.
@@ -144,6 +175,13 @@ struct ChtMultiRegionSolver::Region {
     int coupledPhase = 0;
     // An OpenFOAM 13 film region (foamMultiRun `film` module).
     std::unique_ptr<IsothermalFilmSolver> film13;
+    // An OpenFOAM 13 compressibleVoF region (foamMultiRun): the two-phase
+    // solver owns the mesh, the mixture temperature and the phases' thermo.
+    std::unique_ptr<CompressibleInterSolver> vof;
+    // The temperature the coupled walls act on (the mixture's in a VoF
+    // region) and its file data.
+    fv::volScalarField& temperature() const { return vof ? vof->temperature() : thermo->T(); }
+    const io::FieldData& temperatureData() const { return vof ? vof->temperatureData() : thermo->Tdata(); }
     // The region's mesh context, thermophysical model and (thermodynamic)
     // pressure: owned below for solid regions, the fluid solver's otherwise.
     fv::FvContext* ctx = nullptr;
@@ -159,6 +197,16 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<fv::volScalarField> pOwn;
     std::unique_ptr<thermo::FluidThermo> thermoOwn;
     std::unique_ptr<fv::FvSchemes> schemes;
+    // solidFoam on a moving mesh (v2412 dynamicMotionSolverFvMesh): the
+    // motion, its solver, the moved points, the mesh flux (swept volume /
+    // deltaT) and PIMPLE meshFluxCorrection.
+    std::unique_ptr<fv::MeshMotion> motion;
+    std::unique_ptr<LaplacianMotion> lapMotion;
+    std::unique_ptr<PolyMesh> moved;
+    Array<scalar> meshPhi;
+    bool meshFluxCorr = false;
+    std::vector<Vec3> stepStartPoints;
+    label motionTimeIndex = -1;
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers;
     std::vector<Coupling> couplings;
     std::vector<cht_detail::ExternalWall> externalWalls;
@@ -328,8 +376,10 @@ public:
     const fv::OptionsHost& host() const { return host_; }
     bool master() const { return master_; }
     Kind kind() const { return kind_; }
+    const std::string& nbrRegionName() const { return nbrRegionName_; }
 
 private:
+    void readFoundation(const io::Dictionary& c, const std::string& where);
     void initialise();
     // Master: htc of the current time step (computed once per step).
     void correctHtc();
@@ -343,6 +393,10 @@ private:
     Kind kind_ = constant;
     std::string nbrRegionName_, nbrModelName_;
     bool master_ = true, semiImplicit_ = false;
+    // OpenFOAM 13's interRegionHeatTransfer: intersection weights (overlap
+    // over the cell's volume, not normalised), Tnbr = sum w Tn + (1 - sum w)
+    // T, the master's htc*Av times its overlap fraction, semiImplicit by Cpv.
+    bool foundation_ = false;
     bool ready_ = false;
     ChtMultiRegionSolver::Region* nbr_ = nullptr;
     InterRegionHeatTransfer* nbrModel_ = nullptr;
@@ -352,6 +406,7 @@ private:
     Array<label> offsets_, cells_;
     Array<scalar> weights_;
     std::vector<double> AoV_, htcHost_;
+    std::vector<double> htcAvHost_;  // OpenFOAM 13 master: htc*Av without the overlap mask
     Array<scalar> htc_;
     double htcTime_ = std::numeric_limits<double>::quiet_NaN();
     // variableHeatTransfer coefficients.
@@ -378,7 +433,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
             e->markUsed();
             std::string type = rs->get<std::string>(e->keyword());
             // multicomponentFluid: a fluid region with species.
-            if (type == "multicomponentFluid") type = "fluid";
+            // compressibleVoF: a two-phase fluid region.
+            if (type == "multicomponentFluid" || type == "compressibleVoF") type = "fluid";
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == type; });
             if (it == out.end()) {
                 out.push_back({type, {}});
@@ -422,11 +478,13 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
 // nbrKDelta/(nbrKDelta + myKDelta) with KDelta = kappa*deltaCoeffs, refGrad
 // = (qr + qrNbr)/kappa (0 without radiative fluxes). With layers between
 // the regions (contactRes), nbrKDelta is the layers' conductance and
-// refValue the neighbour's wall temperature, as v1912.
+// refValue the neighbour's wall temperature, as v1912; with layersInSeries
+// (v2412) the layers and the neighbour's kappa*deltaCoeffs act in series
+// and refValue stays the neighbour's face-cell temperature.
 void coupledTemperatureKernel(label n, label start, const FvMeshView me, const FvMeshView nbr, const scalar* kappaMeB,
-                              const scalar* kappaNbrB, scalar contactRes, const scalar* TNbrC, const scalar* TNbrB,
-                              const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB, scalar* refValue,
-                              scalar* refGrad, scalar* valueFraction) {
+                              const scalar* kappaNbrB, scalar contactRes, bool layersInSeries, const scalar* TNbrC,
+                              const scalar* TNbrB, const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB,
+                              scalar* refValue, scalar* refGrad, scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -434,8 +492,11 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
             const label g = nbrFace[k];
             const label gb = g - nbr.nInternalFaces;
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
-            const scalar nbrKDelta = contactRes > 0 ? contactRes : kappaNbrB[gb] * nbr.deltaCoeffs[g];
-            refValue[k] = contactRes > 0 ? TNbrB[gb] : TNbrC[nbr.owner[g]];
+            const scalar kn = kappaNbrB[gb] * nbr.deltaCoeffs[g];
+            const bool wallT = contactRes > 0 && !layersInSeries;
+            const scalar nbrKDelta =
+                contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
+            refValue[k] = wallT ? TNbrB[gb] : TNbrC[nbr.owner[g]];
             scalar q = 0;
             if (qrMeB) q += qrMeB[b];
             if (qrNbrB) q += qrNbrB[gb];
@@ -447,15 +508,17 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
 // The same with the neighbour's values already gathered per face
 // (decomposed runs).
 void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me, const scalar* kappaMeB,
-                                      scalar contactRes, const scalar* nbrT, const scalar* nbrKDeltaF,
-                                      const scalar* qrMeB, const scalar* nbrQrF, scalar* refValue, scalar* refGrad,
-                                      scalar* valueFraction) {
+                                      scalar contactRes, bool layersInSeries, const scalar* nbrT,
+                                      const scalar* nbrKDeltaF, const scalar* qrMeB, const scalar* nbrQrF,
+                                      scalar* refValue, scalar* refGrad, scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - me.nInternalFaces;
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
-            const scalar nbrKDelta = contactRes > 0 ? contactRes : nbrKDeltaF[k];
+            const scalar kn = nbrKDeltaF[k];
+            const scalar nbrKDelta =
+                contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
             refValue[k] = nbrT[k];
             scalar q = 0;
             if (qrMeB) q += qrMeB[b];
@@ -486,6 +549,43 @@ void coupledInertiaKernel(label n, label start, const FvMeshView me, const FvMes
             const scalar Tn = contactRes > 0 ? TNbrB[gb] : TNbrC[nbr.owner[g]];
             const scalar mCpDt = tpMe.face(b).Cp(pMeB[b], TMeB[b]) * rhoMeB[b] / me.deltaCoeffs[f] * rDt;
             const scalar mCpDtNbr = tpNbr.face(gb).Cp(pNbrB[gb], TNbrB[gb]) * rhoNbrB[gb] / nbr.deltaCoeffs[g] * rDt;
+            const scalar alpha = nbrKDelta + mCpDt + mCpDtNbr;
+            valueFraction[k] = alpha / (alpha + KDelta);
+            refValue[k] = (nbrKDelta * Tn + (mCpDt + mCpDtNbr) * Told[k]) / alpha;
+        });
+}
+
+// The neighbour side's wall heat capacity per area, Cp rho/deltaCoeffs, on
+// the n faces of its patch (thermalInertia in decomposed runs: gathered
+// from every processor; rDt is applied on the receiving side, in the order
+// of coupledInertiaKernel).
+void wallHeatCapacityKernel(label n, label start, const FvMeshView m, thermo::FluidThermo::MixtureView tp,
+                            const scalar* pB, const scalar* TB, const scalar* rhoB, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = f - m.nInternalFaces;
+            out[k] = tp.face(b).Cp(pB[b], TB[b]) * rhoB[b] / m.deltaCoeffs[f];
+        });
+}
+
+// coupledInertiaKernel with the neighbour values gathered: nbrTC (its face
+// cells' T), nbrTB (its wall T), nbrKD (its kappa deltaCoeffs) and nbrMCp
+// (wallHeatCapacityKernel) of each face's neighbour face.
+void coupledInertiaGatheredKernel(label n, label start, const FvMeshView me, thermo::FluidThermo::MixtureView tpMe,
+                                  const scalar* pMeB, const scalar* TMeB, const scalar* rhoMeB, const scalar* kappaMeB,
+                                  scalar contactRes, const scalar* nbrTC, const scalar* nbrTB, const scalar* nbrKD,
+                                  const scalar* nbrMCp, const scalar* Told, scalar rDt, scalar* refValue,
+                                  scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = f - me.nInternalFaces;
+            const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
+            const scalar nbrKDelta = contactRes > 0 ? contactRes : nbrKD[k];
+            const scalar Tn = contactRes > 0 ? nbrTB[k] : nbrTC[k];
+            const scalar mCpDt = tpMe.face(b).Cp(pMeB[b], TMeB[b]) * rhoMeB[b] / me.deltaCoeffs[f] * rDt;
+            const scalar mCpDtNbr = nbrMCp[k] * rDt;
             const scalar alpha = nbrKDelta + mCpDt + mCpDtNbr;
             valueFraction[k] = alpha / (alpha + KDelta);
             refValue[k] = (nbrKDelta * Tn + (mCpDt + mCpDtNbr) * Told[k]) / alpha;
@@ -577,6 +677,53 @@ void externalWallKernel(label n, label start, const FvMeshView m, int mode, cons
         });
 }
 
+// externalTemperature (OpenFOAM 13): heat fluxes sumq (power over the area,
+// flux, relaxed radiative flux) and an effective coefficient hEff (h plus
+// linearised radiation to Ta, in series with the layers) give the mixed
+// coefficients; hasH/hasQ say whether either is present.
+void foundationExternalWallKernel(label n, label start, const FvMeshView m, const scalar* kappaB, const scalar* TB,
+                                  const scalar* TC, bool hasQ, scalar q0, const scalar* qrB, scalar qrRelaxation,
+                                  scalar* qrPrevious, bool hasH, scalar h, scalar emissivity, scalar sigma, scalar Ta,
+                                  scalar layerRes, scalar relaxation, scalar* refValue, scalar* refGrad,
+                                  scalar* valueFraction) {
+    const scalar tiny = std::numeric_limits<scalar>::epsilon() > scalar(1e-10) ? scalar(1e-6) : scalar(1e-15);
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = f - m.nInternalFaces;
+            const scalar Tp = TB[b];
+            scalar sumq = q0;
+            if (qrB) {
+                const scalar qr = qrRelaxation * qrB[b] + (1 - qrRelaxation) * qrPrevious[k];
+                qrPrevious[k] = qr;
+                sumq += qr;
+            }
+            const bool anyQ = hasQ || qrB != nullptr;
+            scalar hEff = h;
+            hEff += emissivity * sigma * (Ta * Ta + Tp * Tp) * (Ta + Tp);
+            if (hasH && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
+            const scalar kd = kappaB[b] * m.deltaCoeffs[f];
+            const scalar kps = hasH ? kd + hEff : kd;
+            scalar vf = hasH ? hEff / kps : scalar(0);
+            scalar rv = 0;
+            if (hasH) {
+                const scalar a = hEff * Ta, c = tiny * kd * TC[m.owner[f]];
+                const scalar d = tiny * kd;
+                rv = (a > c ? a : c) / (hEff > d ? hEff : d);
+            }
+            if (anyQ) rv += sumq / kps;
+            const scalar rg = anyQ ? sumq * m.deltaCoeffs[f] / kps : scalar(0);
+            if (relaxation != 1) {
+                const scalar f0 = vf;
+                vf = 1 - relaxation * (1 - f0);
+                rv = (f0 * relaxation * rv + (1 - relaxation) * Tp) / vf;
+            }
+            valueFraction[k] = vf;
+            refValue[k] = rv;
+            refGrad[k] = rg;
+        });
+}
+
 // lumpedMassWallTemperature: the heat flux kappa*snGrad(T) of each face
 // times its area (snGrad from the mixed coefficients, value fraction 1).
 scalar lumpedWallHeat(label n, label start, const FvMeshView m, const scalar* kappaB, const scalar* TC,
@@ -626,6 +773,12 @@ void boundaryKappaKernel(label nb, thermo::FluidThermo::MixtureView mv, const sc
         });
 }
 
+// kappa + Cp alphat from stored alpha = kappa/Cp and Cp.
+void storedKappaKernel(label nb, const scalar* alphaB, const scalar* CpB, const scalar* alphatB, scalar* out) {
+    parallel_for(
+        nb, VELA_LAMBDA(label b) { out[b] = CpB[b] * alphaB[b] + (alphatB ? CpB[b] * alphatB[b] : scalar(0)); });
+}
+
 // kappa/Cp(p, T) with a tensor conductivity.
 void anisotropicAlphaKernel(label n, thermo::ThermoProperties tp, SymmTensor K, const scalar* p, const scalar* T,
                             SymmTensor* out) {
@@ -633,11 +786,13 @@ void anisotropicAlphaKernel(label n, thermo::ThermoProperties tp, SymmTensor K, 
 }
 
 // fvm::ddt(rho, h), Euler: diag += rDt*rho*V, source += rDt*rho0*h0*V.
-void solidDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* h0, scalar* diag, scalar* src) {
+void solidDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* h0, scalar* diag, scalar* src,
+                    bool moving = false) {
     parallel_for(
         m.nCells, VELA_LAMBDA(label c) {
             diag[c] += rDt * rho[c] * m.V[c];
-            src[c] += rDt * rho[c] * h0[c] * m.V[c];
+            // Moving mesh: the old level on the old volumes (V0).
+            src[c] += rDt * rho[c] * h0[c] * (moving ? m.V0[c] : m.V[c]);
         });
 }
 
@@ -713,10 +868,10 @@ JouleHeatingSource::JouleHeatingSource(ChtMultiRegionSolver::Region& r, const st
 
 void JouleHeatingSource::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
     if (sigmaVsT_) {
-        std::vector<scalar> T = r_.thermo->T().internalToHost();
+        std::vector<scalar> T = r_.temperature().internalToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->setInternal(T);
-        T = r_.thermo->T().boundaryToHost();
+        T = r_.temperature().boundaryToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->boundary().assign(T);
     }
@@ -750,9 +905,11 @@ std::vector<io::FieldData> JouleHeatingSource::writeData() const {
 // Source of the interRegion heat transfer: Tmapped = sum w*Tnbr (own T where
 // a cell overlaps nothing); RHS += V htc (Tmapped - T), and with
 // semiImplicit also + V htc/Cp h on the RHS and V htc/Cp on the diagonal.
+// OpenFOAM 13 (foundation): unnormalised weights, Tmapped = sum w*Tnbr +
+// (1 - sum w)*T, and semiImplicit divides by Cpv.
 void interRegionHeatKernel(fv::fvScalarMatrix& eqn, const label* off, const label* cells, const scalar* w,
                            const scalar* htc, const scalar* T, const scalar* Tnbr, bool semiImplicit,
-                           thermo::ThermoProperties tp, const scalar* p) {
+                           thermo::ThermoProperties tp, const scalar* p, bool foundation) {
     const fv::FvView v = eqn.context().view();
     scalar* src = eqn.source().data();
     scalar* diag = eqn.ldu().diag().data();
@@ -760,13 +917,20 @@ void interRegionHeatKernel(fv::fvScalarMatrix& eqn, const label* off, const labe
     parallel_for(
         eqn.context().nCells(), VELA_LAMBDA(label c) {
             scalar Tm = T[c];
-            if (off[c + 1] > off[c]) {
+            if (foundation) {
+                scalar sw = 0, swT = 0;
+                for (label k = off[c]; k < off[c + 1]; ++k) {
+                    sw += w[k];
+                    swT += w[k] * Tnbr[cells[k]];
+                }
+                Tm = swT + (1 - sw) * T[c];
+            } else if (off[c + 1] > off[c]) {
                 Tm = 0;
                 for (label k = off[c]; k < off[c + 1]; ++k) Tm += w[k] * Tnbr[cells[k]];
             }
             src[c] += v.m.V[c] * htc[c] * (Tm - T[c]);
             if (semiImplicit) {
-                const scalar a = htc[c] / tp.Cp(p[c], T[c]);
+                const scalar a = htc[c] / (foundation ? tp.Cpv(p[c], T[c]) : tp.Cp(p[c], T[c]));
                 src[c] += v.m.V[c] * a * he[c];
                 diag[c] += v.m.V[c] * a;
             }
@@ -860,6 +1024,10 @@ InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r
     if (parallel::active())
         io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
+    if (type == "foundationInterRegionHeatTransfer") {
+        readFoundation(c, where);
+        return;
+    }
     master_ = c.getOrDefault<bool>("master", true);
     nbrModelName_ = c.get<std::string>("nbrModel");
     semiImplicit_ = c.get<bool>("semiImplicit");
@@ -922,6 +1090,82 @@ InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r
     }
 }
 
+// OpenFOAM 13 interRegionHeatTransfer: master (default true), semiImplicit,
+// interpolationMethod intersection, T/TNbr T; the master's
+// heatTransferCoefficientModel constant (htc uniform or constant/htc) and Av
+// (Av or AoV uniform, or constant/Av, constant/AoV).
+void InterRegionHeatTransfer::readFoundation(const io::Dictionary& c, const std::string& where) {
+    foundation_ = true;
+    kind_ = constant;
+    master_ = c.getOrDefault<bool>("master", true);
+    semiImplicit_ = c.get<bool>("semiImplicit");
+    const std::string method = c.get<std::string>("interpolationMethod");
+    if (method != "intersection")
+        io::refuse("interRegionInterpolation",
+                   where + "interpolationMethod " + method + " (intersection is supported)");
+    for (const char* k : {"T", "TNbr"}) {
+        const std::string t = c.getOrDefault<std::string>(k, "T");
+        if (t != "T") io::refuse("fvModels", where + k + " " + t + " (T is supported)");
+    }
+    if (c.found("phase")) io::refuse("fvModels", where + "phase (single-phase regions are supported)");
+    const label n = static_cast<label>(host_.polyMesh.nCells);
+    // (The options are made before the region's host is complete.)
+    const std::string regionConstant = host_.caseDir + "/constant/" + r_.name;
+    const auto readConstant = [&](const std::string& entry, std::initializer_list<const char*> files,
+                                  std::vector<double>& out) {
+        if (c.found(entry)) {
+            out.assign(static_cast<std::size_t>(n), fv::options_detail::readDimensionedScalar(c, entry));
+            return true;
+        }
+        for (const char* f : files) {
+            const std::string path = regionConstant + "/" + f;
+            if (!io::fileExists(path)) continue;
+            out = io::readField(path, nullptr, nullptr, n).internalValues(static_cast<std::size_t>(n));
+            return true;
+        }
+        return false;
+    };
+    {
+        // The region's energy field (the thermo is made after the options).
+        io::ParseOptions po;
+        po.caseDir = host_.caseDir;
+        std::string energy;
+        for (const char* f : {"physicalProperties", "thermophysicalProperties"}) {
+            const std::string path = host_.caseDir + "/constant/" + r_.name + "/" + f;
+            if (!io::fileExists(path)) continue;
+            const io::Dictionary d = io::readDictionary(path, po);
+            if (const io::Dictionary* tt = d.findDict("thermoType")) tt->readIfPresent("energy", energy);
+            break;
+        }
+        setFieldNames({energy == "sensibleInternalEnergy" ? "e" : "h"});
+    }
+    if (!master_) {
+        // The slave takes the master's htc*Av.
+        if (c.found("heatTransferCoefficientModel")) c.lookupStream("heatTransferCoefficientModel");
+        return;
+    }
+    if (!readConstant("Av", {"Av"}, AoV_) && !readConstant("AoV", {"AoV"}, AoV_))
+        throw std::runtime_error(where + "area per unit volume (Av) not found");
+    const std::string model = c.get<std::string>("heatTransferCoefficientModel");
+    if (model != "constant")
+        io::refuse("fvModels", where + "heatTransferCoefficientModel " + model + " (constant is supported)");
+    const io::Dictionary* mc = c.findDict(model + "Coeffs");
+    if (!mc) mc = &c;
+    std::vector<double> h;
+    // (readConstant reads from c: look in the model's coefficients first.)
+    if (mc->found("htc")) {
+        h.assign(static_cast<std::size_t>(n), fv::options_detail::readDimensionedScalar(*mc, "htc"));
+    } else if (io::fileExists(regionConstant + "/htc")) {
+        h = io::readField(regionConstant + "/htc", nullptr, nullptr, n).internalValues(static_cast<std::size_t>(n));
+    } else {
+        throw std::runtime_error(where + "heat transfer coefficient (htc) not found");
+    }
+    // htc*Av; the overlap fraction is applied in initialise().
+    htcHost_.resize(static_cast<std::size_t>(n));
+    for (std::size_t i = 0; i < htcHost_.size(); ++i) htcHost_[i] = h[i] * AoV_[i];
+    host_.log << "- selecting inter region mapping\n";
+}
+
 void InterRegionHeatTransfer::initialise() {
     const std::string where = "fvOptions " + name() + ": ";
     for (const auto& rp : regions_)
@@ -929,10 +1173,15 @@ void InterRegionHeatTransfer::initialise() {
     if (!nbr_) throw std::runtime_error(where + "nbrRegion " + nbrRegionName_ + " is not a region of the case");
     const fv::FvOptions* nbrOptions = nbr_->fvOptions();
     if (nbrOptions) {
-        for (const auto& o : nbrOptions->options())
-            if (o->name() == nbrModelName_)
-                nbrModel_ = const_cast<InterRegionHeatTransfer*>(dynamic_cast<const InterRegionHeatTransfer*>(o.get()));
+        for (const auto& o : nbrOptions->options()) {
+            auto* m = const_cast<InterRegionHeatTransfer*>(dynamic_cast<const InterRegionHeatTransfer*>(o.get()));
+            if (!m) continue;
+            // OpenFOAM 13: the neighbour's inter-region model whose nbrRegion
+            // is this region.
+            if (foundation_ ? m->nbrRegionName() == r_.name : o->name() == nbrModelName_) nbrModel_ = m;
+        }
     }
+    if (foundation_ && nbrModelName_.empty() && nbrModel_) nbrModelName_ = nbrModel_->name();
     if (!nbrModel_)
         throw std::runtime_error(where + "nbrModel " + nbrModelName_ +
                                  " is not an interRegion heat transfer option of region " + nbrRegionName_);
@@ -952,7 +1201,12 @@ void InterRegionHeatTransfer::initialise() {
     // Weights of the neighbour cells for each of this region's cells.
     const PolyMesh& me = host_.polyMesh;
     const PolyMesh& other = nbrModel_->host().polyMesh;
-    const CellVolumeWeights w = cellVolumeWeights(me, other);
+    // OpenFOAM 13: the master's mesh is the intersection's source, whose
+    // cell volumes set the tolerance.
+    const CellVolumeWeights w = cellVolumeWeights(me, other,
+                                                  !foundation_ ? OverlapTolerance::smaller
+                                                  : master_    ? OverlapTolerance::target
+                                                               : OverlapTolerance::source);
     if (master_) {
         double V = 0;
         for (double v : w.volumes) V += v;
@@ -964,9 +1218,25 @@ void InterRegionHeatTransfer::initialise() {
     offH_.assign(w.offsets.begin(), w.offsets.end());
     cellsH_.assign(w.cells.begin(), w.cells.end());
     wH_.assign(w.weights.begin(), w.weights.end());
+    if (foundation_) {
+        // Intersection weights: the overlap over the cell's volume.
+        for (std::size_t c = 0; c + 1 < offH_.size(); ++c)
+            for (label k = offH_[c]; k < offH_[c + 1]; ++k)
+                wH_[static_cast<std::size_t>(k)] = w.volumes[static_cast<std::size_t>(k)] / w.targetVolumes[c];
+        if (master_) {
+            // htc*Av times the overlap fraction (OpenFOAM's mask); the slave
+            // maps the unmasked htc*Av.
+            htcAvHost_ = htcHost_;
+            for (std::size_t c = 0; c + 1 < offH_.size(); ++c) {
+                double sw = 0;
+                for (label k = offH_[c]; k < offH_[c + 1]; ++k) sw += wH_[static_cast<std::size_t>(k)];
+                htcHost_[c] *= sw;
+            }
+        }
+    }
     offsets_.assign(w.offsets);
     cells_.assign(w.cells);
-    weights_.assign(std::vector<scalar>(w.weights.begin(), w.weights.end()));
+    weights_.assign(std::vector<scalar>(wH_.begin(), wH_.end()));
     ready_ = true;
 }
 
@@ -1065,13 +1335,13 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
         // The master's htc of this step, mapped to this region (0 where
         // nothing overlaps).
         nbrModel_->correctHtc();
-        const std::vector<double> h = mapped(nbrModel_->htcHost_);
+        const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
         htc_.assign(std::vector<scalar>(h.begin(), h.end()));
     }
-    const fv::volScalarField& T = r_.thermo->T();
+    const fv::volScalarField& T = r_.temperature();
     interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
-                          nbr_->thermo->T().internal().data(), semiImplicit_, r_.thermo->properties(),
-                          r_.p->internal().data());
+                          nbr_->temperature().internal().data(), semiImplicit_, r_.thermo->properties(),
+                          r_.p->internal().data(), foundation_);
 }
 
 // interRegionExplicitPorositySource: a porosity model (DarcyForchheimer)
@@ -1103,12 +1373,15 @@ public:
         if (parallel::active())
             io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         nbrRegionName_ = c.get<std::string>("nbrRegion");
+        foundation_ = type == "foundationInterRegionPorosityForce";
         const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
-        if (method != "cellVolumeWeight")
+        const char* wanted = foundation_ ? "intersection" : "cellVolumeWeight";
+        if (method != wanted)
             io::refuse("interRegionInterpolation",
-                       where + "interpolationMethod " + method + " (cellVolumeWeight is supported)");
+                       where + "interpolationMethod " + method + " (" + wanted + " is supported)");
+        if (foundation_ && c.found("master")) c.lookupStream("master");
         for (const char* k : {"U", "mu"}) {
-            const std::string def = std::string(k) == "U" ? "U" : "thermo:mu";
+            const std::string def = std::string(k) == "U" ? "U" : foundation_ ? "mu" : "thermo:mu";
             const std::string v = c.getOrDefault<std::string>(k, def);
             if (v != def) io::refuse("fvOptions", where + k + " " + v + " (" + def + " is supported)");
         }
@@ -1145,6 +1418,10 @@ public:
 
     void addSup(const fv::volScalarField& rho, fv::fvVectorMatrix& eqn, label) override {
         if (!ready_) initialise();
+        if (foundation_) {
+            addFoundation(rho, eqn);
+            return;
+        }
         const std::vector<Vec3> U = eqn.psi().internalToHost();
         const std::vector<scalar> rhoC = rho.internalToHost();
         if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
@@ -1189,6 +1466,33 @@ public:
     }
 
 private:
+    // OpenFOAM 13 interRegionPorosityForce: the porosity resistance in this
+    // region's own cells, over the cells the neighbour overlaps (filter >
+    // small, OpenFOAM's <name>:porous zone), times the overlap fraction
+    // filter: eqn -= filter*(V tr(Cd) U - V (Cd - I tr(Cd)) & U) with Cd =
+    // mu D + rho |U| F (mu the thermo's, rho the solver's).
+    void addFoundation(const fv::volScalarField& rho, fv::fvVectorMatrix& eqn) {
+        const std::vector<Vec3> U = eqn.psi().internalToHost();
+        const std::vector<scalar> rhoC = rho.internalToHost();
+        if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
+        const std::vector<scalar> muC = host_.mu->internalToHost();
+        const std::vector<scalar>& V = host_.ctx.mesh().hostGeometry().cellVolumes;
+        const std::size_t n = filter_.size();
+        std::vector<scalar> diag(n, 0);
+        std::vector<Vec3> src(n, Vec3{0, 0, 0});
+        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (const label cz : zone_) {
+            const std::size_t c = static_cast<std::size_t>(cz);
+            const Tensor Cd = muC[c] * D_ + (rhoC[c] * mag(U[c])) * F_;
+            const scalar iso = tr(Cd);
+            diag[c] = filter_[c] * (V[c] * iso);
+            src[c] = filter_[c] * (-(V[c] * dot(Cd - I * iso, U[c])));
+        }
+        diagD_.assign(diag);
+        srcD_.assign(src);
+        addCellDiagSource(eqn, diagD_.data(), srcD_.data());
+    }
+
     void initialise() {
         const std::string where = "fvOptions " + name() + ": ";
         ChtMultiRegionSolver::Region* nbr = nullptr;
@@ -1199,6 +1503,25 @@ private:
         const PolyMesh& me = host_.polyMesh;
         if (!nbr->fluid) io::refuse("fvOptions", where + "nbrRegion " + nbrRegionName_ + " must be a fluid region");
         const PolyMesh& other = nbr->fluid->polyMeshRef();
+        if (foundation_) {
+            // filter = the sum of the intersection weights (overlap over the
+            // cell's volume) of the neighbour's cells.
+            // (The porosity force is its own master: this region's mesh is
+            // the intersection's source.)
+            const CellVolumeWeights w = cellVolumeWeights(me, other, OverlapTolerance::target);
+            const std::size_t n = w.offsets.size() - 1;
+            filter_.assign(n, 0);
+            for (std::size_t c = 0; c < n; ++c) {
+                double sw = 0;
+                for (label k = w.offsets[c]; k < w.offsets[c + 1]; ++k)
+                    sw += w.volumes[static_cast<std::size_t>(k)] / w.targetVolumes[c];
+                filter_[c] = static_cast<scalar>(sw);
+                if (filter_[c] > (std::numeric_limits<scalar>::epsilon() < 1e-10 ? scalar(1e-15) : scalar(1e-6)))
+                    zone_.push_back(static_cast<label>(c));
+            }
+            ready_ = true;
+            return;
+        }
         const CellVolumeWeights wo = cellVolumeWeights(me, other), wn = cellVolumeWeights(other, me);
         offO_.assign(wo.offsets.begin(), wo.offsets.end());
         cellsO_.assign(wo.cells.begin(), wo.cells.end());
@@ -1216,7 +1539,8 @@ private:
     const RegionList& regions_;
     std::string nbrRegionName_;
     Tensor D_{}, F_{};
-    bool ready_ = false;
+    bool ready_ = false, foundation_ = false;
+    std::vector<scalar> filter_;
     std::vector<label> offO_, cellsO_, offN_, cellsN_, zone_;
     std::vector<double> wO_, wN_;
     std::vector<scalar> VN_;
@@ -1234,9 +1558,10 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
                                         "cases");
         return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
     }
-    if (type == "constantHeatTransfer" || type == "variableHeatTransfer" || type == "tabulatedHeatTransfer")
+    if (type == "constantHeatTransfer" || type == "variableHeatTransfer" || type == "tabulatedHeatTransfer" ||
+        type == "foundationInterRegionHeatTransfer")
         return std::make_unique<InterRegionHeatTransfer>(r, regions, name, type, dict, host);
-    if (type == "interRegionExplicitPorositySource")
+    if (type == "interRegionExplicitPorositySource" || type == "foundationInterRegionPorosityForce")
         return std::make_unique<InterRegionPorosity>(r, regions, name, type, dict, host);
     for (const char* t : {"tabulatedNTUHeatTransfer"})
         if (type == t)
@@ -1337,7 +1662,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             for (int ph = 0; ph < 2; ++ph) {
                 const fv::volScalarField& Tp = r.euler->phaseThermo(ph).T();
                 for (label k = 0; k < Tp.nPatches(); ++k) {
-                    if (Tp.patchField(k).type() == fv::externalWallTemperatureType())
+                    if (fv::isExternalWallTemperatureType(Tp.patchField(k).type()))
                         io::refuse("chtMultiRegionTwoPhaseEulerFoam",
                                    "region " + r.name + ": externalWallHeatFluxTemperature in a two-phase region");
                     if (!fv::isCoupledTemperatureType(Tp.patchField(k).type())) continue;
@@ -1364,17 +1689,41 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             rs && io::foundationDialect())
             rs->readIfPresent(r.name, module);
         const bool multicomponent = module == "multicomponentFluid";
-        // The clouds fvModel: Lagrangian clouds in a region are not
-        // supported yet (the translation leaves them to the solver).
+        if (module == "compressibleVoF") {
+            // OpenFOAM 13 compressibleVoF region: run by its stages in the
+            // foamMultiRun loop.
+            if (!transient_) io::refuse("foundationDialect", "region " + r.name + ": steady compressibleVoF regions");
+            if (parallel::active())
+                io::refuse("foundationDialect",
+                           "region " + r.name + ": compressibleVoF regions in decomposed runs are not supported yet");
+            r.vof = std::make_unique<CompressibleInterSolver>(caseDir, log_, false, false, r.name);
+            r.vof->refuseInMultiRun(r.name);
+            r.ctx = const_cast<fv::FvContext*>(&r.vof->context());
+            r.thermo = const_cast<thermo::FluidThermo*>(&r.vof->thermoOf(1));
+            r.p = &r.vof->pStatic();
+            vofRegions_ = true;
+            for (const Patch& p : r.ctx->patches()) {
+                if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
+                    io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
+                                                         " patches in multi-region cases are not supported yet");
+            }
+            continue;
+        }
+        // The clouds fvModel (the translation leaves it to the solver): the
+        // region's cloud, in foamMultiRun cases with film regions.
+        bool clouds = false;
         if (io::foundationDialect()) {
             const std::string fm = caseDir + "/constant/" + r.name + "/fvModels";
             if (io::fileExists(fm)) {
                 const io::Dictionary d = io::readDictionary(fm, case_->parseOptions());
                 for (const io::Entry* e : d.entries())
-                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds")
-                        io::refuse("fvModels", "region " + r.name + ": " + fm +
-                                                   ": the clouds fvModel in a region of a multi-region case is not "
-                                                   "supported yet");
+                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds") {
+                        if (clouds || filmRegionNames_.empty() || !multicomponent)
+                            io::refuse("fvModels", "region " + r.name + ": " + fm +
+                                                       ": the clouds fvModel is supported once in a multicomponentFluid "
+                                                       "region of a foamMultiRun case with film regions");
+                        clouds = true;
+                    }
             }
         }
         if (multicomponent && !transient_)
@@ -1382,6 +1731,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (transient_) {
             r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.pimple.get();
+            if (clouds) r.pimple->setUpFoundationCloud();
         } else {
             r.simple = std::make_unique<BuoyantSimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.simple.get();
@@ -1390,7 +1740,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.thermo = &r.fluid->thermo();
         r.p = &r.thermo->p();
         for (const Patch& p : r.ctx->patches()) {
-            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
+            // (plain cyclics: the fluid solver's own coupled faces)
+            if (p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
                                                      " patches in multi-region cases are not supported yet");
         }
@@ -1402,8 +1753,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         log_ << "Create solid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
         const PolyMesh& pm = r.cs->readMesh();
-        if (solidFoam_ && fv::MeshMotion::New(caseDir, pm, r.cs->meshExtras()))
-            io::refuse("dynamicMesh", "solidFoam on a moving mesh (constant/dynamicMeshDict) is not supported yet");
+        if (solidFoam_) r.motion = fv::MeshMotion::New(caseDir, pm, r.cs->meshExtras());
         for (const Patch& p : pm.patches) {
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
@@ -1413,7 +1763,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // cells filled from the neighbouring processors.
         const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, r.cs->meshExtras());
         label haloOffset = 0;
-        if (procPatches.empty()) {
+        // (decomposed: every process takes the coupled path, whose set-up has
+        // collectives, also for a mesh, e.g. a region, with no processor patch)
+        if (procPatches.empty() && !parallel::active()) {
             r.mesh = std::make_unique<FvMesh>(pm);
         } else {
             const MeshGeometry g = computeGeometry(pm);
@@ -1429,6 +1781,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                     haloOffset);
         r.ctx->registry().setTime(t0.value);
         r.schemes = std::make_unique<fv::FvSchemes>(r.cs->fvSchemes());
+        if (r.motion) setUpSolidMotion(r, t0.name, t0.value);
 
         log_ << "*** Reading solid mesh thermophysical properties for region " << r.name << "\n\n";
         if (io::foundationDialect() && !r.cs->hasField("p", t0.name)) {
@@ -1476,7 +1829,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // v2412 solidFoam: PIMPLE solves the energy nCorrectors times per
             // outer corrector (no non-orthogonal loop).
             if (transient_) r.nCorr = algo ? std::max<label>(algo->getOrDefault<label>("nCorrectors", 1), 1) : 1;
-            if (algo && algo->found("meshFluxCorrection") && algo->get<bool>("meshFluxCorrection"))
+            if (!r.motion && algo && algo->found("meshFluxCorrection") && algo->get<bool>("meshFluxCorrection"))
                 io::notices().ignored(*algo, "meshFluxCorrection",
                                       "meshFluxCorrection has no effect on a static mesh (OpenFOAM v2412 stops "
                                       "with 'mesh flux field does not exist')");
@@ -1508,10 +1861,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // region.
     for (auto& rp : regions_) {
         Region& r = *rp;
-        const fv::volScalarField& T = r.thermo->T();
+        const fv::volScalarField& T = r.temperature();
         for (label i = 0; i < T.nPatches(); ++i) {
             const fv::PatchField<scalar>& pf = T.patchField(i);
-            if (pf.type() == fv::externalWallTemperatureType()) {
+            if (fv::isExternalWallTemperatureType(pf.type())) {
                 r.externalWalls.push_back(parseExternalWall(r, i));
                 continue;
             }
@@ -1520,16 +1873,21 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 continue;
             }
             if (!fv::isCoupledTemperatureType(pf.type())) continue;
+            // Coupled to another world (sampleWorld): the condition itself
+            // exchanges with it.
+            if (dynamic_cast<const fv::WorldCoupledTemperaturePatchField*>(&pf)) continue;
             const Patch& p = r.ctx->patches()[i];
             const PatchMapping& mp = p.mapping;
             if (mp.sampleRegion.empty() || mp.samplePatch.empty())
                 throw std::runtime_error("region " + r.name + ", patch " + p.name + ": " + pf.type() +
                                          " needs a mappedWall patch with sampleRegion and samplePatch");
-            if (mp.sampleMode != "nearestPatchFace")
+            if (mp.sampleMode != "nearestPatchFace" && mp.sampleMode != "nearestPatchFaceAMI")
                 io::refuse("mappedSampleMode", "region " + r.name + ", patch " + p.name + ": sampleMode " +
-                                                   mp.sampleMode + " between regions (nearestPatchFace is supported)");
+                                                   mp.sampleMode +
+                                                   " between regions (nearestPatchFace and nearestPatchFaceAMI are "
+                                                   "supported)");
             // Settings of the condition: the plain solid-solid form.
-            const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(i)].dict;
+            const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(i)].dict;
             const std::string where = "region " + r.name + ", patch " + p.name + ": ";
             const bool twoPhase = pf.type() == fv::twoPhaseCoupledTemperatureType();
             bool wantQr = false, wantQrNbr = false, inertia = false;
@@ -1568,7 +1926,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     io::refuse("coupledTemperature", where + pf.type() +
                                                          " couples a solid with a two-phase Euler region "
                                                          "(chtMultiRegionTwoPhaseEulerFoam)");
-                const std::string liquidT = r.solid ? Tnbr : r.thermo->T().name();
+                const std::string liquidT = r.solid ? Tnbr : r.temperature().name();
                 if (liquidT.rfind("T.", 0) != 0)
                     throw std::runtime_error(where + "the liquid's temperature should be T.<phase> (" + liquidT + ")");
                 if (!r.solid && Tnbr != "T")
@@ -1597,8 +1955,6 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                         (key[2] == 'N' ? wantQrNbr : wantQr) = q != "none";
                     }
                     inertia = pd.getOrDefault<bool>("thermalInertia", false);
-                    if (inertia && parallel::active())
-                        io::refuse("coupledTemperature", where + "thermalInertia true in decomposed runs");
                     for (const char* key : {"alphaAni", "alpha"})
                         if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
                 }
@@ -1646,7 +2002,29 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             c.wantQrNbr = wantQrNbr;
             c.thermalInertia = inertia;
             if (inertia) c.Told.resize(p.size);
-            if (resistance > 0) c.contactRes = static_cast<scalar>(1 / resistance);
+            // v2412: the wall coupled implicitly (one energy system).
+            c.implicit = pd.getOrDefault<bool>("useImplicit", false);
+            if (c.implicit) {
+                if (twoPhase || inertia || pf.type() == fv::humidityCoupledTemperatureType() || r.euler || r.film13 ||
+                    r.betav)
+                    io::refuse("coupledTemperature", where + "useImplicit true with " +
+                                                         (twoPhase  ? std::string("two-phase Euler regions")
+                                                          : inertia ? std::string("thermalInertia")
+                                                          : r.betav ? std::string("betavSolid")
+                                                                    : std::string(pf.type()) + " in this region"));
+                if (wantQr || wantQrNbr) io::refuse("coupledTemperature", where + "useImplicit true with qr/qrNbr");
+                if (r.solid && r.thermo->settings().anisotropic)
+                    io::refuse("coupledTemperature", where + "useImplicit true with an anisotropic solid");
+            }
+            // v2412: the layers' conductance 1/(sum + SMALL), in series with
+            // the neighbour's (v1912: in place of it).
+            c.layersInSeries = io::v2412Dialect();
+            if (resistance > 0)
+                c.contactRes = static_cast<scalar>(c.layersInSeries ? 1 / (resistance + 1e-15) : 1 / resistance);
+            if (resistance > 0 && c.layersInSeries && inertia)
+                io::refuse("coupledTemperature", where + "thicknessLayers with thermalInertia (OpenFOAM v2412 form)");
+            if (c.implicit && resistance > 0)
+                io::refuse("coupledTemperature", where + "useImplicit true with thicknessLayers/kappaLayers");
             for (std::size_t k = 0; k < regions_.size(); ++k)
                 if (regions_[k]->name == mp.sampleRegion) c.nbrRegion = static_cast<int>(k);
             if (c.nbrRegion < 0)
@@ -1673,8 +2051,16 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // in rank order (the patch may be split differently from this
             // one).
             c.gathered = parallel::active();
+            if (mp.sampleMode == "nearestPatchFaceAMI") {
+                setUpAmiCoupling(r, s, c, mp, where);
+                if (pf.type() == fv::humidityCoupledTemperatureType())
+                    io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed on an AMI-mapped wall");
+                r.couplings.push_back(std::move(c));
+                continue;
+            }
             std::vector<Vec3> candidates(Cnbr.begin(), Cnbr.end());
-            if (c.gathered) candidates = parallel::allGathervOf(candidates);
+            std::vector<int> counts;
+            if (c.gathered) candidates = parallel::allGathervOf(candidates, &counts);
             std::vector<label> map(static_cast<std::size_t>(p.size));
             for (label k = 0; k < p.size; ++k) {
                 const Vec3 x = Cme[static_cast<std::size_t>(k)];
@@ -1692,6 +2078,29 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                              " of region " + s.name + " has no faces");
                 map[static_cast<std::size_t>(k)] = c.gathered ? arg : q.start + arg;
             }
+            if (c.gathered && c.implicit) {
+                // v2412 (lduPrimitiveMeshAssembly) assembles one energy
+                // matrix per processor: both sides of every implicitly
+                // coupled face must be on the same processor (the tutorials
+                // decompose before splitMeshRegions, preserving the zones).
+                label first = 0;
+                for (int k = 0; k < parallel::myRank(); ++k) first += counts[static_cast<std::size_t>(k)];
+                bool local = true;
+                for (label& m : map) {
+                    if (m < first || m >= first + q.size) {
+                        local = false;
+                        break;
+                    }
+                    m = q.start + (m - first);
+                }
+                if (parallel::any(!local))
+                    io::refuse("coupledTemperature",
+                               where +
+                                   "useImplicit true where the two sides of a coupled face are on different "
+                                   "processors (decompose so that each implicit wall stays on one processor, "
+                                   "as OpenFOAM v2412 requires)");
+                c.gathered = false;
+            }
             if (c.gathered) {
                 c.nbrFaceHost = std::move(map);
                 c.nbrT.resize(p.size);
@@ -1700,8 +2109,6 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 c.nbrFace.assign(map);
             }
             if (pf.type() == fv::humidityCoupledTemperatureType()) {
-                if (c.gathered)
-                    io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed in decomposed runs");
                 c.humidity = parseHumidityWall(r, i, pd, where);
             }
             r.couplings.push_back(std::move(c));
@@ -1741,7 +2148,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // assembled.
     for (auto& rp : regions_) {
         if (rp->fluid) continue;
-        const fv::volScalarField& T = rp->thermo->T();
+        const fv::volScalarField& T = rp->temperature();
         for (label i = 0; i < T.nPatches(); ++i)
             if (ThermalBaffles1D::isBaffleType(T.patchField(i).type()))
                 io::refuse("thermalBaffle1D", "region " + rp->name + ", patch " + rp->ctx->patches()[i].name +
@@ -1769,7 +2176,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
+        // Conditions coupled to another world read the solid's kappa.
+        if (!r->fluid && !r->film13 && !r->ctx->registry().boundaryKappaEff())
+            r->ctx->registry().setBoundaryKappaEff([this, r] {
+                updateBoundaryKappa(*r);
+                return r->kappaB.clone();
+            });
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
+        if (r->vof) r->vof->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
         if (r->film13) {
             r->film13->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
             r->film13->setAfterThermo([this, r] { refreshFilmKappa(*r); });
@@ -1789,43 +2203,92 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // corrector (the first wall-boiling update sees them).
         if (rp->euler) continue;
         updateCoupledTemperature(*rp, false);
-        rp->thermo->T().correctBoundaryConditions();
+        rp->temperature().correctBoundaryConditions();
     }
+    setUpImplicitEnergy();
     setUpFilmSurfaces();
     createFunctionObjects();
     log_ << "\nStarting time loop\n\n";
 }
 
-// controlDict functions: externalCoupled runs; other function objects are
-// not run in multi-region cases yet (reported as ignored).
+// controlDict functions: externalCoupled runs; function objects with
+// `region <name>` run in that region (fluid regions: by the region's solver;
+// solid regions: probes, volFieldValue, fieldMinMax and fieldExtents of the
+// solid's fields, run by the first fluid region's solver). Other function
+// objects (the default region, two-phase Euler and film regions, other
+// types in solids) are not run (reported as ignored).
 void ChtMultiRegionSolver::createFunctionObjects() {
     const io::Dictionary* fos = case_->control().dict.findDict("functions");
     if (!fos) return;
-    // scalarTransport in a fluid region: run by that region's solver, as a
-    // function object of its own (`functions` holding the region's entries).
+    Region* firstFluid = nullptr;
+    for (auto& r : regions_)
+        if (r->fluid && !firstFluid) firstFluid = r.get();
     std::map<std::string, io::Dictionary> regionFunctions;
-    for (const io::Entry* e : fos->entries()) {
-        if (!e->isDict()) continue;
-        const io::Dictionary& d = e->dict();
-        const std::string type = d.getOrDefault<std::string>("type", "");
-        if (type != "scalarTransport" || !d.found("region")) continue;
-        const std::string region = d.get<std::string>("region");
-        Region* rp = nullptr;
-        for (auto& r : regions_)
-            if (r->name == region) rp = r.get();
-        if (!rp || !rp->fluid)
-            io::refuse("functionObjectRegion",
-                       "functions/" + e->keyword() + ": region " + region + " is not a fluid region of this case");
-        auto copy = std::make_unique<io::Dictionary>(d);
-        copy->remove("region");
+    const auto addTo = [&](const std::string& region, const std::string& name, std::unique_ptr<io::Dictionary> d) {
         auto [it, inserted] = regionFunctions.try_emplace(region, "controlDict");
         if (inserted)
             it->second.add(
                 std::make_unique<io::Entry>("functions", false, std::make_unique<io::Dictionary>("functions")),
                 io::Dictionary::MergeMode::Overwrite);
         it->second.findDict("functions")
-            ->add(std::make_unique<io::Entry>(e->keyword(), false, std::move(copy)),
-                  io::Dictionary::MergeMode::Overwrite);
+            ->add(std::make_unique<io::Entry>(name, false, std::move(d)), io::Dictionary::MergeMode::Overwrite);
+    };
+    std::set<std::string> regionEntries;
+    for (const io::Entry* e : fos->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.getOrDefault<std::string>("type", "");
+        if (!d.found("region") || type == "externalCoupled" || type == "syncObjects") continue;
+        const std::string region = d.get<std::string>("region");
+        if (region == "region0") continue;
+        Region* rp = nullptr;
+        for (auto& r : regions_)
+            if (r->name == region) rp = r.get();
+        if (!rp)
+            io::refuse("functionObjectRegion",
+                       "functions/" + e->keyword() + ": region " + region + " is not a region of this case");
+        if (rp->fluid) {
+            auto copy = std::make_unique<io::Dictionary>(d);
+            copy->remove("region");
+            addTo(region, e->keyword(), std::move(copy));
+        } else if (rp->solid && rp->cs && firstFluid && functionObjects::RegionHost::supports(type)) {
+            // Run by the first fluid region's solver, on the solid's mesh
+            // and fields (regionHostHook below).
+            addTo(firstFluid->name, e->keyword(), std::make_unique<io::Dictionary>(d));
+        } else {
+            // Not run (two-phase Euler and film regions, other types in
+            // solid regions): reported as ignored below.
+            continue;
+        }
+        regionEntries.insert(e->keyword());
+    }
+    for (auto& r : regions_) {
+        if (!r->fluid) continue;
+        r->fluid->regionHostHook = [this](functionObjects::Host& primary,
+                                          const std::string& region) -> functionObjects::Host* {
+            for (auto& o : regions_) {
+                if (o->name != region || !o->solid || !o->cs) continue;
+                auto& h = solidFunctionHosts_[region];
+                if (!h) {
+                    functionObjects::RegionHost::Region rr;
+                    rr.name = region;
+                    rr.mesh = &o->cs->polyMesh();
+                    rr.context = o->ctx;
+                    rr.schemes = o->schemes.get();
+                    rr.cs = o->cs.get();
+                    Region* sr = o.get();
+                    rr.scalar = [sr](const std::string& n) -> const fv::volScalarField* {
+                        if (sr->thermo && n == sr->thermo->T().name()) return &sr->thermo->T();
+                        if (sr->p && n == sr->p->name()) return sr->p;
+                        if (sr->rho && n == sr->rho->name()) return sr->rho.get();
+                        return nullptr;
+                    };
+                    h = std::make_unique<functionObjects::RegionHost>(primary, std::move(rr));
+                }
+                return h.get();
+            }
+            return nullptr;
+        };
     }
     for (auto& [region, dict] : regionFunctions) {
         for (auto& r : regions_)
@@ -1836,15 +2299,27 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         const io::Dictionary& d = e->dict();
         const std::string type = d.getOrDefault<std::string>("type", "");
         if (d.found("enabled") && !d.get<bool>("enabled")) continue;
-        if (type == "scalarTransport" && d.found("region")) {
+        if (regionEntries.count(e->keyword())) {
             for (const io::Entry* k : d.entries()) k->markUsed();
+            continue;
+        }
+        if (type == "syncObjects") {
+            // v2412 syncObjects: the multi-world database exchange after
+            // every time step (as the other solvers' function objects).
+            const std::string root = d.getOrDefault<std::string>("root", "");
+            if (!root.empty())
+                io::refuse("functionObjects",
+                           "functions/" + e->keyword() + ": syncObjects root " + root + " (the time database only)");
+            for (const io::Entry* k : d.entries()) k->markUsed();
+            syncObjects_ = true;
             continue;
         }
         if (type != "externalCoupled") {
             io::notices().ignored(*fos, e->keyword(),
                                   "function object " + e->keyword() + " (" + type +
-                                      "): function objects other than externalCoupled are not run in "
-                                      "multi-region cases yet");
+                                      "): multi-region cases run externalCoupled, function objects of a "
+                                      "fluid region, and probes, volFieldValue, fieldMinMax and fieldExtents "
+                                      "of a solid region");
             continue;
         }
         if (external_)
@@ -1861,7 +2336,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             a.owner = rp.get();
             a.field = [](void* owner, const std::string& n) -> fv::volScalarField* {
                 Region& r = *static_cast<Region*>(owner);
-                if (n == r.thermo->T().name()) return &r.thermo->T();
+                if (n == r.temperature().name()) return &r.temperature();
                 return const_cast<fv::volScalarField*>(r.ctx->registry().scalarField(n));
             };
             access.push_back(std::move(a));
@@ -1874,7 +2349,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
 ChtMultiRegionSolver::~ChtMultiRegionSolver() { fv::setRegionCouplingActive(false); }
 
 const fv::volScalarField& ChtMultiRegionSolver::T(int i) const {
-    return regions_[static_cast<std::size_t>(i)]->thermo->T();
+    return regions_[static_cast<std::size_t>(i)]->temperature();
 }
 
 std::string ChtMultiRegionSolver::num(double x) const {
@@ -1893,9 +2368,20 @@ void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
     // OpenFOAM 13 film: kappa is the thermo's stored field, set when the
     // thermo is corrected (refreshFilmKappa), not at the current wall T.
     if (r.film13) return;
+    if (r.vof) {
+        r.vof->kappaEffBoundary(r.kappaB);
+        return;
+    }
     const fv::volScalarField* at = r.fluid ? r.fluid->alphat() : nullptr;
+    if (r.fluid && r.fluid->keepsThermoCp()) {
+        // OpenFOAM 13: kappaEff = kappa + Cp alphat of the thermo's stored
+        // fields (set at the last thermo correct, not at the current wall T).
+        storedKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->alpha().boundary().data(),
+                          r.fluid->thermoCpBoundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
+        return;
+    }
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
-                        r.thermo->T().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
+                        r.temperature().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
 }
 
 struct ChtMultiRegionSolver::FilmSurfaceLink {
@@ -1905,6 +2391,10 @@ struct ChtMultiRegionSolver::FilmSurfaceLink {
     Array<label> toFluid;  // per film surface face: the fluid face
     Array<label> toFilm;   // per fluid patch face: the film surface face
     scalar Cs = 0;
+    // OpenFOAM 13 filmCloudTransfer: the fluid region's cloud puts its
+    // parcels on this film (host copies of the face maps).
+    bool cloud = false;
+    std::vector<label> toFluidH, toFilmH;
 };
 
 namespace {
@@ -2000,9 +2490,171 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     pf.touch();
                 });
             }
+            // filmCloudTransfer: the film patch of the fluid's cloud.
+            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch) {
+                lagrangian::KinematicCloud* c = s->pimple->foundationCloud();
+                if (c && c->surfaceFilmModel()) {
+                    if (c->filmAttached())
+                        io::refuse("filmCloudTransfer", where + ": a cloud next to more than one film patch");
+                    c->attachFilm({q.name});
+                    link->cloud = true;
+                    link->toFluidH = link->toFluid.toHost();
+                    link->toFilmH = link->toFilm.toHost();
+                }
+            }
             filmLinks_.push_back(std::move(link));
         }
     }
+    for (auto& rp : regions_)
+        if (rp->pimple)
+            if (lagrangian::KinematicCloud* c = rp->pimple->foundationCloud())
+                if (c->surfaceFilmModel() && !c->filmAttached())
+                    io::refuse("filmCloudTransfer", "region " + rp->name +
+                                                        ": the cloud's cloudFilmTransfer has no film region with a "
+                                                        "filmCloudTransfer fvModel next to it");
+}
+
+// clouds::correct of the fluid region of a film link with a cloud:
+// CloudFilmTransfer::cacheFilmFields (the film thickness and the carrier
+// velocity on the film patch), the cloud's evolve, then the parcels it put
+// on the film as the film's sources (filmCloudTransfer).
+void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
+    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : nullptr;
+    if (!c) return;
+    FilmSurfaceLink* L = nullptr;
+    for (auto& l : filmLinks_)
+        if (l->cloud && l->fluid == &r) L = l.get();
+    const Patch* fp = nullptr;
+    if (L) {
+        Region& f = *L->film;
+        fp = &r.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
+        const std::vector<label>& fOwner = f.film13->polyMeshRef().owner;
+        const std::vector<scalar> dI = f.film13->delta().internal().toHost();
+        std::vector<scalar> delta(static_cast<std::size_t>(fp->size));
+        for (label k = 0; k < fp->size; ++k) {
+            const label sf = L->toFilmH[static_cast<std::size_t>(k)];
+            delta[static_cast<std::size_t>(k)] = dI[static_cast<std::size_t>(fOwner[static_cast<std::size_t>(sf)])];
+        }
+        const std::vector<Vec3> Ub = r.fluid->U().boundary().toHost();
+        std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
+        for (label k = 0; k < fp->size; ++k)
+            Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
+        c->setFilmState(delta, Uw);
+        if (f.film13->ejecting()) {
+            // cacheFilmFields: the film's ejected parcels of its last
+            // ejection correct, mapped to the cloud's patch faces.
+            const IsothermalFilmSolver::Ejected e = f.film13->ejectedToCloud();
+            const label sStart = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)].start;
+            std::vector<lagrangian::KinematicCloud::FilmEject> fe(static_cast<std::size_t>(fp->size));
+            for (label k = 0; k < fp->size; ++k) {
+                const auto j = static_cast<std::size_t>(L->toFilmH[static_cast<std::size_t>(k)] - sStart);
+                fe[static_cast<std::size_t>(k)] =
+                    lagrangian::KinematicCloud::FilmEject{e.mass[j], e.d[j], e.rho[j], e.T[j], e.Cp[j], e.U[j]};
+            }
+            c->setFilmEjection(std::move(fe));
+        }
+    }
+    r.pimple->evolveFoundationCloud();
+    if (!L) return;
+    // parcelFromCloud sums per fluid patch face; the film takes them over
+    // the faces' areas (fromNeighbour).
+    std::vector<double> m(static_cast<std::size_t>(fp->size), 0.0), e(m);
+    std::vector<Vec3> u(static_cast<std::size_t>(fp->size), Vec3{});
+    for (const lagrangian::KinematicCloud::FilmHit& h : c->takeFilmHits()) {
+        const auto k = static_cast<std::size_t>(h.patchFace);
+        m[k] += h.mass;
+        e[k] += h.energy;
+        u[k] = u[k] + h.momentum;
+    }
+    Region& f = *L->film;
+    const Patch& sp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
+    const MeshGeometry& g = r.ctx->mesh().hostGeometry();
+    std::vector<scalar> mA(static_cast<std::size_t>(sp.size)), eA(mA);
+    std::vector<Vec3> uA(static_cast<std::size_t>(sp.size));
+    for (label k = 0; k < sp.size; ++k) {
+        const label ff = L->toFluidH[static_cast<std::size_t>(k)];
+        const auto j = static_cast<std::size_t>(ff - fp->start);
+        const Vec3 a = g.faceAreas[static_cast<std::size_t>(ff)];
+        const scalar magSf = mag(a);
+        mA[static_cast<std::size_t>(k)] = scalar(m[j]) / magSf;
+        eA[static_cast<std::size_t>(k)] = scalar(e[j]) / magSf;
+        uA[static_cast<std::size_t>(k)] = u[j] / magSf;
+    }
+    f.film13->setCloudTransfer(mA, uA, eA);
+}
+
+// sampleMode nearestPatchFaceAMI between regions (v2412 mappedPatchBase):
+// the neighbour patch's faces (of every processor, in rank order) and the
+// faceAreaWeightAMI weights of those each face overlaps. The coupling then
+// runs the gathered update with the weighted sums of the neighbour's
+// face-cell T, kappa*deltaCoeffs and qr.
+void ChtMultiRegionSolver::setUpAmiCoupling(Region& r, Region& s, Coupling& c, const PatchMapping& mp,
+                                            const std::string& where) {
+    if (mp.amiMethod != "faceAreaWeightAMI")
+        io::refuse("mappedSampleMode", where + "AMIMethod " + mp.amiMethod + " (faceAreaWeightAMI is supported)");
+    if (mp.amiLowWeightCorrection > 0) io::refuse("mappedSampleMode", where + "lowWeightCorrection");
+    if (mp.amiReverse) io::refuse("mappedSampleMode", where + "reverseTarget/flipNormals true");
+    if (c.twoPhase || c.thermalInertia || c.implicit || r.film13 || s.film13)
+        io::refuse("coupledTemperature", where + "sampleMode nearestPatchFaceAMI with " +
+                                             (c.twoPhase         ? std::string("two-phase Euler regions")
+                                              : c.thermalInertia ? std::string("thermalInertia")
+                                              : c.implicit       ? std::string("useImplicit true")
+                                                                 : std::string("film regions")));
+    auto polyMeshOf = [](Region& x) -> const PolyMesh* {
+        if (x.solid) return x.cs ? &x.cs->polyMesh() : nullptr;
+        return x.fluid ? &x.fluid->polyMeshRef() : nullptr;
+    };
+    const PolyMesh* me = polyMeshOf(r);
+    const PolyMesh* nb = polyMeshOf(s);
+    if (!me || !nb)
+        io::refuse("mappedSampleMode", where + "sampleMode nearestPatchFaceAMI next to this kind of region");
+    auto faces = [](const PolyMesh& m, const Patch& q) {
+        std::vector<double> out;
+        for (label i = 0; i < q.size; ++i) {
+            const label f = q.start + i;
+            out.push_back(static_cast<double>(m.faceSize(f)));
+            for (label k = 0; k < m.faceSize(f); ++k) {
+                const Vec3& x = m.points[static_cast<std::size_t>(m.face(f)[k])];
+                out.insert(out.end(), {double(x.x), double(x.y), double(x.z)});
+            }
+        }
+        return out;
+    };
+    auto unpack = [](const std::vector<double>& in) {
+        std::vector<std::vector<Vec3>> out;
+        for (std::size_t at = 0; at < in.size();) {
+            const auto n = static_cast<std::size_t>(in[at++]);
+            std::vector<Vec3> poly;
+            for (std::size_t k = 0; k < n; ++k, at += 3)
+                poly.push_back(Vec3{scalar(in[at]), scalar(in[at + 1]), scalar(in[at + 2])});
+            out.push_back(std::move(poly));
+        }
+        return out;
+    };
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+    const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+    std::vector<double> tgt = faces(*nb, q);
+    if (parallel::active()) tgt = parallel::allGathervOf(tgt);
+    FaceAreaWeightControls ctl;
+    ctl.requireMatch = mp.amiRequireMatch;
+    ctl.maxDistance2 = mp.amiMaxDistance2;
+    ctl.minCosAngle = mp.amiMinCosAngle;
+    FaceAreaWeights w = faceAreaWeights(unpack(faces(*me, p)), unpack(tgt), ctl);
+    // (requireMatch false: an uncovered face takes zero neighbour values,
+    // as OpenFOAM's weighted sum.)
+    if (mp.amiRequireMatch)
+        for (label k = 0; k < p.size; ++k)
+            if (w.offsets[static_cast<std::size_t>(k)] == w.offsets[static_cast<std::size_t>(k) + 1])
+                throw std::runtime_error(where + "face " + std::to_string(k) + " overlaps no face of patch " + q.name +
+                                         " of region " + s.name + " (sampleMode nearestPatchFaceAMI)");
+    c.ami = true;
+    c.gathered = true;
+    c.amiOffsets = std::move(w.offsets);
+    c.amiFaces = std::move(w.faces);
+    c.amiWeights = std::move(w.weights);
+    c.nbrFaceHost.assign(static_cast<std::size_t>(p.size), 0);
+    c.nbrT.resize(p.size);
+    c.nbrKDelta.resize(p.size);
 }
 
 std::vector<Vec3> ChtMultiRegionSolver::mappingCentres(Region& r, label patchi) const {
@@ -2026,7 +2678,7 @@ std::vector<Vec3> ChtMultiRegionSolver::mappingCentres(Region& r, label patchi) 
 
 void ChtMultiRegionSolver::refreshFilmKappa(Region& r) {
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
-                        r.thermo->T().boundary().data(), nullptr, r.kappaB.data());
+                        r.temperature().boundary().data(), nullptr, r.kappaB.data());
 }
 
 // Density on the boundary faces (thermalInertia): the solid's rho, the
@@ -2101,7 +2753,7 @@ std::shared_ptr<cht_detail::HumidityWall> ChtMultiRegionSolver::parseHumidityWal
     if (pd.found("thickness")) {
         // Initial water film: mass = thickness rho_l(1e5 Pa, T) |Sf|.
         const std::vector<double> th = io::readPatchEntry(pd, "thickness", 1, m);
-        const std::vector<scalar> Tb = r.thermo->T().boundary().toHost();
+        const std::vector<scalar> Tb = r.temperature().boundary().toHost();
         const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
         const label b0 = p.start - r.ctx->nInternalFaces();
         const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
@@ -2114,11 +2766,13 @@ std::shared_ptr<cht_detail::HumidityWall> ChtMultiRegionSolver::parseHumidityWal
 
 cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, label patchi) {
     const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
-    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(patchi)].dict;
     const std::string where = "region " + r.name + ", patch " + p.name + ": ";
     const std::size_t n = static_cast<std::size_t>(p.size);
     cht_detail::ExternalWall w;
     w.patch = patchi;
+    if (r.thermo->T().patchField(patchi).type() == fv::foundationExternalTemperatureType())
+        return parseFoundationExternalWall(r, patchi);
     const std::string own = r.solid ? "solidThermo" : "fluidThermo";
     const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
     if (kappaMethod != own)
@@ -2173,9 +2827,61 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
     return w;
 }
 
-cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
+namespace {
+// OpenFOAM 13 externalTemperature settings of patch `patchi` (dictionary pd).
+cht_detail::ExternalWall readFoundationExternalWall(const fv::FvContext& ctx, const io::Dictionary& pd, label patchi,
+                                                    const std::string& where) {
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    const std::size_t n = static_cast<std::size_t>(p.size);
+    cht_detail::ExternalWall w;
+    w.patch = patchi;
+    w.foundation = true;
+    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+    for (label k = 0; k < p.size; ++k) w.area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
+    w.area = parallel::sum(w.area);
+    if (pd.found("Q")) w.Qfn = fv::Function1<scalar>::New("Q", pd);
+    if (pd.found("q")) w.qfn = fv::Function1<scalar>::New("q", pd);
+    if (pd.found("h")) w.hfn = fv::Function1<scalar>::New("h", pd);
+    if (pd.found("emissivity")) {
+        w.haveEmissivity = true;
+        w.emissivity = static_cast<scalar>(pd.get<double>("emissivity"));
+        if (w.emissivity < 0 || w.emissivity > 1) throw std::runtime_error(where + "emissivity must be in 0..1");
+    }
+    if (w.hfn || pd.found("emissivity")) w.Ta = fv::Function1<scalar>::New("Ta", pd);
+    if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
+        if (pd.found("emissivity"))
+            throw std::runtime_error(where + "emissivity and thicknessLayers/kappaLayers are incompatible");
+        const std::vector<double> t = pd.get<std::vector<double>>("thicknessLayers");
+        const std::vector<double> k = pd.get<std::vector<double>>("kappaLayers");
+        if (t.size() != k.size()) throw std::runtime_error(where + "thicknessLayers and kappaLayers differ in length");
+        double res = 0;
+        for (std::size_t j = 0; j < t.size(); ++j) res += t[j] / k[j];
+        w.solidRes = static_cast<scalar>(res);
+    }
+    w.relaxation = static_cast<scalar>(pd.getOrDefault<double>("relaxation", 1));
+    w.qrRelaxation = static_cast<scalar>(pd.getOrDefault<double>("qrRelaxation", 1));
+    if (pd.found("qr")) {
+        const std::string qr = pd.get<std::string>("qr");
+        if (qr != "qr") io::refuse("externalTemperature", where + "qr " + qr + " (qr is supported)");
+        w.wantQr = true;
+        std::vector<double> prev(n, 0.0);
+        if (pd.found("qrPrevious")) prev = io::readPatchEntry(pd, "qrPrevious", 1, n);
+        w.qrPrevious.assign(std::vector<scalar>(prev.begin(), prev.end()));
+    }
+    return w;
+}
+}  // namespace
+
+cht_detail::ExternalWall ChtMultiRegionSolver::parseFoundationExternalWall(Region& r, label patchi) {
     const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
     const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    return readFoundationExternalWall(*r.ctx, pd, patchi,
+                                      "region " + r.name + ", patch " + p.name + ": externalTemperature: ");
+}
+
+cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
+    const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(patchi)].dict;
     const std::string where = "region " + r.name + ", patch " + p.name + ": ";
     const std::string own = r.solid ? "solidThermo" : "fluidThermo";
     const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
@@ -2192,7 +2898,7 @@ cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, 
 }
 
 void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWalls) {
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     if (r.couplings.empty() && r.externalWalls.empty() && r.lumpedWalls.empty()) return;
     updateBoundaryKappa(r);
     for (cht_detail::LumpedMassWall& w : r.lumpedWalls) {
@@ -2213,6 +2919,19 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
         if (mp.size() == 0) continue;
         const scalar Ta = w.Ta ? static_cast<scalar>(w.Ta->value(time_->value())) : scalar(0);
+        if (w.foundation) {
+            const double t = time_->value();
+            scalar q0 = 0;
+            if (w.Qfn) q0 += static_cast<scalar>(w.Qfn->value(t)) / w.area;
+            if (w.qfn) q0 += static_cast<scalar>(w.qfn->value(t));
+            const scalar h = w.hfn ? static_cast<scalar>(w.hfn->value(t)) : scalar(0);
+            foundationExternalWallKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), T.boundary().data(), T.internal().data(),
+                w.Qfn || w.qfn, q0, w.qr ? w.qr->boundary().data() : nullptr, w.qrRelaxation, w.qrPrevious.data(),
+                w.hfn || w.haveEmissivity, h, w.emissivity, static_cast<scalar>(stefanBoltzmann()), Ta, w.solidRes,
+                w.relaxation, mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+            continue;
+        }
         externalWallKernel(mp.size(), mp.start(), r.ctx->mesh().view(), static_cast<int>(w.mode), r.kappaB.data(),
                            T.boundary().data(), w.Qflux, w.q.data(), w.h.data(), Ta, w.solidRes, w.emissivity,
                            static_cast<scalar>(stefanBoltzmann()), w.qr ? w.qr->boundary().data() : nullptr,
@@ -2232,44 +2951,133 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
         }
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
         Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+        if (c.implicit) {
+            if (c.TpPrev.size() != mp.size()) c.TpPrev = Array<scalar>(mp.size());
+            const scalar* tb = T.boundary().data() + mp.boundaryStart();
+            scalar* tp = c.TpPrev.data();
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { tp[k] = tb[k]; });
+        }
         if (c.gathered) {
             // Every processor contributes its sample patch faces, also when
             // its own part of this patch is empty.
             updateBoundaryKappa(s);
             const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
-            Array<scalar> Tq(q.size), Kq(q.size);
-            sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.thermo->T().internal().data(),
-                              s.thermo->T().boundary().data(), c.contactRes > 0, Tq.data(), Kq.data());
-            const std::vector<scalar> Tall = parallel::allGathervOf(Tq.toHost());
-            const std::vector<scalar> Kall = parallel::allGathervOf(Kq.toHost());
-            std::vector<scalar> Qall;
-            if (c.qrNbr) {
-                const std::vector<scalar> qb = c.qrNbr->boundary().toHost();
-                const label b0 = q.start - s.ctx->nInternalFaces();
-                Qall = parallel::allGathervOf(std::vector<scalar>(qb.begin() + b0, qb.begin() + b0 + q.size));
+            // The sampled columns, side by side in one array: one copy to
+            // the host and one gather (each processor's block holds its
+            // columns in turn).
+            // thermalInertia also: the neighbour's cell and wall
+            // temperatures, kappa deltaCoeffs and wall heat capacity.
+            const label nq = q.size;
+            const int nCol = 2 + (c.qrNbr ? 1 : 0) + (c.thermalInertia ? 4 : 0);
+            Array<scalar> cols(nCol * nq);
+            scalar* col = cols.data();
+            sampleFacesKernel(nq, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.temperature().internal().data(),
+                              s.temperature().boundary().data(), c.contactRes > 0 && !c.layersInSeries, col, col + nq);
+            int next = 2;
+            const int qCol = c.qrNbr ? next++ : -1;
+            if (c.qrNbr)
+                copyPatchKernel(nq, q.start - s.ctx->nInternalFaces(), c.qrNbr->boundary().data(), col + qCol * nq);
+            const int iCol = c.thermalInertia ? next : -1;
+            if (c.thermalInertia) {
+                sampleFacesKernel(nq, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.temperature().internal().data(),
+                                  s.temperature().boundary().data(), false, col + iCol * nq, col + (iCol + 2) * nq);
+                copyPatchKernel(nq, q.start - s.ctx->nInternalFaces(), s.temperature().boundary().data(),
+                                col + (iCol + 1) * nq);
+                wallHeatCapacityKernel(nq, q.start, s.ctx->mesh().view(), s.thermo->mixtureView(),
+                                       s.p->boundary().data(), s.temperature().boundary().data(), wallDensity(s),
+                                       col + (iCol + 3) * nq);
             }
+            std::vector<int> counts;
+            const std::vector<scalar> all = parallel::allGathervOf(cols.toHost(), &counts);
+            std::vector<std::vector<scalar>> gathered(static_cast<std::size_t>(nCol));
+            {
+                std::size_t at = 0;
+                for (const int n : counts) {
+                    const std::size_t m = static_cast<std::size_t>(n / nCol);
+                    for (int j = 0; j < nCol; ++j) {
+                        auto& g = gathered[static_cast<std::size_t>(j)];
+                        g.insert(g.end(), all.begin() + static_cast<std::ptrdiff_t>(at + j * m),
+                                 all.begin() + static_cast<std::ptrdiff_t>(at + (j + 1) * m));
+                    }
+                    at += static_cast<std::size_t>(n);
+                }
+            }
+            const std::vector<scalar>& Tall = gathered[0];
+            const std::vector<scalar>& Kall = gathered[1];
+            const std::vector<scalar> Qall = c.qrNbr ? gathered[static_cast<std::size_t>(qCol)] : std::vector<scalar>{};
+            std::vector<scalar> iTC, iTB, iKD, iM;
+            if (c.thermalInertia) {
+                iTC = gathered[static_cast<std::size_t>(iCol)];
+                iTB = gathered[static_cast<std::size_t>(iCol + 1)];
+                iKD = gathered[static_cast<std::size_t>(iCol + 2)];
+                iM = gathered[static_cast<std::size_t>(iCol + 3)];
+            }
+            // wallDensity fills processor ghosts on first use (collective).
+            const scalar* rhoMeW = c.thermalInertia ? wallDensity(r) : nullptr;
             if (mp.size() == 0) continue;
             std::vector<scalar> Tf(c.nbrFaceHost.size()), Kf(c.nbrFaceHost.size()), Qf(Qall.empty() ? 0 : Tf.size());
-            for (std::size_t k = 0; k < Tf.size(); ++k) {
-                Tf[k] = Tall[static_cast<std::size_t>(c.nbrFaceHost[k])];
-                Kf[k] = Kall[static_cast<std::size_t>(c.nbrFaceHost[k])];
-                if (!Qall.empty()) Qf[k] = Qall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+            if (c.ami) {
+                // AMI: each face takes the weighted sum over the neighbour
+                // faces it overlaps (AMIInterpolation::interpolateToSource).
+                for (std::size_t k = 0; k < Tf.size(); ++k) {
+                    scalar t = 0, kd = 0, q = 0;
+                    for (label e = c.amiOffsets[k]; e < c.amiOffsets[k + 1]; ++e) {
+                        const std::size_t j = static_cast<std::size_t>(c.amiFaces[static_cast<std::size_t>(e)]);
+                        const scalar w = static_cast<scalar>(c.amiWeights[static_cast<std::size_t>(e)]);
+                        t += w * Tall[j];
+                        kd += w * Kall[j];
+                        if (!Qall.empty()) q += w * Qall[j];
+                    }
+                    Tf[k] = t;
+                    Kf[k] = kd;
+                    if (!Qall.empty()) Qf[k] = q;
+                }
+            } else {
+                for (std::size_t k = 0; k < Tf.size(); ++k) {
+                    Tf[k] = Tall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+                    Kf[k] = Kall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+                    if (!Qall.empty()) Qf[k] = Qall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+                }
             }
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) c.nbrQr.assign(Qf);
-            coupledTemperatureGatheredKernel(
-                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.nbrT.data(),
-                c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr, c.qrNbr ? c.nbrQr.data() : nullptr,
-                mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
+                                             c.qr ? c.qr->boundary().data() : nullptr,
+                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data());
+            if (c.thermalInertia) {
+                // As below (AMI is refused with thermalInertia at setup).
+                if (c.toldIndex != time_->timeIndex()) {
+                    copyPatchKernel(mp.size(), mp.start() - r.ctx->nInternalFaces(), T.boundary().data(),
+                                    c.Told.data());
+                    c.toldIndex = time_->timeIndex();
+                }
+                const std::size_t nf = c.nbrFaceHost.size();
+                std::vector<scalar> tc(nf), tb(nf), kd(nf), m(nf);
+                for (std::size_t k = 0; k < nf; ++k) {
+                    const std::size_t j = static_cast<std::size_t>(c.nbrFaceHost[k]);
+                    tc[k] = iTC[j];
+                    tb[k] = iTB[j];
+                    kd[k] = iKD[j];
+                    m[k] = iM[j];
+                }
+                Array<scalar> dTC(tc), dTB(tb), dKD(kd), dM(m);
+                coupledInertiaGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.thermo->mixtureView(),
+                                             r.p->boundary().data(), T.boundary().data(), rhoMeW, r.kappaB.data(),
+                                             c.contactRes, dTC.data(), dTB.data(), dKD.data(), dM.data(), c.Told.data(),
+                                             scalar(1) / static_cast<scalar>(time_->deltaT()), mp.refValue().data(),
+                                             mp.valueFraction().data());
+            }
             continue;
         }
         if (mp.size() == 0) continue;
         updateBoundaryKappa(s);
-        const fv::volScalarField& Tn = s.thermo->T();
+        const fv::volScalarField& Tn = s.temperature();
         coupledTemperatureKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), r.kappaB.data(),
-                                 s.kappaB.data(), c.contactRes, Tn.internal().data(), Tn.boundary().data(),
-                                 c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                                 s.kappaB.data(), c.contactRes, c.layersInSeries, Tn.internal().data(),
+                                 Tn.boundary().data(), c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
                                  c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
                                  mp.refGrad().data(), mp.valueFraction().data());
         if (c.thermalInertia) {
@@ -2292,11 +3100,56 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
 
 void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     cht_detail::HumidityWall& h = *c.humidity;
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
     const label n = mp.size();
-    if (n == 0) return;
     Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+    // The fluid side's coupling back to this wall (solid side: its water's
+    // heat capacity and latent heat).
+    const Coupling* back = nullptr;
+    if (!h.fluid)
+        for (const Coupling& x : s.couplings)
+            if (x.nbrPatch == c.patch && regions_[static_cast<std::size_t>(x.nbrRegion)].get() == &r) back = &x;
+    const bool backFluid = back && back->humidity && back->humidity->fluid;
+    // Decomposed runs (gathered coupling): every processor's neighbour-side
+    // values, in the rank order of nbrFaceHost, also from processors whose
+    // part of this wall is empty.
+    std::vector<scalar> gK, gKDelta, gT;
+    std::vector<double> gMpCp, gDmHfg;
+    if (c.gathered) {
+        updateBoundaryKappa(s);
+        const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+        Array<scalar> Tq(q.size), KDq(q.size), Kq(q.size);
+        sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.temperature().internal().data(),
+                          s.temperature().boundary().data(), false, Tq.data(), KDq.data());
+        copyPatchKernel(q.size, q.start - s.ctx->nInternalFaces(), s.kappaB.data(), Kq.data());
+        const std::vector<scalar> Tall = parallel::allGathervOf(Tq.toHost());
+        const std::vector<scalar> KDall = parallel::allGathervOf(KDq.toHost());
+        const std::vector<scalar> Kall = parallel::allGathervOf(Kq.toHost());
+        std::vector<double> mpAll, dmAll;
+        if (!h.fluid) {
+            const std::size_t qn = static_cast<std::size_t>(q.size);
+            mpAll = parallel::allGathervOf(backFluid ? back->humidity->mpCpTp : std::vector<double>(qn, 0.0));
+            dmAll = parallel::allGathervOf(backFluid ? back->humidity->dmHfg : std::vector<double>(qn, 0.0));
+        }
+        if (n == 0) {
+            // The film thickness is written by every processor once the
+            // wall has been updated (a collective write).
+            h.toldIndex = time_->timeIndex();
+            return;
+        }
+        for (label j : c.nbrFaceHost) {
+            const std::size_t g = static_cast<std::size_t>(j);
+            gT.push_back(Tall[g]);
+            gKDelta.push_back(KDall[g]);
+            gK.push_back(Kall[g]);
+            if (!h.fluid) {
+                gMpCp.push_back(mpAll[g]);
+                gDmHfg.push_back(dmAll[g]);
+            }
+        }
+    }
+    if (n == 0) return;
     updateBoundaryKappa(s);
     const FvMeshView me = r.ctx->mesh().view();
     const label start = mp.start();
@@ -2312,9 +3165,13 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     const std::vector<scalar> K = a.toHost();
     patchDeltaCoeffsKernel(n, start, me, dcA.data());
     const std::vector<scalar> dc = dcA.toHost();
-    neighbourFacesKernel(n, s.ctx->mesh().view(), c.nbrFace.data(), s.kappaB.data(), s.thermo->T().internal().data(),
-                         KnA.data(), dcnA.data(), TnA.data());
-    const std::vector<scalar> nbrK = KnA.toHost(), nbrDc = dcnA.toHost(), nbrIntFld = TnA.toHost();
+    if (!c.gathered)
+        neighbourFacesKernel(n, s.ctx->mesh().view(), c.nbrFace.data(), s.kappaB.data(),
+                             s.temperature().internal().data(), KnA.data(), dcnA.data(), TnA.data());
+    // (gathered: nbrDc unused, KDeltaNbr comes as gKDelta)
+    const std::vector<scalar> nbrK = c.gathered ? gK : KnA.toHost(),
+                              nbrDc = c.gathered ? std::vector<scalar>() : dcnA.toHost(),
+                              nbrIntFld = c.gathered ? gT : TnA.toHost();
     // The wall temperature of the previous time step (T.oldTime()).
     if (h.toldIndex != time_->timeIndex()) {
         for (std::size_t k = 0; k < m; ++k) h.Told[k] = Tp[k];
@@ -2325,7 +3182,7 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     for (std::size_t k = 0; k < m; ++k) {
         magSf[k] = mag(Sf[static_cast<std::size_t>(start) + k]);
         myKDelta[k] = K[k] * dc[k];
-        KDeltaNbr[k] = nbrK[k] * nbrDc[k];
+        KDeltaNbr[k] = c.gathered ? gKDelta[k] : nbrK[k] * nbrDc[k];
     }
     if (h.fluid) {
         const double dt = time_->deltaT();
@@ -2414,11 +3271,11 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     }
     // The fluid side's water: its heat capacity and latent heat.
     std::vector<double> mpCpTpNbr(m, 0.0), dmHfgNbr(m, 0.0);
-    if (!h.fluid) {
-        const Coupling* back = nullptr;
-        for (const Coupling& x : s.couplings)
-            if (x.nbrPatch == c.patch && regions_[static_cast<std::size_t>(x.nbrRegion)].get() == &r) back = &x;
-        if (back && back->humidity && back->humidity->fluid) {
+    if (!h.fluid && c.gathered) {
+        mpCpTpNbr = gMpCp;
+        dmHfgNbr = gDmHfg;
+    } else if (!h.fluid) {
+        if (backFluid) {
             const label q0 = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)].start;
             const std::vector<label> nf = c.nbrFace.toHost();
             for (std::size_t k = 0; k < m; ++k) {
@@ -2490,7 +3347,7 @@ void twoPhaseFluidSideKernel(label n, label s0, const FvMeshView me, const FvMes
 }  // namespace
 
 void ChtMultiRegionSolver::updateTwoPhaseCoupling(Region& r, Coupling& c) {
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
     Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
     if (c.gathered)
@@ -2510,7 +3367,7 @@ void ChtMultiRegionSolver::updateTwoPhaseCoupling(Region& r, Coupling& c) {
         r.euler->wallPhaseData(c.liquid, c.patch, aL, kL, TL);
         r.euler->wallPhaseData(c.vapour, c.patch, aV, kV, TV);
         twoPhaseFluidSideKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), c.nbrFace.data(),
-                                s.kappaB.data(), s.thermo->T().internal().data(), aL.data(), kL.data(), aV.data(),
+                                s.kappaB.data(), s.temperature().internal().data(), aL.data(), kL.data(), aV.data(),
                                 kV.data(), TV.data(), mp.refValue().data(), mp.refGrad().data(),
                                 mp.valueFraction().data());
     }
@@ -2527,6 +3384,65 @@ fv::volSymmTensorField ChtMultiRegionSolver::anisotropicAlpha(Region& r) {
     return a;
 }
 
+void ChtMultiRegionSolver::setUpSolidMotion(Region& r, const std::string& startTime, double t0) {
+    // v2412 solidFoam on a moving mesh: a motion solver of the region's
+    // points (velocityComponentLaplacian, displacementLaplacian, ...).
+    const fv::MeshMotion& mo = *r.motion;
+    if (parallel::active()) io::refuse("dynamicMesh", "solidFoam on a moving mesh in decomposed runs");
+    if (mo.list() || mo.multi() || mo.bodyMotion() || mo.overset() || mo.interfaceTracking() || mo.topoChanger())
+        io::refuse("dynamicMesh", "solidFoam on a moving mesh: " + mo.description() +
+                                      " (a single motion solver or solid-body motion is supported)");
+    if (r.betav) io::refuse("dynamicMesh", "solidFoam on a moving mesh with betavSolid");
+    const PolyMesh& pm = r.cs->readMesh();
+    r.moved = std::make_unique<PolyMesh>(pm);
+    if (t0 != 0) {
+        const std::string f = r.cs->dataDir() + "/" + startTime + "/polyMesh/points";
+        if (!io::fileExists(f)) io::refuse("dynamicMesh", "restarting a solidFoam mesh-motion run needs " + f);
+        r.moved->points = io::readPoints(f);
+    }
+    if (!mo.solidBody()) r.lapMotion = LaplacianMotion::New(*r.ctx, *r.moved, pm.points, *r.cs, startTime, mo);
+    r.meshPhi = Array<scalar>(r.ctx->nFaces());
+    r.meshPhi.assign(std::vector<scalar>(static_cast<std::size_t>(r.ctx->nFaces()), scalar(0)));
+    const io::Dictionary& sol = r.cs->fvSolution();
+    const io::Dictionary* algo = sol.findDict("SIMPLE") ? sol.findDict("SIMPLE") : sol.findDict("PIMPLE");
+    if (algo) {
+        r.meshFluxCorr = algo->getOrDefault<bool>("meshFluxCorrection", false);
+        moveMeshOuterCorrectors_ = algo->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+        if (algo->getOrDefault<bool>("checkMeshCourantNo", false))
+            io::refuse("dynamicMesh", "solidFoam checkMeshCourantNo true");
+        for (const char* k : {"correctPhi"}) (void)algo->findEntry(k);
+    }
+    log_ << "Mesh motion: " << (r.lapMotion ? r.lapMotion->description() : mo.description()) << "\n\n";
+}
+
+void ChtMultiRegionSolver::moveSolidMesh(Region& r, bool finalIter) {
+    const double dt = time_->deltaT();
+    const bool newStep = r.motionTimeIndex != time_->timeIndex();
+    if (newStep) {
+        r.stepStartPoints = r.moved->points;
+        r.motionTimeIndex = time_->timeIndex();
+    }
+    if (r.lapMotion) {
+        MotionSolveServices services;
+        services.solver = [&r](const std::string& name) -> linalg::LinearSolver& { return r.linearSolver(name); };
+        services.log = [this](const std::vector<linalg::SolverPerformance>& perf) {
+            for (const auto& p : perf) log_ << p.str(std::max(1, case_->control().writePrecision)) << "\n";
+        };
+        services.deltaT0 = time_->deltaT0();
+        r.moved->points = r.lapMotion->newPoints(*r.moved, time_->value(), dt, *r.schemes, finalIter, services);
+    } else {
+        r.moved->points = r.motion->points(time_->value());
+    }
+    r.mesh->movePoints(*r.moved, r.stepStartPoints, newStep);
+    r.ctx->meshMoved();
+    // mesh.phi() = swept volume / deltaT (zero on empty faces).
+    const fv::FvView v = r.ctx->view();
+    const scalar rDt = scalar(1) / static_cast<scalar>(dt);
+    const scalar* sv = r.mesh->sweptVolumes().data();
+    scalar* mp = r.meshPhi.data();
+    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { mp[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
+}
+
 void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     thermo::FluidThermo& th = *r.thermo;
     fv::volScalarField& h = th.he();
@@ -2534,7 +3450,9 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     r.finalIter = finalIter && transient_;
     const std::string solverName = r.finalIter ? h.name() + "Final" : h.name();
     th.rho(*r.rho);
-    const label nLoops = r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
+    // v2412 with implicitly coupled walls: one assembly, solved with the
+    // other regions (solveCoupledEnergy).
+    const label nLoops = implicitEnergy_ ? 1 : r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
     for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
         // solidFoam corrects the thermo after every energy solution.
         if (solidFoam_ && nonOrth > 0) th.rho(*r.rho);
@@ -2550,7 +3468,22 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                 if (r.betav) scaleByBetav(*r.betav, a);
                 return fv::fvm::laplacian(a, h, lap, grad);
             }
-            if (!r.betav) return fv::fvm::laplacian(th.alpha(), h, lap, grad);
+            if (!r.betav) {
+                if (!io::foundationDialect()) return fv::fvm::laplacian(th.alpha(), h, lap, grad);
+                // OpenFOAM 13 isotropic solids: -fvc::laplacian(kappa, T)
+                // - fvm::laplacianCorrection(kappa/Cv, e). Its explicit part
+                // is the full laplacian of T, whose gradient (non-orthogonal
+                // correction) sees the wall temperatures just evaluated, not
+                // e's face values of the last evaluation. Same matrix as
+                // laplacian(alpha, h) with h's faces at he(pw, Tw).
+                Array<scalar> kept = h.boundary().clone();
+                h.boundary() = th.heFromBoundaryT();
+                h.updateGhosts();
+                fv::fvScalarMatrix L = fv::fvm::laplacian(th.alpha(), h, lap, grad);
+                h.boundary() = std::move(kept);
+                h.updateGhosts();
+                return L;
+            }
             fv::volScalarField a(*r.ctx, "betavAlpha", fv::volScalarField::Unset{}, "calculated");
             a.internal() = th.alpha().internal().clone();
             a.boundary() = th.alpha().boundary().clone();
@@ -2572,12 +3505,49 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                 rho = betavRho.data();
             }
             solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
-                           E.ldu().diag().data(), E.source().data());
+                           E.ldu().diag().data(), E.source().data(), r.moved != nullptr);
         }
         r.options->addSup(E);  // == fvOptions(rho, h)
-        const double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
+        if (r.moved && r.meshFluxCorr) {
+            // hEqn -= fvc::div(fvc::interpolate(betav*rho*h)*mesh.phi()).
+            fv::volScalarField rh(*r.ctx, "rhoh", fv::volScalarField::Unset{}, "calculated");
+            rh.internal() = h.internal().clone();
+            rh.boundary() = h.boundary().clone();
+            {
+                const scalar* rc = r.rho->internal().data();
+                const scalar* rb = r.rho->boundary().data();
+                const scalar* bc = r.betav ? r.betav->internal().data() : nullptr;
+                const scalar* bb = r.betav ? r.betav->boundary().data() : nullptr;
+                scalar* oc = rh.internal().data();
+                scalar* ob = rh.boundary().data();
+                parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { oc[c] = (bc ? bc[c] * rc[c] : rc[c]) * oc[c]; });
+                parallel_for(
+                    r.ctx->nBoundaryFaces(), VELA_LAMBDA(label k) { ob[k] = (bb ? bb[k] * rb[k] : rb[k]) * ob[k]; });
+            }
+            fv::surfaceScalarField F = fv::fvc::interpolate(rh);
+            {
+                scalar* fv = F.values().data();
+                const scalar* mp = r.meshPhi.data();
+                parallel_for(r.ctx->nFaces(), VELA_LAMBDA(label f) { fv[f] *= mp[f]; });
+            }
+            const fv::volScalarField d = fv::fvc::div(F);
+            const scalar* dv = d.internal().data();
+            scalar* S = E.source().data();
+            parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
+        }
+        double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
+        // OpenFOAM 13 solids solve the internal energy e (VelaCFD: h with
+        // Cp = Cv), so their factors are named e.
+        if (a < 0 && io::foundationDialect()) a = fv::relaxFactor(r.cs->fvSolution(), "equations", "e", r.finalIter);
         if (a > 0) E.relax(static_cast<scalar>(a));
         r.options->constrain(E);
+        if (implicitEnergy_) {
+            EnergyBlock b;
+            b.region = &r;
+            b.E = std::make_unique<fv::fvScalarMatrix>(std::move(E));
+            energyBlocks_.push_back(std::move(b));
+            return;
+        }
         for (const auto& perf : E.solve(r.linearSolver(solverName))) {
             log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
             r.firstResiduals.emplace(h.name(), perf.initialResidual);
@@ -2654,6 +3624,8 @@ void ChtMultiRegionSolver::write() {
         if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
+            r.fluid->writeFoundationCloud(case_->dataDir() + "/" + io::timeName(time_->value(), case_->control()) +
+                                          "/" + r.name);
             continue;
         }
         if (r.euler) {
@@ -2662,6 +3634,10 @@ void ChtMultiRegionSolver::write() {
         }
         if (r.film13) {
             r.film13->writeRegionFields();
+            continue;
+        }
+        if (r.vof) {
+            r.vof->writeRegionFields();
             continue;
         }
         const io::FieldData Td = r.thermo->TwriteData();
@@ -2675,13 +3651,38 @@ void ChtMultiRegionSolver::write() {
             fields.push_back(&bd);
         }
         for (const auto& d : od) fields.push_back(&d);
+        std::vector<io::FieldData> md;
+        if (r.lapMotion) md = r.lapMotion->writeData();
+        if (r.moved) {
+            fv::surfaceScalarField mp(*r.ctx, "meshPhi");
+            mp.values() = r.meshPhi.clone();
+            md.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+        }
+        for (const auto& d : md) fields.push_back(&d);
         r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
+        if (r.moved) {
+            // The moved points: <time>/polyMesh/points, as OpenFOAM.
+            const std::string tn = io::timeName(time_->value(), case_->control());
+            io::writePoints(r.moved->points, r.cs->dir() + "/" + tn + "/polyMesh", tn + "/polyMesh",
+                            case_->control().writeOptions());
+        }
         r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
     }
 }
 
 int ChtMultiRegionSolver::run() {
-    if (!filmRegionNames_.empty()) return runFoamMultiRun();
+    if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
+    // OpenFOAM 13 foamMultiRun cases of fluid and solid regions: its step
+    // order (every region's predictors, then the pressure correctors), its
+    // alphat timing and its solid energy placement.
+    // Steady cases too: OpenFOAM 13 runs them through the same loop (its
+    // PIMPLE loop in SIMPLE mode).
+    if (io::foundationCompressibleForms() && case_->control().dict.findDict("regionSolvers")) {
+        bool plain = true;
+        for (const auto& rp : regions_)
+            if (!rp->solid && !rp->pimple && !rp->simple) plain = false;
+        if (plain) return runFoamMultiRun();
+    }
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
     const label nOuter = transient_ && pimple ? pimple->getOrDefault<label>("nOuterCorrectors", 1) : 1;
     const io::Dictionary* algo = case_->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
@@ -2779,8 +3780,26 @@ int ChtMultiRegionSolver::run() {
             }
             for (auto& rp : regions_) {
                 if (!rp->solid) continue;
+                // solidFoam: mesh.controlledUpdate() at the first outer
+                // corrector (moveMeshOuterCorrectors: every one).
+                if (rp->moved && (outer == 0 || moveMeshOuterCorrectors_)) moveSolidMesh(*rp, finalIter);
                 log_ << "\nSolving for solid region " << rp->name << "\n";
                 solveSolid(*rp, finalIter);
+            }
+            if (implicitEnergy_) {
+                // v2412: the energies together, then each fluid's pressure
+                // correctors and turbulence.
+                solveCoupledEnergy(finalIter);
+                for (auto& rp : regions_) {
+                    if (rp->solid) continue;
+                    log_ << "\nSolving for fluid region " << rp->name << "\n";
+                    if (rp->simple) {
+                        rp->simple->iteratePressure();
+                    } else {
+                        rp->pimple->outerCorrectorPressure(finalIter, true);
+                        rp->pimple->rhoFromThermo();
+                    }
+                }
             }
             // Additional loops for the energy only (OpenFOAM loopControl):
             // SIMPLE after each iteration, PIMPLE after the first of more
@@ -2796,6 +3815,7 @@ int ChtMultiRegionSolver::run() {
         // next loop, and once more with end() after the last step).
         for (auto& rp : regions_)
             if (rp->fluid) rp->fluid->executeFunctionObjects();
+        if (syncObjects_ && parallel::multiWorld()) fv::syncMappedDatabases();
         if (external_) {
             external_->execute(time_->timeIndex());
             using S = ExternalCoupled::Stop;
@@ -2817,36 +3837,57 @@ int ChtMultiRegionSolver::run() {
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();
     if (external_) external_->end();
-    log_ << "End\n\n";
+    log_ << "End\n\n" << std::flush;
+    // Notices recorded during the run (a linear-solver fallback, say).
+    io::notices().print(std::cerr, io::notices().showAll());
     io::notices().printSummary(log_);
     return 0;
 }
 
-// OpenFOAM 13 foamMultiRun with film regions (film and solid modules):
-// every outer corrector runs each stage over all regions in the
-// regionSolvers order: prePredictor, momentumPredictor,
-// thermophysicalPredictor, pressureCorrector. The time step is the
-// smallest of the regions' maxDeltaT, grown by at most 1.2 per step.
+// OpenFOAM 13 foamMultiRun with film or compressibleVoF regions: every
+// outer corrector runs each stage over all regions in the regionSolvers
+// order: prePredictor, momentumPredictor, thermophysicalPredictor (PIMPLE
+// nEnergyCorrectors times), pressureCorrector, the transport correctors.
+// The time step is the smallest of the regions' maxDeltaT, grown by at most
+// 1.2 per step.
 int ChtMultiRegionSolver::runFoamMultiRun() {
     std::vector<Region*> order;
     if (const io::Dictionary* rs = case_->control().dict.findDict("regionSolvers"))
         for (const io::Entry* e : rs->entries())
             for (auto& rp : regions_)
                 if (rp->name == e->keyword()) order.push_back(rp.get());
-    if (order.size() != regions_.size()) io::refuse("film", "film regions outside a foamMultiRun regionSolvers case");
+    if (order.size() != regions_.size())
+        io::refuse("film", "film and compressibleVoF regions outside a foamMultiRun regionSolvers case");
     for (Region* r : order)
-        if (!r->solid && !r->film13 && !r->pimple)
+        if (!r->solid && !r->film13 && !r->pimple && !r->vof && !(r->simple && filmRegionNames_.empty()))
             io::refuse("film", "region " + r->name + ": film regions next to this kind of region are not supported yet");
+    // The fluid regions' stages (transient: an outer corrector; steady: an
+    // iteration).
+    const auto stages = [](Region* r) -> BuoyantSolver* {
+        return r->pimple ? static_cast<BuoyantSolver*>(r->pimple.get()) : r->simple.get();
+    };
+    for (Region* r : order)
+        if (r->fluid) r->fluid->keepThermoCp();
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
-    const label nOuter = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    const label nOuter =
+        pimple && transient_ ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    const label nEnergy = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nEnergyCorrectors", 1)) : 1;
     const io::ControlDict& control = case_->control();
-    const bool adjust = control.adjustTimeStep;
+    const bool adjust = control.adjustTimeStep && transient_;
     const double maxDeltaT = control.dict.found("maxDeltaT") ? control.maxDeltaT : 1e300;
     const double maxCo = control.dict.getOrDefault<double>("maxCo", 1e300);
-    std::vector<scalar> co(order.size(), 0);
+    std::vector<scalar> co(order.size(), 0), alphaCo(order.size(), 0);
     const auto courant = [&] {
         for (std::size_t i = 0; i < order.size(); ++i) {
             scalar mean = 0;
+            if (order[i]->vof) {
+                scalar am = 0;
+                order[i]->vof->courantNumbers(mean, co[i], am, alphaCo[i]);
+                log_ << order[i]->name << " Courant Number mean: " << num(mean) << " max: " << num(co[i]) << "\n";
+                log_ << order[i]->name << " Interface Courant Number mean: " << num(am) << " max: " << num(alphaCo[i])
+                     << "\n";
+                continue;
+            }
             if (order[i]->film13)
                 order[i]->film13->courantNumber(mean, co[i]);
             else if (order[i]->fluid)
@@ -2859,7 +3900,19 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     const auto limit = [&](bool initial) {
         double dt = 1e300;
         for (std::size_t i = 0; i < order.size(); ++i) {
-            if (order[i]->film13) {
+            if (order[i]->vof) {
+                // OpenFOAM 13 VoFSolver::maxDeltaT, with the Courant numbers
+                // of the solver's construction before the first step.
+                if (initial) {
+                    scalar m = 0, am = 0;
+                    order[i]->vof->courantNumbers(m, co[i], am, alphaCo[i]);
+                }
+                double d = maxDeltaT;
+                if (co[i] > std::numeric_limits<scalar>::epsilon()) d = std::min(d, maxCo / co[i] * time_->deltaT());
+                if (alphaCo[i] > std::numeric_limits<scalar>::epsilon())
+                    d = std::min(d, control.dict.get<double>("maxAlphaCo") / alphaCo[i] * time_->deltaT());
+                dt = std::min(dt, d);
+            } else if (order[i]->film13) {
                 dt = std::min(dt, order[i]->film13->maxDeltaT(initial ? scalar(0) : co[i]));
             } else if (order[i]->fluid) {
                 // OpenFOAM 13 fluidSolver::maxDeltaT (its Courant number is
@@ -2891,55 +3944,129 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         for (Region* r : order) {
             if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
             if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
+            if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
         }
         log_ << "Time = " << time_->timeName() << "s\n\n";
         mem::orderFreeBlocks();
         for (Region* r : order) {
-            if (r->solid) r->thermo->storeOldTimes();
+            if (r->solid && transient_) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
             if (r->pimple) r->pimple->beginStep();
+            if (r->vof) r->vof->beginStepStage();
+            if (r->simple) r->simple->clearSolverRecords();
             r->firstResiduals.clear();
         }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
+            // fvModels.correct(): the clouds evolve once per time step.
+            for (Region* r : order) {
+                if (outer == 0) evolveRegionCloud(*r);
+                if (r->film13) r->film13->correctEjection();
+            }
             for (Region* r : order) {
                 if (r->film13) r->film13->prePredictor();
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
+                if (r->vof) r->vof->prePredictorStage(outer + 1, finalIter);
             }
             for (Region* r : order)
-                if (r->pimple) r->pimple->foundationTransportPredict(outer == 0);
+                if (BuoyantSolver* f = stages(r)) f->foundationTransportPredict(outer == 0);
             for (Region* r : order) {
                 if (r->film13) r->film13->momentumPredictor(finalIter);
-                if (r->pimple) r->pimple->foundationMomentum(finalIter);
+                if (BuoyantSolver* f = stages(r)) f->foundationMomentum(finalIter && transient_);
+                if (r->vof) r->vof->momentumPredictorStage(finalIter);
             }
-            for (Region* r : order) {
-                if (r->film13)
-                    r->film13->thermophysicalPredictor(finalIter);
-                else if (r->pimple)
-                    r->pimple->foundationEnergy(finalIter);
-                else
-                    solveSolid(*r, finalIter);
+            for (label energy = 0; energy < nEnergy; ++energy) {
+                for (Region* r : order) {
+                    if (r->film13)
+                        r->film13->thermophysicalPredictor(finalIter);
+                    else if (BuoyantSolver* f = stages(r))
+                        f->foundationEnergy(finalIter && transient_);
+                    else if (r->vof)
+                        r->vof->thermophysicalPredictorStage(finalIter);
+                    else
+                        solveSolid(*r, finalIter && transient_);
+                }
             }
             for (Region* r : order) {
                 if (r->film13) r->film13->pressureCorrector(finalIter);
-                if (r->pimple) {
-                    r->pimple->foundationPressure(finalIter, finalIter);
-                    if (finalIter) r->pimple->rhoFromThermo();
+                if (BuoyantSolver* f = stages(r)) {
+                    // Steady (SIMPLE mode): no final-iteration settings.
+                    f->foundationPressure(finalIter && transient_, finalIter);
+                    if (finalIter && r->pimple) f->rhoFromThermo();
                 }
+                if (r->vof) r->vof->pressureCorrectorStage(finalIter);
             }
+            for (Region* r : order)
+                if (r->vof) r->vof->transportCorrectorStage(finalIter);
         }
+        // Steady: OpenFOAM 13 pimpleMultiRegionControl ends the run once
+        // every region's residualControl is met by the first initial
+        // residual of each field in this iteration.
+        const bool converged = !transient_ && foamMultiRunConverged(order);
+        if (converged) time_->forceWrite();
         if (time_->writeTime()) write();
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
         for (Region* r : order)
             if (r->fluid) r->fluid->executeFunctionObjects();
+        if (converged) {
+            log_ << "\nPIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
+            break;
+        }
     }
     for (Region* r : order)
         if (r->fluid) r->fluid->endFunctionObjects();
-    log_ << "End\n\n";
+    log_ << "End\n\n" << std::flush;
+    // Notices recorded during the run (a linear-solver fallback, say).
+    io::notices().print(std::cerr, io::notices().showAll());
     io::notices().printSummary(log_);
     return 0;
+}
+
+// OpenFOAM 13 pimpleMultiRegionControl in SIMPLE mode: each region's
+// PIMPLE (or SIMPLE) residualControl entries are compared with the initial
+// residual of the field's first solution in this iteration (vectors: the
+// largest component). A field not solved is skipped; converged when at
+// least one field was checked and all checked fields are below. OpenFOAM 13
+// solids solve the internal energy e (Vela names it h).
+bool ChtMultiRegionSolver::foamMultiRunConverged(const std::vector<Region*>& order) {
+    bool checked = false, achieved = true;
+    for (const Region* r : order) {
+        const io::Dictionary* solp = r->cs ? &r->cs->fvSolution() : nullptr;
+        if (!solp) {
+            auto it = regionFvSolution_.find(r->name);
+            if (it == regionFvSolution_.end()) {
+                io::ParseOptions po;
+                po.caseDir = caseDir_;
+                const std::string path = caseDir_ + "/system/" + r->name + "/fvSolution";
+                it = regionFvSolution_
+                         .emplace(r->name, io::fileExists(path) ? io::readDictionary(path, po) : io::Dictionary{})
+                         .first;
+            }
+            solp = &it->second;
+        }
+        const io::Dictionary& sol = *solp;
+        const io::Dictionary* algo = sol.findDict("PIMPLE");
+        if (!algo) algo = sol.findDict("SIMPLE");
+        const io::Dictionary* rc = algo ? algo->findDict("residualControl") : nullptr;
+        if (!rc || rc->entries().empty()) continue;
+        std::map<std::string, scalar> res;
+        if (r->solid) {
+            for (const auto& [field, r0] : r->firstResiduals) res.emplace(field == "h" ? "e" : field, r0);
+        } else if (r->fluid && !r->film13 && !r->vof) {
+            res = r->fluid->initialResiduals();
+        } else {
+            return false;  // film and VoF regions: their residuals are not recorded
+        }
+        for (const auto& [field, r0] : res) {
+            const io::Entry* e = rc->findEntry(field);
+            if (!e || !e->isStream()) continue;
+            checked = true;
+            achieved = achieved && r0 < rc->get<scalar>(field);
+        }
+    }
+    return checked && achieved;
 }
 
 namespace {
@@ -3028,6 +4155,11 @@ void ChtMultiRegionSolver::energyCouplingLoops(const io::Dictionary& d, bool fin
             log_ << "\nSolving for solid region " << rp->name << "\n";
             solveSolid(*rp, finalIter);
         }
+        if (implicitEnergy_) {
+            solveCoupledEnergy(finalIter);
+            for (auto& rp : regions_)
+                if (rp->pimple) rp->pimple->rhoFromThermo();
+        }
     }
     if (index && !isConverged && !onEnd.empty()) fire(onEnd);
 }
@@ -3046,7 +4178,10 @@ void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter
         return;
     }
     if (r.simple) {
-        r.simple->iterate();
+        if (implicitEnergy_)
+            r.simple->iterateBeforePressure();
+        else
+            r.simple->iterate();
         return;
     }
     BuoyantPimpleSolver& f = *r.pimple;
@@ -3054,8 +4189,562 @@ void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter
         f.beginStep();
         f.solveContinuity();
     }
+    if (implicitEnergy_) {
+        f.outerCorrectorBeforePressure(finalIter);
+        return;
+    }
     f.outerCorrector(finalIter, true);
     if (finalIter) f.rhoFromThermo();
+}
+
+// ------------------------------------------- single-region externalTemperature
+struct FoundationExternalTemperatures::Impl {
+    BuoyantSolver* fluid = nullptr;
+    std::vector<cht_detail::ExternalWall> walls;
+    Array<scalar> kappaB;
+};
+
+FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fluid)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->fluid = &fluid;
+    const fv::FvContext& ctx = fluid.context();
+    fv::volScalarField& T = fluid.thermo().T();
+    for (label patchi = 0; patchi < static_cast<label>(ctx.patches().size()); ++patchi) {
+        if (T.patchField(patchi).type() != fv::foundationExternalTemperatureType()) continue;
+        const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+        const io::Dictionary& pd = fluid.thermo().Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+        const std::string where = "patch " + p.name + ": externalTemperature: ";
+        if (pd.found("qr"))
+            io::refuse("externalTemperature", where + "qr on a single-region fluid (no radiative flux is coupled)");
+        impl_->walls.push_back(readFoundationExternalWall(ctx, pd, patchi, where));
+    }
+    if (!impl_->walls.empty()) impl_->kappaB.assign(std::vector<scalar>(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0));
+}
+
+FoundationExternalTemperatures::~FoundationExternalTemperatures() = default;
+
+bool FoundationExternalTemperatures::empty() const { return impl_->walls.empty(); }
+
+void FoundationExternalTemperatures::update(double t) {
+    BuoyantSolver& f = *impl_->fluid;
+    thermo::FluidThermo& th = f.thermo();
+    fv::volScalarField& T = th.T();
+    const fv::FvContext& ctx = f.context();
+    // kappaEff on the boundary, as for a fluid region of foamMultiRun.
+    const fv::volScalarField* at = f.alphat();
+    if (f.keepsThermoCp())
+        storedKappaKernel(ctx.nBoundaryFaces(), th.alpha().boundary().data(), f.thermoCpBoundary().data(),
+                          at ? at->boundary().data() : nullptr, impl_->kappaB.data());
+    else
+        boundaryKappaKernel(ctx.nBoundaryFaces(), th.mixtureView(), th.p().boundary().data(), T.boundary().data(),
+                            at ? at->boundary().data() : nullptr, impl_->kappaB.data());
+    for (cht_detail::ExternalWall& w : impl_->walls) {
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
+        if (mp.size() == 0) continue;
+        const scalar Ta = w.Ta ? static_cast<scalar>(w.Ta->value(t)) : scalar(0);
+        scalar q0 = 0;
+        if (w.Qfn) q0 += static_cast<scalar>(w.Qfn->value(t)) / w.area;
+        if (w.qfn) q0 += static_cast<scalar>(w.qfn->value(t));
+        const scalar h = w.hfn ? static_cast<scalar>(w.hfn->value(t)) : scalar(0);
+        foundationExternalWallKernel(mp.size(), mp.start(), ctx.mesh().view(), impl_->kappaB.data(),
+                                     T.boundary().data(), T.internal().data(), w.Qfn || w.qfn, q0, nullptr,
+                                     w.qrRelaxation, w.qrPrevious.data(), w.hfn || w.haveEmissivity, h, w.emissivity,
+                                     static_cast<scalar>(stefanBoltzmann()), Ta, w.solidRes, w.relaxation,
+                                     mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+    }
+}
+
+namespace {
+
+// Rows of one region's energy equation in the coupled system: the matrix
+// diagonal plus every boundary face's internal coefficient, the source
+// plus the boundary coefficients of the faces that are not coupled
+// implicitly (fvMatrix addBoundaryDiag/addBoundarySource, where implicit
+// patches have no global patch).
+void implicitRowsKernel(const fv::FvView v, const scalar* diag0, const scalar* source, const scalar* ic,
+                        const scalar* bc, const scalar* implicitFace, scalar* d, scalar* b) {
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar sd = 0, sb = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc < v.m.nInternalFaces) continue;
+                const label bf = fc - v.m.nInternalFaces;
+                const scalar a = v.boundaryActive[bf];
+                sd += a * ic[bf];
+                sb += a * (1 - implicitFace[bf]) * bc[bf];
+            }
+            d[c] = diag0[c] + sd;
+            b[c] = source[c] + sb;
+        });
+}
+
+// The cell of each boundary face.
+void boundaryFaceCellsKernel(const FvMeshView m, label nb, label* out) {
+    parallel_for(nb, VELA_LAMBDA(label b) { out[b] = m.owner[m.nInternalFaces + b]; });
+}
+
+// he(p, T) of a region's thermo on the faces [b0, b0 + n) of its boundary.
+void boundaryEnergyKernel(const thermo::FluidThermo::MixtureView& mv, label b0, label n, const scalar* pb,
+                          const scalar* Tb, scalar* out) {
+    thermo::forThermoFaces(
+        mv, b0, n, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { out[b - b0] = tp.HE(pb[b], Tb[b]); });
+}
+
+// a * b rounded on its own, as the host assembly that these kernels
+// replace computed it (nvcc would fuse a * b + c otherwise).
+VELA_HD inline double mulRn(double a, double b) {
+#if defined(__CUDA_ARCH__)
+    return __dmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+
+// out[idx[k] - off] = v[k], k < n
+void scatterKernel(label n, const label* idx, label off, const scalar* v, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[idx[k] - off] = v[k]; });
+}
+
+// jump[b0 + k] = hn[idx[k] - off] - hm[k]: the energy jump across a wall.
+void jumpKernel(label n, const label* idx, label off, const scalar* hn, const scalar* hm, scalar* jump) {
+    parallel_for(n, VELA_LAMBDA(label k) { jump[k] = hn[idx[k] - off] - hm[k]; });
+}
+
+// b[c] -= ic[f] * jump[f] over the implicit faces f of cell c, in face
+// order (CSR offsets/faces).
+void jumpSourceKernel(label nc, const label* offsets, const label* faces, const scalar* ic, const scalar* jump,
+                      scalar* b) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar v = b[c];
+            for (label k = offsets[c]; k < offsets[c + 1]; ++k) v -= mulRn(ic[faces[k]], jump[faces[k]]);
+            b[c] = v;
+        });
+}
+
+// U[dest[e]] = u[e], L[dest[e]] = l[e]
+void placeCoeffsKernel(label n, const label* dest, const scalar* u, const scalar* l, scalar* U, scalar* L) {
+    parallel_for(
+        n, VELA_LAMBDA(label e) {
+            U[dest[e]] = u[e];
+            L[dest[e]] = l[e];
+        });
+}
+
+// out[dest[k]] = -ic[face[k]]: a coupling face's coefficient.
+void placeWallCoeffsKernel(label n, const label* dest, const label* face, const scalar* ic, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[dest[k]] = -ic[face[k]]; });
+}
+
+}  // namespace
+
+namespace {
+
+// The halo of the regions' combined energy matrix: each region's processor
+// halo in turn (the same order on every processor), its owned cells at
+// cellOffset and its slots at haloOffset of the combined arrays.
+class BlockHalo final : public linalg::HaloExchange {
+public:
+    struct Part {
+        std::shared_ptr<const linalg::HaloExchange> exchange;
+        label cellOffset, haloOffset;
+    };
+    explicit BlockHalo(std::vector<Part> parts) : parts_(std::move(parts)) {}
+    void update(const scalar* x, scalar* halo) const override {
+        for (const Part& p : parts_) p.exchange->update(x + p.cellOffset, halo + p.haloOffset);
+    }
+
+private:
+    std::vector<Part> parts_;
+};
+
+}  // namespace
+
+void ChtMultiRegionSolver::setUpImplicitEnergy() {
+    for (const auto& rp : regions_)
+        for (const Coupling& c : rp->couplings) implicitEnergy_ = implicitEnergy_ || c.implicit;
+    bool coupledField = false;
+    case_->fvSolution().readIfPresent("coupledEnergyField", coupledField);
+    implicitEnergy_ = implicitEnergy_ || coupledField;
+    if (!implicitEnergy_) return;
+    if (solidFoam_) io::refuse("coupledTemperature", "useImplicit coupled walls in solidFoam");
+    for (const auto& rp : regions_) {
+        Region& r = *rp;
+        if (r.euler || r.film13)
+            io::refuse("coupledTemperature", "region " + r.name + ": implicitly coupled energies with " +
+                                                 (r.euler ? "two-phase Euler" : "film") + " regions");
+        for (const Coupling& c : r.couplings) {
+            if (!c.implicit) continue;
+            const std::string where =
+                "region " + r.name + ", patch " + r.ctx->patches()[static_cast<std::size_t>(c.patch)].name + ": ";
+            Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+            if (&s == &r) io::refuse("coupledTemperature", where + "useImplicit true within one region");
+            const Coupling* back = nullptr;
+            for (const Coupling& d : s.couplings)
+                if (d.patch == c.nbrPatch) back = &d;
+            if (!back || !back->implicit)
+                io::refuse("coupledTemperature", where + "useImplicit true on one side of the coupled wall only");
+            // One neighbour face per face, each way (conformal walls).
+            const label myStart = r.ctx->patches()[static_cast<std::size_t>(c.patch)].start;
+            const label nbStart = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)].start;
+            const std::vector<label> fwd = c.nbrFace.toHost(), bwd = back->nbrFace.toHost();
+            for (std::size_t k = 0; k < fwd.size(); ++k) {
+                const label k2 = fwd[k] - nbStart;
+                if (k2 < 0 || k2 >= static_cast<label>(bwd.size()) ||
+                    bwd[static_cast<std::size_t>(k2)] != myStart + static_cast<label>(k))
+                    io::refuse("coupledTemperature",
+                               where + "useImplicit true on walls whose faces do not match one to one");
+            }
+        }
+        if (r.fluid)
+            r.fluid->setEnergySink([this, rr = &r](fv::fvScalarMatrix&& E) {
+                EnergyBlock b;
+                b.region = rr;
+                b.E = std::make_unique<fv::fvScalarMatrix>(std::move(E));
+                energyBlocks_.push_back(std::move(b));
+            });
+    }
+}
+
+// fvMatrix<scalar>::solveSegregated of v2412's assembled matrix: the
+// regions' cells one after the other (in the order the equations were
+// added: fluids, then solids), their faces, then one face per pair of
+// implicitly coupled wall faces. Such a face's coefficient in the row of
+// either cell is minus that side's internal coefficient (mixedEnergy
+// manipulateMatrix), whose diagonal keeps it; its boundary coefficient is
+// replaced by the energy jump -internalCoeff*(he_nbr(Tw) - he(Tw))
+// (turbulentTemperatureRadCoupledMixed source()). The solver settings are
+// those of the first equation's field (not the Final ones).
+// The fixed part of the coupled energy assembly: per block the boundary
+// face cells, the implicit-face mask, where each matrix coefficient goes in
+// the assembled (sorted) face order and the implicit faces of each cell;
+// per coupling face pair its cells and where its two coefficients come from.
+struct ChtMultiRegionSolver::EnergyMaps {
+    struct Block {
+        const fv::FvContext* ctx = nullptr;
+        label nb = 0;
+        std::vector<label> faceCellHost;
+        Array<label> faceCell;
+        Array<scalar> mask;              // 1 on implicit faces
+        Array<label> dest;               // matrix coefficient -> assembled slot
+        Array<label> jumpOff, jumpFace;  // per cell: its implicit faces
+        // coupling faces whose upper/lower coefficient is -ic of this block
+        std::vector<label> upSlot, loSlot;  // before sorting
+        Array<label> upDest, upFace, loDest, loFace;
+        label nUp = 0, nLo = 0;
+    };
+    struct Pair {
+        label l, u;
+    };
+    std::vector<Block> blocks;
+    std::vector<Pair> pairs;
+    // key: the couplings' face maps
+    std::vector<std::pair<const label*, label>> nbrFaces;
+    const linalg::LduAddressing* addr = nullptr;
+};
+
+void ChtMultiRegionSolver::solveCoupledEnergy(bool finalIter) {
+    std::vector<EnergyBlock> blocks = std::move(energyBlocks_);
+    energyBlocks_.clear();
+    if (blocks.empty()) return;
+    const std::size_t nB = blocks.size();
+    std::vector<label> cellOff(nB + 1, 0), faceOff(nB + 1, 0), ifcOff(nB + 1, 0);
+    std::vector<int> blockOf(regions_.size(), -1);
+    for (std::size_t i = 0; i < nB; ++i) {
+        const fv::FvContext& ctx = blocks[i].E->context();
+        const linalg::LduAddressing& a = blocks[i].E->ldu().addressing();
+        cellOff[i + 1] = cellOff[i] + ctx.nCells();
+        faceOff[i + 1] = faceOff[i] + a.nFaces();
+        ifcOff[i + 1] = ifcOff[i] + a.interfaces().nCoeffs;
+        for (std::size_t k = 0; k < regions_.size(); ++k)
+            if (regions_[k].get() == blocks[i].region) blockOf[k] = static_cast<int>(i);
+    }
+    // The fixed maps: made again when a block's mesh or a coupling's face
+    // map changes.
+    std::vector<std::pair<const label*, label>> nbrFaces;
+    for (std::size_t i = 0; i < nB; ++i)
+        for (const Coupling& c : blocks[i].region->couplings)
+            if (c.implicit) nbrFaces.emplace_back(c.nbrFace.data(), c.nbrFace.size());
+    bool fresh = !energyMaps_ || energyMaps_->blocks.size() != nB || energyMaps_->nbrFaces != nbrFaces;
+    for (std::size_t i = 0; !fresh && i < nB; ++i)
+        fresh = energyMaps_->blocks[i].ctx != &blocks[i].E->context() ||
+                energyMaps_->blocks[i].nb != blocks[i].E->context().nBoundaryFaces();
+    if (fresh) {
+        auto maps = std::make_shared<EnergyMaps>();
+        maps->nbrFaces = nbrFaces;
+        maps->blocks.resize(nB);
+        std::vector<std::vector<scalar>> implicitFace(nB);
+        for (std::size_t i = 0; i < nB; ++i) {
+            Region& r = *blocks[i].region;
+            const fv::FvContext& ctx = blocks[i].E->context();
+            EnergyMaps::Block& mb = maps->blocks[i];
+            mb.ctx = &ctx;
+            mb.nb = ctx.nBoundaryFaces();
+            const label nIn = ctx.nInternalFaces();
+            implicitFace[i].assign(static_cast<std::size_t>(mb.nb), 0);
+            for (const Coupling& c : r.couplings) {
+                if (!c.implicit) continue;
+                const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+                for (label k = 0; k < p.size; ++k) implicitFace[i][static_cast<std::size_t>(p.start - nIn + k)] = 1;
+            }
+            mb.mask.assign(implicitFace[i]);
+            mb.faceCell = Array<label>(mb.nb);
+            boundaryFaceCellsKernel(ctx.mesh().view(), mb.nb, mb.faceCell.data());
+            mb.faceCellHost = mb.faceCell.toHost();
+            // implicit faces of each cell, in face order
+            const label nc = ctx.nCells();
+            std::vector<label> off(static_cast<std::size_t>(nc) + 1, 0), faces;
+            for (label bf = 0; bf < mb.nb; ++bf)
+                if (implicitFace[i][static_cast<std::size_t>(bf)] != 0)
+                    ++off[static_cast<std::size_t>(mb.faceCellHost[static_cast<std::size_t>(bf)]) + 1];
+            for (label c = 0; c < nc; ++c) off[static_cast<std::size_t>(c) + 1] += off[static_cast<std::size_t>(c)];
+            faces.resize(static_cast<std::size_t>(off.back()));
+            std::vector<label> fill(off.begin(), off.end() - 1);
+            for (label bf = 0; bf < mb.nb; ++bf)
+                if (implicitFace[i][static_cast<std::size_t>(bf)] != 0)
+                    faces[static_cast<std::size_t>(
+                        fill[static_cast<std::size_t>(mb.faceCellHost[static_cast<std::size_t>(bf)])]++)] = bf;
+            mb.jumpOff.assign(off);
+            mb.jumpFace.assign(faces);
+        }
+        // Coupling faces: one per pair, made from the side in the earlier block.
+        std::vector<std::vector<label>> upDest(nB), upFace(nB), loDest(nB), loFace(nB);
+        for (std::size_t i = 0; i < nB; ++i) {
+            Region& r = *blocks[i].region;
+            const label nIn = blocks[i].E->context().nInternalFaces();
+            for (const Coupling& c : r.couplings) {
+                if (!c.implicit) continue;
+                const int j = blockOf[static_cast<std::size_t>(c.nbrRegion)];
+                if (j < 0) throw std::logic_error("solveCoupledEnergy: a coupled region added no energy equation");
+                if (static_cast<std::size_t>(j) < i) continue;
+                const std::size_t ju = static_cast<std::size_t>(j);
+                Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+                const label nbIn = s.ctx->nInternalFaces();
+                const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+                const std::vector<label> nf = c.nbrFace.toHost();
+                for (label k = 0; k < p.size; ++k) {
+                    const label bm = p.start - nIn + k;
+                    const label bn = nf[static_cast<std::size_t>(k)] - nbIn;
+                    const label cm = cellOff[i] + maps->blocks[i].faceCellHost[static_cast<std::size_t>(bm)];
+                    const label cn = cellOff[ju] + maps->blocks[ju].faceCellHost[static_cast<std::size_t>(bn)];
+                    // its slot (before sorting): faceOff[nB] + pair index
+                    const label slot = static_cast<label>(maps->pairs.size());
+                    if (cm < cn) {
+                        maps->pairs.push_back({cm, cn});
+                        upDest[i].push_back(slot), upFace[i].push_back(bm);
+                        loDest[ju].push_back(slot), loFace[ju].push_back(bn);
+                    } else {
+                        maps->pairs.push_back({cn, cm});
+                        upDest[ju].push_back(slot), upFace[ju].push_back(bn);
+                        loDest[i].push_back(slot), loFace[i].push_back(bm);
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < nB; ++i) {
+            EnergyMaps::Block& mb = maps->blocks[i];
+            for (auto* v : {&upDest[i], &loDest[i]})
+                for (label& d : *v) d += faceOff[nB];
+            mb.nUp = static_cast<label>(upDest[i].size());
+            mb.nLo = static_cast<label>(loDest[i].size());
+            mb.upSlot = upDest[i];
+            mb.loSlot = loDest[i];
+            mb.upFace.assign(upFace[i]);
+            mb.loFace.assign(loFace[i]);
+        }
+        energyMaps_ = std::move(maps);
+    }
+    EnergyMaps& maps = *energyMaps_;
+    const std::vector<EnergyMaps::Pair>& pairs = maps.pairs;
+    const label nCells = cellOff[nB], nFaces = faceOff[nB] + static_cast<label>(pairs.size());
+    // Decomposed runs: each block's processor halo, one after the other.
+    std::vector<label> haloOff(nB + 1, 0);
+    for (std::size_t i = 0; i < nB; ++i) haloOff[i + 1] = haloOff[i] + blocks[i].E->ldu().addressing().nHalo();
+    if (!energyAddr_ || energyAddr_->nCells() != nCells || energyAddr_->nFaces() != nFaces) {
+        std::vector<label> lo, up;
+        lo.reserve(static_cast<std::size_t>(nFaces));
+        up.reserve(static_cast<std::size_t>(nFaces));
+        linalg::InterfaceAddressing ifc;
+        for (std::size_t i = 0; i < nB; ++i) {
+            const linalg::LduAddressing& a = blocks[i].E->ldu().addressing();
+            for (label f = 0; f < a.nFaces(); ++f) {
+                lo.push_back(cellOff[i] + a.hostLower()[static_cast<std::size_t>(f)]);
+                up.push_back(cellOff[i] + a.hostUpper()[static_cast<std::size_t>(f)]);
+            }
+            const linalg::InterfaceAddressing& ri = a.interfaces();
+            if (ri.empty()) continue;
+            const label nci = cellOff[i + 1] - cellOff[i];
+            for (std::size_t e = 0; e < ri.row.size(); ++e) {
+                ifc.row.push_back(cellOff[i] + ri.row[e]);
+                // halo columns (processor faces): this block's slots of the
+                // combined halo, after all the cells
+                ifc.col.push_back(ri.col[e] < nci ? cellOff[i] + ri.col[e] : nCells + haloOff[i] + (ri.col[e] - nci));
+                ifc.coeff.push_back(ifcOff[i] + ri.coeff[e]);
+                if (!ri.weight.empty() || !ifc.weight.empty()) {
+                    ifc.weight.resize(ifc.row.size() - 1, 1);
+                    ifc.weight.push_back(ri.weight.empty() ? scalar(1) : ri.weight[e]);
+                }
+                if (!ri.diagShare.empty() || !ifc.diagShare.empty()) {
+                    ifc.diagShare.resize(ifc.row.size() - 1, 1);
+                    ifc.diagShare.push_back(ri.diagShare.empty() ? (ri.weight.empty() ? scalar(1) : ri.weight[e])
+                                                                 : ri.diagShare[e]);
+                }
+            }
+        }
+        if (!ifc.weight.empty()) ifc.weight.resize(ifc.row.size(), 1);
+        if (!ifc.diagShare.empty()) ifc.diagShare.resize(ifc.row.size(), 1);
+        ifc.nCoeffs = ifcOff[nB];
+        for (const EnergyMaps::Pair& pr : pairs) {
+            lo.push_back(pr.l);
+            up.push_back(pr.u);
+        }
+        // lduPrimitiveMeshAssembly sorts the faces in upper-triangular order
+        // (by lower cell, then upper cell), which the preconditioners see.
+        std::vector<label>& order = energyFaceOrder_;
+        order.resize(lo.size());
+        for (std::size_t k = 0; k < order.size(); ++k) order[k] = static_cast<label>(k);
+        std::stable_sort(order.begin(), order.end(), [&](label a, label b) {
+            const std::size_t i = static_cast<std::size_t>(a), j = static_cast<std::size_t>(b);
+            return lo[i] != lo[j] ? lo[i] < lo[j] : up[i] < up[j];
+        });
+        std::vector<label> slo(lo.size()), sup(up.size());
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            slo[k] = lo[static_cast<std::size_t>(order[k])];
+            sup[k] = up[static_cast<std::size_t>(order[k])];
+        }
+        energyAddr_.reset();  // the solver's cached hierarchies refer to it
+        energySolver_.reset();
+        maps.addr = nullptr;
+        energyAddr_ = std::make_unique<linalg::LduAddressing>(nCells, slo, sup, std::move(ifc));
+        if (haloOff[nB] > 0) {
+            std::vector<BlockHalo::Part> parts;
+            for (std::size_t i = 0; i < nB; ++i) {
+                const linalg::LduAddressing& a = blocks[i].E->ldu().addressing();
+                if (a.nHalo() == 0) continue;
+                if (!a.haloExchange())
+                    throw std::logic_error("solveCoupledEnergy: a region's matrix has halo columns but no exchange");
+                parts.push_back({a.haloExchange(), cellOff[i], haloOff[i]});
+            }
+            energyAddr_->setHaloExchange(std::make_shared<BlockHalo>(std::move(parts)));
+        }
+    }
+    if (maps.addr != energyAddr_.get()) {
+        // where each block coefficient (faces, then interfaces) and each
+        // coupling face goes once sorted
+        std::vector<label> inv(static_cast<std::size_t>(energyAddr_->nCoeffs()));
+        for (std::size_t k = 0; k < inv.size(); ++k) inv[k] = static_cast<label>(k);
+        for (std::size_t k = 0; k < energyFaceOrder_.size(); ++k)
+            inv[static_cast<std::size_t>(energyFaceOrder_[k])] = static_cast<label>(k);
+        for (std::size_t i = 0; i < nB; ++i) {
+            const label nf = faceOff[i + 1] - faceOff[i], ni = ifcOff[i + 1] - ifcOff[i];
+            std::vector<label> dest(static_cast<std::size_t>(nf + ni));
+            for (label f = 0; f < nf; ++f)
+                dest[static_cast<std::size_t>(f)] = inv[static_cast<std::size_t>(faceOff[i] + f)];
+            for (label e = 0; e < ni; ++e)
+                dest[static_cast<std::size_t>(nf + e)] = inv[static_cast<std::size_t>(nFaces + ifcOff[i] + e)];
+            maps.blocks[i].dest.assign(dest);
+            EnergyMaps::Block& mb = maps.blocks[i];
+            std::vector<label> up(mb.upSlot), lo(mb.loSlot);
+            for (label& v : up) v = inv[static_cast<std::size_t>(v)];
+            for (label& v : lo) v = inv[static_cast<std::size_t>(v)];
+            mb.upDest.assign(up);
+            mb.loDest.assign(lo);
+        }
+        maps.addr = energyAddr_.get();
+    }
+    // The assembled system, on the device.
+    linalg::LduMatrix A(*energyAddr_);
+    Array<scalar> x(nCells), b(nCells);
+    for (std::size_t i = 0; i < nB; ++i) {
+        Region& r = *blocks[i].region;
+        fv::fvScalarMatrix& E = *blocks[i].E;
+        const fv::FvContext& ctx = E.context();
+        EnergyMaps::Block& mb = maps.blocks[i];
+        const label nIn = ctx.nInternalFaces();
+        // the energy jump on implicit faces: he of the neighbour minus he of
+        // this side, both at this side's wall T (as it was before the
+        // update of the assembly)
+        Array<scalar> jump(mb.nb);
+        linalg::fill(jump.span(), 0);
+        for (const Coupling& c : r.couplings) {
+            if (!c.implicit) continue;
+            const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+            const label b0 = p.start - nIn;
+            Array<scalar> TbD = r.thermo->T().boundary().clone(), hMe(p.size);
+            if (c.TpPrev.size() == p.size && p.size > 0)
+                mem::copyBackendToBackend(TbD.data() + b0, c.TpPrev.data(),
+                                          sizeof(scalar) * static_cast<std::size_t>(p.size));
+            boundaryEnergyKernel(r.thermo->mixtureView(), b0, p.size, r.p->boundary().data(), TbD.data(), hMe.data());
+            Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+            const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+            const label nbIn = s.ctx->nInternalFaces(), q0 = q.start - nbIn;
+            Array<scalar> TonNbrD = s.temperature().boundary().clone(), hNb(q.size);
+            scatterKernel(p.size, c.nbrFace.data(), nbIn, TbD.data() + b0, TonNbrD.data());
+            boundaryEnergyKernel(s.thermo->mixtureView(), q0, q.size, s.p->boundary().data(), TonNbrD.data(),
+                                 hNb.data());
+            jumpKernel(p.size, c.nbrFace.data(), nbIn + q0, hNb.data(), hMe.data(), jump.data() + b0);
+        }
+        const linalg::LduMatrix& Ai = std::as_const(E).ldu();
+        implicitRowsKernel(ctx.view(), Ai.diag().data(), E.source().data(), E.internalCoeffs().data(),
+                           E.boundaryCoeffs().data(), mb.mask.data(), A.diag().data() + cellOff[i],
+                           b.data() + cellOff[i]);
+        jumpSourceKernel(ctx.nCells(), mb.jumpOff.data(), mb.jumpFace.data(), E.internalCoeffs().data(), jump.data(),
+                         b.data() + cellOff[i]);
+        placeCoeffsKernel(mb.dest.size(), mb.dest.data(), Ai.upper().data(), Ai.lower().data(), A.upper().data(),
+                          A.lower().data());
+        placeWallCoeffsKernel(mb.nUp, mb.upDest.data(), mb.upFace.data(), E.internalCoeffs().data(), A.upper().data());
+        placeWallCoeffsKernel(mb.nLo, mb.loDest.data(), mb.loFace.data(), E.internalCoeffs().data(), A.lower().data());
+        if (ctx.nCells() > 0)
+            mem::copyBackendToBackend(x.data() + cellOff[i], E.psi().internal().data(),
+                                      sizeof(scalar) * static_cast<std::size_t>(ctx.nCells()));
+    }
+    Region& r0 = *blocks[0].region;
+    const std::string name = blocks[0].E->psi().name();
+    if (!energySolver_) {
+        linalg::LinearSolver& own = r0.fluid ? r0.fluid->linearSolver(name) : r0.linearSolver(name);
+        energySolver_ = linalg::makeSolver(own.controls());
+    }
+    if (haloOff[nB] > 0 &&
+        (energySolver_->controls().solver == "GAMG" || energySolver_->controls().preconditioner == "GAMG"))
+        io::refuse("coupledTemperature",
+                   "GAMG for the coupled energy solve of useImplicit walls in decomposed runs (PCG and PBiCGStab "
+                   "are supported)");
+    if (energySolver_->controls().maxIter == 0) {
+        // fvMatrix::solveSegregatedOrCoupled: no solution at all.
+        for (std::size_t i = 0; i < nB; ++i)
+            if (Region& r = *blocks[i].region; r.fluid) r.fluid->finishEnergy(finalIter);
+        for (std::size_t i = 0; i < nB; ++i) {
+            Region& r = *blocks[i].region;
+            if (!r.solid) continue;
+            r.options->correct(r.thermo->he());
+            correctSolidThermo(r);
+        }
+        return;
+    }
+    linalg::SolverPerformance perf = energySolver_->solve(A, x.span(), b.cspan());
+    perf.fieldName = name;
+    log_ << "\nSolving energy coupled regions \n";
+    log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
+    for (std::size_t i = 0; i < nB; ++i) {
+        fv::volScalarField& he = blocks[i].E->psi();
+        const label nc = cellOff[i + 1] - cellOff[i];
+        // (the internal array also holds the ghost cells of coupled patches)
+        if (nc > 0)
+            mem::copyBackendToBackend(he.internal().data(), x.data() + cellOff[i],
+                                      sizeof(scalar) * static_cast<std::size_t>(nc));
+        he.correctBoundaryConditions();
+        if (blocks[i].region->solid) blocks[i].region->firstResiduals.emplace(he.name(), perf.initialResidual);
+    }
+    // correctThermos.H: the fluids, then the solids.
+    for (std::size_t i = 0; i < nB; ++i)
+        if (Region& r = *blocks[i].region; r.fluid) r.fluid->finishEnergy(finalIter);
+    for (std::size_t i = 0; i < nB; ++i) {
+        Region& r = *blocks[i].region;
+        if (!r.solid) continue;
+        r.options->correct(r.thermo->he());
+        correctSolidThermo(r);
+    }
 }
 
 }  // namespace vela::solvers

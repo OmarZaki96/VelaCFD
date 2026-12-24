@@ -17,6 +17,8 @@
 #              rhoUf, parcels) by both codes, compared at 1 ms
 #   translate  the whole mesh translated sideways (solidBody linearMotion
 #              (2 0 0) m/s), 0.2 ms
+#   parallel   piston on 2 processors (split across the spray), against
+#              OpenFOAM -parallel, 1 ms
 #   noCorrPhi  piston with correctPhi off, 0.2 ms (psi's old level is then
 #              made in the first pressure equation, as in sprayFoam, not by
 #              CorrectPhi at the start of the step)
@@ -206,6 +208,38 @@ for c in translate noCorrPhi; do
     runVela "$WORK/${c}_vela"
     compareCase "$c" "${c}_vela" 0.0002
 done
+
+# Decomposed: the piston on 2 processors split across the spray (parcels on
+# both, the processor boundary moving with the mesh), against OpenFOAM
+# -parallel: the reconstructed fields, sources and parcels, each
+# processor's parcels and the summaries.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+for c in parallel parallel_vela; do
+    rm -rf "${WORK:?}/$c"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/piston/0" "$WORK/piston/constant" "$WORK/piston/system" "$WORK/$c/"
+    rm -rf "$WORK/$c"/0/polyMesh "$WORK/$c"/0/uniform
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$WORK/$c/system/decomposeParDict"
+    (cd "$WORK/$c" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $c"; exit 1; }
+done
+(cd "$WORK/parallel" && OMP_NUM_THREADS=1 $MPIRUN -np 2 sprayDyMFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/parallel/log.of"; exit 1; }
+(OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/parallel_vela" > "$WORK/parallel_vela/log.vela" 2>&1 < /dev/null &&
+    cd "$WORK/parallel_vela" && reconstructPar > log.reconstructPar 2>&1) ||
+    { echo "vela -parallel failed"; tail -20 "$WORK/parallel_vela/log.vela"; exit 1; }
+grep -q "^nProcs : 2" "$WORK/parallel_vela/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+for p in 0 1; do
+    echo "-- parallel, processor$p, t = 0.001"
+    [ -f "$WORK/parallel/processor$p/0.001/lagrangian/sprayCloud/origId" ] ||
+        { echo "processor$p has no parcels at 1 ms"; fail=1; }
+    python3 "$HERE/compare_cloud.py" "$WORK/parallel/processor$p/0.001/lagrangian/sprayCloud" \
+        "$WORK/parallel_vela/processor$p/0.001/lagrangian/sprayCloud" "$TOLP" || fail=1
+done
+compareCase parallel parallel_vela 0.0005 0.001
 
 echo "-- must-fail control (piston velocity 5 -> 5.005 m/s)"
 runVela "$WORK/control"

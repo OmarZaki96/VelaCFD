@@ -85,6 +85,15 @@ struct OptionsHost {
         const volScalarField* alpha1 = nullptr;
         const volScalarField* alpha2 = nullptr;
         scalar nu1 = 0, nu2 = 0;
+        // Compressible VoF (OpenFOAM 13 compressible::VoFTurbulenceDamping):
+        // the phases' densities and dynamic viscosities (nu_i = mu_i/rho_i).
+        const volScalarField* rho1 = nullptr;
+        const volScalarField* rho2 = nullptr;
+        const volScalarField* mu1 = nullptr;
+        const volScalarField* mu2 = nullptr;
+        // incompressibleVoF (OpenFOAM 13 waveForcing): fvc::ddt(rho) +
+        // fvc::div(rhoPhi) on the cells, at the momentum predictor.
+        std::function<Array<scalar>()> continuity = {};
     };
     std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
@@ -186,6 +195,10 @@ public:
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.
     virtual bool addMassSource(scalar* /*S*/) { return false; }
+    // Constraints of the pressure equation itself (OpenFOAM 13
+    // zeroDimensionalFixedPressure), after its sources; false when the
+    // option has none.
+    virtual bool constrainPressure(fvScalarMatrix& /*pEqn*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -258,6 +271,17 @@ public:
     bool handled = false;
 };
 
+// OpenFOAM 13 phase-fraction sources of the VoF solvers (waveForcing): the
+// source S = Su + Sp alpha of one phase fraction, per cell, and the
+// fvModel's correct() at the start of each PIMPLE iteration.
+class VoFPhaseSource {
+public:
+    virtual ~VoFPhaseSource() = default;
+    virtual const std::string& phaseFraction() const = 0;
+    virtual void correctVoF() = 0;
+    virtual void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) = 0;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
@@ -302,6 +326,10 @@ public:
     // device array of the cells); false when no option has one.
     bool addMassSource(scalar* S);
     bool hasMassSources() const;
+    // The options' constraints of the pressure equation (pEqn of the
+    // compressible solvers); false when none applies.
+    bool constrainPressure(fvScalarMatrix& pEqn);
+    bool hasPressureConstraints() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -421,6 +449,10 @@ std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name
                                                          const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
                                             const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 isotropicDamping and verticalDamping fvModels (types
+// foundationIsotropicDamping, foundationVerticalDamping).
+std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const std::string& type,
+                                                const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,

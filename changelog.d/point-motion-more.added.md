@@ -1,1 +1,0 @@
-- Mesh-motion point conditions `uniformInterpolatedDisplacement`, `surfaceSlipDisplacement`, `sixDoFRigidBodyDisplacement` and `uncoupledSixDoFRigidBodyDisplacement` for the Laplacian motion solvers, matching OpenFOAM v1912 (gate `pointMotionBC`).

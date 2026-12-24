@@ -5,6 +5,7 @@
 // Bridges system/fvSchemes and system/fvSolution dictionaries to the fv and
 // linalg settings structs, with OpenFOAM's lookup and default rules.
 
+#include <functional>
 #include <string>
 
 #include "vela/fv/schemes.hpp"
@@ -28,9 +29,13 @@ public:
     std::string entry(const std::string& section, const std::string& term) const;
 
     const io::Dictionary& dict() const { return *dict_; }
+    // The solver time, for schemes with time-varying coefficients
+    // (OpenFOAM 13 CrankNicolson ocCoeff Function1).
+    void setTimeSource(std::function<double()> t) { time_ = std::move(t); }
 
 private:
     const io::Dictionary* dict_;
+    std::function<double()> time_;
 };
 
 // Reads one fvSolution/solvers/<field> dictionary (OpenFOAM keywords and

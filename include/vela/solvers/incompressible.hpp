@@ -53,6 +53,7 @@ struct ImplicitPackingData;
 namespace vela::solvers {
 
 class LaplacianMotion;
+struct MotionSolveServices;
 class InterfaceTracking;
 class BodyMotion;
 struct MeshRefinement;
@@ -102,6 +103,14 @@ public:
             dt_ = dtFunction_(t_);
         }
     }
+    // OpenFOAM 13's functionObjectList::timeToNextAction (a function
+    // object's next action, such as the meshToMesh topology changer's next
+    // mesh): with adjustableRunTime the step lands on it as on a write time.
+    void setNextActionFunction(std::function<double(double)> f) { nextAction_ = std::move(f); }
+    // functionObject::adjustTimeStep that only shortens the step (v2412
+    // setTimeStepFaRegion): f(deltaT) is the step it asks for, applied
+    // once per time index when shorter.
+    void setDeltaTAdjuster(std::function<double(double)> f) { dtAdjuster_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -129,7 +138,10 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    std::function<double(double)> nextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    std::function<double(double)> dtAdjuster_;
+    long long dtAdjusterIndex_ = -1;  // the time index the adjuster last cut the step at
     long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
@@ -138,6 +150,7 @@ private:
 // dynamicMotionSolverTopoFvMesh: the mesh modifiers and the motion
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
+struct MeshToMeshChanger;
 
 struct ResumeState {
     ResumeState();
@@ -145,6 +158,7 @@ struct ResumeState {
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<LayerTopology> layers;
+    std::shared_ptr<MeshToMeshChanger> meshToMesh;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -210,6 +224,9 @@ struct PressureCorrectorOptions {
     // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
     // "p min/max" log line.
     bool simpleParcel = false;
+    // OpenFOAM 13 isothermalFluid::correctPressure with steadyState ddt:
+    // the steady corrector starting from the relaxed thermodynamic density.
+    bool foundationSteady = false;
     // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
     // psi*p before and += psi*p after the solution instead of correctRho.
     bool simpleCoal = false;
@@ -593,8 +610,20 @@ public:
     // check on the current points. True if the mesh changed: run() must
     // return (the solver is rebuilt as for adaptive refinement).
     bool changeLayerTopology();
+    // The services of the mesh motion solvers (moving_mesh.cpp).
+    MotionSolveServices motionServices(bool logSolves);
     // Writes the changed mesh (polyMesh, points0) at write times.
     void writeLayerMesh() const;
+
+    // ---- OpenFOAM 13 meshToMesh topology changer ----
+    // Reads topoChanger (a rebuilt solver continues the previous solver's).
+    void createMeshToMesh();
+    // Start of a time step (after the time increment): at the changer's
+    // times, the fields are mapped to the mesh of constant/meshes/<time>
+    // and the solver is rebuilt on it. True if so: run() must return.
+    bool changeMeshToMesh();
+    // Writes the swapped mesh at the first write time after a swap.
+    void writeMeshToMeshMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -664,6 +693,15 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver rescales cyclicACMI faces by their v2412 `scale` at
+        // every time step (fv::AcmiScaling; interFoam).
+        bool acmiScale = false;
+        // ... also a moving mesh (an OpenFOAM Foundation mover with the
+        // refiner topology changer; validated: incompressibleVoF).
+        bool movingRefinement = false;
+        // The solver swaps meshes (OpenFOAM 13's meshToMesh topology
+        // changer with a mover; pimpleFoam).
+        bool meshToMesh = false;
         // The solver adds and removes cell layers
         // (dynamicMotionSolverTopoFvMesh; pimpleFoam).
         bool layerChanges = false;
@@ -685,10 +723,18 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Function objects with `region <name>`: the host of a region this
     // solver owns (a surface film), made on first use; null if none.
-    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& /*primary*/,
-                                                            const std::string& /*region*/) {
-        return nullptr;
+    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary, const std::string& region) {
+        return regionHostHook ? regionHostHook(primary, region) : nullptr;
     }
+    // The surface film's region name (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
+
+public:
+    // A multi-region solver's other regions (solid regions of
+    // chtMultiRegionFoam) for the function objects this solver runs.
+    std::function<functionObjects::Host*(functionObjects::Host&, const std::string&)> regionHostHook;
+
+protected:
     // porousSimpleFoam's porosityProperties zones (forces' porosity).
     virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
@@ -708,6 +754,9 @@ protected:
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component mixture (the
+    // thermophysical transport's, the same for every specie); null without.
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -765,7 +814,7 @@ protected:
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
-    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;      // Laplacian motion solvers
     std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
     // Its bulk surfactant concentration C (a soluble surfactant), solved in
     // the mesh update.
@@ -779,6 +828,13 @@ protected:
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
+    // A solver rebuilt after a refinement of a mesh moved by a body: the
+    // body state to continue from and the run's start time (its
+    // pointDisplacement conditions).
+    std::vector<double> carriedBodyState_;
+    std::vector<double> carriedBodyWeights_;     // OpenFOAM's mapped point weights
+    std::vector<Vec3> carriedBodyDisplacement_;  // and point displacements
+    std::string bodyStartTime_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
@@ -807,7 +863,7 @@ protected:
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
-    Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    Array<scalar> meshPhi_;          // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
     // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,
     // its running average meshPhiCN_0 (created at the first use, advanced on
@@ -818,8 +874,10 @@ protected:
     // start step when read on a restart, with meshPhiCNStart_ two before)
     long long meshPhiCNHold_ = -1;
     bool meshPhiCNExists_ = false;
+    // OpenFOAM 13: meshPhi's old level exists (asked for once).
+    bool meshPhiOldSeen_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
-    scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
+    scalar meshPhiPsi_ = -1;  // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
     // step's meshPhi); empty when it equals meshPhi_ (Euler).
     Array<scalar> meshPhiPrev_;
@@ -836,7 +894,11 @@ protected:
     // interPhaseChangeDyMFoam: the divergence of the step-start absolute
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
-    std::vector<scalar> meshPhiHost_;
+    // CorrectPhi logs the continuity errors (off for cavitatingDyMFoam).
+    bool correctPhiContinuityErrs_ = true;
+    // CorrectPhi on the mass flux interpolate(rho) phi, divided back
+    // afterwards (cavitatingDyMFoam).
+    const fv::volScalarField* correctPhiRho_ = nullptr;
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
@@ -846,9 +908,25 @@ protected:
     // hands over.
     std::shared_ptr<MeshRefinement> refinement_;
     std::shared_ptr<LayerTopology> layers_;
+    std::shared_ptr<MeshToMeshChanger> meshToMesh_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
+
+public:
+    // OpenFOAM 13 `solver functions` (subSolver incompressibleFluid): the
+    // flow is read and kept, the mesh moves, only the function objects run
+    // and only what they make is written (plus uniform/time).
+    bool functionsModule() const { return functionsModule_; }
+    // The functions module's clouds fvModel function is this solver's cloud.
+    virtual bool runsCloudsModel() const { return false; }
+
+protected:
+    bool functionsModule_ = false;
+    // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
+    // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
+    // values until U is next solved (shockFluid).
+    bool moveKeepsUBoundary_ = false;
 
     class SolverServices;
     class FunctionObjectHost;
@@ -873,6 +951,8 @@ protected:
     // (v1912 creates phi's old-old level there, and writes phi_0 from the
     // next step on), or 0 after a restart that read phi_0.
     long long cnCorrFirstAdvance_ = -1;
+    // OpenFOAM 13: the flux-correction ddt0 fields advance once per step.
+    long long cnCorrEvaluated_ = -1;
     bool cnCorrRestarted_ = false;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;
@@ -1079,9 +1159,22 @@ protected:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
 
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // OpenFOAM 13 incompressibleFluid local time stepping (ddt default
+    // localEuler): the per-cell reciprocal time step "rDeltaT", set before
+    // each step from the local Courant number (setRDeltaT.C).
+    bool lts_ = false;
+    long long ltsStartIndex_ = 0;
+    std::unique_ptr<fv::volScalarField> rDeltaT_;
+
+public:
+    // Public only because nvcc refuses extended __device__ lambdas in
+    // private member functions.
+    void setRDeltaT();
 };
 
 // nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of

@@ -189,4 +189,115 @@ void XiReactionRate::write() {
     writeField(solvers::toFieldData(*wdot_, dimsW_, "calculated"));
 }
 
+SpecieFlux13::SpecieFlux13(Host& host, std::string name, const io::Dictionary& dict, std::string type)
+    : FunctionObject(host, std::move(name), dict), type_(std::move(type)) {
+    field_ = dict.get<std::string>("field");
+    schemesField_ = dict.getOrDefault<std::string>("schemesField", "Yi");
+    resultName_ = dict.getOrDefault<std::string>("result", type_ + "(" + field_ + ")");
+    const thermo::FluidThermo* th = host.thermo();
+    bool found = false;
+    for (label i = 0; th && i < th->nSpecies(); ++i) found = found || th->Y(i).name() == field_;
+    if (!found || !host.speciesDiffusivity())
+        throw std::runtime_error(dict.path() + ": " + type_ + " needs the specie " + field_ +
+                                 " of a multi-component mixture");
+    if (!host.compressible())
+        io::refuse("functionObjects", dict.path() + ": " + type_ + " needs a mass flux (multicomponentFluid)");
+}
+
+SpecieFlux13::~SpecieFlux13() {
+    if (registered_) const_cast<fv::FvContext&>(host_.context()).registry().remove(resultName_);
+}
+
+void SpecieFlux13::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const thermo::FluidThermo& th = *host_.thermo();
+    const fv::volScalarField* Yi = nullptr;
+    for (label i = 0; i < th.nSpecies(); ++i)
+        if (th.Y(i).name() == field_) Yi = &th.Y(i);
+    const fv::surfaceScalarField& phi = host_.phi();
+    const FvMeshView m = ctx.mesh().view();
+    const label nf = static_cast<label>(phi.values().size());
+    if (!result_) result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
+    scalar* o = result_->values().data();
+    parallel_for(nf, VELA_LAMBDA(label f) { o[f] = scalar(0); });
+    const auto& schemes = host_.schemes();
+    if (type_ != "specieDiffusiveFlux") {
+        const fv::DivScheme ds = schemes.div("div(" + phi.name() + "," + schemesField_ + ")");
+        const fv::GradScheme gs =
+            schemes.grad(ds.interp.gradName.empty() ? "grad(" + field_ + ")" : ds.interp.gradName);
+        const fv::surfaceScalarField Yf = fv::fvc::interpolate(phi, *Yi, ds.interp, gs);
+        const scalar* p = phi.values().data();
+        const scalar* y = Yf.values().data();
+        const scalar* a = m.magSf;
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += p[f] * y[f] / a[f]; });
+    }
+    if (type_ != "specieAdvectiveFlux") {
+        const std::unique_ptr<fv::volScalarField> D = host_.speciesDiffusivity();
+        const fv::surfaceScalarField Df = fv::fvc::interpolate(*D);
+        const fv::surfaceScalarField sg =
+            fv::fvc::snGrad(*Yi, schemes.snGrad("snGrad(" + field_ + ")"), schemes.grad("grad(" + field_ + ")"));
+        const scalar* d = Df.values().data();
+        const scalar* g = sg.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += -d[f] * g[f]; });
+    }
+    if (!registered_) {
+        const_cast<fv::FvContext&>(ctx).registry().add(resultName_, *result_);
+        registered_ = true;
+    }
+}
+
+void SpecieFlux13::write() {
+    if (!result_) execute();
+    if (log_) host_.log() << "    Writing field " << resultName_ << " to " << host_.timeName() << "\n";
+    io::FieldData d = solvers::toFieldData(*result_, io::DimensionSet{{1, -2, -1, 0, 0, 0, 0}});
+    d.name = resultName_;
+    writeField(d);
+}
+
+namespace {
+// sum((1 - b) V) and sum(V) over the cells (all processors).
+std::pair<double, double> progressSums(const fv::FvContext& ctx, const scalar* b) {
+    const FvMeshView m = ctx.mesh().view();
+    const label nc = ctx.nCells();
+    const double num = parallel_sum_global<double>(
+        nc, VELA_LAMBDA(label c) { return static_cast<double>((scalar(1) - b[c]) * m.V[c]); });
+    const double den = parallel_sum_global<double>(nc, VELA_LAMBDA(label c) { return static_cast<double>(m.V[c]); });
+    return {num, den};
+}
+}  // namespace
+
+BXiProgress13::BXiProgress13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!scalarField("b")) throw std::runtime_error(dict.path() + ": bXiProgress needs the field b (XiFluid)");
+}
+
+void BXiProgress13::write() {
+    const auto [num, den] = progressSums(host_.context(), scalarField("b")->internal().data());
+    // weightedAverage: 0 when the weights sum to nothing.
+    const double progress = den > 1e-300 ? num / den : 0.0;
+    DatFile& f = file("bXiProgress");
+    if (!headerWritten_) {
+        f.header("Combustion progress");
+        f.columnsUnpadded({"progress"});
+        headerWritten_ = true;
+    }
+    f.time(host_.timeName());
+    f << progress;
+    f.endRow();
+}
+
+Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (dict.found("phase"))
+        io::refuse("functionObjectQdotPhase", dict.path() + ": Qdot of a phase (multiphaseEuler) is not supported");
+    if (!scalarField("Qdot"))
+        throw std::runtime_error(dict.path() + ": Qdot needs a combustion model (multicomponentFluid with reactions)");
+}
+
+void Qdot13::write() {
+    const fv::volScalarField& q = *scalarField("Qdot");
+    if (log_) host_.log() << "    Writing heat-release rate field Qdot to " << host_.timeName() << "\n";
+    writeField(solvers::toFieldData(q, io::DimensionSet{{1, -1, -3, 0, 0, 0, 0}}, "calculated"));
+}
+
 }  // namespace vela::functionObjects

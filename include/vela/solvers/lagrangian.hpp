@@ -17,8 +17,8 @@
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
 
@@ -32,6 +32,7 @@ public:
     IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~IcoUncoupledKinematicParcelSolver() override;
     int run() override;
+    bool runsCloudsModel() const override { return functionsModule_; }
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -123,7 +124,10 @@ public:
 // one) and, when the cloud is coupled, its momentum source parcels.SU(U) in
 // the momentum equation. As v2412, the source is UTrans/(V dt) (semi-
 // implicit: - Sp(UCoeff/(V dt), U) + UCoeff/(V dt) U), not divided by
-// rhoInf. Static meshes, no surface film.
+// rhoInf. Static meshes. A kinematicSurfaceFilm cloud couples to the
+// finite-area film of a velocityFilmShell wall: before each evolve the
+// film's thickness, velocity, density and separated mass (the film loses
+// that mass), after it the absorbed parcels' sources.
 class KinematicParcelSolver : public PimpleSolver {
 public:
     // -cloud <name> (set by the app before construction).
@@ -150,6 +154,11 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+    bool solvePrimary_ = true;  // PIMPLE solvePrimaryRegion (v2412)
+    label filmPatch_ = -1;  // the velocityFilmShell patch a kinematicSurfaceFilm couples to
+    bool filmAttached_ = false;
+    void filmBeforeEvolve();
+    void filmAfterEvolve();
 };
 
 }  // namespace vela::solvers

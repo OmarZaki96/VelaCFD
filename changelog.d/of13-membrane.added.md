@@ -1,0 +1,1 @@
+- OpenFOAM 13's membrane conditions: `semiPermeableBaffleMassFraction` (flux limited by the diffusion on both sides of a `mappedWall` baffle pair), `specieTransferVelocity` and `specieTransferTemperature`; the multicomponentFluid `membrane` tutorial matches OpenFOAM 13 to 1e-11 with tight solvers. New gate `foundationMembrane`.

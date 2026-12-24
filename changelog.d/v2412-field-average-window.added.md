@@ -1,0 +1,1 @@
+- `fieldAverage` windows in cases with an OpenFOAM v2412 banner: `windowType approximate` and `exact` (time and iteration bases), `windowName` and `useNamePrefix` (gate fieldAverage2412).

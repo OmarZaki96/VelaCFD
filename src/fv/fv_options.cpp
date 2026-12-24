@@ -17,17 +17,27 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
-#include "vela/fv/mesh_motion.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
 
 namespace vela::fv {
+
+namespace {
+// The directory holding this rank's mesh and fields: <case>/processorN in
+// decomposed runs.
+std::string processorCaseDir(const std::string& caseDir) {
+    return parallel::active() ? caseDir + "/processor" + std::to_string(parallel::myRank()) : caseDir;
+}
+}  // namespace
 
 namespace {
 
@@ -154,7 +164,6 @@ thread_local std::vector<CellSelection*>* movingSelectionsSlot = nullptr;
 std::vector<CellSelection*>*& currentMovingSelections() { return movingSelectionsSlot; }
 }  // namespace
 
-
 void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     mode = dict.get<std::string>("selectionMode");
     const label nc = host.ctx.nCells();
@@ -174,7 +183,8 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::meshInstanceDir(host.caseDir, host.region, host.startTime)) / "sets" / sn;
+        const fs::path p =
+            fs::path(io::meshInstanceDir(processorCaseDir(host.caseDir), host.region, host.startTime)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -259,8 +269,10 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
     tc.mesh = &host.polyMesh;
     tc.extras = &host.extras;
     tc.geometry = &g.geometry;
-    tc.polyMeshDir = io::meshInstanceDir(host.caseDir, host.region, host.startTime);
-    tc.timeDir = host.dir(host.startTime);
+    // (decomposed runs: the processor's mesh and fields)
+    const std::string pdir = processorCaseDir(host.caseDir);
+    tc.polyMeshDir = io::meshInstanceDir(pdir, host.region, host.startTime);
+    tc.timeDir = host.region.empty() ? pdir + "/" + host.startTime : pdir + "/" + host.startTime + "/" + host.region;
     const double t = host.time ? host.time() : 0.0;
     std::vector<Vec3> moved;
     for (const Geometric::Step& st : g.steps) {
@@ -504,6 +516,15 @@ void reciprocalKernel(Array<scalar>& a) {
     parallel_for(a.size(), VELA_LAMBDA(label c) { p[c] = scalar(1) / p[c]; });
 }
 
+// field[c] = v on the selected cells (the rest keep their value).
+template <class T>
+void fillSelectedKernel(Array<T>& field, const CellSelection& sel, const T v) {
+    const label* cells = sel.dev.data();
+    T* f = field.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) { f[cells[i]] = v; });
+}
+
 // ============================================================== options
 
 // scalarSemiImplicitSource / vectorSemiImplicitSource.
@@ -540,14 +561,25 @@ public:
                 }
                 T su{};
                 double sp = 0;
+                SuFn_.emplace_back();
+                SpFn_.emplace_back();
                 const auto constantValue = [&](const char* key, auto& v) {
                     const io::Entry* x = fd.findEntry(key);
                     if (!x) return;
                     x->markUsed();
-                    if (x->isDict())
+                    if (x->isDict()) {
+                        // OpenFOAM 13: a Function1 of time (coded, table, ...).
+                        if constexpr (!std::is_same_v<T, SymmTensor>) {
+                            if (std::string(key) == "explicit")
+                                SuFn_.back() = Function1<T>::New(key, fd);
+                            else
+                                SpFn_.back() = Function1<scalar>::New(key, fd);
+                            return;
+                        }
                         io::refuse("fvOptions", fd.path() + "/" + key +
                                                     ": only constant source values are supported (not a Function1 "
                                                     "dictionary)");
+                    }
                     io::TokenStream vs(x->stream(), fd.path() + "/" + key);
                     if (vs.peek().isWord("constant")) vs.next();
                     if (!vs.peek().isNumber() && !vs.peek().isPunct('('))
@@ -574,13 +606,45 @@ public:
             ts.expectEnd();
             Su_.push_back(su);
             Sp_.push_back(static_cast<scalar>(sp));
+            SuFn_.emplace_back();
+            SpFn_.emplace_back();
         }
         setFieldNames(std::move(names));
+        // OpenFOAM 13 registers the explicit source as <model><field>Su
+        // (per unit volume, zero outside the selection) while it assembles
+        // it; function objects look it up (moodyChart: gradPUSu).
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (const std::string suName = cd.getOrDefault<std::string>("foundationSuName", ""); !suName.empty()) {
+                suField_ = std::make_unique<VolField<T>>(host_.ctx, suName, T{}, "calculated");
+                host_.ctx.registry().add(*suField_);
+            }
+        }
+    }
+    ~SemiImplicitSource() override {
+        if (suField_) host_.ctx.registry().remove(suField_->name());
     }
 
     void apply(FvMatrix<T>& eqn, label fi) {
-        addExplicitKernel(eqn, sel_, Su_[fi] / VDash_);
-        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_, foundation_);
+        const std::size_t i = static_cast<std::size_t>(fi);
+        const double t = host_.time ? host_.time() : 0.0;
+        T su = Su_[i];
+        scalar sp = Sp_[i];
+        if constexpr (!std::is_same_v<T, SymmTensor>) {
+            if (SuFn_[i]) su = SuFn_[i]->value(t);
+            if (SpFn_[i]) sp = SpFn_[i]->value(t);
+        }
+        addExplicitKernel(eqn, sel_, su / VDash_);
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>)
+            if (suField_) {
+                fillSelectedKernel(suField_->internal(), sel_, T(su / VDash_));
+                // Equation dimensions per volume: momentum (U) is
+                // [0 1 -2] incompressible, [1 -2 -2] with a density.
+                if (fieldNames()[i] == "U")
+                    host_.ctx.registry().setModelSource(
+                        suField_->name(), host_.rho ? std::array<double, 7>{1, -2, -2, 0, 0, 0, 0}
+                                                    : std::array<double, 7>{0, 1, -2, 0, 0, 0, 0});
+            }
+        if (sp != 0) addSuSpKernel(eqn, sel_, sp / VDash_, foundation_);
     }
     void addSup(fvScalarMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
@@ -606,6 +670,12 @@ private:
     bool foundation_ = false;
     std::vector<T> Su_;
     std::vector<scalar> Sp_;
+    // Function1 sources (OpenFOAM 13), evaluated at the current time.
+    using Fn = std::conditional_t<std::is_same_v<T, SymmTensor>, Function1<scalar>, Function1<T>>;
+    std::vector<std::shared_ptr<Fn>> SuFn_;
+    std::vector<std::shared_ptr<Function1<scalar>>> SpFn_;
+    // OpenFOAM 13's registered <model><field>Su (scalar and vector only).
+    std::unique_ptr<VolField<T>> suField_;
 };
 
 // scalarFixedValueConstraint / vectorFixedValueConstraint.
@@ -931,6 +1001,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             if (!o) o = makeMassSourceOption(n, type, d, host_);
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
+            if (!o) o = makeWaveDampingOption(n, type, d, host_);
             if (!o) o = makeVoFTurbulenceDampingOption(n, type, d, host_);
             if (!o) o = makeSolidThermalEquilibriumOption(n, type, d, host_);
         }
@@ -942,15 +1013,16 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         }
         currentMovingSelections() = nullptr;
         if (!moving.empty()) {
-            static const char* const movable[] = {
-                "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
-                "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
+            static const char* const movable[] = {"scalarSemiImplicitSource",     "vectorSemiImplicitSource",
+                                                  "symmTensorSemiImplicitSource", "scalarFixedValueConstraint",
+                                                  "vectorFixedValueConstraint",   "symmTensorFixedValueConstraint"};
             bool ok = false;
             for (const char* m : movable) ok = ok || type == m;
             if (!ok)
-                io::refuse("fvOptions", where + ": " + n + ": a moving geometric selection (solidBodyMotionFunction) "
-                                                     "is supported for semi-implicit sources and fixed-value "
-                                                     "constraints only");
+                io::refuse("fvOptions", where + ": " + n +
+                                            ": a moving geometric selection (solidBodyMotionFunction) "
+                                            "is supported for semi-implicit sources and fixed-value "
+                                            "constraints only");
             o->movingSelections() = std::move(moving);
         }
         options_.push_back(std::move(o));
@@ -998,8 +1070,19 @@ bool FvOptions::addMassSource(scalar* S) {
 bool FvOptions::hasMassSources() const {
     for (const auto& o : options_)
         if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource" ||
-            o->type() == "foundationVolumeBlockage")
+            o->type() == "foundationVolumeBlockage" || o->type() == "foundationZeroDimensionalFixedPressure")
             return true;
+    return false;
+}
+bool FvOptions::constrainPressure(fvScalarMatrix& pEqn) {
+    bool any = false;
+    for (auto& o : options_)
+        if (o->isActive()) any = o->constrainPressure(pEqn) || any;
+    return any;
+}
+bool FvOptions::hasPressureConstraints() const {
+    for (const auto& o : options_)
+        if (o->type() == "foundationZeroDimensionalFixedPressure") return true;
     return false;
 }
 

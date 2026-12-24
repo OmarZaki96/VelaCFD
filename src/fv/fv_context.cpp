@@ -8,6 +8,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/ami_halo.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -46,16 +47,26 @@ void FvContext::buildAddressing() {
     {
         const FvMeshView v = mesh.view();
         const label nPI = mesh.nPolyInternalFaces();
-        Array<label> tmpO(v.nInternalFaces), tmpN(v.nInternalFaces);
-        mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
-        mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
-        std::vector<label> o = tmpO.toHost(), n = tmpN.toHost();
+        // The owners and neighbours change only with the face addressing.
+        if (hostAddressingVersion_ != mesh.topologyVersion() ||
+            hostOwner_.size() != static_cast<std::size_t>(v.nInternalFaces)) {
+            Array<label> tmpO(v.nInternalFaces), tmpN(v.nInternalFaces);
+            mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
+            mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
+            hostOwner_ = tmpO.toHost();
+            hostNeighbour_ = tmpN.toHost();
+            hostAddressingVersion_ = mesh.topologyVersion();
+        }
+        const std::vector<label>& o = hostOwner_;
         const Couplings& cp = mesh.couplings();
         linalg::InterfaceAddressing ifc;
         ifc.nCoeffs = cp.nGhosts;
         const bool weighted = cp.weighted();
         std::vector<char> uncovered(static_cast<std::size_t>(cp.nGhosts), 0);
         for (label g : cp.uncoveredGhosts) uncovered[static_cast<std::size_t>(g)] = 1;
+        std::vector<char> raw(static_cast<std::size_t>(cp.nGhosts), 0);
+        for (label g : cp.rawWeightGhosts) raw[static_cast<std::size_t>(g)] = 1;
+        const bool shares = !cp.uncoveredGhosts.empty() || !cp.rawWeightGhosts.empty();
         for (label g = 0; g < cp.nGhosts; ++g) {
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
@@ -64,28 +75,45 @@ void FvContext::buildAddressing() {
                 ifc.row.push_back(row);
                 ifc.col.push_back(mesh.nCells() + g);
                 if (weighted) ifc.weight.push_back(1);
-                if (!cp.uncoveredGhosts.empty()) ifc.diagShare.push_back(1);
+                if (shares) ifc.diagShare.push_back(1);
             }
+            scalar wSum = 0;
+            if (raw[static_cast<std::size_t>(g)])
+                for (label k = d0; k < d1; ++k) wSum += cp.donorWeights[k];
             for (label k = d0; k < d1; ++k) {
                 ifc.coeff.push_back(g);
                 ifc.row.push_back(row);
                 ifc.col.push_back(cp.donorCells[k]);
                 if (weighted) ifc.weight.push_back(cp.donorWeights[k]);
-                if (!cp.uncoveredGhosts.empty())
-                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1) : cp.donorWeights[k]);
+                if (shares)
+                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1)
+                                            : wSum > 0                             ? cp.donorWeights[k] / wSum
+                                                                                   : cp.donorWeights[k]);
             }
         }
-        o.resize(nPI);
-        n.resize(nPI);
+        const auto faces = [&](std::vector<label>& lo, std::vector<label>& up) {
+            lo.assign(hostOwner_.begin(), hostOwner_.begin() + nPI);
+            up.assign(hostNeighbour_.begin(), hostNeighbour_.begin() + nPI);
+        };
+        std::vector<label> lo, up;
         if (ifc.empty()) {
-            linalg::LduAddressing a(mesh.nCells(), o, n);
+            faces(lo, up);
+            linalg::LduAddressing a(mesh.nCells(), lo, up);
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
                 ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
             }
         } else {
-            linalg::LduAddressing a(mesh.nCells(), o, n, std::move(ifc));
+            // A moved mesh with the same faces: only the interface entries
+            // change; they are added to the faces' addressing kept from
+            // before (the same as building it from the faces again).
+            if (!faceAddressing_ || faceAddressingVersion_ != mesh.topologyVersion()) {
+                faces(lo, up);
+                faceAddressing_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), lo, up);
+                faceAddressingVersion_ = mesh.topologyVersion();
+            }
+            linalg::LduAddressing a = linalg::LduAddressing::withInterfaces(*faceAddressing_, std::move(ifc));
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -99,18 +127,12 @@ void FvContext::buildAddressing() {
         // the face order decides, and on uniform block meshes the
         // aggregates come out shaped differently from OpenFOAM's (worse
         // coarse corrections; squareBend's epsilon went negative).
-        const auto& Sf = mesh.hostGeometry().faceAreas;
         // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
-        // before; fewer V-cycles on some meshes, e.g. pitzDaily.)
-        std::vector<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
-        for (label f = 0; f < v.nInternalFaces; ++f) {
-            const Vec3 s = Sf[f];
-            const scalar m = mag(s);
-            const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
-            a[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
-            am[f] = m;
-        }
-        ldu_->setFaceAreas(std::move(a), std::move(am));
+        // before; fewer V-cycles on some meshes, e.g. pitzDaily.) Computed
+        // on the device, where a moving mesh's geometry is.
+        Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
+        if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
+        ldu_->setFaceAreas(a.toHost(), am.toHost());
     }
 }
 
@@ -257,8 +279,18 @@ void fillGhostsKernel(const GhostView g, T* x) {
                 if (t >= 0) x[g.nCells + i] = transform(g.transforms[t], x[g.nCells + i]);
                 return;
             }
-            T s = g.donorWeights[d0] * x[g.donorCells[d0]];
-            for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
+            T s;
+            if (g.donorTransform) {
+                auto value = [&](label k) {
+                    const label dt = g.donorTransform[k];
+                    return dt >= 0 ? transform(g.transforms[dt], x[g.donorCells[k]]) : x[g.donorCells[k]];
+                };
+                s = g.donorWeights[d0] * value(d0);
+                for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * value(k);
+            } else {
+                s = g.donorWeights[d0] * x[g.donorCells[d0]];
+                for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
+            }
             const label t = g.transform[i];
             if (t >= 0) s = transform(g.transforms[t], s);
             x[g.nCells + i] = s;
@@ -324,11 +356,13 @@ void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Vec3>& f) { vectors_[f.name()] = &f; }
 void FieldRegistry::add(const SurfaceField<scalar>& f) { surfaces_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Tensor>& f) { tensors_[f.name()] = &f; }
+void FieldRegistry::add(const VolField<SymmTensor>& f) { symmTensors_[f.name()] = &f; }
 void FieldRegistry::remove(const std::string& name) {
     scalars_.erase(name);
     vectors_.erase(name);
     surfaces_.erase(name);
     tensors_.erase(name);
+    symmTensors_.erase(name);
 }
 const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
     const auto it = scalars_.find(name);
@@ -345,6 +379,10 @@ const SurfaceField<scalar>* FieldRegistry::surfaceScalar(const std::string& name
 const VolField<Tensor>* FieldRegistry::tensorField(const std::string& name) const {
     const auto it = tensors_.find(name);
     return it == tensors_.end() ? nullptr : it->second;
+}
+const VolField<SymmTensor>* FieldRegistry::symmTensorField(const std::string& name) const {
+    const auto it = symmTensors_.find(name);
+    return it == symmTensors_.end() ? nullptr : it->second;
 }
 
 }  // namespace vela::fv

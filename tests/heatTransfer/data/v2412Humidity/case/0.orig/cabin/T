@@ -1,0 +1,70 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+FoamFile
+{
+    version         2;
+    format          binary;
+    class           volScalarField;
+    object          T;
+}
+
+dimensions      [ 0 0 0 1 0 0 0 ];
+
+internalField   uniform 300;
+
+boundaryField
+{
+    inlet
+    {
+        type            uniformFixedValue;
+        value           uniform 300;
+        uniformValue
+        {
+            type            expression;
+            expression      #{ (arg() < 60) ? 273 : 308 #};
+        }
+    }
+    outlet
+    {
+        type            inletOutlet;
+        inletValue      uniform 300;
+        value           uniform 300;
+    }
+    symmetry
+    {
+        type            symmetry;
+    }
+    walls
+    {
+        type            zeroGradient;
+    }
+    cabin_to_windshield
+    {
+        type            humidityTemperatureCoupledMixed;
+        kappaMethod     fluidThermo;
+        kappa           none;
+        mode            condensationAndEvaporation;
+        specie          H2O;
+        carrierMolWeight 28.9;
+        L               0.1;
+        Tvap            273;
+        liquid
+        {
+            H2O
+            {
+                defaultCoeffs   yes;
+            }
+        }
+        value           uniform 300;
+        thickness       uniform 1e-07;
+    }
+}
+
+
+// ************************************************************************* //

@@ -56,8 +56,38 @@ Vec3 getCompat(const io::Dictionary& d, const char* key, const char* old, const 
     return d.get<Vec3>(old);
 }
 
-void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const std::string& dictFile) {
+// OpenFOAM 13 (of13): the <type>Dict sub-dictionary is optional (entries
+// may sit beside planeType) and a plane equation's point is -d n/|n|.
+void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const std::string& dictFile, bool of13) {
     const std::string type = dict.get<std::string>("planeType");
+    if (of13) {
+        const io::Dictionary* sd = dict.findDict(type + "Dict");
+        const io::Dictionary& d = sd ? *sd : dict;
+        if (type == "planeEquation") {
+            const double a = d.get<double>("a"), b = d.get<double>("b"), c = d.get<double>("c"),
+                         dd = d.get<double>("d");
+            const double m = std::sqrt(a * a + b * b + c * c);
+            if (!(m > 0)) throw std::runtime_error("Plane normal has zero length.");
+            normal = {a / m, b / m, c / m};
+            if (!(m > std::fabs(dd) * 1e-300)) io::refuse(kTool, "a plane equation whose point is at infinity");
+            origin = {-dd / m * normal[0], -dd / m * normal[1], -dd / m * normal[2]};
+            return;
+        }
+        if (type == "pointAndNormal") {
+            if (!d.found("point") || !d.found("normal"))
+                io::refuse(kTool, "the old basePoint/normalVector keywords in an OpenFOAM 13 case");
+            origin = toP(d.get<Vec3>("point"));
+            normal = toP(d.get<Vec3>("normal"));
+            const double m = mag(normal);
+            if (m < 1e-300) throw std::runtime_error("Plane normal has zero length.");
+            for (double& c : normal) c /= m;
+            return;
+        }
+        if (type != "embeddedPoints")
+            throw std::runtime_error("Invalid plane type: " + type +
+                                     "\nValid options include: planeEquation, embeddedPoints and pointAndNormal");
+        if (!sd) io::refuse(kTool, "embeddedPoints without an embeddedPointsDict");
+    }
     if (type == "planeEquation") {
         const io::Dictionary* d = dict.findDict("planeEquationDict");
         if (!d) throw std::runtime_error("mirrorMeshDict: no planeEquationDict");
@@ -104,8 +134,8 @@ void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const
 }  // namespace
 
 int runMirrorMesh(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath;
-    bool overwrite = false;
+    std::string caseDir = ".", dictPath, meshName, region;
+    bool overwrite = false, noOverwrite = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -119,6 +149,12 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
                 dictPath = value();
             else if (s == "-overwrite")
                 overwrite = true;
+            else if (s == "-noOverwrite")
+                noOverwrite = true;
+            else if (s == "-mesh")
+                meshName = value();
+            else if (s == "-region")
+                region = value();
             else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela mirrorMesh [-case <dir>] [-dict <file>] [-overwrite]\n"
                              "Mirror the mesh about the plane of system/mirrorMeshDict, as OpenFOAM's mirrorMesh "
@@ -131,6 +167,16 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        // OpenFOAM 13: -mesh, -region and -noOverwrite (overwriting is the
+        // default); the mesh is constant/[meshes/<mesh>/][<region>/]polyMesh.
+        const bool of13 = io::isFoundationCase(caseDir);
+        if (!of13 && (noOverwrite || !meshName.empty() || !region.empty()))
+            io::refuse(kTool, "-noOverwrite, -mesh and -region outside OpenFOAM 13 cases");
+        const bool deprecatedOverwrite = of13 && overwrite;
+        if (of13) overwrite = !noOverwrite;
+        fs::path meshPath;
+        if (!meshName.empty()) meshPath = fs::path("meshes") / meshName;
+        if (!region.empty()) meshPath /= region;
         fs::path dictFile = root / "system" / "mirrorMeshDict";
         if (!dictPath.empty()) {
             dictFile = fs::path(dictPath).is_absolute() ? fs::path(dictPath) : root / dictPath;
@@ -139,27 +185,46 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, kTool);
-        std::cout << "Reading mirrorMeshDict\n\n";
+        if (deprecatedOverwrite)
+            std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+        if (of13) {
+            // systemDictIO: the -dict as given (a directory gets the name).
+            std::string shown = "mirrorMeshDict";
+            if (!dictPath.empty())
+                shown = fs::is_directory(dictPath[0] == '/' ? fs::path(dictPath) : root / dictPath)
+                            ? (fs::path(dictPath) / "mirrorMeshDict").string()
+                            : dictPath;
+            if (dictPath.empty() && !region.empty()) dictFile = root / "system" / region / "mirrorMeshDict";
+            std::cout << "Reading \"" << shown << "\"\n\n";
+        } else if (io::esiVersion() >= 2412) {
+            // (v2412: the dictionary's file name, so -dict's name)
+            std::cout << "Reading " << dictFile.filename().string() << "\n\n";
+        } else {
+            std::cout << "Reading mirrorMeshDict\n\n";
+        }
         io::ParseOptions po;
         po.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictFile.string(), po);
         PPoint origin, n;
-        readPlane(dict, origin, n, dictFile.string());
+        readPlane(dict, origin, n, dictFile.string(), of13);
         const double planeTol = dict.get<double>("planeTolerance");
 
-        const std::string meshDir = io::polyMeshDir(caseDir, "");
+        const std::string meshDir = io::polyMeshDir(caseDir, meshPath.string());
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(meshDir, &extras, false);
         if (fs::exists(fs::path(meshDir) / "cellLevel") || fs::exists(fs::path(meshDir) / "pointLevel"))
             io::refuse(kTool, "hexRef8 refinement data (cellLevel/pointLevel)");
+        if (of13 && (!extras.cellZones.empty() || !extras.faceZones.empty() || !extras.pointZones.empty()))
+            io::refuse(kTool, "zones in an OpenFOAM 13 case (the mirrored mesh drops them)");
         const std::vector<PPoint> oldPts = readMeshPointsDouble(meshDir);
         const label nOldPoints = mesh.nPoints(), nOldFaces = mesh.nFaces(), nOldInternal = mesh.nInternalFaces();
         const label nOldCells = mesh.nCells;
 
         // Info prints at the controlDict's writePrecision.
         std::cout << std::setprecision(control.writePrecision);
-        std::cout << "Mirroring mesh at origin:(" << origin[0] << ' ' << origin[1] << ' ' << origin[2] << ") normal:("
-                  << n[0] << ' ' << n[1] << ' ' << n[2] << ")\n";
+        if (!of13)
+            std::cout << "Mirroring mesh at origin:(" << origin[0] << ' ' << origin[1] << ' ' << origin[2]
+                      << ") normal:(" << n[0] << ' ' << n[1] << ' ' << n[2] << ")\n";
         // Points.
         std::vector<PPoint> pts(oldPts);
         std::vector<label> mirrorPoint(static_cast<std::size_t>(nOldPoints));
@@ -249,9 +314,14 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             pSize[p] = static_cast<label>(newFaces.size()) - pStart[p];
         }
         std::cout << " New faces: " << newFaces.size() << "\n";
-        std::cout << "Mirroring patches. Old patches: " << mesh.patches.size()
-                  << " New patches: " << mesh.patches.size() << "\n";
-        std::cout << "Mirroring cells. Old cells: " << nOldCells << " New cells: " << 2 * nOldCells << "\n";
+        // OpenFOAM 13 drops the patches left without faces.
+        std::vector<std::size_t> kept;
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+            if (!of13 || pSize[p] > 0) kept.push_back(p);
+        std::cout << "Mirroring patches. Old patches: " << mesh.patches.size() << " New patches: " << kept.size()
+                  << "\n";
+        std::cout << (of13 ? "Mirroring cells.  Old cells: " : "Mirroring cells. Old cells: ") << nOldCells
+                  << " New cells: " << 2 * nOldCells << "\n";
 
         // Owner/neighbour from the cells (originals, then mirrors): the
         // first cell to list a face owns it.
@@ -295,7 +365,7 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             }
         }
         io::MeshExtras ox;
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        for (std::size_t p : kept) {
             Patch np = mesh.patches[p];
             np.start = pStart[p];
             np.size = pSize[p];
@@ -312,8 +382,9 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             const std::string nb = e->stream().front().toString();
             for (const Patch& q : out.patches)
                 if (q.name == nb && q.size != out.patches[p].size)
-                    io::refuse(kTool, "cyclic patch " + out.patches[p].name + " whose halves differ in size after "
-                                      "mirroring (OpenFOAM aborts)");
+                    io::refuse(kTool, "cyclic patch " + out.patches[p].name +
+                                          " whose halves differ in size after "
+                                          "mirroring (OpenFOAM aborts)");
         }
         io::WriteOptions wo = control.writeOptions();
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
@@ -321,19 +392,21 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         fs::path outDir;
         if (overwrite) {
             outDir = meshDir;
-            location = "constant/polyMesh";
+            location = (fs::path("constant") / meshPath / "polyMesh").string();
         } else {
             const std::string tname = io::timeName(control.startTime + control.deltaT, control);
-            outDir = root / tname / "polyMesh";
-            location = tname + "/polyMesh";
+            outDir = root / tname / meshPath / "polyMesh";
+            location = (fs::path(tname) / meshPath / "polyMesh").string();
         }
         std::cout << "Mirroring cell shapes.\n\nCreating new mesh\nWriting mirrored mesh\n";
         fs::create_directories(outDir);
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
-        io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-        io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
-        io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-        std::cout << "End\n\n";
+        if (!of13) {  // (OpenFOAM 13 writes no empty zone files)
+            io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
+            io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
+            io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
+        }
+        std::cout << (of13 ? "End\n" : "End\n\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela mirrorMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

@@ -1,1 +1,0 @@
-- Adaptive refinement (dynamicRefineFvMesh) can start from a mesh that has `cellLevel` and `pointLevel` but no `refinementHistory`, such as the snappyHexMesh mesh of the interFoam RAS motorBike tutorial, matching OpenFOAM v1912.

@@ -1,0 +1,9 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      LagrangianModels;
+}
+
+inlet { type patchInjection; patch inlet; numberRate 2000; }
+drag { type SchillerNaumannDrag; }

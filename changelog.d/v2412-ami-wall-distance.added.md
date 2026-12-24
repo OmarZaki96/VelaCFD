@@ -1,0 +1,6 @@
+- Cases with an OpenFOAM v2412 banner use v2412's cyclicAMI weights (advancing-front walk with projected areas, box-centre seeds and the 0.95 per-vertex restart) and its near-wall distance over all wall patches together; rotatingFanInRoom matches v2412 to 4e-9. Gate `ami2412`.
+- `nutUSpaldingWallFunction` with a `tolerance` other than 0.01 and `wallDist` method `exactDistance` (OpenFOAM v2412).
+- interfaceTrackingFvMesh reads the OpenFOAM v2412 finite-area layout (`constant/finite-area`, `<time>/finite-area`); contactAngleCavity matches v2412.
+- Spalart-Allmaras DES models in cases with a v2412 banner: the ft2 trip term follows v2412's `ft2` switch (off by default), and `turbulenceFields` writes `fd` and `LESRegion`; vortexShed matches v2412. Gate `des2412`.
+- The OpenFOAM v2412 `Curle` function object (cases with a v2412 banner): acoustic pressure at observer points or at the faces of an OBJ/STL surface, written as observer tables or a collated EnSight series; the vortexShed tutorial's outputs match v2412.
+- AMIWeights `writeFields true` in v2412 cases: the weight-sum VTK files of both sides of each cyclicAMI pair, identical to v2412's (gate `ami2412`).

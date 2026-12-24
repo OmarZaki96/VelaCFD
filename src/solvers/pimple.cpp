@@ -5,14 +5,26 @@
 // nOuterCorrectors 1 it is the PISO algorithm of pisoFoam/icoFoam).
 #include <algorithm>
 #include <cstdio>
+#include <limits>
+#include <typeinfo>
 #include <map>
 #include <ostream>
 
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc_smooth.hpp"
 #include "vela/io/case.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
+
+namespace {
+VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
+}  // namespace
 
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log) : PimpleSolver(caseDir, log, true) {}
 
@@ -23,12 +35,102 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           s.refiningMesh = movingMesh;
           s.interfaceTracking = movingMesh;
           s.layerChanges = movingMesh;
+          s.meshToMesh = movingMesh;
           return s;
       }()) {}
 
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
     : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {
     setupMeshMotion();
+    if (schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler) {
+        if (!io::foundationDialect() || typeid(*this) != typeid(PimpleSolver))
+            io::refuse("localEuler", "local time stepping (localEuler) in this solver is only implemented for "
+                                     "OpenFOAM 13 incompressibleFluid cases");
+        if (meshDynamic()) io::refuse("localEuler", "local time stepping on a moving mesh is not supported");
+        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
+            io::refuse("localEuler", "local time stepping across coupled (cyclic or processor) faces is not "
+                                     "supported in incompressibleFluid yet");
+        lts_ = true;
+        ltsStartIndex_ = time_->timeIndex();
+        // READ_IF_PRESENT, otherwise 1; boundary = the owner cell's value
+        // (extrapolatedCalculated).
+        const std::string t = startTimeName_;
+        rDeltaT_ = std::make_unique<fv::volScalarField>(*ctx_, "rDeltaT", scalar(1), "zeroGradient");
+        if (case_.hasField("rDeltaT", t)) {
+            std::vector<scalar> c, b;
+            readCellFieldValues<scalar>(*ctx_, case_.readField("rDeltaT", t), c, b);
+            rDeltaT_->internal().assign(c);
+        }
+        rDeltaT_->correctBoundaryConditions();
+        ctx_->registry().add(*rDeltaT_);
+        log_ << "Using LTS\n";
+    }
+}
+
+void PimpleSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::extraWriteData(data);
+    if (rDeltaT_) data.push_back(toFieldData(*rDeltaT_, dimensions(0, 0, -1), "extrapolatedCalculated"));
+}
+
+// OpenFOAM 13 incompressibleFluid::setRDeltaT.
+void PimpleSolver::setRDeltaT() {
+    const io::Dictionary& d = dict();
+    const scalar maxCo = d.getOrDefault<scalar>("maxCo", scalar(0.8));
+    const scalar smoothingCoeff = d.getOrDefault<scalar>("rDeltaTSmoothingCoeff", scalar(0.02));
+    const scalar dampingCoeff = d.getOrDefault<scalar>("rDeltaTDampingCoeff", scalar(1));
+    const fv::FvView v = ctx_->view();
+    const label nc = ctx_->nCells();
+    const Array<scalar> rDeltaT0 = rDeltaT_->internal().clone();
+    scalar* rd = rDeltaT_->internal().data();
+    const scalar* ph = phi_->values().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
+                const label f = v.m.cellFaces[j];
+                if (v.active(f) != 0) s += absS(ph[f]);
+            }
+            rd[c] = s / ((2 * maxCo) * v.m.V[c]);
+        });
+    const scalar big = std::numeric_limits<scalar>::max();
+    scalar minR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big);
+    minR = -minR;
+    scalar maxR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rd[c]; }, -big);
+    const scalar rootVSmall = scalar(1e-150), rootVGreat = scalar(1e150);
+    if (d.found("maxDeltaT") || minR < rootVSmall) {
+        const scalar clip = scalar(1) / d.get<scalar>("maxDeltaT");
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = maxS(rd[c], clip); });
+        minR = maxS(minR, clip);
+        maxR = maxS(maxR, clip);
+    }
+    if (d.found("minDeltaT") || maxR > rootVGreat) {
+        const scalar clip = scalar(1) / d.get<scalar>("minDeltaT");
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = minS(rd[c], clip); });
+        minR = minS(minR, clip);
+        maxR = minS(maxR, clip);
+    }
+    log_ << "Flow time scale min/max = " << num(1 / maxR) << ", " << num(1 / minR) << "\n";
+    const auto logScale = [&](const char* what) {
+        const scalar* r = rDeltaT_->internal().data();
+        const scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / r[c]); }, -big);
+        const scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / r[c]; }, -big);
+        log_ << what << " = " << num(mn) << ", " << num(mx) << "\n";
+    };
+    if (smoothingCoeff < 1) {
+        std::vector<scalar> h = rDeltaT_->internal().toHost();
+        h.resize(static_cast<std::size_t>(nc));
+        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        rDeltaT_->internal().assign(h);
+        rd = rDeltaT_->internal().data();
+    }
+    logScale("Smoothed flow time scale min/max");
+    if (dampingCoeff < 1 && time_->timeIndex() > ltsStartIndex_ + 1) {
+        const scalar* r0 = rDeltaT0.data();
+        const scalar k = 1 - dampingCoeff;
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = r0[c] * maxS(rd[c] / r0[c], k); });
+        logScale("Damped flow time scale min/max");
+    }
+    rDeltaT_->correctBoundaryConditions();
 }
 
 std::string PimpleSolver::case_dict_name(const std::string& caseDir) {
@@ -50,6 +152,21 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
     const double dt = time_->deltaT();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 foamRun (setDeltaT/adjustDeltaT): the step limited by
+        // maxDeltaT and the Courant number, growing by at most deltaTFactor;
+        // unchanged (not even landed on a write time) without a limit.
+        double lim = maxDeltaT;
+        if (co > std::numeric_limits<double>::epsilon()) lim = std::min(lim, maxCo / co * dt);
+        if (!(lim < 1e150)) return;
+        if (initial) {
+            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, lim));
+            return;
+        }
+        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        return;
+    }
     if (initial) {
         if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;
@@ -63,11 +180,33 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
 void PimpleSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    if (functionsModule_) {
+        // OpenFOAM 13 functions module: the mesh moves, nothing is solved.
+        if (meshMoving()) {
+            moveMesh(false, true);
+            profileMark("mesh motion");
+        }
+        return;
+    }
     const io::Dictionary& d = dict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = setup_.plainPiso || d.getOrDefault<bool>("momentumPredictor", true);
-    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 also names it transportCorrectionFinal.
+    const bool turbFinalOnly = io::foundationDialect() && d.found("transportCorrectionFinal")
+                                   ? d.get<bool>("transportCorrectionFinal")
+                                   : d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 transportPredictionFirst (default on): the transport
+    // models' predict() runs in the first outer corrector only. Their
+    // predictions here (generalisedNewtonian nu) equal the last correction
+    // of the step before, so only "off" with outer correctors differs.
+    if (io::foundationDialect() && !d.getOrDefault<bool>("transportPredictionFirst", true) && nOuter > 1)
+        io::refuse("PIMPLE",
+                   "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
+                   "is not implemented");
+    // v2412 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
+    // its Final settings in the last outer iteration only.
+    const bool finalOnLastOnly = io::v2412Dialect() && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
@@ -101,7 +240,7 @@ void PimpleSolver::step() {
         if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
-            o.finalCorrector = corr == nCorr && !setup_.plainPiso;
+            o.finalCorrector = corr == nCorr && !setup_.plainPiso && (!finalOnLastOnly || final);
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
@@ -122,9 +261,11 @@ void PimpleSolver::step() {
 int PimpleSolver::run() {
     scalar mean = 0, co = 0;
     if (!resuming_) {
-        courantNumber(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(true, co);
+        if (!lts_) {
+            courantNumber(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            setDeltaT(true, co);
+        }
         log_ << "\nStarting time loop\n\n" << std::flush;
         startFunctionObjects();
     }
@@ -133,16 +274,19 @@ int PimpleSolver::run() {
             // A solver rebuilt on a refined mesh continues this time step.
             resuming_ = false;
         } else {
-            courantNumber(mean, co);
-            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            if (!functionsModule_ && !lts_) {  // OpenFOAM 13 functions: once, at the start
+                courantNumber(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            }
             setDeltaT(false, co);
             time_->increment();
             ctx_->registry().setTime(time_->value());
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
-            if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh() || changeLayerTopology()) return 0;  // rebuilt on the new mesh
+            if (algorithm_ == "PIMPLE" && !functionsModule_) log_ << "PIMPLE: iteration 1\n";
+            if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
         }
+        if (lts_) setRDeltaT();
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

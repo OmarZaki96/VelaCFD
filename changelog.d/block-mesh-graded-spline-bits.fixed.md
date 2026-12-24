@@ -1,0 +1,1 @@
+- `vela blockMesh` divides multi-segment gradings and evaluates polyLine/spline edges with OpenFOAM's own arithmetic, so binary meshes (pitzDaily_fused, rutlandVortex2D, surfaceMountedCube, periodicHill) are now identical to the last bit, not just to the ASCII write precision.

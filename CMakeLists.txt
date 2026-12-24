@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.6.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.8.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -88,7 +88,6 @@ set(VELA_HOST_SOURCES
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
   src/fv/schemes.cpp
-  src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
   src/models/wall_functions.cpp
   src/fv/coded_library.cpp
@@ -122,6 +121,7 @@ set(VELA_CUDA_SOURCES
   src/core/fill.cpp
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
+  src/mesh/device_geometry.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -129,9 +129,14 @@ set(VELA_CUDA_SOURCES
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
+  src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
+  src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
+  src/fv/thermal_shell_patch_field.cpp
   src/fv/velocity_film_shell_patch_field.cpp
+  src/fv/vibration_shell_patch_field.cpp
+  src/fv/electrostatic_deposition_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -140,10 +145,15 @@ set(VELA_CUDA_SOURCES
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
+  src/fv/foundation_waves.cpp
+  src/fv/level_set13.cpp
+  src/fv/wave13_patch_fields.cpp
   src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
+  src/fv/coded_patch_function1.cpp
+  src/fv/acmi_scaling.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
@@ -152,12 +162,14 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/iso_advection.cpp
+  src/fv/mplic.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
@@ -228,9 +240,12 @@ set(VELA_CUDA_SOURCES
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
+  src/solvers/mesh_to_mesh_change.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/inter_vof_cavitation.cpp
+  src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
@@ -264,6 +279,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/buoyant_cloud.cpp
   src/solvers/radiation.cpp
   src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
@@ -272,6 +288,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/cloud13.cpp
   src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
@@ -303,10 +320,14 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/comfort_age.cpp
   src/functionObjects/scalar_transport.cpp
+  src/functionObjects/electric_potential.cpp
+  src/functionObjects/graph_function_object.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
@@ -319,6 +340,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
+  src/utilities/poly_faces.cpp
   src/utilities/par.cpp
   src/utilities/field_files.cpp
   src/utilities/cloud_files.cpp
@@ -326,8 +348,19 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/coupled_order13.cpp
   src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
+  src/utilities/split_baffles.cpp
+  src/utilities/create_non_conformal_couples.cpp
+  src/utilities/non_conformal13.cpp
+  src/utilities/set_waves.cpp
+  src/utilities/snappy_hex_mesh_config.cpp
+  src/utilities/zero_dimensional_mesh.cpp
+  src/utilities/foam_setup_cht.cpp
+  src/utilities/star3_to_foam.cpp
+  src/utilities/set_atm_boundary_layer.cpp
+  src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp
   src/utilities/surface_orient.cpp
@@ -348,8 +381,12 @@ set(VELA_CUDA_SOURCES
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
   src/fa/kinematic_thin_film.cpp
+  src/fa/external_file_source.cpp
+  src/fa/kirchhoff_shell.cpp
+  src/fa/thermal_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
+  src/solvers/savage_hutter.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -381,6 +418,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/cfmesh_tools.cpp
+  src/utilities/surface_wrap.cpp
+  src/utilities/delaunay_mesh.cpp
+  src/utilities/fms_io.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
@@ -411,9 +452,13 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_ensight.cpp
   src/utilities/inside_cells.cpp
   src/utilities/surface_mesh_extract.cpp
+  src/utilities/foam_to_surface.cpp
+  src/utilities/cumulative_displacement.cpp
   src/utilities/foam_to_gmv.cpp
   src/utilities/foam_data_to_fluent.cpp
   src/utilities/single_cell_mesh.cpp
+  src/utilities/slope_mesh.cpp
+  src/utilities/release_area_mapping.cpp
   src/utilities/surface_mesh_import.cpp
   src/utilities/post_channel.cpp
   src/utilities/refine_wall_layer.cpp
@@ -425,6 +470,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/delaunay_2d.cpp
+  src/utilities/foamy_quad_mesh.cpp
+  src/utilities/foamy_hex_mesh.cpp
+  src/utilities/delaunay_3d.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp
@@ -434,6 +483,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_hook_up.cpp
   src/utilities/modify_mesh.cpp
   src/utilities/select_cells.cpp
+  src/utilities/surface_cell_classification.cpp
+  src/utilities/snappy_refine_mesh.cpp
   src/utilities/surface_inflate.cpp
   src/utilities/surface_split_non_manifolds.cpp
   src/utilities/surface_coarsen.cpp
@@ -449,6 +500,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_box_turb.cpp
   src/utilities/snappy_hex_mesh.cpp
   src/utilities/mesh_quality.cpp
+  src/utilities/ami_log.cpp
   src/utilities/mesh_cutter.cpp
   src/utilities/hex_refinement_faces.cpp
   src/utilities/pdr_set_fields.cpp
@@ -465,6 +517,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
@@ -483,6 +536,9 @@ function(vela_cuda_sources)
   endif()
 endfunction()
 vela_cuda_sources(${VELA_CUDA_SOURCES})
+# The moving-mesh geometry on the device must match the host's bit for bit:
+# no fused multiply-adds there.
+set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
@@ -505,6 +561,13 @@ if(VELA_SINGLE_PRECISION)
 endif()
 
 # zlib is optional: it enables reading/writing compressed (*.gz) case files.
+if(WIN32)
+  # M_PI and friends; big object files for the large translation units (MinGW).
+  target_compile_definitions(vela PUBLIC _USE_MATH_DEFINES NOMINMAX)
+  if(MINGW)
+    target_compile_options(vela PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>)
+  endif()
+endif()
 find_package(ZLIB)
 if(ZLIB_FOUND)
   target_compile_definitions(vela PRIVATE VELA_HAVE_ZLIB)
@@ -561,18 +624,27 @@ endif()
 # Solver executables
 # ---------------------------------------------------------------------------
 option(VELA_BUILD_APPS "Build the solver executables" ON)
+# The per-solver executables (velaSimple, ...) repeat what `vela` runs from
+# controlDict, each a full copy of the library: packages leave them out.
+option(VELA_INSTALL_SOLVER_EXECUTABLES "Install velaSimple and the other per-solver executables next to vela" ON)
 if(VELA_BUILD_APPS)
   # `vela` picks the solver from controlDict; the library target is
   # already called vela, so the executable target is vela_cli.
   add_executable(vela_cli apps/vela.cpp)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
+  if(MINGW)
+    # One self-contained vela.exe: no MinGW runtime, OpenMP or zlib DLLs to ship.
+    target_link_options(vela_cli PRIVATE -static)
+  endif()
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
   foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaDPM velaMPPIC velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
-    install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    if(VELA_INSTALL_SOLVER_EXECUTABLES)
+      install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    endif()
   endforeach()
 endif()
 
@@ -603,3 +675,55 @@ else()
   set(_vela_backend "cpu")
 endif()
 message(STATUS "VelaCFD ${PROJECT_VERSION}: backend=${_vela_backend} single_precision=${VELA_SINGLE_PRECISION}")
+
+# ---------------------------------------------------------------------------
+# Packages (cpack): a .tar.gz and a Debian/Ubuntu .deb of the executables
+# and the documentation. See docs/install.md.
+# ---------------------------------------------------------------------------
+set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory")
+include(GNUInstallDirs)
+install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+
+if(VELA_ENABLE_CUDA)
+  set(_vela_pkg_flavour "cuda")
+else()
+  set(_vela_pkg_flavour "cpu")
+endif()
+if(VELA_SINGLE_PRECISION)
+  string(APPEND _vela_pkg_flavour "-sp")
+endif()
+set(CPACK_PACKAGE_NAME "velacfd")
+set(CPACK_PACKAGE_VENDOR "Omar Zaki")
+set(CPACK_PACKAGE_CONTACT "https://github.com/OmarZaki96/VelaCFD/issues")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/OmarZaki96/VelaCFD")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+if(WIN32)
+  set(_vela_pkg_os windows)
+else()
+  set(_vela_pkg_os linux)
+endif()
+set(CPACK_PACKAGE_FILE_NAME "velacfd-${PROJECT_VERSION}-${_vela_pkg_os}-${CMAKE_SYSTEM_PROCESSOR}-${_vela_pkg_flavour}")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE.md")
+if(WIN32)
+  set(CPACK_GENERATOR "ZIP")
+else()
+  set(CPACK_GENERATOR "TGZ;DEB")
+endif()
+set(CPACK_STRIP_FILES ON)
+# Debian: shared-library dependencies (OpenMP, zlib, MPI, Scotch) are found
+# by dpkg-shlibdeps from the built executables.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+# velacfd-cpu and velacfd-cuda both install /usr/bin/vela: one at a time.
+set(CPACK_DEBIAN_PACKAGE_NAME "velacfd-${_vela_pkg_flavour}")
+set(CPACK_DEBIAN_PACKAGE_PROVIDES "velacfd")
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS "velacfd")
+set(CPACK_DEBIAN_PACKAGE_REPLACES "velacfd")
+set(CPACK_DEBIAN_FILE_NAME "${CPACK_PACKAGE_FILE_NAME}.deb")
+set(CPACK_DEBIAN_PACKAGE_SECTION "science")
+set(CPACK_DEBIAN_PACKAGE_LICENSE "PolyForm-Noncommercial-1.0.0")
+if(VELA_ENABLE_CUDA)
+  # The CUDA runtime is linked statically; only the NVIDIA driver is needed.
+  set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${PROJECT_DESCRIPTION}.\n Needs an NVIDIA driver for CUDA 12 (no CUDA toolkit).")
+endif()
+include(CPack)

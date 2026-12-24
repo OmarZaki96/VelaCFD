@@ -11,6 +11,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/tensor.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/parallel/shared_points.hpp"
@@ -19,7 +20,6 @@ namespace vela::lagrangian {
 
 namespace {
 
-constexpr scalar kSmall = scalar(1e-15);  // OpenFOAM SMALL
 constexpr scalar kPi = scalar(3.14159265358979323846);
 
 [[noreturn]] void refuse(const std::string& key, const std::string& msg) { io::refuse(key, msg); }
@@ -93,6 +93,7 @@ int timeScaleKind(const io::Dictionary& d, const std::string& rel, scalar& alpha
 MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::string& rel, const std::string& cloudName,
              const Vec3& g, CloudRandom& rnd)
     : mesh_(mesh), g_(g), rnd_(rnd) {
+    if (io::foundationDialect()) small_ = scalar(2.2204460492503131e-16);
     const io::Dictionary& sol = dict.subDict("solution");
     const std::string am = sol.get<std::string>("averagingMethod");
     if (am == "dual")
@@ -374,6 +375,7 @@ void MPPIC::add(AvgField<T>& f, const Array<T>& value, const ParcelArrays& P) co
 
 template <class T>
 void MPPIC::average(AvgField<T>& f, const AvgField<scalar>* weight) const {
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
     // AveragingMethod::average: divided by max(weight, SMALL) if weighted.
     syncDual(f);
     if (!weight) return;
@@ -476,6 +478,7 @@ void MPPIC::updateAverages(const ParcelArrays& P) {
 }
 
 void MPPIC::oneByTau(int kind, scalar alphaPacked, scalar a, AvgField<scalar>& out, scalar factor, bool expo) const {
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
     // TimeScaleModel::oneByTau(volume, radius, uSqr, frequency) on the cell
     // and point values; exp(factor oneByTau) if expo.
     for (int part = 0; part < (dual_ ? 2 : 1); ++part) {
@@ -527,6 +530,7 @@ void MPPIC::dampingCorrection(ParcelArrays& P, scalar deltaT) {
 }
 
 void MPPIC::packingCorrection(ParcelArrays& P, scalar deltaT) {
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
     if (packing_ == 2) {
         implicitCorrection(P, deltaT);
         return;
@@ -593,6 +597,7 @@ void MPPIC::packingCorrection(ParcelArrays& P, scalar deltaT) {
 }
 
 void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
     // PackingModels::Implicit: alpha = max(theta, alphaMin), rho =
     // max(rhoAverage, rhoMin) and tauPrime = dTaudTheta on the cells; the
     // solver solves the volume-fraction equation; each parcel then takes
@@ -617,6 +622,7 @@ void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
         const label* l = cellList_.data();
         const scalar* V = V_.data();
         const scalar* dp = n ? P.d.data() : nullptr;
+        const scalar* oa = haveOwnerAlpha_ ? ownerAlpha_.data() : nullptr;
         const scalar* np = n ? P.nParticle.data() : nullptr;
         const scalar* ra = rhoAvg_.cell.data();
         const Vec3* ua = u_.cell.data();
@@ -628,8 +634,12 @@ void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar th = 0;  // KinematicCloud::theta
-                for (label j = o[c]; j < o[c + 1]; ++j) th += np[l[j]] * volumeOf(dp[l[j]]);
-                th /= V[c];
+                if (oa) {
+                    th = oa[c];
+                } else {
+                    for (label j = o[c]; j < o[c + 1]; ++j) th += np[l[j]] * volumeOf(dp[l[j]]);
+                    th /= V[c];
+                }
                 const scalar a = th > aMin ? th : aMin;
                 al[c] = a;
                 rh[c] = ra[c] > rMin ? ra[c] : rMin;
@@ -643,6 +653,7 @@ void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
             });
     }
     implicitSolver_(d);
+    haveOwnerAlpha_ = false;
     {
         const scalar* al = d.alpha.data();
         scalar* ao = alphaOld_.data();
@@ -666,6 +677,23 @@ void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
         });
 }
 
+void MPPIC::storeOwnerAlpha(const ParcelArrays& P) {
+    // MomentumCloud::alpha(): nParticle volume summed per cell in parcel
+    // order, then divided by the cell volume.
+    const label nc = mesh_.mesh().nCells;
+    std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
+    if (P.size() > 0) {
+        const auto st = P.state.toHost();
+        const auto np = P.nParticle.toHost();
+        const auto d = P.d.toHost();
+        for (std::size_t i = 0; i < st.size(); ++i) a[std::size_t(st[i].cell)] += np[i] * volumeOf(d[i]);
+    }
+    const auto V = V_.toHost();
+    for (label c = 0; c < nc; ++c) a[std::size_t(c)] /= V[std::size_t(c)];
+    ownerAlpha_.assign(a);
+    haveOwnerAlpha_ = true;
+}
+
 double MPPIC::sampleGauss() {
     // IsotropyModels::Stochastic::sampleGauss (Marsaglia polar method, the
     // second value kept for the next call).
@@ -675,8 +703,8 @@ double MPPIC::sampleGauss() {
     }
     double f, m, x, y;
     do {
-        x = 2.0 * rnd_.sample01() - 1.0;
-        y = 2.0 * rnd_.sample01() - 1.0;
+        x = 2.0 * sample01() - 1.0;
+        y = 2.0 * sample01() - 1.0;
         m = x * x + y * y;
     } while (m >= 1.0 || m == 0.0);
     f = std::sqrt(-2.0 * std::log(m) / m);
@@ -686,9 +714,12 @@ double MPPIC::sampleGauss() {
 }
 
 void MPPIC::isotropy(ParcelArrays& P, scalar deltaT) {
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
     // IsotropyModels::Stochastic::calculate.
     const label n = P.size();
-    if (n == 0) return;
+    // The averages below are collective in decomposed runs (shared dual
+    // points): a processor without parcels still takes part.
+    if (n == 0 && !shared_) return;
     oneByTau(isotropyTs_, isotropyAlphaPacked_, isotropyA_, work_, -deltaT, true);
     const TrackState* st = P.state.data();
     Vec3* U = P.U.data();
@@ -717,7 +748,7 @@ void MPPIC::isotropy(ParcelArrays& P, scalar deltaT) {
     std::vector<label> hit(static_cast<std::size_t>(n), 0);
     bool any = false;
     for (label i = 0; i < n; ++i) {
-        if (xh[static_cast<std::size_t>(i)] < rnd_.sample01()) {
+        if (xh[static_cast<std::size_t>(i)] < sample01()) {
             const double z = sampleGauss();
             const double y = sampleGauss();
             const double x = sampleGauss();

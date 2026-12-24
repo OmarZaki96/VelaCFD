@@ -1,0 +1,1 @@
+- `vela snappyRefineMesh` refines the cells cut by a surface until the edges are short enough (hexRef8 for hexahedra, the cell looper for the cells next to refined ones), writing the cellSets of each round and the `refinementLevel`, matching OpenFOAM v1912's snappyRefineMesh.
