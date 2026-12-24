@@ -218,6 +218,7 @@ boundaryField
     ParseOptions po;
     po.caseDir = tmp / "case";
     po.warnings = &warnings;
+    po.etcDirs = {tmp / "no-etc"};  // no OpenFOAM templates: streamlines is skipped
     const Dictionary d = readDictionary(tmp / "case/system/main", po);
     CHECK(!d.found("FoamFile"));
     CHECK(d.get<int>("commonValue") == 42);
@@ -225,6 +226,18 @@ boundaryField
     CHECK(!d.found("toRemove") && !d.found("alsoRemove"));
     CHECK(d.subDict("nested").found("z") && !d.subDict("nested").found("x"));
     CHECK(warnings.size() == 1 && warnings[0].find("includeFunc") != std::string::npos);
+
+    // OpenFOAM.com #includeFunc: a <case>/system template (entries in a
+    // sub-dictionary of its name), positional arguments set field/fields,
+    // named ones are added; a built-in template when there is no etc.
+    writeText(tmp / "case/system/myProbe", "myProbe { type probes; fields (p); interval 2; }\n");
+    writeText(tmp / "case/system/funcs",
+              "functions\n{\n    #includeFunc myProbe(U, interval=5)\n    #includeFunc \"Q\"\n}\n");
+    const Dictionary fn = readDictionary(tmp / "case/system/funcs", po).subDict("functions");
+    const Dictionary& probe = fn.subDict("myProbe(U,interval=5)");
+    CHECK(probe.get<std::string>("type") == "probes" && probe.get<std::string>("field") == "U");
+    CHECK(probe.get<int>("interval") == 5 && probe.lookupStream("fields").size() == 4);
+    CHECK(fn.subDict("Q").get<std::string>("type") == "Q" && fn.subDict("Q").get<std::string>("field") == "U");
     const Dictionary& bf = d.subDict("boundaryField");
     CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
     CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");

@@ -21,11 +21,13 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "vela/core/config.hpp"
 #include "vela/fa/fa_math.hpp"
+#include "vela/io/writer.hpp"
 
 namespace vela::fa {
 
@@ -51,8 +53,8 @@ public:
     FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::vector<label>>& areaFaces,
            std::vector<label> faceLabels, std::vector<FaPatch> patches, bool emptyEdges = false,
            const std::vector<char>* polySharedPoints = nullptr);
-    // Reads <case>/constant/faMesh/{faceLabels,faBoundary} for the mesh in
-    // <case>/constant/polyMesh.
+    // Reads <case>/constant/faMesh/{faceLabels,faBoundary} (v2412 cases:
+    // constant/finite-area/faMesh) for the mesh in <case>/constant/polyMesh.
     static FaMesh read(const std::string& caseDir, bool emptyEdges = false);
 
     label nFaces() const { return static_cast<label>(faces.size()); }
@@ -108,9 +110,14 @@ public:
     // processor edges): the neighbour's value of the matching edge.
     std::vector<P3> neighbourEdgeValues(const std::vector<P3>& edgeValues) const;
     bool orthogonal() const { return corrVecs.empty(); }
+    // The solver's addressing of this mesh (built at the first solve, kept
+    // while owner/neighbour stay the same); see fa_operators.cpp.
+    struct SolveCache;
+    std::shared_ptr<SolveCache>& solveCache() const { return solveCache_; }
     bool skew() const { return !skewCorr.empty(); }
 
 private:
+    mutable std::shared_ptr<SolveCache> solveCache_;
     label nInternalEdges_ = 0;
     bool hasProc_ = false;
     std::vector<char> sharedPoint_;  // per local point (decomposed runs)
@@ -124,9 +131,12 @@ private:
 std::vector<label> readFaceLabels(const std::string& path);
 // Reads constant/faMesh/faBoundary (start offsets left 0).
 std::vector<FaPatch> readFaBoundary(const std::string& path);
-// Writes faceLabels and faBoundary as OpenFOAM v1912's faMesh::write does.
+// Writes faceLabels and faBoundary as OpenFOAM's faMesh::write does
+// (`location` in the headers): v1912's patch entries, or v2412's (`v2412`:
+// inGroups of the constraint types, ngbPolyPatchIndex before edgeLabels).
 void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& faceLabels,
-                      const std::vector<FaPatch>& patches);
+                      const std::vector<FaPatch>& patches, const std::string& location = "constant/faMesh",
+                      bool v2412 = false, const io::WriteOptions& opts = {});
 
 // Reductions over the processes of a decomposed run, in double precision
 // whatever vela::scalar is (rank-order sums, so the result is

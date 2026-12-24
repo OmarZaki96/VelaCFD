@@ -410,7 +410,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             fsd_.sigmaExt = static_cast<scalar>(fd->get<double>("sigmaExt"));
             fsd_.omegaMin = static_cast<scalar>(fd->get<double>("omegaMin"));
             const fv::DivScheme du = schemes_.div("div(U)");
-            if (du.bounded || du.interp.kind != fv::Interp::linear)
+            if (du.bounded || du.interp.kind != fv::Interp::linear || du.interp.skewCorrected)
                 io::refuse("divSchemes", "FSD: div(U) must be Gauss linear");
             if (reaction_.O2 < 0) throw std::runtime_error("FSD: specie O2 not found");
             fsdOmegaData_ = case_.readField("FSDomega", time_->timeName());
@@ -527,6 +527,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                 pyrolysis_->coupleFilm([this](label gp) { return filmPatchData(gp); });
             }
         }
+        coupleFilmVelocity();
     }
     // turbulence->validate() runs after createFields (and so after the
     // hydrostatic initialisation changed rho): alphat = rho nut/Prt.
@@ -712,6 +713,42 @@ void FireSolver::updateGasCoupling() {
         mp.refValue().assign(rv);
         mp.refGrad().assign(rg);
     }
+}
+
+// filmPyrolysisVelocityCoupled on the gas's U: the film's alpha and Us on
+// the patch the film covers, the pyrolysis region's phiGas there.
+void FireSolver::coupleFilmVelocity() {
+    fv::FvContext& ctx = *ctx_;
+    bool any = false;
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        if (U_->patchField(i).type() != "filmPyrolysisVelocityCoupled") continue;
+        const std::string where =
+            "patch " + ctx.patches()[static_cast<std::size_t>(i)].name + ": filmPyrolysisVelocityCoupled: ";
+        if (!film_ || !pyrolysis_ || !solvePrimary_)
+            io::refuse("filmPyrolysisVelocityCoupled",
+                       where + "needs an active surface film and pyrolysis region coupled to the solved gas");
+        if (i != film_->primaryPatch())
+            io::refuse("filmPyrolysisVelocityCoupled", where + "the surface film does not cover this patch");
+        const std::vector<label> linked = pyrolysis_->coupledGasPatches();
+        if (std::find(linked.begin(), linked.end(), i) == linked.end())
+            io::refuse("filmPyrolysisVelocityCoupled", where + "the patch is not coupled to the pyrolysis region");
+        const io::Dictionary& d = Udata_.patches[static_cast<std::size_t>(i)].dict;
+        const std::string fr = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+        if (fr != "surfaceFilmProperties")
+            io::refuse("filmPyrolysisVelocityCoupled",
+                       where + "filmRegion " + fr + " (the film model surfaceFilmProperties is supported)");
+        // v1912 finds the models by their dictionaries' names; with other
+        // names the condition never updates.
+        const std::string pr = d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties");
+        if (pr != "pyrolysisProperties")
+            io::refuse("filmPyrolysisVelocityCoupled",
+                       where + "pyrolysisRegion " + pr + " (the pyrolysis model pyrolysisProperties is supported)");
+        any = true;
+    }
+    if (!any) return;
+    ctx.registry().setFilmPatchData([this](label, const std::string& what) {
+        return what == "alpha" ? film_->primaryPatchAlpha() : film_->primaryPatchUs();
+    });
 }
 
 Pyrolysis::FilmPatchData FireSolver::filmPatchData(label gasPatch) const {

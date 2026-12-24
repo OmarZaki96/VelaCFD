@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
 
@@ -381,6 +382,18 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     return true;
 }
 
+std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
+    const label n = cells.size();
+    Array<Vec3> out(n);
+    if (n > 0) {
+        const Vec3* C = C_.data();
+        const label* idx = cells.data();
+        Vec3* o = out.data();
+        parallel_for(n, VELA_LAMBDA(label i) { o[i] = C[idx[i]]; });
+    }
+    return out.toHost();
+}
+
 void FvMesh::refreshHostGeometry() const {
     geometry_.faceAreas = Sf_.toHost();
     geometry_.faceCentres = Cf_.toHost();
@@ -401,6 +414,7 @@ void FvMesh::uploadCouplings() {
         }
         ghostTransform_.assign(cp.ghostTransform);
         if (!cp.transforms.empty()) transforms_.assign(cp.transforms);
+        donorTransform_.assign(cp.donorTransform);
     }
 }
 
@@ -445,6 +459,7 @@ GhostView FvMesh::ghostView() const {
     v.donorWeights = donorWeights_.data();
     v.transform = ghostTransform_.data();
     v.transforms = transforms_.data();
+    v.donorTransform = donorTransform_.size() > 0 ? donorTransform_.data() : nullptr;
     return v;
 }
 

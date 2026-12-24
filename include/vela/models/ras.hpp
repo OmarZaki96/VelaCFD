@@ -133,6 +133,12 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
+// OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
+// distance to the nearest point of the triangulated wall faces (cells);
+// wall faces SMALL, other boundary faces their cell's value (coupled faces
+// are left for the caller to evaluate). Not in single-precision builds.
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+
 // OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
 // correct): a second face-cell wave carrying the nearest wall-face polygon
 // for nCorrections layers (wall faces -> cells -> faces -> cells for 2),
@@ -303,6 +309,12 @@ protected:
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    // Cells of the wall-patch faces (sorted) and the mesh topology they
+    // belong to: meshMoved() copies only their centres from the device.
+    std::vector<label> wallOwnerCells_;
+    Array<label> wallOwnerCellsDev_;
+    std::uint64_t wallOwnerTopology_ = 0;
+    label wallOwnerNCells_ = -1;
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
@@ -315,8 +327,9 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
-    Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
-    Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
+    Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutSpaldingTol_;  // nutUSpaldingWallFunction tolerance per boundary face
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
@@ -642,6 +655,10 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // OpenFOAM v2412 kOmegaSSTDES/DDES useSigma: S2 (cells and boundary
+    // faces) replaced by the sigma strain where the model is in LES mode;
+    // true when it did, and GbyNu0 is then S2 itself.
+    virtual bool sigmaS2(const fv::volTensorField& /*gradU*/, fv::volScalarField& /*S2*/) const { return false; }
     // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
     // returns false when there is none.
     virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,

@@ -112,6 +112,10 @@ public:
     // (one flag per cell) until no face separates cells whose levels after
     // refinement differ by more than one.
     void consistentRefinement(std::vector<char>& refine) const;
+    // Strict: a protected cell that would have to be refined (flagged, or
+    // needed by the 2:1 rule) throws std::runtime_error instead of being
+    // left out (OpenFOAM 13 snappyHexMesh's hexRef8 stops there).
+    void setStrictProtected(bool on) { strictProtected_ = on; }
     // snappyHexMesh: OpenFOAM's hexRef8 has no protected cells there and
     // aborts when it has to split a cell without 8 anchors, so
     // consistentRefinement throws std::runtime_error instead of keeping
@@ -180,6 +184,7 @@ public:
     std::vector<std::vector<label>> pointCells() const;
 
 private:
+    bool strictProtected_ = false;
     using Key = std::array<label, 4>;  // sorted corner labels of a face (-1 first for a triangle)
     struct KeyHash {
         std::size_t operator()(const Key& k) const;

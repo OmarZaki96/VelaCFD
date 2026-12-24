@@ -1,0 +1,17 @@
+0.5/polyMesh/boundary
+0.5/polyMesh/cellZones
+0.5/polyMesh/faces
+0.5/polyMesh/neighbour
+0.5/polyMesh/owner
+0.5/polyMesh/points
+0.5/shell/polyMesh/boundary
+0.5/shell/polyMesh/faces
+0.5/shell/polyMesh/neighbour
+0.5/shell/polyMesh/owner
+0.5/shell/polyMesh/points
+constant/polyMesh/boundary
+constant/polyMesh/cellZones
+constant/polyMesh/faces
+constant/polyMesh/neighbour
+constant/polyMesh/owner
+constant/polyMesh/points

@@ -519,6 +519,8 @@ void InterMixingSolver::mixingAlphaEqn(scalar dt, bool finalIter) {
     const std::string a1Name = alpha1.name(), a2Name = alpha2.name(), a3Name = alpha3.name();
     const fv::InterpScheme alphaScheme = schemes_.div("div(phi,alpha)").interp;
     const fv::InterpScheme alpharScheme = schemes_.div("div(phirb,alpha)").interp;
+    if (alphaScheme.skewCorrected || alpharScheme.skewCorrected)
+        io::refuse("divSchemes", "skewCorrected alpha convection schemes");
     const fv::GradScheme g1 = schemes_.grad("grad(" + a1Name + ")");
     const fv::GradScheme g2 = schemes_.grad("grad(" + a2Name + ")");
     const fv::GradScheme g3 = schemes_.grad("grad(" + a3Name + ")");

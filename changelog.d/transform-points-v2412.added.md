@@ -1,0 +1,1 @@
+- `vela transformPoints` follows OpenFOAM v2412 on v2412 cases: `-recentre`, `-centre`/`-auto-centre`, `-rotate-x/-y/-z`, `-cylToCart`, v2412 operation order and log, and rotated fields in v2412 forms (gate `transformPoints2412`).

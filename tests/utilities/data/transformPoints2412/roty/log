@@ -1,0 +1,17 @@
+Create time
+
+Rotating points about y-axis: -90
+Rotating points by (2.220446e-16 0 -1 0 1 0 1 0 2.220446e-16)
+Create mesh for time = 0
+
+Reading volScalarField: p
+Transforming p
+Reading volVectorField: U
+Transforming U
+Reading volSymmTensorField: R
+Transforming R
+Writing points into directory "constant/polyMesh"
+
+
+End
+

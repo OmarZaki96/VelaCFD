@@ -1,1 +1,0 @@
-- Cases whose `system/controlDict` banner names OpenFOAM v2306 or later (such as v2412) follow v2412's rules where they differ from v1912's, including wall-function wall distances measured across touching wall patches (corner cells of v2412's hotRadiationRoom and circuitBoardCooling now match v2412).

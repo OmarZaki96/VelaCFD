@@ -100,7 +100,8 @@ public:
     Stats advectV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
                       const std::vector<scalar>& alphaB, const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
                       const std::vector<scalar>& phi, scalar dt, const std::vector<scalar>& Sp,
-                      const std::vector<scalar>& Su, std::vector<scalar>& dVf);
+                      const std::vector<scalar>& Su, std::vector<scalar>& dVf,
+                      const std::vector<scalar>* Vsc = nullptr);
 
     // The mesh points moved (same topology): the geometry, the point
     // interpolation and the cutter follow. On a moving mesh advect() takes
@@ -120,6 +121,10 @@ public:
     // decomposed runs.
     void setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad);
     const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
+    // v2412 porosity (constant/porosityProperties): the cells' pore fraction.
+    // The isoface speed is divided by it, and the advection and the bounding
+    // use the pore volume porosity*V. Empty: no porosity.
+    void setPorosity(std::vector<scalar> porosity) { porosity_ = std::move(porosity); }
     // v2412: the interface of the last reconstruction (the start of the
     // last advect), per cell: the isoface (or PLIC face) area vector and
     // centre of each cut surface cell, zero elsewhere (OpenFOAM's
@@ -132,6 +137,22 @@ public:
     const std::vector<scalar>& rdf() const { return rdf_; }
     const std::vector<scalar>& rdfBoundary() const { return rdfB_; }
     const Controls& controls() const { return controls_; }
+    // v2412 dynamicRefineFvMesh: interIsoFoam reconstructs the interface
+    // before the mesh update (plicRDF: the planes and RDF of this step,
+    // which the advection's own reconstruction then starts from).
+    void reconstructBeforeMeshUpdate(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                     const std::vector<Vec3>& U, scalar dt);
+    // plicRDF's planes (area vector, centre per cell; zero off the
+    // interface), mapped through a refinement and restored on the new mesh.
+    const std::vector<Vec3>& plicNormals() const { return rdfNormal_; }
+    const std::vector<Vec3>& plicCentres() const { return rdfCentre_; }
+    void restorePlicState(std::vector<Vec3> normal, std::vector<Vec3> centre, std::vector<scalar> rdf,
+                          std::vector<scalar> rdfB);
+    // plicRDF::mapAlphaField: alpha of each cell with a plane = the plane's
+    // submerged volume fraction (others keep theirs).
+    void mapAlphaField(std::vector<scalar>& alpha);
+    // plicRDF's first planes (its constructor), on the current mesh.
+    void initPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
 
     // Decomposed runs: the processor patches. As OpenFOAM's
     // syncProcPatches, the volume through a processor face computed by one
@@ -146,6 +167,11 @@ public:
     std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
 
 private:
+    std::vector<scalar> porosity_;
+    scalar poreVolume(label c) const {
+        const scalar V = geo_.cellVolumes[static_cast<std::size_t>(c)];
+        return porosity_.empty() ? V : V * porosity_[static_cast<std::size_t>(c)];
+    }
     struct Cutter;
     std::vector<Vec3> interfaceNormal_, interfaceCentre_;
 
@@ -186,6 +212,9 @@ private:
     label nInternal_ = 0;
     std::vector<char> faceEmpty_;                     // per boundary face
     std::vector<char> faceCoupled_;                   // per boundary face
+    // v2412: per boundary face of a cyclic patch, its neighbour patch's
+    // face (global numbering); -1 elsewhere.
+    std::vector<label> cyclicNbr_;
     std::vector<label> cellFaceOffsets_, cellFaces_;  // OpenFOAM cells() order
     std::vector<label> cellPointOffsets_, cellPoints_;
     std::vector<label> cellCellOffsets_, cellCells_;
@@ -196,6 +225,17 @@ private:
     // plicGradAlpha: per cell the stencil (cells, then nCells + boundary
     // face index), the geometric directions.
     std::vector<label> stencilOffsets_, stencil_;
+    // v2412 zoneDistribute across cyclics: per cell its cyclic patches (as
+    // face cells), each patch's separation (neighbour minus own), per patch
+    // a flag per cell of being one of its face cells, and the cells
+    // sharing a point with each cell (local, not across a cyclic).
+    std::vector<std::vector<label>> cellCyclicPatches_;
+    std::vector<Vec3> cyclicSeparation_;
+    std::vector<label> cyclicNbrPatch_;
+    std::vector<std::vector<char>> cyclicFaceCell_;
+    std::vector<label> localNbrOffsets_, localNbrs_;
+    // The position x of stencil entry e (a cell) as seen from cell c.
+    Vec3 stencilPosition(label c, label e, const Vec3& x) const;
     bool geomD_[3] = {true, true, true};
     // plicRDF state: per cell the plane (area into the fluid, centre), the
     // distance function and its boundary values (calculated patches; the

@@ -38,6 +38,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -349,9 +350,98 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
                                   const std::vector<std::string>& libs) {
     const int c = classIndex(cls);
     if (c < 0) return LibraryPatchType::unknown;
+    // OpenFOAM v2412's decomposePar constructs more types than v1912's
+    // tables (its own run-time tables, listed with generic patch fields
+    // disallowed): they are handled as library types (their written forms
+    // decoded, or refused).
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        static const std::set<std::string> vol2412 = {"acousticWaveTransmissive",
+                                                      "electrostaticDeposition",
+                                                      "mappedMixed",
+                                                      "mappedMixedField",
+                                                      "prghPermeableAlphaTotalPressure",
+                                                      "turbulentDigitalFilterInlet",
+                                                      "uniformMixed",
+                                                      "permeableAlphaPressureInletOutletVelocity"};
+        static const std::set<std::string> point2412 = {"uniformFixedValue", "solidBodyMotionDisplacement"};
+        if ((cls.rfind("point", 0) == 0 ? point2412 : vol2412).count(type)) return LibraryPatchType::library;
+        // v2412's thermoTools types: constructed only when a library that
+        // is or links thermoTools is loaded; otherwise generic (v1912 had
+        // them in the turbulence libraries that fieldFunctionObjects links).
+        static const std::set<std::string> thermoTools = {"compressible::alphatJayatillekeWallFunction",
+                                                          "compressible::alphatWallFunction",
+                                                          "compressible::thermalBaffle1D",
+                                                          "compressible::turbulentTemperatureCoupledBaffleMixed",
+                                                          "compressible::turbulentTemperatureRadCoupledMixed",
+                                                          "convectiveHeatTransfer",
+                                                          "externalWallHeatFluxTemperature",
+                                                          "fixedIncidentRadiation",
+                                                          "humidityTemperatureCoupledMixed",
+                                                          "lumpedMassWallTemperature",
+                                                          "outletMachNumberPressure",
+                                                          "outletMappedUniformInletHeatAddition",
+                                                          "semiPermeableBaffleMassFraction",
+                                                          "semiPermeableBaffleVelocity",
+                                                          "sorptionWallFunction",
+                                                          "totalFlowRateAdvectiveDiffusive",
+                                                          "wallHeatTransfer"};
+        if (cls.rfind("point", 0) != 0 && thermoTools.count(type)) {
+            static const std::set<std::string> loaders = {"thermoTools",
+                                                          "VoFphaseCompressibleTurbulenceModels",
+                                                          "compressibleTwoPhaseMixtureTurbulenceModels",
+                                                          "faOptions",
+                                                          "helpTypes",
+                                                          "mixing",
+                                                          "pbePhaseModels",
+                                                          "pbeTurbulenceModels",
+                                                          "pdEulerianInterfacialModels",
+                                                          "pdTurbulenceModels",
+                                                          "populationBalance",
+                                                          "quadratureApproximation",
+                                                          "regionCoupling",
+                                                          "thermalBaffleModels"};
+            bool loaded = false;
+            for (std::string lib : libs) {
+                if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+                if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+                loaded = loaded || loaders.count(lib) > 0;
+            }
+            if (loaded) return LibraryPatchType::library;
+            const LibraryPatchType r = libraryPatchType(cls, "vela-no-such-type", libs);
+            return r == LibraryPatchType::unknown ? r : LibraryPatchType::generic;
+        }
+        // atmosphericModels: its own types, and the turbulence libraries it
+        // links; any other type it may bring (thermo, radiation) is unknown.
+        const bool atm = std::any_of(libs.begin(), libs.end(), [](const std::string& l) {
+            return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
+        });
+        if (atm) {
+            static const std::set<std::string> atmTypes = {"atmAlphatkWallFunction",
+                                                           "atmBoundaryLayerInletEpsilon",
+                                                           "atmBoundaryLayerInletK",
+                                                           "atmBoundaryLayerInletOmega",
+                                                           "atmBoundaryLayerInletVelocity",
+                                                           "atmEpsilonWallFunction",
+                                                           "atmNutUWallFunction",
+                                                           "atmNutWallFunction",
+                                                           "atmNutkWallFunction",
+                                                           "atmOmegaWallFunction",
+                                                           "atmTurbulentHeatFluxTemperature"};
+            if (cls.rfind("point", 0) != 0 && atmTypes.count(type)) return LibraryPatchType::library;
+            std::vector<std::string> rest;
+            for (const std::string& l : libs)
+                if (l != "atmosphericModels" && l != "libatmosphericModels" && l != "libatmosphericModels.so")
+                    rest.push_back(l);
+            for (const char* l : {"turbulenceModels", "incompressibleTurbulenceModels", "compressibleTurbulenceModels"})
+                rest.emplace_back(l);
+            const LibraryPatchType r = libraryPatchType(cls, type, rest);
+            return r == LibraryPatchType::generic ? LibraryPatchType::unknown : r;
+        }
+    }
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
     // Libraries defining no patch fields.
-    static const std::set<std::string> none = {"sampling",
+    static const std::set<std::string> none = {"fusedFiniteVolume",
+                                               "sampling",
                                                "forces",
                                                "utilityFunctionObjects",
                                                "solverFunctionObjects",

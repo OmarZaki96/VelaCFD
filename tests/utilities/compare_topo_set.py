@@ -10,6 +10,7 @@ same labels (OpenFOAM writes them in hash order, so order is ignored), and
 cellZones / faceZones / pointZones must hold the same zones, in the same
 order, with the same labels and, for face zones, the same flip of each face.
 """
+import gzip
 import os
 import re
 import struct
@@ -17,7 +18,7 @@ import sys
 
 
 def body(path):
-    raw = open(path, "rb").read()
+    raw = gzip.open(path, "rb").read() if path.endswith(".gz") else open(path, "rb").read()
     head = raw[: raw.index(b"}", raw.index(b"FoamFile")) + 1].decode()
     cls = re.search(r"\bclass\s+(\w+)\s*;", head).group(1)
     binary = re.search(r"\bformat\s+binary\s*;", head) is not None

@@ -1,1 +1,0 @@
-- OpenFOAM v2412 `multiFieldValue` function object, and `writeToFile no` for function-object tables.

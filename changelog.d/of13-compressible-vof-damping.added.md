@@ -1,1 +1,0 @@
-- OpenFOAM 13 `compressible::VoFTurbulenceDamping` in `compressibleVoF` cases (the compressibleVoF damBreak tutorial): the interface turbulence damping with each phase's density and viscosity, matching OpenFOAM 13 to 2e-12 (gate `foundationCompressibleVoF`, new damping case).
