@@ -483,7 +483,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
-    if (setup_.refiningMesh && (!motion_ || motion_->refiner())) createRefinement();
+    if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
     if (!acmiScales_.empty() && meshDynamic())
         io::refuse("cyclicACMIScale", "a time-varying cyclicACMI scale on a moving or refining mesh");

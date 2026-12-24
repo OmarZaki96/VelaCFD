@@ -21,6 +21,43 @@ adjoint dictionaries) also select v2412's forms.
 v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
 log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
 the volumetric B-spline product order of adjoint shape optimisation;
+particle tracking (a new particle is located from its cell's centre
+starting in the tet a trial track goes furthest in, tet faces are hit only
+below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
+stops); MPPIC damping and packing corrections applied inside each tracking
+step from fields built before the injection, the normal size distribution
+(`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
+point's random draws in v2412's order; DSMC's random points in a tet
+(dsmcInitialise) and on an inflow face drawn in order (s, t, u); `hConst`
+and `eConst` with Tref = Tstd (298.15 K) when `Tref` is absent; fvDOM's
+2-D rays with the 3-D solid angle of theta = pi/2, dTheta = pi;
+reactingEulerFoam's phase-fraction clamp to [SMALL, 1 - SMALL], its
+internal-energy pressure work with `- contErr/rho` and its kinetic energy K
+kept between steps (cells and boundary reset at each corrector, the
+old level stored per step);
+twoPhaseEulerFoam's second-phase pressure work `p ddt(alpha2)`;
+interCondensatingEvaporatingFoam's phase change from the current
+temperature with the mixture's implicit latent-heat source, `rhoCpPhi =
+rhoPhi (Cp1 - Cp2) + phi rho2 Cp2`, rho kept as the phase-fraction mixture
+and the interface curvature corrected after the phase fraction;
+`oscillatingLinearMotion` with `omega` and `amplitude` as Function1s of
+time and the optional `phaseShift` and `verticalShift`, `amplitude
+sin(omega (t + phaseShift)) + verticalShift`; scalarTransport with a
+`phase` in interFoam convecting with the last unlimited alpha flux
+(`alphaPhiUn`, zero in v1912), writing its field itself after executing
+and stopping its correctors below `tolerance` (default 1);
+`dynamicRefineFvMesh` with a `solvers` dictionary of motion solvers
+(v2412's is a dynamicMotionSolverListFvMesh): each mesh update refines at
+the current points, then moves the mesh, the motion's initial points
+(`points0`, written with the mesh) mapped through each refinement, a new
+point's from its master point's plus its offset scaled by the
+bounding-box spans (serial runs started at time 0; v1912 ignores the
+dictionary); multiphaseEulerFoam's phase-pair hash (`h(greater name,
+seed h(lesser name))`, v1912 `h(a) + h(b)`), which sets the order its
+drag models and their coefficients are visited in, and so which
+coefficient goes with which phase pair in the pressure equation; and the
+wall-distance and wall-function details listed with the adjoint and
+the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
 the wall-distance and wall-function details listed with the adjoint and
@@ -30,6 +67,7 @@ interIsoFoam sections below.
 
 | Case file entry | Handling |
 | --- | --- |
+| `useImplicit true` on a coupled (cyclicAMI, cyclic) patch condition | approximated: v2412 assembles the coupling into one matrix; VelaCFD couples through the patch interface, which is what `useImplicit false` computes (the basic/simpleFoam/implicitAMI tutorial matches v2412 to 3e-11 with `useImplicit false`, and differs by 4e-2 in the face flux with `true`). |
 | `streamLine` / `wallBoundedStreamLine` `direction forward \| backward \| bidirectional` | read (v1912's `trackForward` still works; giving both is an error). Bidirectional seeds a backward and a forward particle per seed point, written as separate tracks, as v2412 does. |
 | Mesh in a time directory (`PDRMesh -overwrite` writes `0/polyMesh`) | the mesh is read from the latest time directory, at or before the start time, that has `polyMesh/faces`, else from `constant/polyMesh` (OpenFOAM's faces instance rule). `cellSet` selections of fvOptions are read next to it. |
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
@@ -325,7 +363,7 @@ set at the start of each iteration. The gas walls' kappaEff takes the
 thermo's stored kappa and Cp (set when the thermo was last corrected). The
 energy equation updates the coupled wall temperatures before the
 `radiation` fvModel solves G (gate foundationReverseBurner: a coarse
-multiRegion/CHT/reverseBurner, 1e-8).
+multiRegion/CHT/reverseBurner, burning, 1e-8).
 
 Steady cases (`steadyState` ddt) run OpenFOAM 13's PIMPLE loop in SIMPLE
 mode, in `foamMultiRun` and in single-region `fluid` cases with gravity:
@@ -355,6 +393,20 @@ coefficient models and interpolation methods are refused. Gate
 foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
 circuitBoardCooling and heatExchanger, 1e-8.
 
+
+Chemistry in an OpenFOAM 13 case runs OpenFOAM 13's `chemistryModel`,
+which differs from v1912's: it integrates the mass fractions (not the
+molar concentrations) from the old-time Y, T and p, with the jacobian of
+the mass-fraction system (`jacobian fast` or `exact`), and the reaction
+rates are rho0 (Y - Y0)/deltaT with the solver's old-time density. There
+is no `Treact` and no `equilibriumRateLimiter` (both ignored with a
+notice), the chemistry is integrated once per time step, the chemical
+time scale of PaSR is OpenFOAM 13's (rate-weighted over the forward and
+reverse rates), PaSR's nuEff takes the thermo's density, the kappa field is
+written as `PaSR:kappa` and Qdot is not written. Supported yet: the
+`EulerImplicit` solver (`ode` and the TDAC method are refused),
+(ir)reversible and nonEquilibriumReversible Arrhenius reactions, perfect
+gas species. Cases that need v1912's chemistry set `VELA_V1912_FORMS`.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType

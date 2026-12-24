@@ -16,6 +16,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -734,9 +735,10 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
             const double theta = (2 * n - 1) * dTheta / 2.0;
             for (int m = 1; m <= 4 * nPhi; ++m) add(theta, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
         }
-    } else if (nD == 2 && io::foundationDialect()) {
-        // OpenFOAM 13 (2-D): the 3-D formulas with one polar division
-        // (dTheta = pi, theta = pi/2): each ray's solid angle is 2 dPhi.
+    } else if (nD == 2 && (io::foundationDialect() || io::v2412Dialect())) {
+        // 2-D in OpenFOAM v2412 and 13: the 3-D formulas with one polar
+        // division (dTheta = pi, theta = pi/2): each ray's solid angle is
+        // 2 dPhi (v1912 below uses dPhi).
         const double dTheta = pi, dPhi = pi / (2.0 * nPhi);
         for (int m = 1; m <= 4 * nPhi; ++m) add(dTheta / 2.0, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
     } else {

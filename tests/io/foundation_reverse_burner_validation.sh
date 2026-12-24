@@ -10,8 +10,9 @@
 # fvModel (G solved inside the energy equation's sources), a single-step
 # Arrhenius reaction given with Ea in kcal/mol and A in (mol/cm^3)^-0.5/s
 # under PaSR, and the ignition zone's fixedTemperature constraint with a
-# `fraction` table (it pulls the zone 0.3 % towards 2000 K per step, too
-# little to ignite: the burning chemistry is not compared). The steel
+# `fraction` table (the zone reaches 2000 K after 10 steps and the gas
+# around it burns: OpenFOAM 13's mass-fraction EulerImplicit chemistry,
+# its PaSR time scale and the products are compared). The steel
 # walls take heat from the surroundings through externalTemperature
 # (h 1000, Ta 350) and pass it to the gas through coupledTemperature
 # (qrNbr qr) on both sides.
@@ -25,7 +26,7 @@
 # tutorial's inletOutlet sees phi of order 1e-112 there) and k and epsilon
 # upwind (the tutorial's cellLimited gradient flips on round-off here
 # after 9 steps).
-# Must-fail control: Sct 0.7 -> 0.77.
+# Must-fail controls: Sct 0.7 -> 0.77, Ea 48.4 -> 48.5 kcal/mol.
 #
 # The meshes (blockMesh, splitMeshRegions -cellZonesOnly) and the setFields
 # mass fractions are stored with the reference.
@@ -45,7 +46,7 @@ REF="$HERE/data/foundationReverseBurner"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_REVERSE_BURNER_TOL:-1e-8}
 END=0.0002
-GAS_NAMES="U p_rgh T@300 O2 CH4 N2 k epsilon G"
+GAS_NAMES="U p_rgh T@300 O2 CH4 N2 CO2 H2O k epsilon G PaSR:kappa"
 SOLID_NAMES="T@300"
 MESH="points faces owner neighbour boundary"
 YS="CH4 O2 N2"
@@ -235,14 +236,12 @@ EOF2
       species N2 28.0134 200 5000 "2.92664 0.00148798 -5.68476e-07 1.0097e-10 -6.75335e-15 -922.798 5.98053" \
           "3.29868 0.00140824 -3.96322e-06 5.64152e-09 -2.44486e-12 -1020.9 3.95037" 1.401e-6 107
     } > "$c/constant/gas/physicalProperties"
-    # The equilibrium rate limiter switch is Vela's (OpenFOAM 13 has none and
-    # ignores the keyword).
     { header dictionary chemistryProperties
       cat <<'EOF2'
 chemistryType { solver EulerImplicit; }
 chemistry on;
 initialChemicalTimeStep 1e-07;
-EulerImplicitCoeffs { cTauChem 1; equilibriumRateLimiter off; }
+EulerImplicitCoeffs { cTauChem 1; }
 reactions
 {
     methaneReaction
@@ -315,7 +314,7 @@ ignition
     cellZone { type box; zoneType cell; box (0.01 0.1 -0.01) (0.02 0.11 0.01); }
     mode uniform;
     temperature 2000;
-    fraction { type table; values ((0 0) (1e-4 0.003) (1 0.003)); }
+    fraction { type table; values ((0 0) (1e-4 1) (1 1)); }
 }
 EOF2
     } > "$c/system/gas/fvConstraints"
@@ -392,7 +391,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setFields -region gas > log.setFields 2>&1 &&
         foamMultiRun > log.foamMultiRun 2>&1) ||
         { tail -20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
-    for f in U p_rgh T O2 CH4 N2 k epsilon G; do gzip -9 -n -c "$WORK/ref/$END/gas/$f" > "$REF/gas/$f.gz"; done
+    # (':' is kept out of the stored file names)
+    for f in U p_rgh T O2 CH4 N2 CO2 H2O k epsilon G PaSR:kappa; do
+        gzip -9 -n -c "$WORK/ref/$END/gas/$f" > "$REF/gas/${f/:/_}.gz"
+    done
     gzip -9 -n -c "$WORK/ref/$END/solid/T" > "$REF/solid/T.gz"
     for f in $YS; do gzip -9 -n -c "$WORK/ref/0/gas/$f" > "$REF/gas0/$f.gz"; done
     for r in gas solid; do
@@ -419,12 +421,22 @@ compare() {  # dir
 
 rm -rf "$WORK/reference"
 for r in gas solid; do mkdir -p "$WORK/reference/$r"; done
-for f in U p_rgh T O2 CH4 N2 k epsilon G; do gunzip -c "$REF/gas/$f.gz" > "$WORK/reference/gas/$f"; done
+for f in U p_rgh T O2 CH4 N2 CO2 H2O k epsilon G PaSR:kappa; do
+    gunzip -c "$REF/gas/${f/:/_}.gz" > "$WORK/reference/gas/$f"
+done
 gunzip -c "$REF/solid/T.gz" > "$WORK/reference/solid/T"
 fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS reverse burner"; else echo "FAIL reverse burner"; fail=1; fi
+# Determinism: a second run writes the same files.
+setUp "$WORK/again"
+runVela "$WORK/again"
+same=1
+for f in "$WORK"/case/$END/gas/* "$WORK"/case/$END/solid/*; do
+    cmp -s "$f" "$WORK/again/${f#"$WORK"/case/}" || { echo "  differs between runs: ${f#"$WORK"/case/}"; same=0; }
+done
+if [ "$same" = 1 ]; then echo "PASS determinism (two runs identical)"; else echo "FAIL determinism"; fail=1; fi
 setUp "$WORK/control" 0.77
 runVela "$WORK/control"
 if compare "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
@@ -432,6 +444,17 @@ if compare "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
 else
     echo "PASS must-fail control (Sct 0.7 -> 0.77)"
+fi
+# Chemistry control: the activation energy 48.4 -> 48.5 kcal/mol.
+setUp "$WORK/control2"
+sed -i 's/Ea 48.4 \[kcal/Ea 48.5 [kcal/' "$WORK/control2/constant/gas/chemistryProperties"
+grep -q "Ea 48.5" "$WORK/control2/constant/gas/chemistryProperties" || { echo "control2 edit failed"; exit 1; }
+runVela "$WORK/control2"
+if compare "$WORK/control2" > "$WORK/control2/compare.log" 2>&1; then
+    cat "$WORK/control2/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
+else
+    echo "PASS must-fail control (Ea 48.4 -> 48.5 kcal/mol)"
 fi
 [ "$fail" = 0 ] && echo "== foundation reverse burner validation: PASS" ||
     { echo "== foundation reverse burner validation: FAIL"; exit 1; }

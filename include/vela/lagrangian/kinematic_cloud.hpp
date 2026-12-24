@@ -588,6 +588,7 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
+    bool mppicV2412() const;
     void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;

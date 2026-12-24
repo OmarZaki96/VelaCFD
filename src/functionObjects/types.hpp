@@ -130,6 +130,7 @@ public:
     ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
+    void write() override;
     std::vector<io::FieldData> writeData() const override;
     const fv::volScalarField& field() const { return *s_; }
 
@@ -141,6 +142,10 @@ private:
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
     bool registered_ = false;  // s_ is in the field registry
+    // OpenFOAM v2412 (v2412 banner): the object writes s itself after
+    // executing, and the corrector loop stops below tol_ (default 1).
+    bool v2412Write_ = false;
+    scalar tol_ = 1;
     // Two-phase form (phase keyword): the phase fraction field and the
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
