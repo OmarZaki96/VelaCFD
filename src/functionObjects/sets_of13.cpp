@@ -770,8 +770,9 @@ struct PointInterp13 {
         std::vector<label> root(static_cast<std::size_t>(np));
         for (label p = 0; p < np; ++p) root[static_cast<std::size_t>(p)] = p;
         auto find = [&](label a) {
-            while (root[static_cast<std::size_t>(a)] != a) a = root[static_cast<std::size_t>(a)] =
-                                                                 root[static_cast<std::size_t>(root[static_cast<std::size_t>(a)])];
+            while (root[static_cast<std::size_t>(a)] != a)
+                a = root[static_cast<std::size_t>(a)] =
+                    root[static_cast<std::size_t>(root[static_cast<std::size_t>(a)])];
             return a;
         };
         bool anyPair = false;
@@ -841,7 +842,8 @@ struct PointInterp13 {
             const auto& g = members[static_cast<std::size_t>(find(p))];
             const std::size_t first = wts.size();
             auto add = [&](label q) {
-                for (label i = offsets[static_cast<std::size_t>(q)]; i < offsets[static_cast<std::size_t>(q) + 1]; ++i) {
+                for (label i = offsets[static_cast<std::size_t>(q)]; i < offsets[static_cast<std::size_t>(q) + 1];
+                     ++i) {
                     src.push_back(sources[static_cast<std::size_t>(i)]);
                     wts.push_back(weights[static_cast<std::size_t>(i)]);
                 }

@@ -58,12 +58,11 @@
 #                  C12 BetaTS ((lambdaEff/Clambda)^2 Omega)^2/nu (v1912:
 #                  C12 BetaTS ReOmega y^2 Omega).
 #   oscillatingBox isothermalFluid potentialFreeSurfaceOscillatingBox
-#                  (rhoConst, waveSurfacePressure), 3 steps, p only:
-#                  OpenFOAM 13's isothermalFluid solves no energy equation
-#                  (the case has no div(phi,e)); the thermo is corrected with
-#                  the energy as read. p_rgh and U, both close to zero in
-#                  this quiescent tank, differ by 8e-5 of their small
-#                  maxima (open).
+#                  (rhoConst, waveSurfacePressure), 3 steps: OpenFOAM 13's
+#                  isothermalFluid solves no energy equation (the case has
+#                  no div(phi,e)); the thermo is corrected with the energy as
+#                  read; waveSurfacePressure sets p_rgh = -rho_b (g & zeta)
+#                  (v1912's kinematic form has no rho).
 #   planarPoiseuille incompressibleFluid Maxwell laminar model between a wall
 #                  and a symmetryPlane, translational cyclics left and right,
 #                  1 step, U, sigma and the graphCell line (cellPoint): OpenFOAM

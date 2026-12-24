@@ -14,6 +14,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 
@@ -46,9 +47,9 @@ void toDevice(Array<T>& dst, const std::vector<T>& v, label n) {
 
 // zeta = zeta0 + dZ (Euler) or (c0 zeta0 - c00 zeta00 + dZ)/c (backward),
 // dZ = ((dt n) phi)/|Sf| (/rho); p = -g.zeta.
-void waveSurfaceKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, scalar dt,
-                       bool backward, scalar c, scalar c0, scalar c00, const Vec3* z0, const Vec3* z00, Vec3 g,
-                       Vec3* zeta, scalar* rv) {
+void waveSurfaceKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho,
+                       const scalar* rhoP, scalar dt, bool backward, scalar c, scalar c0, scalar c00, const Vec3* z0,
+                       const Vec3* z00, Vec3 g, Vec3* zeta, scalar* rv) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -62,7 +63,7 @@ void waveSurfaceKernel(const FvMeshView m, label start, label n, const scalar* p
                 z = z0[i] + dZ;
             zeta[i] = z;
             const Vec3 mg{-g.x, -g.y, -g.z};
-            rv[i] = dot(mg, z);
+            rv[i] = rhoP ? rhoP[i] * dot(mg, z) : dot(mg, z);
         });
 }
 
@@ -228,7 +229,10 @@ void WaveSurfacePressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const double c00 = dt * dt / (dt0 * (dt + dt0));
     const double c0 = c + c00;
     const scalar* rho = reg.massFlux(phiName_) ? patchValues(rhoName_) : nullptr;
-    waveSurfaceKernel(ctx_.mesh().view(), start_, size_, patchFlux(args, phiName_), rho, static_cast<scalar>(dt),
+    // OpenFOAM 13 (isothermalFluid): p_rgh = -rho_b (g & zeta); v1912's
+    // kinematic potentialFreeSurfaceFoam: -(g & zeta).
+    const scalar* rhoP = io::foundationDialect() ? patchValues(rhoName_) : nullptr;
+    waveSurfaceKernel(ctx_.mesh().view(), start_, size_, patchFlux(args, phiName_), rho, rhoP, static_cast<scalar>(dt),
                       backward, static_cast<scalar>(c), static_cast<scalar>(c0), static_cast<scalar>(c00),
                       zeta0_.data(), zeta00_.data(), reg.gravity(), zeta_.data(), refValue().data());
 }
