@@ -2034,7 +2034,7 @@ estimate = 30
 
 [[gate]]
 name = "gaussSeidelFallback"
-title = "smoothSolver natural-order fallback for diverging colour-order Gauss-Seidel (rhoPimpleFoam RAS cavity 80x80, Courant above 1) against OpenFOAM v1912"
+title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for diverging colour-order Gauss-Seidel (rhoPimpleFoam RAS cavity 80x80, Courant above 1) against OpenFOAM v1912"
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30

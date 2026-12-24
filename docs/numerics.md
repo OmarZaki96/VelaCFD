@@ -513,14 +513,17 @@ Courant numbers above 1) colour-order sweeps can diverge where OpenFOAM's
 natural order converges: on the `rhoPimpleFoam` RAS cavity refined to 80x80
 cells at `deltaT 0.0025`, `Ux` at step 29 grew without bound in 1000 sweeps,
 and the run stopped on an unphysical temperature, while OpenFOAM's solve
-took a few sweeps. So a Gauss-Seidel solve that reaches `maxIter` with a
-final residual above its initial one (or not finite) is solved again from
-the same initial guess in natural cell order, and that solver entry keeps
-natural order for the rest of the run, with one `approximated` notice. The
-natural sweeps run on one thread (slow on a GPU, but only for such
-equations). Solves that converge, or end at `maxIter` with a smaller
-residual than they started with (as OpenFOAM's own sometimes do), are
-unchanged. `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
+took a few sweeps. So a Gauss-Seidel solve whose residual grows to 1000
+times its initial one (it stops there), or that reaches `maxIter` above
+its initial one, is solved again from the same initial guess with
+`PBiCGStab` and `DILU` (parallel on a GPU, with the stalled-DILU fallback
+above) and the same tolerances; only if that diverges too, in natural cell
+order (one thread, slow on a GPU). The solver entry keeps the replacement
+for the rest of the run, with one `approximated` notice. On the 80x80
+cavity `PBiCGStab`/`DILU` ends as close to OpenFOAM as natural order does.
+Solves that converge, or end at `maxIter` with a smaller residual than they
+started with (as OpenFOAM's own sometimes do), are unchanged.
+`VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
 `gaussSeidelFallback`.
 
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)

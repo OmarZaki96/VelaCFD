@@ -6,8 +6,8 @@
 # rhoPimpleFoam RAS cavity refined to 80x80 cells (deltaT 0.0025, 40
 # steps, Courant number above 1, the tutorial's symGaussSeidel solvers).
 # Vela's colour-order Gauss-Seidel diverges on Ux at step 29 (OpenFOAM's
-# natural order converges in a few sweeps); the solve is repeated in
-# natural order and the run ends as OpenFOAM's. The fields at 0.1 are
+# natural order converges in a few sweeps); the solve is repeated with
+# PBiCGStab and DILU and the run ends as OpenFOAM's. The fields at 0.1 are
 # compared with the tutorial's loose solver tolerances: U, k and omega at
 # 2e-3 of their largest value, p and T at 1e-2 of the largest deviation
 # from 1e5 Pa and 300 K (their changes are small: 0.26 Pa, 1.5e-4 K).
