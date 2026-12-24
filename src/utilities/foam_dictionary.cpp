@@ -201,6 +201,13 @@ std::string tokens(const io::TokenList& tl) {
         const io::Token& t = tl[i];
         const bool glue = i > 0 && t.glued && (t.isPunct(']') || t.isPunct('[')) && tl[i - 1].isWord();
         if (i && !glue) o += ' ';
+        // A one-element List<word> (inGroups): OpenFOAM writes it "N(a)".
+        if (t.isWord() && t.text.rfind("List<", 0) == 0 && i + 4 < tl.size() && tl[i + 1].isLabel() &&
+            tl[i + 1].labelValue == 1 && tl[i + 2].isPunct('(') && tl[i + 3].isWord() && tl[i + 4].isPunct(')')) {
+            o += t.text + " 1(" + tl[i + 3].text + ")";
+            i += 4;
+            continue;
+        }
         if (t.isWord() && t.text.find('/') != std::string::npos) {
             for (char c : t.text) {
                 if (c == '/')

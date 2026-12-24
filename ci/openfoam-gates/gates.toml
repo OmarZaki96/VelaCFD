@@ -766,6 +766,13 @@ script = "tests/utilities/foundation_par_forms_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationParAllrun"
+title = "OpenFOAM 13 decomposed-Allrun utilities (processorCyclic, lone .orig fields, setFields -parallel, foamDictionary on a list file) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_allrun_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

@@ -430,6 +430,7 @@ public:
     // that face's boundary value).
     Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
     std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
     // probes find their cells again on a new mesh (OpenFOAM v1912).
