@@ -607,9 +607,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 if (!io::foundationDialect() && !io::v2412Dialect())
                     throw std::runtime_error(td.sourceName() + ": " + thermo + ": a sensible reference needs Tref");
                 p.Tref = static_cast<scalar>(kTstd);
-                p.heRef = static_cast<scalar>(td.found(h ? "hsRef" : "esRef")
-                                                  ? td.get<double>(h ? "hsRef" : "esRef")
-                                                  : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
+                const char* fnd = h ? "hsRef" : "esRef";
+                const char* esi = h ? "Href" : "Eref";
+                p.heRef = static_cast<scalar>(td.found(fnd)   ? td.get<double>(fnd)
+                                              : td.found(esi) ? td.get<double>(esi)
+                                                              : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
             } else if ((thermo == "hConst" || thermo == "eConst") && (io::foundationDialect() || io::v2412Dialect())) {
                 // OpenFOAM Foundation and v2412: Tref defaults to Tstd.
                 p.Tref = static_cast<scalar>(kTstd);

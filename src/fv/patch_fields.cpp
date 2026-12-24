@@ -192,13 +192,19 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
         case Kind::inletOutlet:
         case Kind::outletInlet: {
             const char* key = kind == Kind::inletOutlet ? "inletValue" : "outletValue";
-            // valueFraction 1 until the first updateCoeffs with a flux.
+            // valueFraction 1 until the first updateCoeffs with a flux: the
+            // patch starts at inletValue when it has no "value" entry. In
+            // v2412 inletOutlet and outletInlet start from the cell values
+            // instead (extrapolateInternal), so valueFraction 0.
+            const bool fromCells =
+                spec.value.empty() && io::v2412Dialect() && (spec.type == "inletOutlet" || spec.type == "outletInlet");
+            const scalar vf0 = fromCells ? scalar(0) : scalar(1);
             if (uniform(spec.inletValue, key, true)) {
-                setImplicit(first(spec.inletValue), z, 1);
+                setImplicit(first(spec.inletValue), z, vf0);
             } else {
                 setPatchArray(refValue_, spec.inletValue, n, z, key, pn, true);
                 fillArray(refGrad_, n, z);
-                fillArray(valueFraction_, n, scalar(1));
+                fillArray(valueFraction_, n, vf0);
             }
             break;
         }
