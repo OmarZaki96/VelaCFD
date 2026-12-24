@@ -155,12 +155,13 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     const scalar* cb = thermoCpBoundary_.data();
     const scalar* ac = thermo_->alpha().internal().data();
     const scalar* ab = thermo_->alpha().boundary().data();
-    const scalar* tc = alphat_->internal().data();
-    const scalar* tb = alphat_->boundary().data();
+    // Laminar (Fourier): kappa = Cp alpha.
+    const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+    const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
     scalar* oc = kEff.internal().data();
     scalar* ob = kEff.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + tb[b]); });
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + (tc ? tc[c] : scalar(0))); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
     kEff.updateGhosts();
     const fv::volScalarField lapT =
         fv::fvc::laplacian(kEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), schemes_.grad("grad(T)"));
@@ -178,7 +179,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
     // laplacian, implicit, less itself applied to the current he.
     {
-        const fv::volScalarField alphaEff = thermo_->alphaEff(*alphat_);
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         fv::LaplacianScheme unc;
         unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
         const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
@@ -188,7 +189,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     }
     // - fvc::div(interpolate(DEff) hGradY magSf).
     const label n = thermo_->nSpecies();
-    if (n == 0) return;
+    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
     const FvMeshView& mv = v.m;
     Array<scalar> hGradY(nf);
     {

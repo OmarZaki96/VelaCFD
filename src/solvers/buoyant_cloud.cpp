@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/cloud13.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
@@ -145,7 +146,62 @@ const scalar* BuoyantSolver::regionCloudRhoSource() const {
     return regionCloudCoupled() && regionCloud_->rhoSrc.size() ? regionCloud_->rhoSrc.data() : nullptr;
 }
 
+struct BuoyantSolver::ParcelCloud {
+    MeshGeometry geometry;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh;
+    std::unique_ptr<lagrangian::Cloud13> cloud;
+    Array<Vec3> Su;  // the carrier momentum source (CarrierEqn<vector>::Su)
+};
+
+void BuoyantSolver::setUpParcelCloud(const std::string& name) {
+    const std::string where = "constant/fvModels/" + name + " (parcelCloud)";
+    if (parcelCloud_) io::refuse("fvModels", where + ": more than one parcel cloud");
+    if (!case_.region().empty()) io::refuse("fvModels", where + " in a region of a multi-region case");
+    if (!transient_ || lts_) io::refuse("fvModels", where + " in a steady or local time stepping run");
+    if (meshDynamic()) io::refuse("fvModels", where + " on a moving mesh");
+    if (parallel::nRanks() > 1) io::refuse("fvModels", where + " in a decomposed run");
+    if (hasSpecies() || reacting_) io::refuse("fvModels", where + " with a multicomponent carrier");
+    auto pc = std::make_shared<ParcelCloud>();
+    pc->geometry = computeGeometry(*polyMesh_);
+    pc->trackMesh = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, pc->geometry);
+    pc->cloud = std::make_unique<lagrangian::Cloud13>(name, case_, *polyMesh_, pc->geometry, *pc->trackMesh,
+                                                      startTimeName_, g_);
+    pc->Su = Array<Vec3>(ctx_->nCells());
+    parcelCloud_ = std::move(pc);
+}
+
+void BuoyantSolver::evolveParcelCloud() {
+    if (!parcelCloud_) return;
+    ParcelCloud& pc = *parcelCloud_;
+    const fv::volScalarField* k = turbulence_->findField("k");
+    const fv::volScalarField* eps = turbulence_->findField("epsilon");
+    pc.cloud->solveCoupled(time_->value(), time_->deltaT(), time_->timeIndex(), U_->internal(), U_->boundary(),
+                           rho_->internal(), thermo_->mu().internal(), k ? &k->internal() : nullptr,
+                           eps ? &eps->internal() : nullptr);
+    pc.Su.assign(pc.cloud->carrierSu());
+}
+
+void BuoyantSolver::clearParcelCloudSource() {
+    if (!parcelCloud_) return;
+    Vec3* su = parcelCloud_->Su.data();
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { su[i] = Vec3{}; });
+}
+
+void BuoyantSolver::writeParcelCloud() const {
+    if (!parcelCloud_) return;
+    parcelCloud_->cloud->write(case_.dataDir() + "/" + time_->timeName(), time_->timeName(), time_->value(),
+                               case_.control().writePrecision);
+}
+
 void BuoyantSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
+    if (parcelCloud_) {
+        // == fvModels.source(rho, U): the cloud fvModel's carrierEqn(U):
+        // source -= Su/deltaT.
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const Vec3* su = parcelCloud_->Su.data();
+        Vec3* S = UEqn.source().data();
+        parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { S[i] = S[i] - (Vec3{} - su[i] / dt); });
+    }
     // == fvModels.source(rho, U): MomentumCloud::SU(U), explicit:
     // source += UTrans/dt.
     if (!regionCloudCoupled()) return;

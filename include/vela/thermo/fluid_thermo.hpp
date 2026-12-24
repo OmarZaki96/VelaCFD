@@ -803,6 +803,10 @@ public:
     // fixedEnergy / gradientEnergy / mixedEnergy updateCoeffs): called
     // when the energy equation is assembled.
     void updateEnergyBoundaries();
+    // he(pw, Tw) on every boundary face from the current T boundary values
+    // (the face values Tw.evaluate() gives, which he's own face values only
+    // take at its next evaluation).
+    Array<scalar> heFromBoundaryT() const;
 
     // Effective thermal diffusivity of the energy variable for a laminar
     // flow (OpenFOAM thermo.alphahe() = CpByCpv*alpha), cells and faces.

@@ -48,7 +48,15 @@ BoundaryCoupledView FvMesh::boundaryCoupledView() const {
     return v;
 }
 
+namespace {
+std::uint64_t nextGeometryVersion() {
+    static std::atomic<std::uint64_t> versions{0};
+    return ++versions;
+}
+}  // namespace
+
 void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
+    geometryVersion_ = nextGeometryVersion();
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         // Processor patches are coupled by the decomposed-run setup
@@ -216,6 +224,26 @@ void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     magSf_.assign(magSf);
 }
 
+void FvMesh::setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V,
+                             const std::vector<Vec3>& C) {
+    if (cells.empty()) return;
+    if (moving_ || deviceGeometry_)
+        throw std::runtime_error("FvMesh::setCellGeometry: the mesh moves (its geometry is rebuilt each step)");
+    if (geometryStale_) refreshHostGeometry();
+    // The device arrays also hold the ghost cells (kept).
+    std::vector<Vec3> Ch = C_.toHost();
+    std::vector<scalar> Vh = V_.toHost();
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto c = static_cast<std::size_t>(cells[i]);
+        geometry_.cellVolumes.at(c) = V[i];
+        geometry_.cellCentres.at(c) = C[i];
+        Vh.at(c) = V[i];
+        Ch.at(c) = C[i];
+    }
+    V_.assign(Vh);
+    C_.assign(Ch);
+}
+
 void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
     const label n = values.size();
     if (n == 0) return;
@@ -260,6 +288,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
     }
+    geometryVersion_ = nextGeometryVersion();
     if (newTimeStep || !moving_) {
         if (oldCf_.size() != Cf_.size()) oldCf_ = Array<Vec3>(Cf_.size());
         if (Cf_.size() > 0) mem::copyBackendToBackend(oldCf_.data(), Cf_.data(), sizeof(Vec3) * Cf_.size());
@@ -392,6 +421,13 @@ std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
         parallel_for(n, VELA_LAMBDA(label i) { o[i] = C[idx[i]]; });
     }
     return out.toHost();
+}
+
+std::vector<Vec3> FvMesh::cellCentresHost() const {
+    if (!geometryStale_) return geometry_.cellCentres;
+    std::vector<Vec3> c = C_.toHost();
+    c.resize(static_cast<std::size_t>(nCells_));
+    return c;
 }
 
 void FvMesh::refreshHostGeometry() const {

@@ -9,11 +9,14 @@
 // settings and do host-side setup (nvcc does not allow device lambdas in
 // constructors), the kernels live in free functions.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vela/fv/coded_patch_function1.hpp"
+#include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/patch_fields.hpp"
 
@@ -381,6 +384,31 @@ private:
     long long timeIndex_ = -1;
 };
 
+// externalWallHeatFluxTemperature outside multi-region cases (the
+// multi-region solvers update it themselves): a wall given a power Q (W, a
+// Function1 of time, spread over the patch area), a flux q (W/m^2) or a heat
+// transfer coefficient h to an ambient Ta through optional layers
+// (thicknessLayers/kappaLayers). Every update recomputes the coefficients
+// from the fluid's kappaEff on the face (kappaMethod fluidThermo): power and
+// flux give refGrad = q/kappaEff and valueFraction 0; coefficient gives
+// hp = 1/(1/h + sum t/k), refValue Ta, refGrad 0 and valueFraction
+// hp/(hp + kappaEff deltaCoeffs).
+class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    Array<scalar> q_, h_;
+    // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
+    // every update (it may look up the temperature itself).
+    std::unique_ptr<CodedPatchFunction1<scalar>> hCoded_;
+    std::string fieldName_;
+    scalar area_ = 0, solidRes_ = 0;
+};
+
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
 // valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
 // coefficients are those of OpenFOAM's transformFvPatchField with
@@ -598,6 +626,9 @@ public:
     // inflow indicator (1 where phi < 0).
     Array<Vec3>& refValue() { return refValue_; }
     Array<scalar>& inflow() { return inflow_; }
+    // OpenFOAM 13: tangentialVelocity is a Function1 of time (null when the
+    // entry is absent or a v1912/v2412 field).
+    const Function1<Vec3>* tangentialFunction() const { return tangentialFn_.get(); }
 
 private:
     std::unique_ptr<Function1<Vec3>> tangentialFn_;  // OpenFOAM 13 tangentialVelocity
@@ -728,6 +759,7 @@ public:
     std::vector<scalar> profile_;  // host, one per face (empty: uniform)
     Array<scalar> profileDev_;
     bool meanVelocity_ = false;
+    bool profiled_ = false;  // a profile or meanVelocity (profileUpdate)
 
     // Public only because it holds extended __device__ lambdas (nvcc).
     void profileUpdate(scalar Q);
@@ -971,6 +1003,9 @@ public:
     enum class Quantity { velocity, k, epsilon };
     AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // OpenFOAM 13 constructs it with valueFraction 1: before the first
+    // update an assignment leaves the profile (refValue).
+    void assign(const T* values, T* boundary) const override;
 
 private:
     std::vector<T> profile() const;
@@ -988,10 +1023,17 @@ template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {
 public:
     UniformFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~UniformFixedValuePatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
+    void setFromPatchFunction();
     std::unique_ptr<Function1<T>> uniformValue_;
+    // OpenFOAM.com: uniformValue is a PatchFunction1; a coded one gives
+    // values per face.
+    std::unique_ptr<CodedPatchFunction1<T>> patchFunction_;
+    // OpenFOAM v2412: an expression uniformValue is a patch expression.
+    std::unique_ptr<PatchExpression<T>> patchExpr_;
     bool set_ = false;
 };
 
@@ -1272,6 +1314,9 @@ class FreestreamPressurePatchField : public MixedPatchField<scalar> {
 public:
     FreestreamPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad comes from the coefficients, also after a
+    // field relaxation blended the face values (simpleFoam p.relax()).
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
@@ -1516,6 +1561,34 @@ public:
 private:
     std::string dictName_;
 };
+
+// OpenFOAM 13's (Foundation) waveVelocity and waveAlpha: the patch faces
+// take the level-set average of the gas and liquid velocities / the liquid
+// (or gas, `liquid false`) fraction of the wave superposition of
+// constant/waveProperties (vela/fv/foundation_waves.hpp), cut on the faces'
+// triangles. fixedValueInletOutlet: a fixed value, but where the flux
+// leaves (phi >= 0) the value coefficients are those of a fixed gradient,
+// value - cell value (OpenFOAM 13 fixedValueInletOutletFvPatchField).
+template <class T>
+class Wave13PatchField : public MixedPatchField<T> {
+public:
+    Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
+    ~Wave13PatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+private:
+    void updateValues(double t);
+    bool liquid_ = true;
+    std::string phiName_ = "phi";
+    Array<scalar> outflow_;  // pos0(phi) per face
+    bool cached_ = false;    // refValue holds the waves at cachedTime_
+    double cachedTime_ = 0;
+    std::uint64_t cachedGeneration_ = 0;
+};
+extern template class Wave13PatchField<scalar>;
+extern template class Wave13PatchField<Vec3>;
 
 // externalCoupled and externalCoupledTemperature: mixed conditions whose
 // coefficients the externalCoupled function object sets from the external

@@ -1146,4 +1146,6 @@ functionObjects::Host* ReactingParcelSolver::regionFunctionObjectHost(functionOb
     return filmHost_.get();
 }
 
+std::string ReactingParcelSolver::filmRegionName() const { return film_ ? film_->regionName() : std::string(); }
+
 }  // namespace vela::solvers

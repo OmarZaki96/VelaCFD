@@ -70,6 +70,16 @@ public:
     bool regionCloudCoupled() const;
     // rho (U.g) and the coupled region cloud's Sh(he).
     void addCloudEnergySource(fv::fvScalarMatrix& E);
+    // OpenFOAM 13 parcelCloud fvModel (the Lagrangian library's coupled
+    // parcel cloud) in a single-region fluid case: solved at the start of
+    // the time step (its correct, before the first PIMPLE iteration's
+    // continuity); its momentum source enters every UEqn; written with the
+    // fields.
+    void setUpParcelCloud(const std::string& name);
+    void evolveParcelCloud();
+    void writeParcelCloud() const;
+    void clearParcelCloudSource();
+    bool hasParcelCloud() const { return parcelCloud_ != nullptr; }
 
     // OpenFOAM 13 foamMultiRun stages of one outer corrector (transient)
     // or iteration (steady, its PIMPLE loop in SIMPLE mode): transport
@@ -85,8 +95,11 @@ protected:
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
     struct RegionCloud;
     std::shared_ptr<RegionCloud> regionCloud_;
+    struct ParcelCloud;
+    std::shared_ptr<ParcelCloud> parcelCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool qrRegistered_ = false;  // qr added to the field registry
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
@@ -108,6 +121,11 @@ public:
     BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
     int run() override;
     void iterate();
+    // iterate() in two halves (v2412 chtMultiRegionSimpleFoam with
+    // implicitly coupled energies solves the energy of all regions between
+    // them): momentum and energy, then the pressure corrector and turbulence.
+    void iterateBeforePressure();
+    void iteratePressure();
     bool converged() const { return simpleConverged(); }
 };
 
@@ -122,6 +140,10 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
+    // outerCorrector in two halves (momentum, species and energy; then the
+    // pressure correctors and turbulence).
+    void outerCorrectorBeforePressure(bool final);
+    void outerCorrectorPressure(bool final, bool turbulence);
 };
 
 // rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one
