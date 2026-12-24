@@ -17,6 +17,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
@@ -24,6 +25,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::kSmall;
 using detail::maxS;
@@ -126,7 +128,7 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
       R_(solvers::makeVolField<SymmTensor>(mc.U.context(), RData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated") {
     mc.U.context().registry().add(k_);
-    // OpenFOAM 13: couplingFactor defaults to 1 (v1912: 0).
+    // OpenFOAM 13 defaults couplingFactor to 1 (v1912: 0).
     couplingFactor_ = coeff(coeffs, "couplingFactor", foundation_ ? 1 : 0);
     if (couplingFactor_ < 0 || couplingFactor_ > 1)
         throw std::runtime_error(model + ": couplingFactor = " + std::to_string(couplingFactor_) +
@@ -141,11 +143,22 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
                                                  : "div(" + R_.name() + ")";
     const std::string divTau =
         comp ? std::string("div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))") : "div((nu*dev2(T(grad(U)))))";
-    // OpenFOAM 13 forms the stress as a face flux (Refff): no divSchemes.
-    for (const std::string& k : foundation_ ? std::vector<std::string>{} : std::vector<std::string>{divR, divTau}) {
-        const std::string e = schemes_.entry("divSchemes", k);
-        if (e != "Gauss linear")
-            io::refuse("divSchemes", model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (ReynoldsStress::DivDevTau): div of the face flux
+        // Sf & interpolate(R) (+ coupling and laminar terms), so no
+        // divSchemes entries; the same as Gauss linear when the faces
+        // interpolate linearly.
+        const std::string e = schemes_.entry("interpolationSchemes", "interpolate(" + R_.name() + ")");
+        if (e != "linear")
+            io::refuse("interpolationSchemes", model + ": interpolationSchemes interpolate(" + R_.name() + ") '" + e +
+                                                   "' is not implemented (linear)");
+    } else {
+        for (const std::string& k : {divR, divTau}) {
+            const std::string e = schemes_.entry("divSchemes", k);
+            if (e != "Gauss linear")
+                io::refuse("divSchemes",
+                           model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
+        }
     }
     const auto& patches = mc.U.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -466,7 +479,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     }
 
     // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2
-    // (OpenFOAM 13: boundEpsilon with k from the constructor, 0.5 tr(R)).
+    // (OpenFOAM 13: boundEpsilon from k = tr(R)/2 of the bounded R).
     boundNormalStress();
     patchInternalStart(epsilon_, epsWallPatches_);
     if (foundation_ && !ssg_) {
@@ -491,8 +504,9 @@ void LRR::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
+// OpenFOAM 13 LRR/SSG boundEpsilon: epsilon = max(epsilon, Cmu k^2/(nutMaxCoeff nu)),
+// in the cells and on the patches that take an assignment (no epsilonMin).
 void LRR::boundEpsilon13() {
-    // epsilon = max(epsilon, Cmu k^2/(nutMaxCoeff nu)), cells.
     const label nc = k_.context().nCells();
     const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
     const scalar* ki = k_.internal().data();
@@ -503,6 +517,20 @@ void LRR::boundEpsilon13() {
             const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
             if (ei[c] < b) ei[c] = b;
         });
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* eb = epsilon_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = (Cmu * (kb[f] * kb[f])) / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = eb[f] < b ? b : eb[f];
+        });
+    assignBoundaryValues(epsilon_, o);
 }
 
 void LRR::correctNut() {

@@ -1,0 +1,835 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's non-conformal couples (static mesh)
+# against stored OpenFOAM 13 results (OpenFOAM v1912, which CI installs, has
+# none): `createNonConformalCouples` adds zero-face nonConformalCyclic and
+# nonConformalError patches on two original patches, and the solver stitches
+# them: the original faces are intersected (projected along the point
+# normals), each overlap becomes a coupled face with its own area and centre,
+# and the original faces keep the uncovered rest (with the edge and error
+# corrections that close every cell).
+# Two blocks that do not match at the interface: A (4 x 5 x 3 cells) whose
+# interface is slanted (x = 1 to 1.02), and B (5 x 7 x 4, graded) larger than
+# A, so part of B's interface is uncovered (a no-slip wall there). Laminar
+# incompressibleFluid, steady, 20 SIMPLE iterations: U, p and phi, including
+# phi on the coupled faces (written in OpenFOAM 13's stitched face order).
+# Must-fail control: A's interface at x = 1.0205 instead of 1.02.
+# Second case (fan): the same mesh with the original patches as walls,
+# transient (PIMPLE, Euler, 10 steps) with kEpsilon and wall functions, and a
+# fanPressureJump on the coupled faces. The partly covered wall cells are
+# constrained in part (OpenFOAM 13's wall-cell fractions). U, p, phi, k,
+# epsilon and nut. Must-fail control: fan curve 0.5 -> 0.505.
+# Third case (rotor): a moving mesh. A 2-D annulus whose inner ring (r 0.5
+# to 1, 6 cells per quarter turn) rotates (solidBody, 1 rad/s) inside an
+# outer ring (r 1 to 1.5, 8 cells per quarter turn); the couple is stitched
+# again at every step, the face fields are mapped across the new stitch and
+# the nonConformalError faces carry the mesh-flux mismatch of the faceted
+# interface (with the original patches' movingWallSlipVelocity). Laminar,
+# PIMPLE, Euler, 10 steps: U, p, phi, Uf and meshPhi, and phi on the
+# coupled faces (nearly no flux relative to the moving faces: compared
+# against the largest |phi|, 1e-2). Must-fail control: omega 1 -> 1.001.
+# Fourth case (sector): couples with transforms. A quarter of the annulus,
+# periodic (rotational cyclics), with the outer ring's quarter turned 30
+# degrees from the inner one's, so that the inner ring meets the outer ring
+# directly and through the 90 and -90 degree rotated couples (OpenFOAM 13
+# moves the neighbour patch by the transform before the intersection; the
+# edge parts, point normals and original-face counts at the original
+# patches' edges are synced across the cyclics). The inner ring rotates as
+# in the rotor case. Must-fail control: omega 1 -> 1.001.
+# Fifth case (meshPhi): the rotor case with the rotor's outer arcs bowed in
+# (middle radius 0.97, so its interface faces sweep volume as they turn) and
+# PIMPLE `correctMeshPhi yes`
+# (OpenFOAM 13 makes the mesh flux of the cells next to the couple conserve
+# their volumes: the owner side takes the neighbour side's flux, a Laplace
+# solve for MeshPhi on the cells at the couple, loose as in the tutorials
+# (smoothSolver, symGaussSeidel, tolerance 1e-2), then the rest of the
+# volume error swept back to the couple). Must-fail control: correctMeshPhi
+# no.
+# Sixth case (slide): the fan case's mesh, walls and kEpsilon (no fan) with
+# block A sliding along the interface (solidBody linearMotion, 0.25 m/s),
+# so the covered parts of the wall original patches change every step:
+# OpenFOAM 13 recomputes the wall-cell fractions after each move, and its
+# wall distances (the turbulence model's and the wall functions') use the
+# moved points and reach the walls across the stitched faces. U, p, phi, k,
+# epsilon, nut, Uf and meshPhi. Must-fail control: velocity 0.25 -> 0.2525.
+#
+# Seventh case (fluid): the rotor case with the compressible fluid solver
+# (perfect gas at 1e5 Pa, a heated rotor wall): OpenFOAM 13's pressure
+# corrector on the moving mesh and rhoUf mapped across each new stitch.
+# U, p, T, rho, phi, rhoUf and meshPhi. Must-fail control: omega 1 -> 1.001.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_non_conformal_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_non_conformal_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationNonConformal"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
+END=20
+FANEND=0.2
+FANFIELDS="U p phi k epsilon nut"
+ROTEND=0.2
+ROTFIELDS="U p phi Uf meshPhi"
+SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
+FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
+# p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
+# the pressure solver's tolerance shows at 1e-10 of it.
+ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+setUp() {  # dir interface-x [fan-curve-constant]
+    local c=$1 fan=${3:-}
+    local wall=patch
+    [ -n "$fan" ] && wall=wall
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<EOF
+vertices
+(
+    (0 0 0) (1 0 0) ($2 1 0) (0 1 0)
+    (0 0 0.6) (1 0 0.6) ($2 1 0.6) (0 1 0.6)
+    (1 -0.15 -0.05) (2 -0.15 -0.05) (2 1.1 -0.05) (1.02 1.1 -0.05)
+    (1 -0.15 0.62) (2 -0.15 0.62) (2 1.1 0.62) (1.02 1.1 0.62)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 5 3) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (5 7 4) simpleGrading (1 1.3 1)
+);
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((9 10 14 13)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7) (8 12 13 9) (11 10 14 15) (8 9 10 11) (12 15 14 13)); }
+    nonCouple1 { type $wall; faces ((1 2 6 5)); }
+    nonCouple2 { type $wall; faces ((8 11 15 12)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1;
+writeControl timeStep; writeInterval $END;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) bounded Gauss linearUpwind grad(U);
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 1; consistent yes; }
+relaxationFactors { equations { U 0.9; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 0.01;'; } \
+        > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    { header volVectorField U
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type fixedValue; value uniform (1 0.1 0); }
+    outlet { type zeroGradient; }
+    walls { type noSlip; }
+    nonCouple1 { type noSlip; }
+    nonCouple2 { type noSlip; }
+}
+EOF
+    } > "$c/0/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    walls { type zeroGradient; }
+    nonCouple1 { type zeroGradient; }
+    nonCouple2 { type zeroGradient; }
+}
+EOF
+    } > "$c/0/p"
+    [ -n "$fan" ] && fanCase "$c" "$fan"
+    return 0
+}
+
+# Turbulent transient variant with a fan on the coupled faces.
+fanCase() {  # dir fan-curve-constant
+    local c=$1
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $FANEND; deltaT 0.02;
+writeControl timeStep; writeInterval 10;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,k) Gauss upwind;
+    div(phi,epsilon) Gauss upwind;
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 1; }
+relaxationFactors { equations { epsilon 0.8; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary momentumTransport; echo 'simulationType RAS; RAS { model kEpsilon; turbulence on; printCoeffs off; }'; } \
+        > "$c/constant/momentumTransport"
+    turbField() {  # name dims value wall-type inlet-type
+        { header volScalarField "$1"
+          cat <<EOF
+dimensions $2;
+internalField uniform $3;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type $5; value uniform $3; }
+    outlet { type $( [ "$5" = calculated ] && echo calculated || echo zeroGradient ); value uniform $3; }
+    walls { type $4; value uniform $3; }
+    nonCouple1 { type $4; value uniform $3; }
+    nonCouple2 { type $4; value uniform $3; }
+}
+EOF
+        } > "$c/0/$1"
+    }
+    turbField k "[0 2 -2 0 0 0 0]" 0.01 kqRWallFunction fixedValue
+    turbField epsilon "[0 2 -3 0 0 0 0]" 0.01 epsilonWallFunction fixedValue
+    turbField nut "[0 2 -1 0 0 0 0]" 0 nutkWallFunction calculated
+    # The fan jump on the coupled patches (named: a regex entry would lose
+    # to the constraint-type group entries).
+    python3 - "$c/0/p" "$2" <<'PY'
+import sys
+path, a = sys.argv[1], sys.argv[2]
+s = open(path).read()
+k = s.rindex("}")
+fan = ("    nonConformalCyclic_on_%s { type fanPressureJump; patchType nonConformalCyclic; jump uniform 0; "
+       "jumpTable polynomial (" + a + " -0.2); value uniform 0; }\n")
+s = s[:k] + fan % "nonCouple1" + fan % "nonCouple2" + s[k:]
+open(path, "w").write(s)
+PY
+}
+
+# Sliding variant of the fan case (no fan): block A (cellZone slider) moves
+# along the interface, so the walls' covered parts change every step.
+slideCase() {  # dir velocity
+    local c=$1
+    setUp "$c" 1.02 0.5
+    sed -i '/fanPressureJump/d' "$c/0/p"
+    sed -i 's/hex (0 1 2 3 4 5 6 7) (4 5 3)/hex (0 1 2 3 4 5 6 7) slider (4 5 3)/' "$c/system/blockMeshDict"
+    sed -i 's/{ type noSlip; }/{ type movingWallVelocity; value uniform (0 0 0); }/' "$c/0/U"
+    sed -i 's/^PIMPLE { /PIMPLE { correctPhi yes; correctMeshPhi no; /' "$c/system/fvSolution"
+    { header dictionary dynamicMeshDict
+      cat <<EOF
+mover
+{
+    type motionSolver; libs ("libfvMotionSolvers.so"); motionSolver solidBody; cellZone slider;
+    solidBodyMotionFunction linearMotion; velocity (0 $2 0);
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
+}
+
+# 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
+# not matching at r = 1 (nonCouple1 / nonCouple2). Optional argument: the
+# radius at the middle of the rotor's outer arcs (1 by default), below 1 the
+# rotor's interface is not concentric with the stator's, so that its faces
+# sweep volume as they turn.
+rotorBlockMesh() {  # [rotor-arc-middle-radius]
+    python3 - "${1:-1}" <<'PY'
+import math, sys
+nr, nth_r, nth_s = 4, 6, 8
+R = [0.5, 1.0, 1.0, 1.5]  # rotor inner, rotor outer, stator inner, stator outer
+z = [0.0, 0.1]
+def vid(ri, k, zi): return zi * 16 + ri * 4 + (k % 4)
+out = ["vertices", "("]
+for zi in range(2):
+    for ri in range(4):
+        for k in range(4):
+            a = k * math.pi / 2
+            out.append("    (%.17g %.17g %.17g)" % (R[ri] * math.cos(a), R[ri] * math.sin(a), z[zi]))
+out += [");", "blocks", "("]
+for k in range(4):
+    for r0, r1, nth, zone in ((0, 1, nth_r, "rotor"), (2, 3, nth_s, "stator")):
+        h = [vid(r0, k, 0), vid(r1, k, 0), vid(r1, k + 1, 0), vid(r0, k + 1, 0),
+             vid(r0, k, 1), vid(r1, k, 1), vid(r1, k + 1, 1), vid(r0, k + 1, 1)]
+        out.append("    hex (%s) %s (%d %d 1) simpleGrading (1 1 1)" % (" ".join(map(str, h)), zone, nr, nth))
+out += [");", "edges", "("]
+for zi in range(2):
+    for ri in range(4):
+        for k in range(4):
+            a = (k + 0.5) * math.pi / 2
+            r = float(sys.argv[1]) if ri == 1 else R[ri]
+            out.append("    arc %d %d (%.17g %.17g %.17g)" % (vid(ri, k, zi), vid(ri, k + 1, zi),
+                                                         r * math.cos(a), r * math.sin(a), z[zi]))
+out += [");", "boundary", "("]
+def faces(ri, outward):
+    f = []
+    for k in range(4):
+        a, b, c, d = vid(ri, k, 0), vid(ri, k + 1, 0), vid(ri, k + 1, 1), vid(ri, k, 1)
+        f.append("(%d %d %d %d)" % ((a, d, c, b) if outward else (a, b, c, d)))
+    return " ".join(f)
+out.append("    rotor { type wall; faces (%s); }" % faces(0, False))
+out.append("    stator { type wall; faces (%s); }" % faces(3, True))
+out.append("    nonCouple1 { type patch; faces (%s); }" % faces(1, True))
+out.append("    nonCouple2 { type patch; faces (%s); }" % faces(2, False))
+fb = []
+for k in range(4):
+    for r0, r1 in ((0, 1), (2, 3)):
+        fb.append("(%d %d %d %d)" % (vid(r0, k, 0), vid(r0, k + 1, 0), vid(r1, k + 1, 0), vid(r1, k, 0)))
+        fb.append("(%d %d %d %d)" % (vid(r0, k, 1), vid(r1, k, 1), vid(r1, k + 1, 1), vid(r0, k + 1, 1)))
+out.append("    frontAndBack { type empty; faces (%s); }" % " ".join(fb))
+out.append(");")
+print("\n".join(out))
+PY
+}
+
+# A quarter of the annulus (inner ring 0 to 90 degrees, outer ring 30 to 120
+# degrees), periodic: rotational cyclics on both rings' sides.
+sectorBlockMesh() {
+    python3 - <<'PY'
+import math, sys
+# 90-degree sector: rotor ring 0..90 deg (r 0.5..1), stator ring 30..120 deg (r 1..1.5)
+nr, nth_r, nth_s = 4, 6, 8
+z = [0.0, 0.1]
+rings = {"rotor": (0.5, 1.0, 0.0, nth_r), "stator": (1.0, 1.5, 30.0, nth_s)}
+pts = []
+def P(r, a, zz):
+    pts.append("    (%.17g %.17g %.17g)" % (r * math.cos(math.radians(a)), r * math.sin(math.radians(a)), zz))
+    return len(pts) - 1
+blocks, edges, ids = [], [], {}
+for name, (r0, r1, a0, nth) in rings.items():
+    a1 = a0 + 90
+    v = {}
+    for zi in range(2):
+        for ri, r in enumerate((r0, r1)):
+            for ai, a in enumerate((a0, a1)):
+                v[(ri, ai, zi)] = P(r, a, z[zi])
+    ids[name] = v
+    h = [v[(0, 0, 0)], v[(1, 0, 0)], v[(1, 1, 0)], v[(0, 1, 0)], v[(0, 0, 1)], v[(1, 0, 1)], v[(1, 1, 1)], v[(0, 1, 1)]]
+    blocks.append("    hex (%s) %s (%d %d 1) simpleGrading (1 1 1)" % (" ".join(map(str, h)), name, nr, nth))
+    for zi in range(2):
+        for ri, r in enumerate((r0, r1)):
+            am = math.radians(a0 + 45)
+            edges.append("    arc %d %d (%.17g %.17g %.17g)" % (v[(ri, 0, zi)], v[(ri, 1, zi)], r * math.cos(am), r * math.sin(am), z[zi]))
+def F(*k): return "(%d %d %d %d)" % k
+R, S = ids["rotor"], ids["stator"]
+out = ["vertices", "("] + pts + [");", "blocks", "("] + blocks + [");", "edges", "("] + edges + [");", "boundary", "("]
+out.append("    rotor { type wall; faces (%s); }" % F(R[(0,0,0)], R[(0,1,0)], R[(0,1,1)], R[(0,0,1)]))
+out.append("    stator { type wall; faces (%s); }" % F(S[(1,0,0)], S[(1,0,1)], S[(1,1,1)], S[(1,1,0)]))
+out.append("    nonCouple1 { type patch; faces (%s); }" % F(R[(1,0,0)], R[(1,0,1)], R[(1,1,1)], R[(1,1,0)]))
+out.append("    nonCouple2 { type patch; faces (%s); }" % F(S[(0,0,0)], S[(0,1,0)], S[(0,1,1)], S[(0,0,1)]))
+cyc = "type cyclic; transformType rotational; rotationAxis (0 0 1); rotationCentre (0 0 0);"
+for n, V in (("rotorCyclic", R), ("statorCyclic", S)):
+    out.append("    %s1 { %s neighbourPatch %s2; rotationAngle -90; faces (%s); }" % (n, cyc, n, F(V[(0,0,0)], V[(0,0,1)], V[(1,0,1)], V[(1,0,0)])))
+    out.append("    %s2 { %s neighbourPatch %s1; rotationAngle 90; faces (%s); }" % (n, cyc, n, F(V[(0,1,0)], V[(1,1,0)], V[(1,1,1)], V[(0,1,1)])))
+fb = []
+for V in (R, S):
+    fb.append(F(V[(0,0,0)], V[(1,0,0)], V[(1,1,0)], V[(0,1,0)]) if False else F(V[(0,0,0)], V[(0,1,0)], V[(1,1,0)], V[(1,0,0)]))
+    fb.append(F(V[(0,0,1)], V[(1,0,1)], V[(1,1,1)], V[(0,1,1)]))
+out.append("    frontAndBack { type empty; faces (%s); }" % " ".join(fb))
+out.append(");")
+print("\n".join(out))
+PY
+}
+
+# Moving-mesh variant: the inner ring rotates at omega (rad/s); sector: the
+# quarter annulus with its 0, 90 and -90 degree couples.
+rotorCase() {  # dir omega [sector|meshphi|nomeshphi]
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    if [ "${3:-}" = sector ]; then
+        { header dictionary blockMeshDict; sectorBlockMesh; } > "$c/system/blockMeshDict"
+        { header dictionary createNonConformalCouplesDict
+          cat <<'EOF'
+nonConformalCouples
+{
+    nonConformalCouple0 { patches (nonCouple1 nonCouple2); transform none; }
+    nonConformalCouple90
+    {
+        patches (nonCouple1 nonCouple2); transform rotational;
+        rotationAxis (0 0 1); rotationCentre (0 0 0); rotationAngle 90;
+    }
+    nonConformalCoupleM90 { $nonConformalCouple90; rotationAngle -90; }
+}
+EOF
+        } > "$c/system/createNonConformalCouplesDict"
+    else
+        local arc=1
+        case "${3:-}" in meshphi|nomeshphi) arc=0.97 ;; esac
+        { header dictionary blockMeshDict; rotorBlockMesh "$arc"; } > "$c/system/blockMeshDict"
+    fi
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $ROTEND; deltaT 0.02;
+writeControl timeStep; writeInterval 10;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "(pcorr|p).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    MeshPhi { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-2; relTol 0; }
+}
+PIMPLE
+{
+    nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0;
+    correctPhi yes; correctMeshPhi no; pRefCell 0; pRefValue 0;
+}
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 0.01;'; } \
+        > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    if [ "${3:-}" = meshphi ]; then sed -i 's/correctMeshPhi no;/correctMeshPhi yes;/' "$c/system/fvSolution"; fi
+    { header dictionary dynamicMeshDict
+      cat <<EOF
+mover
+{
+    type motionSolver; libs ("libfvMotionSolvers.so"); motionSolver solidBody; cellZone rotor;
+    solidBodyMotionFunction rotatingMotion; origin (0 0 0); axis (0 0 1); omega $2;
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
+    { header volVectorField U
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    rotor { type movingWallVelocity; value uniform (0 0 0); }
+    stator { type noSlip; }
+    nonCouple1 { type movingWallSlipVelocity; value uniform (0 0 0); }
+    nonCouple2 { type movingWallSlipVelocity; value uniform (0 0 0); }
+}
+EOF
+    } > "$c/0/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    rotor { type zeroGradient; }
+    stator { type zeroGradient; }
+    nonCouple1 { type zeroGradient; }
+    nonCouple2 { type zeroGradient; }
+}
+EOF
+    } > "$c/0/p"
+}
+
+# The rotor case with the compressible fluid solver.
+fluidCase() {  # dir omega
+    local c=$1
+    rotorCase "$c" "$2"
+    sed -i 's/^solver incompressibleFluid;/solver fluid;/' "$c/system/controlDict"
+    { header dictionary physicalProperties
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1005; Hf 0; }
+    transport { mu 0.01; Pr 0.7; }
+}
+EOF
+    } > "$c/constant/physicalProperties"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,K) Gauss linear;
+    div(phi,h) Gauss upwind;
+    div(phi,(p|rho)) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    sed -i 's/"(pcorr|p).\*" {/"(pcorr|p|rho).*" {/; s/"U.\*" {/"(U|h).*" {/; s/ pRefCell 0; pRefValue 0;//' "$c/system/fvSolution"
+    sed -i 's/dimensions \[0 2 -2 0 0 0 0\];/dimensions [1 -1 -2 0 0 0 0];/; s/internalField uniform 0;/internalField uniform 1e5;/' "$c/0/p"
+    sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
+}
+
+# The patches createNonConformalCouples adds (zero faces, at the end of the
+# boundary; the faces stay on the original patches).
+addCouplePatches() {  # dir
+    python3 - "$1/constant/polyMesh/boundary" <<'PY'
+import re, sys
+path = sys.argv[1]
+s = open(path).read()
+n = int(re.search(r"\n(\d+)\s*\n\(", s).group(1))
+end = max(int(a) + int(b) for a, b in re.findall(r"nFaces\s+(\d+);\s*startFace\s+(\d+);", s))
+def ncc(own, nbr):
+    return ("    nonConformalCyclic_on_%s\n    {\n        type nonConformalCyclic;\n"
+            "        inGroups List<word> 1(nonConformalCyclic);\n        nFaces 0;\n        startFace %d;\n"
+            "        matchTolerance 0.0001;\n        neighbourPatch nonConformalCyclic_on_%s;\n"
+            "        transformType none;\n        originalPatch %s;\n    }\n" % (own, end, nbr, own))
+def err(own):
+    return ("    nonConformalError_on_%s\n    {\n        type nonConformalError;\n"
+            "        inGroups List<word> 1(nonConformalError);\n        nFaces 0;\n        startFace %d;\n"
+            "        originalPatch %s;\n    }\n" % (own, end, own))
+extra = ncc("nonCouple1", "nonCouple2") + ncc("nonCouple2", "nonCouple1") + err("nonCouple1") + err("nonCouple2")
+k = s.rindex(")")
+s = s[:k] + extra + s[k:]
+s = re.sub(r"\n%d(\s*\n\()" % n, r"\n%d\1" % (n + 4), s, count=1)
+open(path, "w").write(s)
+PY
+}
+
+# The sector's patches as createNonConformalCouples writes them (with the
+# couples' transforms), and the cyclics' OpenFOAM 13 transform entries.
+addSectorPatches() {  # dir
+    python3 - "$1/constant/polyMesh/boundary" <<'PY'
+import re, sys
+path = sys.argv[1]
+s = open(path).read()
+n = int(re.search(r"\n(\d+)\s*\n\(", s).group(1))
+end = max(int(a) + int(b) for a, b in re.findall(r"nFaces\s+(\d+);\s*startFace\s+(\d+);", s))
+# OpenFOAM 13 cyclic transforms (VelaCFD's blockMesh writes transform unknown)
+for name, ang in (("rotorCyclic1", -90), ("rotorCyclic2", 90), ("statorCyclic1", -90), ("statorCyclic2", 90)):
+    s = re.sub(r"(\n    %s\n    \{[^}]*?)\n        transform\s+unknown;" % name,
+               r"\1\n        transformType rotational;\n        rotationAxis (0 0 1);\n"
+               r"        rotationCentre (0 0 0);\n        rotationAngle %d;" % ang, s)
+def ncc(couple, own, nbr, angle):
+    t = ("        transformType none;\n" if angle is None else
+         "        transformType rotational;\n        rotationAxis (0 0 1);\n        rotationCentre (0 0 0);\n"
+         "        rotationAngle %d;\n" % angle)
+    return ("    %s_on_%s\n    {\n        type nonConformalCyclic;\n"
+            "        inGroups List<word> 1(nonConformalCyclic);\n        nFaces 0;\n        startFace %d;\n"
+            "        matchTolerance 0.0001;\n        neighbourPatch %s_on_%s;\n%s"
+            "        originalPatch %s;\n    }\n" % (couple, own, end, couple, nbr, t, own))
+def err(own):
+    return ("    nonConformalError_on_%s\n    {\n        type nonConformalError;\n"
+            "        inGroups List<word> 1(nonConformalError);\n        nFaces 0;\n        startFace %d;\n"
+            "        originalPatch %s;\n    }\n" % (own, end, own))
+extra = ""
+for couple, a in (("nonConformalCouple0", None), ("nonConformalCouple90", 90), ("nonConformalCoupleM90", -90)):
+    extra += ncc(couple, "nonCouple1", "nonCouple2", a)
+    extra += ncc(couple, "nonCouple2", "nonCouple1", None if a is None else -a)
+extra += err("nonCouple1") + err("nonCouple2")
+k = s.rindex(")")
+s = s[:k] + extra + s[k:]
+s = re.sub(r"\n%d(\s*\n\()" % n, r"\n%d\1" % (n + 8), s, count=1)
+open(path, "w").write(s)
+PY
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid"
+    setUp "$WORK/ref" 1.02
+    setUp "$WORK/reffan" 1.02 0.5
+    rotorCase "$WORK/refrotor" 1
+    rotorCase "$WORK/refsector" 1 sector
+    rotorCase "$WORK/refmeshphi" 1 meshphi
+    slideCase "$WORK/refslide" 0.25
+    fluidCase "$WORK/reffluid" 1
+    (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
+    for c in ref reffan refrotor refmeshphi refslide reffluid; do
+        (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+            foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
+    done
+    for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+r="$WORK/reference/$END"
+rm -rf "$WORK/reference"; mkdir -p "$r"
+for f in U p phi; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
+rf="$WORK/reference/fan/$FANEND"
+mkdir -p "$rf"
+for f in $FANFIELDS; do gunzip -c "$REF/fan/$f.gz" > "$rf/$f"; done
+rr="$WORK/reference/rotor/$ROTEND"
+mkdir -p "$rr"
+for f in $ROTFIELDS; do gunzip -c "$REF/rotor/$f.gz" > "$rr/$f"; done
+rs="$WORK/reference/sector/$ROTEND"
+mkdir -p "$rs"
+for f in $ROTFIELDS; do gunzip -c "$REF/sector/$f.gz" > "$rs/$f"; done
+rm="$WORK/reference/meshPhi/$ROTEND"
+mkdir -p "$rm"
+for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
+
+rl="$WORK/reference/slide/$FANEND"
+mkdir -p "$rl"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
+rc="$WORK/reference/fluid/$ROTEND"
+mkdir -p "$rc"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
+
+runVela() {  # dir [sector]
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
+    # The fields' #includeEtc "caseDicts/setConstraintTypes" must resolve to
+    # OpenFOAM 13's (with nonConformalCyclic/nonConformalError), not to a
+    # v1912 installation the environment points at (CI): VelaCFD then reads
+    # its own copy.
+    (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+
+# phi on the coupled faces, in the stitched face order.
+couplePhi() {  # file
+    python3 - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+for name in ("nonConformalCyclic_on_nonCouple1", "nonConformalCyclic_on_nonCouple2"):
+    body = s[s.index(name):]
+    body = body[body.index("value"):]
+    body = body[body.index("(") + 1:body.index(")")]
+    print(name, " ".join(body.split()))
+PY
+}
+
+comparePhi() {  # vela-file ref-file tol [scale: in place of the largest coupled-face |phi|]
+    python3 - "$1" "$2" "$3" "${4:-0}" <<'PY'
+import sys
+def read(p):
+    return {l.split()[0]: [float(x) for x in l.split()[1:]] for l in open(p)}
+a, b, tol, scale = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+ok = True
+for k in b:
+    if len(a.get(k, [])) != len(b[k]):
+        print("  %s: %d faces, reference %d" % (k, len(a.get(k, [])), len(b[k]))); ok = False; continue
+    d = max(abs(x - y) for x, y in zip(a[k], b[k])); m = scale or max(abs(y) for y in b[k])
+    print("  %s: %d faces, max |diff| = %.3e (max |ref| = %.3e)" % (k, len(b[k]), d, m))
+    ok = ok and d <= tol * m
+sys.exit(0 if ok else 1)
+PY
+}
+
+fail=0
+setUp "$WORK/case" 1.02
+runVela "$WORK/case"
+couplePhi "$WORK/case/$END/phi" > "$WORK/case/couplePhi"
+couplePhi "$r/phi" > "$WORK/reference/couplePhi"
+if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" U p phi &&
+    comparePhi "$WORK/case/couplePhi" "$WORK/reference/couplePhi" "$TOL"; then
+    echo "PASS non-conformal couple"
+else
+    echo "FAIL non-conformal couple"; fail=1
+fi
+
+setUp "$WORK/control" 1.0205
+runVela "$WORK/control"
+if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" U p phi > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the interface"; fail=1
+else
+    echo "PASS must-fail control (interface x 1.02 -> 1.0205)"
+fi
+
+setUp "$WORK/fan" 1.02 0.5
+runVela "$WORK/fan"
+couplePhi "$WORK/fan/$FANEND/phi" > "$WORK/fan/couplePhi"
+couplePhi "$rf/phi" > "$WORK/reference/fan/couplePhi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fan/$FANEND" "$rf" "$TOL" $FANFIELDS &&
+    comparePhi "$WORK/fan/couplePhi" "$WORK/reference/fan/couplePhi" "$TOL"; then
+    echo "PASS fan + kEpsilon on a non-conformal couple"
+else
+    echo "FAIL fan + kEpsilon on a non-conformal couple"; fail=1
+fi
+
+setUp "$WORK/fancontrol" 1.02 0.505
+runVela "$WORK/fancontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fancontrol/$FANEND" "$rf" "$TOL" $FANFIELDS > "$WORK/fancontrol/compare.log" 2>&1; then
+    cat "$WORK/fancontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the fan"; fail=1
+else
+    echo "PASS must-fail control (fan curve 0.5 -> 0.505)"
+fi
+
+rotorCase "$WORK/rotor" 1
+runVela "$WORK/rotor"
+couplePhi "$WORK/rotor/$ROTEND/phi" > "$WORK/rotor/couplePhi"
+couplePhi "$rr/phi" > "$WORK/reference/rotor/couplePhi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotor/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS &&
+    comparePhi "$WORK/rotor/couplePhi" "$WORK/reference/rotor/couplePhi" "$ROTTOL" 1e-2; then
+    echo "PASS rotating non-conformal couple"
+else
+    echo "FAIL rotating non-conformal couple"; fail=1
+fi
+
+rotorCase "$WORK/rotorcontrol" 1.001
+runVela "$WORK/rotorcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotorcontrol/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS > "$WORK/rotorcontrol/compare.log" 2>&1; then
+    cat "$WORK/rotorcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
+else
+    echo "PASS must-fail control (omega 1 -> 1.001)"
+fi
+
+rotorCase "$WORK/sector" 1 sector
+runVela "$WORK/sector" sector
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sector/$ROTEND" "$rs" "$ROTTOL" $ROTFIELDS; then
+    echo "PASS non-conformal couples with transforms (rotating sector)"
+else
+    echo "FAIL non-conformal couples with transforms (rotating sector)"; fail=1
+fi
+
+rotorCase "$WORK/sectorcontrol" 1.001 sector
+runVela "$WORK/sectorcontrol" sector
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sectorcontrol/$ROTEND" "$rs" "$ROTTOL" $ROTFIELDS > "$WORK/sectorcontrol/compare.log" 2>&1; then
+    cat "$WORK/sectorcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the sector's rotation"; fail=1
+else
+    echo "PASS must-fail control (sector omega 1 -> 1.001)"
+fi
+
+rotorCase "$WORK/meshphi" 1 meshphi
+runVela "$WORK/meshphi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/meshphi/$ROTEND" "$rm" "$ROTTOL" $ROTFIELDS; then
+    echo "PASS correctMeshPhi on a rotating non-conformal couple"
+else
+    echo "FAIL correctMeshPhi on a rotating non-conformal couple"; fail=1
+fi
+
+rotorCase "$WORK/meshphicontrol" 1 nomeshphi
+runVela "$WORK/meshphicontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/meshphicontrol/$ROTEND" "$rm" "$ROTTOL" $ROTFIELDS > "$WORK/meshphicontrol/compare.log" 2>&1; then
+    cat "$WORK/meshphicontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see correctMeshPhi"; fail=1
+else
+    echo "PASS must-fail control (correctMeshPhi yes -> no)"
+fi
+
+slideCase "$WORK/slide" 0.25
+runVela "$WORK/slide"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/slide/$FANEND" "$rl" "$TOL" $SLIDEFIELDS; then
+    echo "PASS kEpsilon with walls on a sliding non-conformal couple"
+else
+    echo "FAIL kEpsilon with walls on a sliding non-conformal couple"; fail=1
+fi
+
+slideCase "$WORK/slidecontrol" 0.2525
+runVela "$WORK/slidecontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/slidecontrol/$FANEND" "$rl" "$TOL" $SLIDEFIELDS > "$WORK/slidecontrol/compare.log" 2>&1; then
+    cat "$WORK/slidecontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the slide"; fail=1
+else
+    echo "PASS must-fail control (slide velocity 0.25 -> 0.2525)"
+fi
+
+fluidCase "$WORK/fluid" 1
+runVela "$WORK/fluid"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluid/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS; then
+    echo "PASS compressible fluid on a rotating non-conformal couple"
+else
+    echo "FAIL compressible fluid on a rotating non-conformal couple"; fail=1
+fi
+
+fluidCase "$WORK/fluidcontrol" 1.001
+runVela "$WORK/fluidcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidcontrol/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS > "$WORK/fluidcontrol/compare.log" 2>&1; then
+    cat "$WORK/fluidcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the fluid case's rotation"; fail=1
+else
+    echo "PASS must-fail control (fluid omega 1 -> 1.001)"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

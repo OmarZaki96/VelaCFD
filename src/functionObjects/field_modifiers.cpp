@@ -661,6 +661,16 @@ namespace vela::functionObjects {
 
 SetTimeStep::SetTimeStep(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 (setTimeStepFunctionObject): acts only when the
+        // solver does not adjust the step; deltaT's arguments and values are
+        // in user time (crank-angle degrees under an engine userTime).
+        std::shared_ptr<fv::Function1<scalar>> f = fv::Function1<scalar>::New("deltaT", dict);
+        if (host.caseRef().control().adjustTimeStep) return;
+        const double s = host.caseRef().userTimeScale();
+        host.setStepStartDeltaTFunction([f, s](double t) { return static_cast<double>(f->value(t * s)) / s; });
+        return;
+    }
     if (!host.caseRef().control().adjustTimeStep) {
         throw std::runtime_error(dict.path() + ": set adjustTimeStep true to allow time step control (setTimeStep)");
     }
@@ -691,6 +701,23 @@ SetTimeStepFaRegion::SetTimeStepFaRegion(Host& host, std::string name, const io:
         const double fact = maxCo / (co + 1e-15);
         return std::min(std::min(fact, 1.0 + 0.1 * fact), 1.2) * deltaT;
     });
+}
+
+// ============================================================== fluidMaxDeltaT
+
+FluidMaxDeltaT::FluidMaxDeltaT(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!host.compressible())
+        throw std::runtime_error(dict.path() + ": fluidMaxDeltaT needs a fluid solver (fluid, XiFluid, ...)");
+    maxCo_ = fv::Function1<scalar>::New("maxCo", dict);
+    maxDeltaT_ = fv::Function1<scalar>::New("maxDeltaT", dict);
+    scale_ = host.caseRef().userTimeScale();
+}
+
+double FluidMaxDeltaT::maxDeltaT(double t, double co, double dt) const {
+    double r = static_cast<double>(maxDeltaT_->value(t * scale_)) / scale_;
+    if (co > io::openfoamSmall()) r = std::min(r, static_cast<double>(maxCo_->value(t * scale_)) / co * dt);
+    return r;
 }
 
 }  // namespace vela::functionObjects

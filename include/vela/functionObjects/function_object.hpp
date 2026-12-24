@@ -157,6 +157,10 @@ public:
     // A function object's adjustTimeStep that may shorten the step the
     // solver set (after the write-time adjustment): f(deltaT) -> deltaT.
     virtual void setDeltaTAdjuster(std::function<double(double)> /*f*/) {}
+    // OpenFOAM 13 setTimeStep: deltaT = f(time) at the start of each step.
+    virtual void setStepStartDeltaTFunction(std::function<double(double)> /*f*/) {
+        throw std::runtime_error("setTimeStep: this solver cannot set its time step from a function object");
+    }
     // The time step of the next step (OpenFOAM's Time::setDeltaT with
     // adjustment to the write times); false where the run cannot change it.
     virtual bool setDeltaT(double /*dt*/) { return false; }
@@ -426,6 +430,9 @@ public:
     // Called after every completed time step, once all objects have
     // executed and written (old-time levels of ddt).
     virtual void afterStep() {}
+    // OpenFOAM 13 functionObject::maxDeltaT: a limit on the next time step
+    // (seconds) given the time t, the solver's Courant number and its step.
+    virtual double maxDeltaT(double /*t*/, double /*co*/, double /*dt*/) const { return 1e300; }
     // Values of the last write by field (surfaceFieldValue, volFieldValue),
     // for fieldValueDelta: one or three components.
     const std::vector<std::pair<std::string, std::vector<double>>>& results() const { return results_; }
@@ -548,6 +555,8 @@ public:
     void execute();
     // After the last time step.
     void end();
+    // The smallest of the objects' maxDeltaT (OpenFOAM 13 foamRun).
+    double maxDeltaT(double t, double co, double dt) const;
     // Fields to write with the solver's fields.
     std::vector<io::FieldData> writeData() const;
     // Adaptive refinement (see FunctionObject::supportsMeshChange): the

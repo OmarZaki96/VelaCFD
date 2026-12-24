@@ -443,6 +443,8 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
                                                                       const io::Dictionary& dict,
                                                                       const std::string& /*caseDir*/) {
     const io::Dictionary& c = coeffs(dict, type);
+    // OpenFOAM 13 reads the functions' arguments in the time's user unit.
+    const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
     if (type == "rotatingMotion") return std::make_unique<RotatingMotion>(c);
     if (type == "linearMotion") return std::make_unique<LinearMotion>(c);
     if (type == "oscillatingLinearMotion") return std::make_unique<OscillatingLinearMotion>(c);
@@ -505,9 +507,10 @@ bool& MeshMotion::motionSolverOnly() {
 }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
-                                            const io::MeshExtras& extras) {
+                                            const io::MeshExtras& extras, const std::string& region) {
     namespace fs = std::filesystem;
-    const fs::path file = fs::path(caseDir) / "constant" / "dynamicMeshDict";
+    const fs::path file = region.empty() ? fs::path(caseDir) / "constant" / "dynamicMeshDict"
+                                         : fs::path(caseDir) / "constant" / region / "dynamicMeshDict";
     if (!fs::exists(file)) return nullptr;
     io::ParseOptions po;
     po.caseDir = caseDir;
@@ -637,6 +640,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         const io::Dictionary* sl = dict.findDict("solvers");
         if (!sl) throw std::runtime_error(dict.path() + ": motionSolverList without a solvers dictionary");
         parseList(*sl, mesh, extras);
+        return;
+    }
+    if (solver == "multiValveEngine" && io::foundationDialect()) {
+        // OpenFOAM 13's mover (io::readDynamicMeshDict names it as a motion
+        // solver); moved by solvers::newMultiValveEngineMotion.
+        coeffs_ = &dict;
+        solver_ = solver;
+        description_ = "multiValveEngine";
         return;
     }
     if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {

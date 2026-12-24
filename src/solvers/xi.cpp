@@ -21,6 +21,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/les.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -266,8 +267,10 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
     }
     foundation13_ = io::foundationDialect();
     if (foundation13_) {
-        if (engine_ || pdr || movingMesh)
-            io::refuse("solver", "XiFluid: moving and engine meshes are not supported for OpenFOAM 13 cases yet");
+        if (engine_ || pdr)
+            io::refuse("solver",
+                       "XiFluid: engine meshes (constant/engineGeometry) are not supported for OpenFOAM 13 "
+                       "cases; the multiValveEngine mover is");
         // OpenFOAM 13 isothermalFluid: rhoPimpleFoam's pressure corrector,
         // alphat set at the start of each PIMPLE iteration.
         legacyPressure_ = false;
@@ -1180,6 +1183,13 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(thermo_->TuWriteData());
 }
 
+void XiSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    CompressibleSolver::snapshotExtraData(data);
+    data.push_back(XiData_.name.empty() ? toFieldData(*Xi_, dimensions(0, 0, 0)) : toFieldData(*Xi_, XiData_));
+    data.push_back(SuData_.name.empty() ? toFieldData(*Su_, dimensions(0, 1, -1)) : toFieldData(*Su_, SuData_));
+    data.push_back(thermo_->TuWriteData());
+}
+
 void XiSolver::step() {
     if (foundation13_) {
         step13();
@@ -1247,22 +1257,32 @@ void XiSolver::step() {
 
 int XiSolver::run() {
     scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    adjustDeltaT(true, co);
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    if (!resuming_) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(false, co);
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        if (engine_)
-            log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
-        else
-            log_ << "Time = " << time_->timeName() << "\n\n";
+        adjustDeltaT(true, co);
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a swapped mesh (meshToMesh) continues this
+            // time step.
+            resuming_ = false;
+        } else {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            if (engine_)
+                log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
+            else
+                log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13 swaps meshes before the step (isothermalFluid preSolve).
+            if (changeMeshToMesh()) return 0;  // rebuilt on the new mesh
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();
@@ -1445,10 +1465,11 @@ void XiSolver::readFoundation13() {
     const bool needK = xiEq13_ == "Gulder" || !xiG13_.empty();
     if (needK) {
         const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
-        if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
+        if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()) &&
+            !dynamic_cast<const models::KOmegaSST*>(turbulence_.get()))
             io::refuse("momentumTransport",
                        "XiFluid's Gulder and KTS models need a RAS model with k and epsilon "
-                       "fields (kEpsilon family) or the LES kEqn model yet");
+                       "fields (kEpsilon family), kOmegaSST or the LES kEqn model yet");
     }
 
     // Ignition: the bXiIgnition fvModels.
@@ -1691,13 +1712,38 @@ void XiSolver::solveEgr13(bool finalIter, const fv::volScalarField& Db) {
     fvOptions_->correct(egr);
 }
 
+fv::volScalarField XiSolver::turbulenceEpsilon13() const {
+    // OpenFOAM 13 momentumTransport.epsilon(): the kEpsilon family's field,
+    // the LES kEqn model's Ce k^1.5/delta, kOmegaSST's betaStar k omega
+    // (cells and patch values).
+    if (const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get())) return kEqn->epsilon();
+    if (const auto* sst = dynamic_cast<const models::KOmegaSST*>(turbulence_.get())) {
+        const fv::volScalarField& kF = *turbulence_->findField("k");
+        const fv::volScalarField& wF = *turbulence_->findField("omega");
+        fv::volScalarField e = calcField(*ctx_, "epsilon");
+        const scalar bs = sst->betaStar();
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool cells = pass == 0;
+            const scalar* k = cells ? kF.internal().data() : kF.boundary().data();
+            const scalar* w = cells ? wF.internal().data() : wF.boundary().data();
+            scalar* o = cells ? e.internal().data() : e.boundary().data();
+            parallel_for(
+                cells ? ctx_->nCells() : ctx_->nBoundaryFaces(), VELA_LAMBDA(label i) { o[i] = bs * k[i] * w[i]; });
+        }
+        return e;
+    }
+    const fv::volScalarField& eF = *turbulence_->findField("epsilon");
+    fv::volScalarField e = calcField(*ctx_, "epsilon");
+    linalg::copy(e.internal().span(), eF.internal().cspan());
+    linalg::copy(e.boundary().span(), eF.boundary().cspan());
+    e.updateGhosts();
+    return e;
+}
+
 void XiSolver::turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const {
     const fv::FvContext& ctx = *ctx_;
     const fv::volScalarField& kF = *turbulence_->findField("k");
-    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
-    std::optional<fv::volScalarField> epsLes;
-    if (kEqn) epsLes.emplace(kEqn->epsilon());
-    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
+    const fv::volScalarField epsF = turbulenceEpsilon13();
     const fv::volScalarField muu = thermo_->muu();
     const fv::volScalarField rhou = thermo_->rhou();
     for (int pass = 0; pass < 2; ++pass) {
@@ -1731,10 +1777,7 @@ fv::volScalarField XiSolver::xiEq13() const {
     // Reta = up/(sqrt(epsilon tauEta) + 1e-8).
     fv::volScalarField up = calcField(ctx, "up"), tauEta = calcField(ctx, "tauEta");
     turbulenceScales13(up, tauEta);
-    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
-    std::optional<fv::volScalarField> epsLes;
-    if (kEqn) epsLes.emplace(kEqn->epsilon());
-    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
+    const fv::volScalarField epsF = turbulenceEpsilon13();
     const scalar coef = xiEqCoeff13_, smin = xiEqSuMin13_;
     for (int pass = 0; pass < 2; ++pass) {
         const bool cells = pass == 0;
@@ -2284,10 +2327,14 @@ void XiSolver::solveUnburntEnergy13(bool finalIter, const fv::volScalarField& Db
         const scalar* r = rho_->internal().data();
         const scalar* ru = rhou.internal().data();
         const scalar* dp = dpdt_ ? dpdt_->internal().data() : nullptr;
+        // On a moving mesh: + the mesh-motion pressure work (pressureWork).
+        const fv::volScalarField mw = meshMoving() ? meshPressureWork13() : calcField(ctx, "meshWork");
+        const scalar* pm = meshMoving() ? mw.internal().data() : nullptr;
         scalar* pa = a.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                const scalar w = dp ? -dp[c] : scalar(0);
+                scalar w = dp ? -dp[c] : scalar(0);
+                if (pm) w += pm[c];
                 pa[c] = (r[c] / ru[c]) * ((dk[c] + vk[c]) + w);
             });
     }
@@ -2481,6 +2528,14 @@ void XiSolver::step13() {
     clearSolverRecords();
     const bool cycleEnds = cycleEnds13();
     if (cycleEnds) resetMixture13();
+    const io::Dictionary& d = algorithmDict();
+    // OpenFOAM 13 isothermalFluid::preSolve: divrhoU on the mesh before the
+    // move; the mesh moves at the first outer iteration (moveMesh, then
+    // motionCorrector's correctPhi), as fluid's.
+    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     Xi_->storeOldTime();
@@ -2492,7 +2547,6 @@ void XiSolver::step13() {
         Su_->updateGhosts();
     }
     thermo_->heu().storeOldTime();
-    const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
@@ -2506,6 +2560,10 @@ void XiSolver::step13() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            moveMesh(correctPhi, final);
+            profileMark("mesh motion");
+        }
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();
         // OpenFOAM 13 pimple.predictTransport(): only on the first outer
@@ -2527,6 +2585,7 @@ void XiSolver::step13() {
         profileMark("turbulence");
     }
     rhoFromThermo();
+    topoChanged_ = false;  // the mapped divrhoU served this step only
 }
 
 }  // namespace vela::solvers
