@@ -161,6 +161,10 @@ struct Coloring {
 // order serves the backward sweep.
 struct BlockSchedule {
     label blockSize = 0;
+    // Blocks of consecutive cells of cuthillMcKeeOrder() instead of
+    // consecutive cell numbers (the substitution order inside a block then
+    // follows that order too).
+    bool localOrder = false;
     label nBlocks = 0;
     Array<label> cells;       // [nCells], block by block, wavefront by wavefront
     Array<label> waveStart;   // [nWaves+1] positions in cells
@@ -243,7 +247,16 @@ public:
     const Coloring& coloring() const;
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
-    const BlockSchedule& blockSchedule(label blockSize) const;
+    const BlockSchedule& blockSchedule(label blockSize, bool localOrder = false) const;
+    // Cuthill-McKee order of the cells over two-sided faces (host, cached):
+    // breadth-first from the lowest-numbered cell of least degree in each
+    // connected part, neighbours taken by (degree, number). Consecutive
+    // cells of it are near each other whatever the mesh numbering.
+    const std::vector<label>& cuthillMcKeeOrder() const;
+    // Whether the cell numbering scatters neighbours: over half the
+    // two-sided faces join cells in different runs of 1024 cell numbers,
+    // and over twice as many as along cuthillMcKeeOrder() (cached).
+    bool numberingScattered() const;
 
     // Identity of this structure: different for every constructed
     // addressing, carried along by moves, so that caches keyed by an
@@ -287,6 +300,8 @@ private:
     // addressing again each move, usually with the same rows).
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
+    mutable std::vector<label> cmOrder_;
+    mutable signed char scattered_ = -1;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
 };

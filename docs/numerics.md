@@ -604,6 +604,32 @@ does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 
+### GAMG on meshes with scattered cell numbers (opt-in)
+
+`VELA_GAMG_LOCAL_ORDER=1` makes GAMG follow the mesh instead of its cell
+numbers on levels where the numbering scatters neighbours: more than half
+the internal faces join cells more than a 1024-cell run apart, and over
+twice as many as along a Cuthill-McKee order of the cells. On such a level
+the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
+order, and the finest level is agglomerated in that order, so its
+aggregates, and the coarse cells numbered as they are made, follow the
+mesh. Meshes from `refineMesh` or `extrudeMesh` are often numbered like
+this, and pairwise agglomeration (OpenFOAM's too) then makes poor
+aggregates while 1024-cell blocks drop most couplings. On the OpenFOAM 13
+wave tutorial (14.5k cells) with a tolerance of 1e-12 the first pcorr
+solve stops at 1000 V-cycles at 1e-6 by default, takes 42 V-cycles with
+the switch and 709 or more in OpenFOAM 13 (33 after `renumberMesh`), and a
+time step takes 0.27 s instead of 3.3 s. On forcedUpstreamWave the four p
+solves of a step take 51, 35, 41 and 32 V-cycles instead of 151, 94, 93
+and 82 (OpenFOAM 13: 79, 40, 38, 29). GPU builds get the agglomeration
+part (wave tutorial in colour order: 102 V-cycles instead of over 1000).
+Levels numbered well, such as blockMesh meshes, are left as they are, so
+pitzDaily and airFoil2D give the same results with and without the
+switch; there the Cuthill-McKee order would cost V-cycles (pitzDaily
+agglomerated in it: 1904 instead of 993). `VELA_GAMG_LOCAL_ORDER=2`
+applies the order on every level. Results do not depend on the thread
+count, and differ from the default within the solver tolerances.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
