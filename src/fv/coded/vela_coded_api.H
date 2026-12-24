@@ -616,11 +616,6 @@ public:
     const T& operator()() const { return v_; }
     T& ref() { return v_; }
     const T& cref() const { return v_; }
-    // tmp<T>::New(args): a new T from args.
-    template <class... Args>
-    static tmp New(Args&&... args) {
-        return tmp(T(std::forward<Args>(args)...));
-    }
     operator const T&() const { return v_; }
     const T* operator->() const { return &v_; }
     T* operator->() { return &v_; }
