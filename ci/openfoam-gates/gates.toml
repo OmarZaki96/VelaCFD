@@ -1495,7 +1495,7 @@ estimate = 20
 
 [[gate]]
 name = "cavitating"
-title = "Cavitation (cavitatingFoam)"
+title = "Cavitation (cavitatingFoam, cavitatingDyMFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60

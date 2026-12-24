@@ -204,6 +204,8 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
+        bool layerChanges = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};

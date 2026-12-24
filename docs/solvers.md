@@ -29,6 +29,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `interMixingFoam` | three incompressible fluids, two of them miscible: VOF with MULES for the immiscible phase, diffusion between the other two, laminar, RAS or LES; see [multiphase.md](multiphase.md#intermixingfoam-cases) | `PIMPLE` |
 | `vela` | `interIsoFoam` | two incompressible immiscible fluids, geometric VOF with the isoAdvector method (isosurface cuts, time-integrated face fluxes), laminar, RAS or LES; see [multiphase.md](multiphase.md#interisofoam-cases) | `PIMPLE` |
 | `vela` | `icoReactingMultiphaseInterFoam` | N incompressible phases with a shared temperature, VOF with MULES, species, Lee mass transfer and melting solids (VollerPrakash porosity), laminar, RAS or LES; see [multiphase.md](multiphase.md#icoreactingmultiphaseinterfoam-cases) | `PIMPLE` |
+| `vela` | `cavitatingDyMFoam` | cavitatingFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#cavitatingdymfoam-moving-meshes) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceFoam` | single-phase free-surface flow: incompressible PIMPLE on `p_gh = p - g.C` with a wave-height free surface (`waveSurfacePressure`), laminar, RAS or LES; see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceDyMFoam` | potentialFreeSurfaceFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
@@ -914,7 +915,7 @@ with `cyclic` patches, the function objects not listed above, and refinement in 
 
 ## Layer addition and removal
 
-`pimpleFoam` runs `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
+`pimpleFoam` and `compressibleInterDyMFoam` run `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
 whose `polyMesh/meshModifiers` lists `layerAdditionRemoval` modifiers
 (`faceZoneName`, `minLayerThickness`, `maxLayerThickness`,
 `thicknessFromVolume false`, `active`), moved by `motionSolver
@@ -947,7 +948,14 @@ Not yet (refused with `[dynamicMesh]`): other mesh modifiers,
 `thicknessFromVolume true`, other motion solvers with
 `dynamicMotionSolverTopoFvMesh`, decomposed runs, other
 `displacementLayeredMotion` interpolation schemes and boundary
-conditions, and solvers other than `pimpleFoam`.
+conditions, and solvers other than `pimpleFoam` and `compressibleInterDyMFoam`.
+
+The compressibleInterDyMFoam sphereDrop tutorial runs as it is: its
+`sixDoFRigidBodyDisplacement` sphere carries its body state across each
+layer change (the rebuilt solver moves the body once per time step).
+OpenFOAM v1912 cannot run this tutorial (its thermophysics fails in the
+first step), so there is no reference to compare against; the layer
+changes themselves are validated by sphereDropLayers above.
 
 ## Turbulence models
 

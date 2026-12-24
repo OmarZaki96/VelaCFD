@@ -2091,8 +2091,8 @@ the vapour fraction taken from the density.
 - **Time step.** `adjustTimeStep` limits both the flow Courant number
   (`maxCo`) and the acoustic Courant number (`maxAcousticCo`, required in
   `controlDict`, from `1/sqrt(psi)`), as OpenFOAM's.
-- LTS, moving meshes, fvOptions and ddt schemes other than Euler are
-  refused.
+- LTS, fvOptions and ddt schemes other than Euler are refused; moving
+  meshes run as `cavitatingDyMFoam` (below).
 
 Two v1912 details matter for exact agreement: the pressure's old level is
 created by the first pressure equation of a run, so in the first step it is
@@ -2399,6 +2399,37 @@ two runs (and different bytes after a one-ULP change of a density). The
 same script runs inert to 0.005 s on 4 processors and solidMelting2D to
 0.5 s on 2 against OpenFOAM's decomposed runs (reconstructed), with the
 same controls.
+
+### cavitatingDyMFoam: moving meshes
+
+`application cavitatingDyMFoam;` runs the same model on a moving mesh
+(`dynamicMotionSolverFvMesh` with any motion solver VelaCFD supports). Each
+time step moves the mesh once, before the PIMPLE loop; with `correctPhi`
+(the default) the flux is rebuilt from the face velocity `Uf` and made
+divergence-free by a `pcorr` Poisson equation on the mass flux (the
+`pcorr` solver must be in `fvSolution`), then made relative to the mesh
+motion. What v1912 does, and VelaCFD follows:
+
+- the pressure equation's `div(phi, rho)` uses the absolute flux, and the
+  flux is made relative only after its correction; `Uf` takes its normal
+  part from that relative flux;
+- the equation also carries a mesh-motion part, `- div(psi_f meshPhi, p -
+  p1)`, evaluated with the pressure (and its boundary values) left by the
+  previous corrector, where `p1` is the pressure the first time step
+  started from (before its assignment from rho) and zero in later steps;
+- the vapour fraction's old level is created by the first pressure
+  equation of the run.
+
+The validation script above adds `throttleDyM` (kOmegaSST, 3 correctors,
+3 steps) and `throttleDyMLaminar` (2 correctors, 2 steps): the throttle
+translating at (5 2 0) m/s from the liquid start, compared to 1e-9 like
+the others: U, rho and the fluxes agree to ~1e-11, p to ~2e-10 (rho's
+round-off divided by the liquid compressibility). Their must-fail control changes the mesh
+speed by 1%. Known gap: with vapour present, the pressure next to the
+cavity edges differs from v1912 (~3e-5 in the first step, growing to ~1e-2
+of the pressure within a few steps, in proportion to the mesh speed);
+VelaCFD reports it as an *approximated* notice. Liquid regions match.
+
 ## overInterDyMFoam cases
 
 A case whose `system/controlDict` names `application overInterDyMFoam;`
