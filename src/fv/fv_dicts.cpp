@@ -3,10 +3,12 @@
 #include "vela/fv/fv_dicts.hpp"
 
 #include <cstdlib>
+#include <stdexcept>
 
 #include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/token.hpp"
 
 namespace vela::fv {
@@ -23,12 +25,30 @@ LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
     return parseSnGradScheme(entry("snGradSchemes", term));
 }
-DdtScheme FvSchemes::ddt(const std::string& term) const { return parseDdtScheme(entry("ddtSchemes", term)); }
+DdtScheme FvSchemes::ddt(const std::string& term) const {
+    const std::string e = entry("ddtSchemes", term);
+    DdtScheme d = parseDdtScheme(e);
+    if (!d.ocCoeffDict.empty()) {
+        if (!time_)
+            io::refuse("ddtSchemes",
+                       "CrankNicolson with a time-varying ocCoeff (Function1) is not supported by this "
+                       "solver; give the off-centring coefficient as a number (" +
+                           e + ")");
+        const io::Dictionary od = io::parseDictionary(d.ocCoeffDict, "fvSchemes/ddtSchemes/" + term);
+        d.psi = static_cast<scalar>(Function1<scalar>::New("ocCoeff", od)->value(time_()));
+        if (d.psi < 0 || d.psi > 1)
+            throw std::runtime_error("fvSchemes: ddtSchemes/" + term +
+                                     ": CrankNicolson ocCoeff = " + std::to_string(d.psi) + " should be >= 0 and <= 1");
+    }
+    return d;
+}
 
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
     c.dictSolver = c.solver;
+    c.noticeFile = d.sourceName();
+    c.noticeKey = d.path();
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";

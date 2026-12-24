@@ -1,0 +1,1 @@
+- OpenFOAM v2412 thin thermal shells: the `compressible::thermalShell` wall condition with its finite-area shell model and the faOptions `externalHeatFluxSource` and `contactHeatFluxSource`, as in v2412's hotRoomWithThermalShell tutorial. `vela makeFaMesh` reads v2412 `polyMeshPatches` entries as regular expressions.

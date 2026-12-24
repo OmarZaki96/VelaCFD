@@ -20,6 +20,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mules.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
@@ -101,9 +102,11 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
             ph.alpha0B = ph.alpha->boundary().clone();
             ph.hasAlpha0 = true;
         }
-        // clip(0, 1), boundary values included.
+        // clip(0, 1), boundary values included (v2412:
+        // clamp_range(SMALL, 1 - SMALL)).
         const SW a = wr(*ph.alpha);
-        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), scalar(1)); });
+        const scalar lo = io::v2412Dialect() ? kSmallValue : scalar(0);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), lo), scalar(1) - lo); });
     }
     (void)nb;
     profileMark("alpha equation");

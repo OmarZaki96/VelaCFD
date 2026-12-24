@@ -684,6 +684,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver rescales cyclicACMI faces by their v2412 `scale` at
+        // every time step (fv::AcmiScaling; interFoam).
+        bool acmiScale = false;
         // ... also a moving mesh (an OpenFOAM Foundation mover with the
         // refiner topology changer; validated: incompressibleVoF).
         bool movingRefinement = false;
@@ -711,10 +714,18 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Function objects with `region <name>`: the host of a region this
     // solver owns (a surface film), made on first use; null if none.
-    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& /*primary*/,
-                                                            const std::string& /*region*/) {
-        return nullptr;
+    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary, const std::string& region) {
+        return regionHostHook ? regionHostHook(primary, region) : nullptr;
     }
+    // The surface film's region name (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
+
+public:
+    // A multi-region solver's other regions (solid regions of
+    // chtMultiRegionFoam) for the function objects this solver runs.
+    std::function<functionObjects::Host*(functionObjects::Host&, const std::string&)> regionHostHook;
+
+protected:
     // porousSimpleFoam's porosityProperties zones (forces' porosity).
     virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
@@ -791,7 +802,7 @@ protected:
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
-    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;      // Laplacian motion solvers
     std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
     // Its bulk surfactant concentration C (a soluble surfactant), solved in
     // the mesh update.
@@ -840,7 +851,7 @@ protected:
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
-    Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    Array<scalar> meshPhi_;          // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
     // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,
     // its running average meshPhiCN_0 (created at the first use, advanced on
@@ -851,8 +862,10 @@ protected:
     // start step when read on a restart, with meshPhiCNStart_ two before)
     long long meshPhiCNHold_ = -1;
     bool meshPhiCNExists_ = false;
+    // OpenFOAM 13: meshPhi's old level exists (asked for once).
+    bool meshPhiOldSeen_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
-    scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
+    scalar meshPhiPsi_ = -1;  // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
     // step's meshPhi); empty when it equals meshPhi_ (Euler).
     Array<scalar> meshPhiPrev_;
@@ -888,6 +901,16 @@ protected:
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
 
+public:
+    // OpenFOAM 13 `solver functions` (subSolver incompressibleFluid): the
+    // flow is read and kept, the mesh moves, only the function objects run
+    // and only what they make is written (plus uniform/time).
+    bool functionsModule() const { return functionsModule_; }
+    // The functions module's clouds fvModel function is this solver's cloud.
+    virtual bool runsCloudsModel() const { return false; }
+
+protected:
+    bool functionsModule_ = false;
     // OpenFOAM 13 fvMesh::move evaluates no field (v1912's
     // dynamicMotionSolverFvMesh::update corrects U): a moving wall keeps its
     // values until U is next solved (shockFluid).
@@ -916,6 +939,8 @@ protected:
     // (v1912 creates phi's old-old level there, and writes phi_0 from the
     // next step on), or 0 after a restart that read phi_0.
     long long cnCorrFirstAdvance_ = -1;
+    // OpenFOAM 13: the flux-correction ddt0 fields advance once per step.
+    long long cnCorrEvaluated_ = -1;
     bool cnCorrRestarted_ = false;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;

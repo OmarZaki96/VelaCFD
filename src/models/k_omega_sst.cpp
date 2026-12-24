@@ -17,6 +17,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -155,9 +156,14 @@ void KOmegaSST::meshMoved() {
 }
 
 void KOmegaSST::setProcessorWallDistance(const WallDistance& wd) {
-    // VELA_SST_PROCESSOR_V1912=0: the serial forms on processor faces too
-    // (a decomposed run then follows the serial run; validation only).
-    if (const char* e = std::getenv("VELA_SST_PROCESSOR_V1912"); e && std::string(e) == "0") return;
+    // OpenFOAM v2412 has the serial forms on processor faces: its decomposed
+    // windshieldDefrost (kOmegaSST) follows its serial run to 4e-9 in nut,
+    // where the v1912 processor F1 would move nut by 5e-4 beside them.
+    // VELA_SST_PROCESSOR_V1912=0 gives the serial forms, =1 v1912's, in
+    // any dialect (validation only).
+    const char* e = std::getenv("VELA_SST_PROCESSOR_V1912");
+    const std::string forced = e ? e : "";
+    if (forced == "0" || (forced != "1" && io::v2412Dialect())) return;
     const FvMesh& fm = k_.context().mesh();
     const Couplings& cp = fm.couplings();
     std::vector<label> faces;

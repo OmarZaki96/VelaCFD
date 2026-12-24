@@ -238,7 +238,10 @@ private:
     }
     std::string fmt(scalar s) const {
         char b[48];
-        std::snprintf(b, sizeof b, "%.*g", precision_, s);
+        int p = precision_;
+        if (!sink_)
+            if (VelaCodedContext* c = detail::context(); c && c->infoPrecision > 0) p = c->infoPrecision;
+        std::snprintf(b, sizeof b, "%.*g", p, s);
         return b;
     }
     bool masterOnly_;
@@ -256,6 +259,8 @@ inline Ostream& flush(Ostream& os) {
     return os;
 }
 inline Ostream Info(true);
+// OpenFOAM.com InfoErr (the master's standard error): written with Info.
+inline Ostream& InfoErr = Info;
 // Function-object logging (OpenFOAM's Log: Info when the object's `log` is on).
 #define Log \
     if (this->log) ::Foam::Info
@@ -603,6 +608,11 @@ public:
     tmp(T* p) : v_(std::move(*p)) { delete p; }
     tmp(const T& v) : v_(v) {}
     tmp(T&& v) : v_(std::move(v)) {}
+    // tmp<T>::New(args): a new T from the arguments.
+    template <class... A>
+    static tmp New(A&&... a) {
+        return tmp(T(std::forward<A>(a)...));
+    }
     const T& operator()() const { return v_; }
     T& ref() { return v_; }
     const T& cref() const { return v_; }
@@ -639,6 +649,13 @@ public:
         if (!c_->setDeltaT) throw std::runtime_error("setDeltaT: only function objects can change the time step");
         c_->setDeltaT(c_->host, dt);
         dt_ = dt;
+    }
+    // Function objects: writes the run's fields and ends it after this
+    // time step. Code calls it through const_cast<Time&>.
+    bool writeAndEnd() {
+        if (!c_->writeAndEnd) throw std::runtime_error("writeAndEnd: only function objects can end the run");
+        c_->writeAndEnd(c_->host);
+        return true;
     }
 
 private:
@@ -1021,13 +1038,44 @@ constexpr int nComponents() {
 class polyPatch {
 public:
     polyPatch(word name, word type, label size) : name_(std::move(name)), type_(std::move(type)), size_(size) {}
+    // The patch of a coded PatchFunction1: its geometry and index.
+    explicit polyPatch(const VelaCodedContext& c)
+        : name_(c.patchName ? c.patchName : ""), size_(static_cast<label>(c.nFaces)), index_(c.patchIndex) {
+        Cf_.resize(size_);
+        Sf_.resize(size_);
+        magSf_.resize(size_);
+        for (label i = 0; i < size_; ++i) {
+            Cf_[i] = vector(c.Cf[3 * i], c.Cf[3 * i + 1], c.Cf[3 * i + 2]);
+            Sf_[i] = vector(c.Sf[3 * i], c.Sf[3 * i + 1], c.Sf[3 * i + 2]);
+            magSf_[i] = c.magSf[i];
+        }
+    }
     const word& name() const { return name_; }
     const word& type() const { return type_; }
     label size() const { return size_; }
+    label index() const { return index_; }
+    const vectorField& faceCentres() const { return Cf_; }
+    const vectorField& faceAreas() const { return Sf_; }
+    const scalarField& magFaceAreas() const { return magSf_; }
+    // patch_.boundaryMesh().mesh(): the mesh a coded PatchFunction1 looks
+    // fields up in (its condition's own field, on this patch).
+    struct BoundaryMeshRef {
+        const fvMesh* mesh_;
+        const fvMesh& mesh() const {
+            if (!mesh_) throw std::runtime_error("this patch has no mesh to look fields up in");
+            return *mesh_;
+        }
+    };
+    BoundaryMeshRef boundaryMesh() const { return {mesh_}; }
+    void setMesh(const fvMesh* m) { mesh_ = m; }
 
 private:
     word name_, type_;
     label size_;
+    label index_ = -1;
+    vectorField Cf_, Sf_;
+    scalarField magSf_;
+    const fvMesh* mesh_ = nullptr;
 };
 
 class polyBoundaryMesh {
@@ -1351,6 +1399,27 @@ template <class T>
 word volField<T>::objectPath() const {
     VelaCodedContext* c = detail::context();
     return word(c && c->timeName ? c->timeName : "") + "/" + name_;
+}
+
+// max/min of a volume field: over its cells and boundary values, on all
+// processes (OpenFOAM's max(GeometricField), a dimensioned value).
+template <class T>
+dimensioned<T> max(const volField<T>& f) {
+    T m = f.empty() ? uniformValue<T>(-VGREAT) : max(static_cast<const Field<T>&>(f));
+    const auto& b = f.boundaryField();
+    for (label i = 0; i < b.size(); ++i)
+        if (!b[i].empty()) m = max(m, max(b[i]));
+    detail::reduce(m, 2);
+    return dimensioned<T>("max(" + f.name() + ")", f.dimensions(), m);
+}
+template <class T>
+dimensioned<T> min(const volField<T>& f) {
+    T m = f.empty() ? uniformValue<T>(VGREAT) : min(static_cast<const Field<T>&>(f));
+    const auto& b = f.boundaryField();
+    for (label i = 0; i < b.size(); ++i)
+        if (!b[i].empty()) m = min(m, min(b[i]));
+    detail::reduce(m, 1);
+    return dimensioned<T>("min(" + f.name() + ")", f.dimensions(), m);
 }
 
 // ------------------------------------------------ volume field arithmetic
@@ -1793,6 +1862,135 @@ int velaCodedStreamRun(VelaCodedContext* c, F&& body) {
     return 0;
 }
 
+// coded Function1 (OpenFOAM's codedFunction1): the code is the body of
+// value(x); it sees only its argument x.
+namespace Foam {
+template <class T>
+class codedFunction1Base {
+public:
+    explicit codedFunction1Base(VelaCodedContext& c) : c_(&c) {}
+
+protected:
+    VelaCodedContext* c_;
+};
+
+// autoPtr<T>: OpenFOAM's owning pointer.
+template <class T>
+class autoPtr {
+public:
+    autoPtr() = default;
+    autoPtr(std::unique_ptr<T> p) : p_(std::move(p)) {}
+    explicit operator bool() const { return static_cast<bool>(p_); }
+    bool valid() const { return static_cast<bool>(p_); }
+    bool empty() const { return !p_; }
+    T* operator->() const {
+        if (!p_) throw std::runtime_error("autoPtr: not set");
+        return p_.get();
+    }
+    T& operator*() const { return *operator->(); }
+    T& operator()() const { return *operator->(); }
+    void reset(T* p = nullptr) { p_.reset(p); }
+
+private:
+    std::unique_ptr<T> p_;
+};
+
+// The dictionary of a coded PatchFunction1 (OpenFOAM.com's
+// dictionaryContent): its entries, through VelaCFD.
+class dictionaryContent {
+public:
+    explicit dictionaryContent(const VelaCodedContext& c) : dict_(c) {}
+    const dictionary& dict() const { return dict_; }
+
+private:
+    dictionary dict_;
+};
+
+// Function1<T>::New(key, dict[, db]) in coded PatchFunction1 code: a
+// Function1 entry of the coded entry's dictionary, evaluated by VelaCFD.
+template <class T>
+class Function1 {
+public:
+    explicit Function1(word key) : key_(std::move(key)) {}
+    static autoPtr<Function1> New(const word& key, const dictionary&) { return New(key); }
+    template <class Db>
+    static autoPtr<Function1> New(const word& key, const dictionary&, const Db&) {
+        return New(key);
+    }
+    T value(const scalar x) const {
+        VelaCodedContext* c = detail::context();
+        double out[3] = {0, 0, 0};
+        const int nc = detail::nComponents<T>();
+        if (!c || !c->function1Value || !c->function1Value(c->host, key_.c_str(), nc, x, out))
+            throw std::runtime_error("Function1 " + key_ + ": no such entry in the coded entry's dictionary");
+        return detail::read<T>(out, 0);
+    }
+    const word& name() const { return key_; }
+
+private:
+    static autoPtr<Function1> New(const word& key) {
+        VelaCodedContext* c = detail::context();
+        double out[3];
+        if (!c || !c->function1Value || !c->function1Value(c->host, key.c_str(), detail::nComponents<T>(), 0, out))
+            throw std::runtime_error("Function1 " + key + ": no such entry in the coded entry's dictionary");
+        return autoPtr<Function1>(std::make_unique<Function1>(key));
+    }
+    word key_;
+};
+
+// coded PatchFunction1 (OpenFOAM.com's codedPatchFunction1): the code is
+// the body of value(x) and returns the patch's values; it sees the patch
+// (patch(), patch_), the time and its dictionary.
+template <class T>
+class codedPatchFunction1Base : public dictionaryContent {
+public:
+    explicit codedPatchFunction1Base(VelaCodedContext& c)
+        : dictionaryContent(c), patch_(c), c_(&c), mesh_(std::make_unique<fvMesh>(c)), db_(c) {
+        patch_.setMesh(mesh_.get());
+    }
+    codedPatchFunction1Base(const codedPatchFunction1Base&) = delete;
+    codedPatchFunction1Base& operator=(const codedPatchFunction1Base&) = delete;
+    const polyPatch& patch() const { return patch_; }
+    const objectRegistry& db() const { return db_; }
+    const objectRegistry& whichDb() const { return db_; }
+    const objectRegistry& obr() const { return db_; }
+    const Time& time() const { return db_.time(); }
+
+protected:
+    polyPatch patch_;
+    VelaCodedContext* c_;
+
+private:
+    std::unique_ptr<fvMesh> mesh_;
+    objectRegistry db_;
+};
+}  // namespace Foam
+// Coded Function1: value(x) with x = c->time, written to c->value
+// (nComponents values).
+template <class T, class F>
+int velaCodedFunction1Run(VelaCodedContext* c, F f) {
+    if (c->abiVersion != VELA_CODED_ABI) return 2;
+    Foam::detail::context() = c;
+    try {
+        const T r = f(static_cast<Foam::scalar>(c->time));
+        if constexpr (std::is_same_v<T, Foam::scalar>) {
+            c->value[0] = r;
+        } else {
+            c->value[0] = r.x();
+            c->value[1] = r.y();
+            c->value[2] = r.z();
+        }
+        Foam::Info.flush();
+        Foam::Pout.flush();
+    } catch (const std::exception& e) {
+        std::snprintf(c->error, static_cast<std::size_t>(c->errorSize), "%s", e.what());
+        Foam::detail::context() = nullptr;
+        return 1;
+    }
+    Foam::detail::context() = nullptr;
+    return 0;
+}
+
 // Runs the generated code with error capture; used by the generated source.
 // Body is the generated class: updateCoeffs() for conditions, addSup(),
 // setValue() and correct() for sources.
@@ -1837,6 +2035,15 @@ int velaCodedRun(VelaCodedContext* c) {
                     b.setValue(eqn, c->fieldIndex);
                 eqn.store(*c);
             }
+        } else if constexpr (std::is_base_of_v<Foam::codedPatchFunction1Base<T>, Body>) {
+            const Body b(*c);
+            const Foam::tmp<Foam::Field<T>> v = b.value(static_cast<Foam::scalar>(c->x));
+            Foam::checkSizes(v(), Foam::Field<T>(static_cast<Foam::label>(c->nFaces)), "value");
+            Foam::detail::writeField(c->value, v());
+        } else if constexpr (std::is_base_of_v<Foam::codedFunction1Base<T>, Body>) {
+            const Body b(*c);
+            const T v = b.value(static_cast<Foam::scalar>(c->x));
+            Foam::detail::write<T>(c->value, 0, v);
         } else {
             Body b(*c);
             b.updateCoeffs();

@@ -1103,6 +1103,9 @@ public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
     // Compressible: OpenFOAM's DivDevRhoReff (every term weighted by rho).
     fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    // OpenFOAM 13 form (Foundation cases): the stress as a face flux.
+    fv::fvVectorMatrix divDevTau13(fv::volVectorField& U, const fv::volTensorField& gradU,
+                                   const fv::GradScheme& gs) const;
     bool modelStress() const override { return true; }
     const fv::VolField<SymmTensor>& R() const { return R_; }
     const fv::volScalarField& k() const { return k_; }

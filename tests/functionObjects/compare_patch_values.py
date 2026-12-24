@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Compare the boundary values of a scalar field on named patches of two
+# Compare the boundary values of a scalar or vector field (each component)
+# on named patches of two
 # ASCII OpenFOAM time directories:
 #   compare_patch_values.py <timeDirA> <timeDirB> <rtol> <field> <patch>...
 # The largest difference must be below rtol times the largest magnitude
@@ -24,11 +25,17 @@ def patch_values(path, patch):
         raise ValueError(f"{path}: patch {patch} has no value")
     rest = body[v.end():]
     if v.group(1) == "uniform":
-        return [float(rest[: rest.index(";")])]
+        return [float(x) for x in rest[: rest.index(";")].strip().strip("()").split()]
     if rest.startswith("List<"):  # else an empty list: "nonuniform 0()"
         rest = rest[rest.index(">") + 1:]
     n = int(re.match(r"\s*(\d+)", rest).group(1))
-    vals = [float(x) for x in rest[rest.index("(") + 1:].split(")")[0].split()[:n]]
+    inner = rest[rest.index("(") + 1:]
+    if inner.lstrip().startswith("("):  # vectors: their components in turn
+        tuples = re.findall(r"\(([^()]*)\)", inner)[:n]
+        if len(tuples) != n:
+            raise ValueError(f"{path}: patch {patch}: expected {n} values, read {len(tuples)}")
+        return [float(x) for t in tuples for x in t.split()]
+    vals = [float(x) for x in inner.split(")")[0].split()[:n]]
     if len(vals) != n:
         raise ValueError(f"{path}: patch {patch}: expected {n} values, read {len(vals)}")
     return vals

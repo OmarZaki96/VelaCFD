@@ -1,0 +1,19 @@
+patchInteractionModel
+{
+    escapedParcels  35;
+    escapedMass     3.5123508521958453e-07;
+    recycleInteraction
+    {
+        nRemoved        2 ( 1 ( 26 ) 1 ( 9 ) );
+        massRemoved     2 ( 1 ( 2.6887760548719747e-07 ) 1 ( 8.2357479732387135e-08 ) );
+        nInjected       2 ( 1 ( 26 ) 1 ( 9 ) );
+        massInjected    2 ( 1 ( 2.1510208438975793e-07 ) 1 ( 6.5885983785909703e-08 ) );
+    }
+    standardWallInteraction
+    {
+        nEscape         5 ( 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) );
+        massEscape      5 ( 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) );
+        nStick          5 ( 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) );
+        massStick       5 ( 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) 1 ( 0 ) );
+    }
+}

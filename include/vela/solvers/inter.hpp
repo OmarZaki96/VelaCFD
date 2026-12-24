@@ -27,6 +27,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "vela/fv/acmi_scaling.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mplic.hpp"
 #include "vela/fv/mules.hpp"
@@ -167,6 +168,10 @@ public:
     void vofCavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
     // fvc::ddt(rho) + fvc::div(rhoPhi), the momentum equation's Sp.
     void vofCavitationContinuity();
+    // OpenFOAM 13 waveForcing: fvc::ddt(rho) + fvc::div(rhoPhi) per cell,
+    // with its own Crank-Nicolson ddt0(rho) (created at the first call,
+    // advanced once per step). Public: it holds device lambdas.
+    Array<scalar> waveContinuity();
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
     Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
 
@@ -215,6 +220,9 @@ protected:
     // initialCorrectPhi false: no initCorrectPhi.H, and rAU is created
     // whether or not correctPhi is on (interPhaseChangeDyMFoam).
     void setupCorrectPhiAndMotion(bool initialCorrectPhi = true);
+    // cyclicACMI `scale` (OpenFOAM v2412): rescaled at every time step.
+    void setupAcmiScaling();
+    std::unique_ptr<fv::AcmiScaling> acmiScaling_;
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
@@ -326,6 +334,12 @@ protected:
     bool foundationVoF_ = false;
     bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
+    // The face value is bounded to [0, 1] only with interfaceCompression
+    // (a plain scheme is OpenFOAM's plain flux).
+    bool foundationClamp_ = false;
+    // OpenFOAM 13 incompressibleDriftFlux: the high-order alpha flux is
+    // flux(phi + phir, alpha) (phir = flux(Udm)), the predictor's phi alone.
+    const fv::surfaceScalarField* foundationPhir_ = nullptr;
     fv::DivScheme foundationAlphaScheme_;
     // OpenFOAM 13 div(phi,alpha) Gauss MPLIC (1) or PLIC <scheme> (2): the
     // base face values (upwind, or <scheme> as above) corrected in the cut
@@ -355,6 +369,13 @@ protected:
     // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
     // step without an advance (creation, or the restart's start).
     long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
+    Array<scalar> ddt0Rho_;
+    long long rhoCnIndex_ = -1, rhoCnStart_ = -1;
+    // OpenFOAM 13 phase-fraction sources (waveForcing): correct() at the
+    // start of each PIMPLE iteration.
+    void correctVoFSources();
+    // The momentum transport's copy of the mixture viscosity, refreshed.
+    void refreshLaminarNu();
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

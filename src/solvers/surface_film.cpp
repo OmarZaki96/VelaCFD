@@ -19,6 +19,7 @@
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/random.hpp"
@@ -554,6 +555,22 @@ double sampleNormal(lagrangian::CloudRandom& rnd, double minValue, double maxVal
     return std::min(std::max(x, minValue), maxValue);
 }
 
+// distributionModels::normal::sample (v2412): mu and sigma, truncated
+// through the normal CDF, the same approximate inverse error function.
+double sampleNormalV2412(lagrangian::CloudRandom& rnd, double minValue, double maxValue, double mu, double sigma) {
+    const double aPhi = 0.5 * (1.0 + std::erf((minValue - mu) / sigma / std::sqrt(2.0)));
+    const double bPhi = 0.5 * (1.0 + std::erf((maxValue - mu) / sigma / std::sqrt(2.0)));
+    const double p = rnd.sample01() * (bPhi - aPhi) + aPhi;
+    const double y = 2.0 * p - 1.0;
+    constexpr double ka = 0.147;
+    const double k = 2.0 / (3.14159265358979323846 * ka) + 0.5 * std::log(1.0 - y * y);
+    const double h = std::log(1.0 - y * y) / ka;
+    double x = std::sqrt(-k + std::sqrt(k * k - h));
+    if (y < 0.0) x *= -1.0;
+    x = mu + sigma * std::sqrt(2.0) * x;
+    return std::min(std::max(x, minValue), maxValue);
+}
+
 // The film's coupled faces (k) and the primary sample patch faces (j):
 // values of one side for the faces of the other. Serial runs index
 // directly; in decomposed runs a face's partner may be on another
@@ -760,6 +777,7 @@ struct SurfaceFilm::Impl {
     bool inletUUpdated = false;
     std::unique_ptr<fv::volVectorField> U, Up, rhoGTan, URho, contactForce;
     std::unique_ptr<fv::volScalarField> delta, alpha, rho, mu, sigma, deltaRho, pP, rhoP, pp, pu, dRUA;
+    std::unique_ptr<fv::volScalarField> magSfField;  // magSf (film area per cell), for function objects
     std::unique_ptr<fv::surfaceScalarField> phi;
     std::unique_ptr<linalg::LinearSolver> USolver, deltaSolver;
     // Film properties (filmThermoModel constant).
@@ -794,6 +812,7 @@ struct SurfaceFilm::Impl {
     bool thermocapillary = false, contactAngle = false, distribution = false;
     scalar Ccf = 0, theta0 = 0;
     double minV = 0, maxV = 0, expectation = 0, variance = 0;
+    bool normalV2412 = false;  // v2412 normal: expectation/variance hold mu/sigma
     lagrangian::CloudRandom rnd{123456};
     std::vector<label> hOwner, hNeighbour;  // film mesh, host
     std::vector<scalar> hDeltaCoeffs, hMagSf;
@@ -915,10 +934,19 @@ struct SurfaceFilm::Impl {
         double deltaStable = 0, ppp = 0;
         int dist = 0;  // parcelDistribution: 0 RosinRammler, 1 uniform, 2 fixedValue
         double dMin = 0, dMax = 0, rrD = 0, rrN = 0, value = 0;
+        bool rrV2412 = false;  // RosinRammler: v2412's lambda form
         lagrangian::CloudRandom rnd{123456};
         std::vector<double> diam;      // per cell, -1: not drawn yet
         double since = 0, stored = 0;  // injectedMass
         double sample() {
+            if (dist == 0 && rrV2412) {
+                // v2412: lambda, truncated by the cumulative distribution.
+                const double u = rnd.sample01();
+                const double qMin = std::pow(dMin / rrD, rrN);
+                const double qMax = std::pow(dMax / rrD, rrN);
+                const double r = 1.0 - std::exp(-qMax + qMin);
+                return rrD * std::pow(qMin - std::log(1.0 - u * r), 1.0 / rrN);
+            }
             if (dist == 0) {
                 const double K = 1.0 - std::exp(-std::pow((dMax - dMin) / rrD, rrN));
                 const double y = rnd.sample01();
@@ -1614,6 +1642,10 @@ struct SurfaceFilm::Impl {
 
     // contactAngleForce::correct: the force per film area on the cells next
     // to the contact line (alpha crossing 0.5 across a face).
+    double sampleTheta() {
+        return normalV2412 ? sampleNormalV2412(rnd, minV, maxV, expectation, variance)
+                           : sampleNormal(rnd, minV, maxV, expectation, variance);
+    }
     void contactForceValues() {
         const label nc = ctx->nCells();
         std::vector<Vec3> force(static_cast<std::size_t>(nc), Vec3{});
@@ -1622,15 +1654,13 @@ struct SurfaceFilm::Impl {
             std::vector<scalar> theta(static_cast<std::size_t>(nc), theta0);
             std::vector<scalar> thetaB(static_cast<std::size_t>(nb()), theta0);
             if (distribution) {
-                for (label c = 0; c < nc; ++c)
-                    theta[static_cast<std::size_t>(c)] =
-                        static_cast<scalar>(sampleNormal(rnd, minV, maxV, expectation, variance));
+                for (label c = 0; c < nc; ++c) theta[static_cast<std::size_t>(c)] = static_cast<scalar>(sampleTheta());
                 for (label i = 0; i < static_cast<label>(ctx->patches().size()); ++i) {
                     if (isCoupled(i)) continue;
                     const Patch& p = patch(i);
                     for (label k = 0; k < p.size; ++k)
                         thetaB[static_cast<std::size_t>(p.start + k - ctx->nInternalFaces())] =
-                            static_cast<scalar>(sampleNormal(rnd, minV, maxV, expectation, variance));
+                            static_cast<scalar>(sampleTheta());
                 }
             }
             // Decomposed: the cells across processor faces (ghosts).
@@ -1759,7 +1789,9 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     // ghost cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(rpm, im.rc->meshExtras());
     label haloOffset = 0;
-    if (procPatches.empty()) {
+    // (decomposed: every process takes the coupled path, whose set-up has
+    // collectives, also for a mesh, e.g. a region, with no processor patch)
+    if (procPatches.empty() && !parallel::active()) {
         im.rmesh = std::make_unique<FvMesh>(rpm);
     } else {
         const MeshGeometry rg = computeGeometry(rpm);
@@ -2034,6 +2066,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         im.nHat.assign(n);
         im.nHatB.assign(nb);
         im.magSfC.assign(a);
+        im.magSfField = std::make_unique<fv::volScalarField>(*im.ctx, "magSf", scalar(0), "calculated");
+        im.magSfField->internal().assign(a);
     }
 
     // Film thermo: constant (kinematic film) or liquid (thermo film).
@@ -2239,7 +2273,10 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                     md.dist = 0;
                     md.dMin = td.get<double>("minValue");
                     md.dMax = td.get<double>("maxValue");
-                    md.rrD = td.get<double>("d");
+                    // v2412 reads lambda (d is its older name) and samples
+                    // by its own formula.
+                    md.rrV2412 = io::v2412Dialect() || td.found("lambda");
+                    md.rrD = td.found("lambda") ? td.get<double>("lambda") : td.get<double>("d");
                     md.rrN = td.get<double>("n");
                 } else if (type == "uniform") {
                     md.dist = 1;
@@ -2317,8 +2354,18 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                 const io::Dictionary& nd = dd.subDict("normalDistribution");
                 im.minV = nd.get<double>("minValue");
                 im.maxV = nd.get<double>("maxValue");
-                im.expectation = nd.get<double>("expectation");
-                im.variance = nd.get<double>("variance");
+                if (io::v2412Dialect()) {
+                    // v2412 reads mu and sigma (expectation and variance
+                    // are its older names for the same two values).
+                    im.normalV2412 = true;
+                    im.expectation = nd.found("mu") ? nd.get<double>("mu") : nd.get<double>("expectation");
+                    im.variance = nd.found("sigma") ? nd.get<double>("sigma") : nd.get<double>("variance");
+                    if (im.variance == 0)
+                        io::refuse("surfaceFilmProperties", where + fm + ": normal distribution with sigma 0");
+                } else {
+                    im.expectation = nd.get<double>("expectation");
+                    im.variance = nd.get<double>("variance");
+                }
             }
         } else {
             io::refuse("surfaceFilmProperties", where + "film force " + fm +
@@ -2633,7 +2680,8 @@ const fv::FvSchemes& SurfaceFilm::regionSchemes() const { return *impl_->schemes
 
 const fv::volScalarField* SurfaceFilm::findScalarField(const std::string& name) const {
     const Impl& im = *impl_;
-    for (const auto* f : {&im.delta, &im.alpha, &im.rho, &im.mu, &im.sigma, &im.T, &im.hs, &im.Cp, &im.kappa})
+    for (const auto* f :
+         {&im.delta, &im.alpha, &im.rho, &im.mu, &im.sigma, &im.T, &im.hs, &im.Cp, &im.kappa, &im.magSfField})
         if (*f && (*f)->name() == name) return f->get();
     return nullptr;
 }

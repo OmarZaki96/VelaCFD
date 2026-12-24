@@ -532,6 +532,47 @@ void testGamgDic() {
     CHECK(itDGS < itGS);
 }
 
+// OpenFOAM's natural-order DIC/DILU (sequentialDIC/DILU) and the fallback
+// to them when a multicolour DIC/DILU solve stops at maxIter.
+void testSequentialFallback() {
+    std::printf("sequential DIC/DILU and the stalled-solve fallback:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    const scalar tol = test::tol(1e-10, 1e-5);
+    auto run = [&](const char* solver, const char* pc, label maxIter, SolverPerformance& perf) {
+        SolverControls c;
+        c.solver = solver;
+        c.preconditioner = pc;
+        c.tolerance = tol;
+        c.maxIter = maxIter;
+        return solveAndCheck(*p, c, false, perf);
+    };
+    SolverPerformance mc, seq, out;
+    CHECK(run("PCG", "DIC", 1000, mc) < test::tol(1e-6, 2e-2));
+    CHECK(run("PCG", "sequentialDIC", 1000, seq) < test::tol(1e-6, 2e-2));
+    CHECK(mc.converged && seq.converged);
+    std::printf("  PCG iterations: multicolour DIC %d, sequential DIC %d\n", int(mc.nIterations), int(seq.nIterations));
+    CHECK(seq.nIterations < mc.nIterations);
+    // A multicolour solve capped below its need is repeated sequentially and
+    // converges; the reported name stays the requested solver's.
+    CHECK(run("PCG", "DIC", seq.nIterations, out) < test::tol(1e-6, 2e-2));
+    CHECK(out.converged);
+    CHECK(out.nIterations == seq.nIterations);
+    CHECK(out.solverName == mc.solverName);
+    setenv("VELA_DIC_SEQUENTIAL_FALLBACK", "0", 1);
+    run("PCG", "DIC", seq.nIterations, out);
+    CHECK(!out.converged);
+    unsetenv("VELA_DIC_SEQUENTIAL_FALLBACK");
+    // Asymmetric: PBiCGStab with sequential DILU.
+    auto a = makeProblem(12, true, 0.5);
+    SolverControls c;
+    c.solver = "PBiCGStab";
+    c.preconditioner = "sequentialDILU";
+    c.tolerance = tol;
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*a, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged);
+}
+
 // VELA_NATURAL_DIC (CPU builds): OpenFOAM's natural-order DIC/DILU. On a
 // structured box the multicolour order is red-black, which needs more PCG
 // iterations; on a chain the natural factorisation is exact.
@@ -592,6 +633,25 @@ void testNaturalDIC() {
     CHECK(solveAndCheck(*q, c, false, perf) < 1e-6);
     CHECK(perf.converged);
     unsetenv("VELA_NATURAL_DIC");
+    // smoothSolver Gauss-Seidel sweeps in natural order (same switch).
+    for (const char* sm : {"symGaussSeidel", "GaussSeidel"}) {
+        label gs[2] = {0, 0};
+        for (int natural = 0; natural < 2; ++natural) {
+            if (natural) setenv("VELA_NATURAL_DIC", "1", 1);
+            SolverControls g;
+            g.solver = "smoothSolver";
+            g.smoother = sm;
+            g.tolerance = test::tol(1e-8, 1e-5);
+            g.maxIter = 5000;
+            SolverPerformance gp;
+            CHECK(solveAndCheck(*q, g, false, gp) < test::tol(1e-4, 0.1));
+            CHECK(gp.converged);
+            gs[natural] = gp.nIterations;
+            unsetenv("VELA_NATURAL_DIC");
+        }
+        std::printf("  smoothSolver %s sweeps: multicolour %ld, natural %ld\n", sm, long(gs[0]), long(gs[1]));
+        CHECK(gs[1] < gs[0]);
+    }
 #endif
 }
 
@@ -603,6 +663,7 @@ void run() {
     testKrylovAcceleration();
     testAutoSelection();
     testRelTolAndMaxIter();
+    testSequentialFallback();
     testSingularNeumann();
     testGamgBadlyScaled();
     testAsymmetric();

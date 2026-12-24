@@ -32,6 +32,8 @@
 # fluxes do not depend on the flow.
 # Must-fail controls scale every absorptivity by 1.001 in the VelaCFD copy;
 # that comparison must FAIL.
+# carSolarPanelReflected and fin also run decomposed (2 and 4 processors)
+# against the same serial OpenFOAM fluxes, with a decomposed control.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/heatTransfer/solar_validation.sh <build-dir> [work-dir]
 
@@ -258,6 +260,60 @@ PYEOF
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# --- decomposed runs ------------------------------------------------------------
+# The shading and reflected rays cross processor boundaries (OpenFOAM: a
+# distributed triangle surface). Vela runs decomposed on 2 and 4 processors
+# (OpenFOAM's decomposePar/reconstructPar, hierarchical) must give the serial
+# OpenFOAM fluxes; the absorptivity x 1.001 control decomposed the same way
+# must FAIL.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+# runDecomposed <run dir> <np> <case to copy (dictionaries and 0/)>
+runDecomposed() {
+    rm -rf "${1:?}"
+    cp -r "${3:?}" "$1"
+    rm -rf "${1:?}"/[1-9]* "${1:?}"/processor*
+    local n="(2 1 1)"
+    [ "$2" = 4 ] && n="(2 2 1)"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod hierarchical;\nhierarchicalCoeffs { n %s; delta 0.001; order xyz; }\n' \
+        "$2" "$n" > "$1/system/decomposeParDict"
+    (cd "$1" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed ($1)"; return 1; }
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    (cd "$1" && OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+        { echo "vela -parallel failed ($1)"; tail "$1/log.vela"; return 1; }
+    (cd "$1" && reconstructPar > log.reconstructPar 2>&1) || { echo "reconstructPar failed ($1)"; return 1; }
+}
+if ! command -v mpirun > /dev/null; then
+    echo "-- decomposed: SKIPPED (mpirun not found)"
+else
+    for name in carSolarPanelReflected fin; do
+        if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+        fields="qr qprimaryRad_0 qprimaryRad_1 ${extra[$name]:-}"
+        c="$WORK/$name"
+        t=${times[$name]##* }
+        for np in 2 4; do
+            r="$WORK/${name}_np$np"
+            echo "== $name decomposed on $np processors (t = $t)"
+            runDecomposed "$r" "$np" "$WORK/${name}_vela" || { fail=1; continue; }
+            a1=$(grep -m1 "potential' direct hits" "$c/log.${app[$name]}")
+            a2=$(grep -m1 "potential' direct hits" "$r/log.vela")
+            [ "$a1" = "$a2" ] || { echo "$name np $np: potential hits differ: '$a1' vs '$a2'"; fail=1; }
+            python3 "$PATCHCMP" "$r/$t" "$c/$t" 1e-9 $fields || fail=1
+        done
+        r="$WORK/${name}_np2_control"
+        if runDecomposed "$r" 2 "$WORK/${name}_vela_control" &&
+            ! python3 "$PATCHCMP" "$r/$t" "$c/$t" 1e-9 $fields > "$r/compare.txt" 2>&1 &&
+            grep -q "FAILED" "$r/compare.txt"; then
+            echo "  must-fail control (decomposed): detected (as required)"
+        else
+            echo "  must-fail control (decomposed): not detected"
+            fail=1
+        fi
+    done
+fi
 
 if [ "$fail" -ne 0 ]; then
     echo "== solarLoad validation FAILED"

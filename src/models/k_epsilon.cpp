@@ -444,7 +444,17 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             o[c] = maxS(r, psiMin);
         });
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
-    parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    if (io::foundationDialect()) {
+        // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
+        const label* fc = v.m.owner + v.m.nInternalFaces;
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar f = pb[b];
+                pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
+            });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
     for (label i = 0; i < psi.nPatches(); ++i) {
@@ -619,6 +629,10 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutkAtmRoughPatches_.push_back(pi);
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+            // The tutorials #include the whole atmospheric boundary layer
+            // dictionary here (OpenFOAM reads z0 only, and ignores the rest).
+            for (const char* key : {"flowDir", "zDir", "Uref", "Zref", "zGround"})
+                if (const io::Entry* e = nutData_.patches[i].dict.findEntry(key)) e->markUsed();
             for (std::size_t j = 0; j < n; ++j)
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt == "nutkFilmWallFunction") {
@@ -916,6 +930,7 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     const scalar* y = wall_.y.data();
     const scalar* ks = nutKs_.data();
     const scalar* cs = nutCs_.data();
+    const bool foundation = io::foundationDialect();
     for (label pi : nutkRoughPatches_) {
         // The previous wall nut (OpenFOAM's fixedValue-derived patch keeps
         // it when nut is reassigned).
@@ -938,6 +953,14 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
                                                      std::sin(scalar(0.4258) * (std::log(KsPlus) - scalar(0.811))))
                                           : scalar(1) + cs[b] * KsPlus;
                     Edash /= fn;
+                }
+                if (foundation) {
+                    // OpenFOAM 13: yPlus >= e/E', the log-law value clipped
+                    // at zero, limited to [0.5 old, max(2 old, nu)].
+                    const scalar yp = maxS(yPlus, scalar(2.718281828459045235) / Edash);
+                    const scalar law = yp * kappa / std::log(Edash * yp) - 1;
+                    nb[b] = maxS(minS(nu * maxS(law, scalar(0)), maxS(2 * old[i], nu)), scalar(0.5) * old[i]);
+                    return;
                 }
                 const scalar limiting = maxS(old[i], nu);
                 nb[b] = maxS(minS(nu * (yPlus * kappa / std::log(maxS(Edash * yPlus, scalar(1) + scalar(1e-4))) - 1),
@@ -1738,7 +1761,8 @@ Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
     const scalar* ki = k_.internal().data();
     const scalar* ei = epsilon_.internal().data();
     const Vec3* Ui = U_.internal().data();
-    const scalar cgCmu = Cg_ * Cmu_, epsMin = epsilonMin_, C1 = C1_;
+    // OpenFOAM 13 divides by epsilon alone (v1912 epsilon + epsilonMin).
+    const scalar cgCmu = Cg_ * Cmu_, epsMin = foundation_ ? scalar(0) : epsilonMin_, C1 = C1_;
     const scalar magG = std::sqrt(dot(g, g));
     const Vec3 gHat = (scalar(1) / magG) * g;
     parallel_for(

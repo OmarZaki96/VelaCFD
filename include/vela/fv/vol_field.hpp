@@ -165,6 +165,9 @@ public:
         scalar coef = 1, offCentre = 0;
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
+        // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
+        // so it advances once per time step (at its first use).
+        long long evaluated = -1;
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).

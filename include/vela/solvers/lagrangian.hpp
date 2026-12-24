@@ -17,8 +17,8 @@
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
 
@@ -32,6 +32,7 @@ public:
     IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~IcoUncoupledKinematicParcelSolver() override;
     int run() override;
+    bool runsCloudsModel() const override { return functionsModule_; }
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;

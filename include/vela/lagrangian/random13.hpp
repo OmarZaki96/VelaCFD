@@ -57,36 +57,48 @@ private:
     std::uint64_t x_;
 };
 
-// OpenFOAM 13's distributions::standardNormal: one uniform sample s per
-// draw, inverted with the approximate inverse error function (a = 0.147):
-// sqrt(2) erfInv(2 s - 1).
-inline double standardNormal13(Random13& rnd) {
-    constexpr double a = 0.147, pi = 3.14159265358979323846, small = 1e-15;
-    const double y = 2 * rnd.scalar01() - 1;
-    const double l = std::log(std::max(1 - y * y, small / 2));
-    const double b = 2 / (pi * a) + l / 2;
-    const double erfInv = (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
-    return erfInv * std::sqrt(2.0);
+// OpenFOAM 13's standardNormal::approxErfInv (a = 0.147, small = DBL_EPSILON).
+inline double approxErfInv13(double y) {
+    constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.220446049250313080847e-16;
+    const double l = std::log(std::max(1 - y * y, small / 2)), b = 2 / (pi * a) + l / 2;
+    return (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
+}
+// standardNormal::approxErf.
+inline double approxErf13(double x) {
+    constexpr double a = 0.147, pi = 3.14159265358979323846;
+    return (x >= 0 ? 1.0 : -1.0) * std::sqrt(1 - std::exp(-(x * x) * (4 / pi + a * (x * x)) / (1 + a * (x * x))));
 }
 
-// x^e for an integer e (OpenFOAM's integerPow: repeated multiplication of
-// the magnitude, then the reciprocal for a negative exponent).
+// OpenFOAM 13's distributions::standardNormal: one uniform sample s per
+// draw, inverted with the approximate inverse error function:
+// sqrt(2) erfInv(2 s - 1).
+inline double standardNormal13(Random13& rnd) {
+    const double s = rnd.scalar01();
+    return approxErfInv13(2 * s - 1) * std::sqrt(2.0);
+}
+
+// x^e for an integer e (OpenFOAM's integerPow: binary exponentiation of x,
+// or of 1/x for a negative exponent).
 inline double integerPow13(double x, int e) {
     if (e == 0) return 1;
-    double r = 1;
-    const int n = e < 0 ? -e : e;
-    for (int i = 0; i < n; ++i) r *= x;
-    return e < 0 ? 1 / r : r;
+    double xx = e > 0 ? x : 1 / x;
+    double y = 1;
+    for (int i = e; i != 0; i /= 2) {
+        if (i % 2) y *= xx;
+        xx *= xx;
+    }
+    return y;
 }
 
 // A size distribution with its own generator.
 struct Distribution13 {
-    enum Type { fixedValue, tabulatedDensity, RosinRammler };
+    enum Type { fixedValue, tabulatedDensity, RosinRammler, normal, unintegrable };
     Type type = fixedValue;
     Random13 rnd;
     double value = 0;                                           // fixedValue
     std::vector<double> x, PDF, CDF;                            // tabulatedDensity (for q)
     double min = 0, max = 0, d = 0, n = 0, Phi0 = 0, Phi1 = 0;  // RosinRammler (q = 0)
+    double mu = 0, sigma = 0;                                   // normal
 
     double sample() {
         switch (type) {
@@ -103,6 +115,20 @@ struct Distribution13 {
                 const double s = rnd.scalar01();
                 const double PhiS = (1 - s) * Phi0 + s * Phi1;
                 return d * std::pow(-std::log(-PhiS), 1 / n);
+            }
+            case normal: {
+                // normal::sampleForZeroQ.
+                const double s = rnd.scalar01();
+                const double PhiS = (1 - s) * Phi0 + s * Phi1;
+                return approxErfInv13(2 * PhiS - 1) * sigma * std::sqrt(2.0) + mu;
+            }
+            case unintegrable: {
+                // unintegrable::sample: equal CDF intervals of the table.
+                const double s = rnd.scalar01();
+                const double dCDF = 1.0 / static_cast<double>(x.size() - 1);
+                const auto i = static_cast<std::size_t>(std::floor(s / dCDF));
+                return sampleInterval(x[i], x[i + 1], PDF[i], PDF[i + 1], static_cast<double>(i) * dCDF,
+                                      static_cast<double>(i + 1) * dCDF, s);
             }
         }
         return value;
@@ -132,7 +158,84 @@ struct Distribution13 {
         Phi1 = -std::exp(-std::pow(hi / d, n));
     }
 
+    // normal (min, max, mu, sigma) sampled for the exponent q: the error
+    // function for q = 0, else OpenFOAM's unintegrable table of 2^level + 1
+    // points (level 16) with equal CDF intervals.
+    void setNormal(double lo, double hi, double m, double s, int q = 0, int level = 16) {
+        min = lo;
+        max = hi;
+        mu = m;
+        sigma = s;
+        auto PhiZero = [&](double v) { return (1 + approxErf13((v - mu) / (sigma * std::sqrt(2.0)))) / 2; };
+        if (q == 0) {
+            type = normal;
+            Phi0 = PhiZero(lo);
+            Phi1 = PhiZero(hi);
+            return;
+        }
+        type = unintegrable;
+        const double sqrt2Pi = std::sqrt(2 * 3.14159265358979323846);
+        auto phi = [&](const std::vector<double>& xs, std::vector<double>& out) {
+            out.resize(xs.size());
+            for (std::size_t i = 0; i < xs.size(); ++i) {
+                const double z = (xs[i] - mu) / sigma;
+                out[i] = integerPow13(xs[i], q) / (sigma * sqrt2Pi) * std::exp(-(z * z) / 2);
+            }
+        };
+        auto integrate = [](const std::vector<double>& xs, const std::vector<double>& y, std::vector<double>& out) {
+            out.resize(xs.size());
+            out[0] = 0;
+            for (std::size_t i = 1; i < xs.size(); ++i)
+                out[i] = out[i - 1] + (xs[i] - xs[i - 1]) * (y[i] + y[i - 1]) / 2;
+        };
+        // unintegrable::x(): points of equal CDF intervals, iterated.
+        const std::size_t np = (std::size_t(1) << level) + 1;
+        x.resize(np);
+        for (std::size_t i = 0; i < np; ++i) {
+            const double f = static_cast<double>(i) / static_cast<double>(np + 1);
+            x[i] = (1 - f) * min + f * max;
+        }
+        constexpr double small = 2.220446049250313080847e-16;
+        const double tol = std::sqrt(std::sqrt(small * (small * small)));
+        const int nIter = static_cast<int>(std::ceil(std::log2(1 / tol)));
+        std::vector<double> ph, Ph, xPrev;
+        for (int iter = 0; iter < nIter; ++iter) {
+            phi(x, ph);
+            integrate(x, ph, Ph);
+            const double dPhi = (Ph.back() - Ph.front()) / static_cast<double>(np - 1);
+            xPrev = x;
+            x.front() = min;
+            for (std::size_t i0 = 0, i = 1; i0 < np - 1; ++i0) {
+                while (i < np && Ph[i0 + 1] > static_cast<double>(i) * dPhi) {
+                    const double xNext = sampleInterval(xPrev[i0], xPrev[i0 + 1], ph[i0], ph[i0 + 1], Ph[i0],
+                                                        Ph[i0 + 1], static_cast<double>(i) * dPhi);
+                    x[i] = (x[i] + xNext) / 2;
+                    ++i;
+                }
+            }
+            x.back() = max;
+        }
+        // PDF = phi/(Phi01[1] - Phi01[0]).
+        phi(x, ph);
+        integrate(x, ph, Ph);
+        const double norm = Ph.back() - Ph.front();
+        PDF.resize(np);
+        for (std::size_t i = 0; i < np; ++i) PDF[i] = ph[i] / norm;
+    }
+
 private:
+    // standardNormal::approxErf and approxErfInv (a = 0.147; OpenFOAM 13's
+    // small is DBL_EPSILON; sign(0) is 1).
+    static double approxErf(double x) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846;
+        const double x2 = x * x;
+        return (x >= 0 ? 1.0 : -1.0) * std::sqrt(1 - std::exp(-x2 * (4 / pi + a * x2) / (1 + a * x2)));
+    }
+    static double approxErfInv(double y) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.2204460492503131e-16;
+        const double l = std::log(std::max(1 - y * y, small / 2)), b = 2 / (pi * a) + l / 2;
+        return (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
+    }
     // unintegrable::sampleInterval: the root in (0, 1) of the quadratic of
     // a linear density, else the linear guess.
     static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1, double s) {

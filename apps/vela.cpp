@@ -5,6 +5,7 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -742,6 +743,25 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     } catch (const std::exception&) {
     }
     namespace fs = std::filesystem;
+    if (module == "functions") {
+        // Only the function objects run, on the fields of subSolver (read
+        // and kept, the mesh moving).
+        std::string sub;
+        try {
+            io::readControlDict(caseDir).dict.readIfPresent("subSolver", sub);
+        } catch (const std::exception&) {
+        }
+        if (sub != "incompressibleFluid")
+            io::refuse("foundationDialect", caseDir + "/system/controlDict: solver functions with subSolver " +
+                                                (sub.empty() ? std::string("(none)") : sub) +
+                                                " (incompressibleFluid only, for now)");
+        // A clouds fvModel function (constant/cloudProperties): the cloud
+        // in the frozen flow, as icoUncoupledKinematicParcelFoam.
+        if (fs::exists(caseDir + "/constant/cloudProperties"))
+            return fs::exists(caseDir + "/constant/dynamicMeshDict") ? "icoUncoupledKinematicParcelDyMFoam"
+                                                                     : "icoUncoupledKinematicParcelFoam";
+        return "pimpleFoam";
+    }
     const bool hasG = fs::exists(caseDir + "/constant/g");
     if (module == "incompressibleFluid") {
         // OpenFOAM 13 runs the PIMPLE loop when steady too (a SIMPLE dict
@@ -936,9 +956,17 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
-        if (app.empty()) app = applicationOf(o.caseDir);
-        else if (legacyFoundationCase(o.caseDir))
+        if (app.empty()) {
+            app = applicationOf(o.caseDir);
+        } else if (app == "dsmcFoam" || app == "dsmcInitialise") {
+            // OpenFOAM 13 keeps these as legacy applications whose
+            // controlDicts name no application (v1912's always do).
+            platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
+            const io::ControlDict c = io::readControlDict(o.caseDir);
+            if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
+        } else if (legacyFoundationCase(o.caseDir)) {
             io::setFoundationDialect(true);
+        }
         selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).

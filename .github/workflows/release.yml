@@ -233,6 +233,8 @@ jobs:
   windows-native:
     # Runs the zip as released on real Windows and compares the cavity with the Linux package.
     needs: windows
+    # Skipped ancestors (release, packages in a windows_only run) would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:

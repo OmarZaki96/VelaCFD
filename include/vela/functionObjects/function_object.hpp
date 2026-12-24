@@ -99,6 +99,10 @@ public:
     // False when the host has no velocity field (standalone postProcess
     // without U read): U() must not be called then.
     virtual bool hasU() const { return true; }
+    // OpenFOAM 13 functions module: the solver evolves the cloud of a
+    // `type fvModel` function object with an fvModel of type clouds (the
+    // function object list leaves that entry to it).
+    virtual bool runsCloudsModel() const { return false; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
@@ -233,9 +237,15 @@ public:
     // Function objects with `region <name>` (not region0): the host of that
     // region, or null when the solver has no such region (refused).
     virtual Host* regionHost(const std::string& /*region*/) { return nullptr; }
-    // Where postProcessing tables go: <case>/postProcessing, and
-    // <case>/postProcessing/<region> for another region (v1912 writeFile).
+    // The surface film's region (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
+    // Where postProcessing tables go: <case>/postProcessing.
     virtual std::string postProcessingDir() const;
+    // The mesh region the function objects of this host work on ("" for
+    // the default region): their tables go to postProcessing/<region>/<name>
+    // (probes: postProcessing/<name>/<region>), their fields to
+    // <time>/<region>/.
+    virtual std::string regionName() const;
 };
 
 // A region's view for function objects (v1912 `region <name>`): the
@@ -251,13 +261,16 @@ public:
         const fv::FvSchemes* schemes = nullptr;
         std::function<const fv::volScalarField*(const std::string&)> scalar;
         std::function<const fv::volVectorField*(const std::string&)> vector;
+        // The region's case (its zones, constant/<region>); the primary's
+        // when null.
+        const io::Case* cs = nullptr;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
     // tables (the others still refuse a region).
     static bool supports(const std::string& type);
 
-    const io::Case& caseRef() const override { return p_.caseRef(); }
+    const io::Case& caseRef() const override { return r_.cs ? *r_.cs : p_.caseRef(); }
     const fv::FvContext& context() const override { return *r_.context; }
     const PolyMesh& polyMesh() const override { return *r_.mesh; }
     const fv::FvSchemes& schemes() const override { return *r_.schemes; }
@@ -296,7 +309,8 @@ public:
         const override {
         return p_.solverPerformance();
     }
-    std::string postProcessingDir() const override { return p_.postProcessingDir() + "/" + r_.name; }
+    std::string postProcessingDir() const override { return p_.postProcessingDir(); }
+    std::string regionName() const override { return r_.name; }
 
 private:
     std::runtime_error unavailable(const std::string& what) const {
@@ -377,6 +391,10 @@ public:
     virtual void write() {}
     // Called once after the last time step.
     virtual void end() {}
+    // OpenFOAM 13 also executes and writes a function object once at the
+    // start (functionObject::executeAtStart, default yes): the types that
+    // follow that rule in VelaCFD (coded) return true.
+    virtual bool foundationExecuteAtStart() const { return false; }
     // Called after every completed time step, once all objects have
     // executed and written (old-time levels of ddt).
     virtual void afterStep() {}

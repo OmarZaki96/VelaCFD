@@ -142,6 +142,10 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
             io::refuse("functionObjects",
                        dict.path() + ": scalarTransport diffusivity " + t + " (none, constant, viscosity)");
         }
+        if (t != "viscosity") {  // the #includeFunc template sets them anyway
+            for (const char* k : {"alphal", "alphat"})
+                if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+        }
     } else {
         constantD_ = dict.readIfPresent("D", D_);
         dict.readIfPresent("alphaD", alphaD_);
@@ -223,6 +227,8 @@ void ScalarTransport::execute() {
     const bool phase = phaseName_ != "none";
     const fv::volScalarField* alpha = phase ? host_.findScalarField(phaseName_) : nullptr;
     if (phase) diffusiveInPhase(D, *alpha);
+    // Decomposed runs: the neighbour cells' D on processor faces.
+    D.updateGhosts();
     // The phase form convects with alphaPhiUn (zero in v1912 interFoam).
     std::unique_ptr<fv::surfaceScalarField> zeroPhi;
     if (phase) zeroPhi = std::make_unique<fv::surfaceScalarField>(ctx, phasePhiName_, scalar(0));
@@ -267,9 +273,10 @@ void ScalarTransport::execute() {
         host_.logSolve(M.solve(host_.linearSolver(schemesField_)));
     }
     if (log_) host_.log() << "\n";
-    // OpenFOAM 13's scalarTransport writes its field itself after executing
-    // (v1912: with the solver's fields, before).
-    if (io::foundationDialect() && host_.writeTime()) writeField(solvers::toFieldData(*s_, data_));
+    // OpenFOAM 13's and v2412's scalarTransport write their field
+    // themselves after executing (v1912: with the solver's fields, before).
+    if ((io::foundationDialect() || io::v2412Dialect()) && host_.writeTime())
+        writeField(solvers::toFieldData(*s_, data_));
 }
 
 fv::FvOptions* ScalarTransport::foundationOptions() const {
@@ -537,6 +544,9 @@ void EnergyTransport::executeMultiphase() {
         scalar* o = rhoCp_.data();
         parallel_for(nc, VELA_LAMBDA(label i) { o[i] = r[i] * q[i]; });
     }
+    // Decomposed runs: the neighbour cells' values on processor faces.
+    cp.updateGhosts();
+    kappaEff.updateGhosts();
     // rhoCpPhi = interpolate(Cp) phi.
     fv::surfaceScalarField rhoCpPhi = fv::fvc::interpolate(cp);
     {
