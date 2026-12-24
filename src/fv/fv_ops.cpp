@@ -745,7 +745,8 @@ SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceSca
     auto Co = derivedField<scalar>(ctx, "Co");
     scalar* pc = Co.internal().data();
     if (!ctx.registry().hasTimeStep())
-        throw std::runtime_error("cellCoBlended scheme: not available in this solver (no time step reaches the schemes)");
+        throw std::runtime_error(
+            "cellCoBlended scheme: not available in this solver (no time step reaches the schemes)");
     const scalar half = scalar(0.5) * ctx.registry().deltaT();
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {

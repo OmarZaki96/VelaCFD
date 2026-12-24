@@ -528,7 +528,8 @@ void setCut13(S& s, CutPlane13 cut, CellPointInterpolation* cellPoint) {
     label start = 0;
     for (label end : cut.offsets) {
         Vec3 c{};
-        for (label q = start; q < end; ++q) c = c + cut.points[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])];
+        for (label q = start; q < end; ++q)
+            c = c + cut.points[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])];
         s.centres.push_back(c / static_cast<scalar>(end - start));
         start = end;
     }
@@ -1653,8 +1654,7 @@ void Surfaces::build() {
             if (d.found("isoValues")) {
                 for (double x : d.get<std::vector<double>>("isoValues")) s.isoValues13.push_back(x);
                 if (s.isoValues13.size() != 1)
-                    io::refuse("functionObjects", key + ": isoSurface with " +
-                                                      std::to_string(s.isoValues13.size()) +
+                    io::refuse("functionObjects", key + ": isoSurface with " + std::to_string(s.isoValues13.size()) +
                                                       " isoValues (one value is supported)");
             } else {
                 s.isoValues13.push_back(d.get<double>("isoValue"));
@@ -1662,8 +1662,8 @@ void Surfaces::build() {
             if (d.found("zone")) s.isoZone13 = d.get<std::string>("zone");
             s.interpolate = d.getOrDefault<bool>("interpolate", false);
             if (s.interpolate && scheme != "cellPoint")
-                io::refuse("functionObjects", key + ": isoSurface with interpolationScheme " + scheme +
-                                                  " (cellPoint is supported)");
+                io::refuse("functionObjects",
+                           key + ": isoSurface with interpolationScheme " + scheme + " (cellPoint is supported)");
             if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
             surfaces_.push_back(std::move(s));
             continue;

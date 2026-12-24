@@ -10794,8 +10794,8 @@ void KinematicCloud::writeTracks(double time) {
     const std::string dir = case_.dataDir() + "/" + tn;
     const std::string loc = tn + "/lagrangian/" + cname;
     const std::string out = dir + "/lagrangian/" + cname;
-    const std::string cls = reacting_.kind == CloudKind::kinematic ? "Cloud<basicKinematicParcel>"
-                            : reacting_.kind == CloudKind::thermo  ? "Cloud<basicThermoParcel>"
+    const std::string cls = reacting_.kind == CloudKind::kinematic  ? "Cloud<basicKinematicParcel>"
+                            : reacting_.kind == CloudKind::thermo   ? "Cloud<basicThermoParcel>"
                             : reacting_.kind == CloudKind::reacting ? "Cloud<basicReactingParcel>"
                                                                     : "Cloud<basicReactingMultiphaseParcel>";
     const std::size_t np = f.samples.size();
