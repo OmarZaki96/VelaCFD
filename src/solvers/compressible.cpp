@@ -1712,7 +1712,11 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // (On moving meshes too: OpenFOAM 13 has one corrector, with
     // makeRelative and correctRhoUf.)
     const bool foundationCorrector = transient_ && foundationPressureWork_ && !legacyPressure_;
-    if (foundationCorrector || (!transient_ && o.foundationSteady)) {
+    // (Steady too: OpenFOAM 13 runs it through the same PIMPLE corrector.)
+    const bool foundationSteady = (!transient_ && o.foundationSteady) ||
+                                  (!transient_ && foundationPressureWork_ && !meshDynamic() && !legacyPressure_ &&
+                                   !o.simpleParcel && !o.sprayP);
+    if (foundationCorrector || foundationSteady) {
         rhoFromThermo();
         relaxRho();
     } else if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) {
@@ -2549,7 +2553,23 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
     }
     // Once, on every processor: it exchanges the processor halo, so it must
     // not depend on which processors hold faces of the patches.
-    if (any) correctBoundaryKeepingFixedFluxValues(p);
+    if (any && io::foundationDialect()) {
+        // OpenFOAM 13's constrainPressure only sets the fixedFluxPressure
+        // gradients: every other non-coupled patch keeps its values until
+        // the solve evaluates them (p_rgh = p - rho*gh assigned them).
+        const Array<scalar> saved = p.boundary().clone();
+        p.correctBoundaryConditions();
+        for (label i = 0; i < p.nPatches(); ++i) {
+            const fv::PatchField<scalar>& pf = p.patchField(i);
+            if (pf.coupled() || pf.size() == 0) continue;
+            const label b0 = pf.boundaryStart();
+            const scalar* sv = saved.data();
+            scalar* pb = p.boundary().data();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { pb[b0 + k] = sv[b0 + k]; });
+        }
+    } else if (any) {
+        correctBoundaryKeepingFixedFluxValues(p);
+    }
 }
 
 void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource) {

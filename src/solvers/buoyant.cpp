@@ -506,6 +506,8 @@ std::string CompressibleSolver::hydrostaticPressure(const functionObjects::Hydro
 
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
     if (reacting_) {  // reactingFoam's EEqn.H: == Qdot
+        // OpenFOAM 13 multicomponentFluid with buoyancy: + rho*(U & g).
+        if (io::foundationCompressibleForms()) addBuoyancyEnergySource(E);
         addQdot(E);
         return;
     }
@@ -543,6 +545,16 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
     const scalar compressibility = domainIntegrate(ctx, psi.internal().data());
     const bool compressible = compressibility > kSmall;
 
+    // OpenFOAM 13 runs a steady fluid case through its PIMPLE loop:
+    // isothermalFluid::correctBuoyantPressure takes rho from the thermo
+    // (relaxed) before the solution, steady or not.
+    const bool foundationSteady = !tr && io::foundationCompressibleForms();
+    if (foundationSteady) {
+        rhoFromThermo();
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+        if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    }
     // Transient: rho = thermo.rho(); psip0 = psi*p before the solution.
     std::unique_ptr<fv::volScalarField> psip0;
     if (tr) {
@@ -749,6 +761,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             Vec3* nf0 = netForce_->internal().data();
             const Vec3* rn = rec.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { nf0[c] = a < 1 ? nf0[c] + a * (rn[c] - nf0[c]) : rn[c]; });
+            // U takes the relaxed force.
             mem::copyBackendToBackend(rec.internal().data(), netForce_->internal().data(), nc * sizeof(Vec3));
         }
         {
@@ -1006,7 +1019,8 @@ void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     PressureCorrectorOptions o;
     o.transient = true;
-    o.reactingBuoyant = reacting_;
+    // OpenFOAM 13 multicomponentFluid runs isothermalFluid::correctBuoyantPressure.
+    o.reactingBuoyant = reacting_ && !io::foundationCompressibleForms();
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;

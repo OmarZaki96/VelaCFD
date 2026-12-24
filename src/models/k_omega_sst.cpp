@@ -713,8 +713,7 @@ void KOmegaSST::correct(bool finalIter) {
                 eqn.addSource(q, 1);
             }
         }
-        relax(eqn, finalIter);
-        setWallValues(eqn, finalIter);
+        relaxWallCells(eqn, finalIter, omega_);
         solve(eqn, finalIter);
         if (foundation_)
             boundOmega13();

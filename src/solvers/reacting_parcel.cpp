@@ -126,7 +126,9 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (cloudName() == "reactingCloud1") cloudName() = foundationNames[0];
     }
     foundationStress_ = foundation_;
-    alphatAtPredict_ = foundation_;  // OpenFOAM 13: alphat predicted at the step's start
+    // OpenFOAM 13: thermophysicalTransport->predict() sets alphat at the
+    // start of the PIMPLE iteration (from the previous nut).
+    alphatAtPredict_ = foundation_;
     flowMassSources_ = false;  // foundationStep sets the mass sources itself
     if (parcelFoam && !foundation_) {
         makeGh();

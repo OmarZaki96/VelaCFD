@@ -364,6 +364,27 @@ void EddyViscosity::setWallValues(fv::fvScalarMatrix& eqn, bool finalIter) {
     eqn.setValuesFraction(wall_.fractionMask, wall_.wallCellValue, static_cast<scalar>(alpha), M.ldu().diag().data());
 }
 
+void EddyViscosity::relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f) {
+    if (wall_.nMaskedCells == 0) {
+        relax(eqn, finalIter);
+        return;
+    }
+    if (!wall_.fractionMask.empty()) {
+        // Stitched meshes: OpenFOAM 13's fractional form.
+        relax(eqn, finalIter);
+        setWallValues(eqn, finalIter);
+        return;
+    }
+    if (!foundation_) {
+        relax(eqn, finalIter);
+        eqn.setValues(wall_.wallCellMask, f.internal());
+        return;
+    }
+    const Array<scalar> wallValues = f.internal().clone();
+    relax(eqn, finalIter);
+    eqn.setValues(wall_.wallCellMask, wallValues);
+}
+
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     eqn.psi().thawGhosts();  // see KEpsilon::epsilonWallFunction
     const std::string& n = eqn.psi().name();
@@ -2030,8 +2051,7 @@ void KEpsilon::correct(bool finalIter) {
             const Array<scalar> b = buoyancyCoeff(true);
             if (b.size() > 0) eqn.addSuSp(b);
         }
-        relax(eqn, finalIter);
-        setWallValues(eqn, finalIter);
+        relaxWallCells(eqn, finalIter, epsilon_);
         solve(eqn, finalIter);
         if (foundation_)
             boundEpsilon13();

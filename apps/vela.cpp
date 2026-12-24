@@ -730,7 +730,8 @@ void printHelp() {
 // OpenFOAM Foundation (v11+) cases have no `application` (or foamRun) and
 // select a solver module with `solver`; the Vela application that solves
 // the same equations. Steady modules (ddtSchemes default steadyState) map
-// to the SIMPLE applications.
+// to the SIMPLE applications (incompressibleFluid: unless its PIMPLE loop
+// has more than one corrector).
 // True for an OpenFOAM 13 legacy application's case (laplacianFoam,
 // potentialFoam, ...): its controlDict names no application and no solver,
 // and its FoamFile header has no version entry, which v1912 requires.
@@ -777,7 +778,20 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return "pimpleFoam";
     }
     const bool hasG = fs::exists(caseDir + "/constant/g");
-    if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
+    if (module == "incompressibleFluid") {
+        // OpenFOAM 13 runs the PIMPLE loop when steady too (a SIMPLE dict
+        // only when there is no PIMPLE one). With one outer and one pressure
+        // corrector that is SIMPLE; with more, the PIMPLE application.
+        bool pimpleLoop = false;
+        try {
+            const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+            if (const io::Dictionary* pd = sol.findDict("PIMPLE"))
+                pimpleLoop =
+                    pd->getOrDefault<label>("nOuterCorrectors", 1) > 1 || pd->getOrDefault<label>("nCorrectors", 1) > 1;
+        } catch (const std::exception&) {
+        }
+        return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
+    }
     if (module == "fluid" || module == "isothermalFluid") {
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
@@ -932,6 +946,25 @@ std::string applicationOf(const std::string& caseDir) {
     return c.application;
 }
 
+// An OpenFOAM Foundation legacy-solver case (OpenFOAM 13 tutorials/legacy,
+// run by the solver's own executable): no `application`, `solver` or
+// `regionSolvers` entry in the controlDict, and a turbulence model in
+// constant/momentumTransport (not turbulenceProperties). Those solvers use
+// OpenFOAM 13's own models.
+bool legacyFoundationCase(const std::string& caseDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(fs::path(caseDir) / "constant" / "momentumTransport", ec) ||
+        fs::exists(fs::path(caseDir) / "constant" / "turbulenceProperties", ec))
+        return false;
+    try {
+        const io::Dictionary d = io::readDictionary(caseDir + "/system/controlDict");
+        return !d.findEntry("application") && !d.findEntry("solver") && !d.findDict("regionSolvers");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 // The ESI release whose forms a solver run follows where releases differ
 // (io::v2412Dialect()): the case's controlDict banner (v2412 or later:
 // v2412's forms; any other or none: v1912's), or VELA_OPENFOAM_DIALECT
@@ -969,7 +1002,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
-        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir))) {
+        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
+                   legacyFoundationCase(o.caseDir)) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);

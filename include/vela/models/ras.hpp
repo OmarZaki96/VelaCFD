@@ -250,6 +250,10 @@ public:
     // set the wall cells: on stitched meshes the partly set cells then
     // start from the set values. Called after the Foundation wall functions.
     void lazyWallOldTime(fv::volScalarField& psi);
+    // relax() then the wall-function cells' values. OpenFOAM 13 sets the
+    // wall functions' own stored cell values (a constraint applied first
+    // does not change them); v1912 the field's values after the constraints.
+    void relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f);
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).

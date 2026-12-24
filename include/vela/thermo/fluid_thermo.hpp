@@ -76,6 +76,7 @@ struct ThermoProperties {
         liquid = 9
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
+    static constexpr scalar kPstd = scalar(1e5);  // standard pressure [Pa]
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
@@ -106,8 +107,9 @@ struct ThermoProperties {
     scalar Tc = 0, Pc = 0, omega = 0;
     // OpenFOAM 13's equations of state add their enthalpy departure to H
     // (rhoConst, icoPolynomial, Boussinesq: p/rho; incompressiblePerfectGas:
-    // (p - pRef)/rho; perfectFluid: p/rho(p, T) - Pstd/rho(Pstd, T)); v1912's
-    // add none.
+    // (p - pRef)/rho; perfectFluid: p/rho(p, T) - Pstd/rho(Pstd, T)), and
+    // perfectFluid's to Cp, and incompressiblePerfectGas has Cp - Cv = R;
+    // v1912's add none.
     bool foundationEosH = false;
     scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
@@ -252,6 +254,10 @@ struct ThermoProperties {
     }
     // Departure of Cp [J/(kg K)].
     VELA_HD scalar eosCp(scalar p, scalar T) const {
+        if (foundationEosH && eos == perfectFluid) {
+            const scalar a = p / (rho(p, T) * T), b = kPstd / (rho(kPstd, T) * T);
+            return (a * a) / R - (b * b) / R;
+        }
         if (eos != PengRobinsonGas) return scalar(0);
         const scalar Tr_ = T / Tc;
         const scalar a = scalar(0.45724) * ((RR * Tc) * (RR * Tc)) / Pc;
@@ -317,7 +323,7 @@ struct ThermoProperties {
             const scalar x = p / (r * R * T);
             return R * (x * x);
         }
-        return eos == perfectGas ? R : scalar(0);
+        return eos == perfectGas || (foundationEosH && eos == incompressiblePerfectGas) ? R : scalar(0);
     }
 
     // hConst (Cp given) / eConst (Cv given) / hPolynomial (Cp(T) given),

@@ -1,0 +1,9 @@
+- OpenFOAM 13 cases follow more of OpenFOAM 13's own rules, found by comparing the OpenFOAM 13 tutorials that ran but did not match:
+  - backward time stepping is Euler only for a field's first time derivative of the run, so later outer iterations and the ddt flux correction of the first step are already backward (planarCouette);
+  - steady buoyant `fluid` cases drive the velocity with the relaxed buoyancy-pressure force, start each pressure corrector from the thermophysical density, and keep the values that `p_rgh = p - rho gh - pRef` gave non-coupled `p_rgh` patches until the pressure solve (hotRoomBoussinesqSteady, iglooWithFridges);
+  - steady `fluid` cases start the pressure corrector from the relaxed thermophysical density (angledDuctExplicitFixedCoeff);
+  - epsilon and omega wall functions set their wall cells after the other fvConstraints, as OpenFOAM 13 does;
+  - CHT fluid regions predict alphat at the start of each iteration, from the density after the continuity solve (coolingCylinder2D);
+  - OpenFOAM 13 equation-of-state enthalpy forms (rhoConst, Boussinesq, incompressiblePerfectGas, perfectFluid);
+  - alphat is predicted at the start of each iteration in reacting parcel `multicomponentFluid` cases.
+- The LES `cubeRootVol` delta of axisymmetric (wedge) cases uses the 2-D form, since wedge patches remove the azimuthal direction from the mesh's solution directions, as in OpenFOAM (nozzleFlow2D).

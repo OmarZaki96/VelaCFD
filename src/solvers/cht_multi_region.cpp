@@ -4439,6 +4439,9 @@ void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter
         f.beginStep();
         f.solveContinuity();
     }
+    // OpenFOAM 13 (foamMultiRun): alphat from the thermophysical transport's
+    // predict() at the start of the iteration (a no-op for v1912 forms).
+    f.foundationTransportPredict(firstOuter);
     if (implicitEnergy_) {
         f.outerCorrectorBeforePressure(finalIter);
         return;
