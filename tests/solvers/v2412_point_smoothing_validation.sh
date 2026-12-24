@@ -406,6 +406,63 @@ check zoneBlock 'setUpZoneBlock "$c"' 1 3 6
 check pipe 'setUpPipe "$c"' 1 10
 check pipeClip 'setUpPipe "$c" laplacian 3 0.002 3' 1 3
 check sphere7 'setUpSphere7 "$c"' 1 5
+
+# sphere7 decomposed (the tutorial's own run): Vela's decomposePar (the
+# point patches split per processor), 2 and 3 ranks, each processor's
+# points against the serial v2412 reference (v2412's decomposed run equals
+# its serial one to round-off).
+checkParallel() {  # name np times...
+    local name=$1 np=$2; shift 2
+    local c="$WORK/$name"
+    setUpSphere7 "$c"
+    makeMesh "$c" sphere7
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n' \
+        > "$c/system/decomposeParDict"
+    printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); }\n' "$np" "$np" \
+        >> "$c/system/decomposeParDict"
+    (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+        { echo "FAIL $name: decomposePar failed"; tail -5 "$c/log.decomposePar"; fail=1; return; }
+    (cd "$c" && OMP_NUM_THREADS=1 $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict > log.run 2>&1) ||
+        { echo "FAIL $name: the run failed"; tail -5 "$c/log.run"; fail=1; return; }
+    local d
+    d=$(python3 - "$c" "$REF/sphere7" "$np" "$@" <<'EOF2'
+import gzip, re, sys
+def read(text):
+    body = text[text.index('}', text.index('FoamFile')) + 1:]
+    m = re.search(r'(\d+)\s*\(', body)
+    n = int(m.group(1))
+    vals = re.findall(r'\(([^()]*)\)', body[m.end() - 1:])[:n]
+    return [list(map(float, v.split())) for v in vals]
+def labels(text):
+    body = text[text.index('}', text.index('FoamFile')) + 1:]
+    m = re.search(r'(\d+)\s*\(', body)
+    return list(map(int, body[m.end():body.index(')', m.end())].split()))
+c, ref, np = sys.argv[1], sys.argv[2], int(sys.argv[3])
+worst = 0.0
+for t in sys.argv[4:]:
+    b = read(gzip.open(f'{ref}/points.{t}.gz', 'rt').read())
+    for p in range(np):
+        a = read(open(f'{c}/processor{p}/{t}/polyMesh/points').read())
+        addr = labels(open(f'{c}/processor{p}/constant/polyMesh/pointProcAddressing').read())
+        d = max(abs(x - y) for i, q in zip(addr, a) for x, y in zip(q, b[i]))
+        worst = max(worst, d)
+print(f'{worst:.3e}')
+EOF2
+)
+    if python3 -c "import sys; sys.exit(0 if float('$d') <= $TOL else 1)"; then
+        echo "ok   $name: processor points within $d of OpenFOAM v2412"
+    else
+        echo "FAIL $name: processor points differ by $d (tolerance $TOL)"; fail=1
+    fi
+}
+if [ -z "${MAKE_REFERENCE:-}" ] && [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    checkParallel sphere7-np2 2 1 5
+    checkParallel sphere7-np3 3 1 5
+elif [ -z "${MAKE_REFERENCE:-}" ]; then
+    echo "== decomposed sphere7 skipped (no mpirun or VELA_SKIP_PARALLEL=1)"
+fi
 if [ -z "${MAKE_REFERENCE:-}" ]; then
     mustFail badMove-relax "setUpBadMove \"\$c\" '1.0 0.7 0.6 0.4 0.2 0.0'" 1 2 5 10
     mustFail zoneBlock-tp "setUpZoneBlock \"\$c\" 0.6" 1 3 6

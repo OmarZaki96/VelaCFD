@@ -46,6 +46,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -59,71 +61,6 @@ constexpr scalar kRootVSmall = 1e-150;  // OpenFOAM ROOTVSMALL
 constexpr scalar kVSmall = 1e-300;      // OpenFOAM VSMALL
 
 Vec3 crossV(const Vec3& a, const Vec3& b) { return cross(a, b); }
-
-// The labels of a List<label>-like entry: N(a b c), N{a}, or a compound.
-std::vector<label> readLabels(const io::TokenList& t, const std::string& where) {
-    std::vector<label> out;
-    std::size_t i = 0;
-    if (i < t.size() && t[i].isWord() && t[i].text.rfind("List<", 0) == 0) ++i;
-    if (i < t.size() && t[i].isCompound()) {
-        const io::CompoundList& c = *t[i].compound;
-        for (auto v : c.labels) out.push_back(static_cast<label>(v));
-        return out;
-    }
-    long long n = -1;
-    if (i < t.size() && t[i].isLabel()) n = t[i++].labelValue;
-    if (i < t.size() && t[i].isPunct('{')) {
-        ++i;
-        if (i >= t.size() || !t[i].isLabel()) throw std::runtime_error(where + ": expected a label");
-        out.assign(static_cast<std::size_t>(n), static_cast<label>(t[i].labelValue));
-        return out;
-    }
-    if (i >= t.size() || !t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of labels");
-    for (++i; i < t.size() && !t[i].isPunct(')'); ++i) {
-        if (!t[i].isLabel()) throw std::runtime_error(where + ": expected a label");
-        out.push_back(static_cast<label>(t[i].labelValue));
-    }
-    return out;
-}
-
-// OpenFOAM pointConstraint (number of constraints, direction) entries:
-// N((n (x y z)) ...) or N{(n (x y z))}.
-std::vector<std::pair<label, Vec3>> readConstraints(const io::TokenList& t, const std::string& where) {
-    std::vector<std::pair<label, Vec3>> out;
-    std::size_t i = 0;
-    if (i < t.size() && t[i].isWord() && t[i].text.rfind("List<", 0) == 0) ++i;
-    long long n = -1;
-    if (i < t.size() && t[i].isLabel()) n = t[i++].labelValue;
-    auto one = [&](std::size_t& k) {
-        auto expect = [&](char c) {
-            if (k >= t.size() || !t[k].isPunct(c))
-                throw std::runtime_error(where + ": expected '" + std::string(1, c) + "' in a pointConstraint");
-            ++k;
-        };
-        expect('(');
-        if (k >= t.size() || !t[k].isLabel()) throw std::runtime_error(where + ": expected a label");
-        const label m = static_cast<label>(t[k++].labelValue);
-        expect('(');
-        double v[3];
-        for (double& x : v) {
-            if (k >= t.size() || !t[k].isNumber()) throw std::runtime_error(where + ": expected a number");
-            x = t[k++].number();
-        }
-        expect(')');
-        expect(')');
-        return std::make_pair(m, Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])});
-    };
-    if (i < t.size() && t[i].isPunct('{')) {
-        ++i;
-        const auto c = one(i);
-        out.assign(static_cast<std::size_t>(n), c);
-        return out;
-    }
-    if (i >= t.size() || !t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of pointConstraints");
-    ++i;
-    while (i < t.size() && !t[i].isPunct(')')) out.push_back(one(i));
-    return out;
-}
 
 // OpenFOAM face::areaNormal (triangles around the point average) and
 // Vector::normalise.
@@ -551,17 +488,68 @@ private:
     double projectLen_ = 0;
     std::unique_ptr<CellPointConnectivity> connectivity_;
     io::FieldData pointData_;
+
+    // Decomposed runs: the processor patches, the points shared with other
+    // processors and, per face, whether it is a processor face (which the
+    // smoother counts as internal, as v2412's isInternalOrProcessorFace).
+    std::vector<parallel::ProcessorPatch> procs_;
+    std::unique_ptr<parallel::SharedPoints> shared_;
+    std::vector<char> procFace_;
+    bool internalOrProcessor(label f) const {
+        return f < mesh_.nInternalFaces() || (!procFace_.empty() && procFace_[static_cast<std::size_t>(f)]);
+    }
+    // syncTools::syncPointList with plusEqOp / orEqOp, and
+    // pointConstraints::syncUntransformedData with maxMagSqrEqOp.
+    void syncSum(std::vector<Vec3>& v) const;
+    void syncSum(std::vector<label>& v) const;
+    void syncOr(std::vector<char>& v) const;
+    void syncMaxMagSqr(std::vector<Vec3>& v) const;
 };
+
+void PointSmoothingMotion::syncSum(std::vector<Vec3>& v) const {
+    if (!shared_) return;
+    std::vector<double> d(3 * v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        d[3 * i] = v[i].x;
+        d[3 * i + 1] = v[i].y;
+        d[3 * i + 2] = v[i].z;
+    }
+    shared_->sum(d, 3);
+    for (std::size_t i = 0; i < v.size(); ++i)
+        v[i] =
+            Vec3{static_cast<scalar>(d[3 * i]), static_cast<scalar>(d[3 * i + 1]), static_cast<scalar>(d[3 * i + 2])};
+}
+
+void PointSmoothingMotion::syncSum(std::vector<label>& v) const {
+    if (!shared_) return;
+    std::vector<double> d(v.begin(), v.end());
+    shared_->sum(d, 1);
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<label>(std::llround(d[i]));
+}
+
+void PointSmoothingMotion::syncOr(std::vector<char>& v) const {
+    if (shared_) shared_->orFlags(v);
+}
+
+void PointSmoothingMotion::syncMaxMagSqr(std::vector<Vec3>& v) const {
+    if (!shared_) return;
+    std::vector<double> d(3 * v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        d[3 * i] = v[i].x;
+        d[3 * i + 1] = v[i].y;
+        d[3 * i + 2] = v[i].z;
+    }
+    shared_->maxMagSqr(d, 3);
+    for (std::size_t i = 0; i < v.size(); ++i)
+        v[i] =
+            Vec3{static_cast<scalar>(d[3 * i]), static_cast<scalar>(d[3 * i + 1]), static_cast<scalar>(d[3 * i + 2])};
+}
 
 PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
                                            const std::string& startTime, const fv::MeshMotion& motion,
                                            const fv::FvContext* ctx)
     : laplacian_(ctx != nullptr), ctx_(ctx), mesh_(mesh), points0_(points0), relaxed_(mesh.points) {
     const std::string solverName = laplacian_ ? "displacementLaplacian" : "displacementPointSmoothing";
-    if (parallel::nRanks() > 1)
-        io::refuse("dynamicMesh", "motionSolver " + solverName +
-                                      (laplacian_ ? " with v2412 feature-edge point conditions" : "") +
-                                      " in a decomposed run is not supported yet");
     const io::Dictionary& coeffs = motion.coeffs();
     if (laplacian_) {
         std::string dname;
@@ -591,6 +579,26 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         if (!q) throw std::runtime_error(coeffs.path() + ": relaxationFactors need a meshQuality dictionary");
         quality_ = utilities::quality::readControls(*q);
         io::markAllUsed(*coeffs.findEntry("meshQuality"));
+    }
+    if (parallel::nRanks() > 1) {
+        if (!laplacian_ && smootherName_ != "laplacian")
+            io::refuse("dynamicMesh", "motionSolver displacementPointSmoothing with the " + smootherName_ +
+                                          " smoother in a decomposed run is not supported yet (laplacian is)");
+        if (!relaxationFactors_.empty())
+            io::refuse("dynamicMesh",
+                       "motionSolver displacementPointSmoothing with relaxationFactors in a decomposed run is not "
+                       "supported yet");
+        procs_ = parallel::processorPatches(mesh, c.meshExtras());
+        for (const parallel::ProcessorPatch& pp : procs_)
+            if (mesh.patches[static_cast<std::size_t>(pp.patchi)].type != "processor")
+                io::refuse("dynamicMesh", "motionSolver " + solverName + " with the " +
+                                              mesh.patches[static_cast<std::size_t>(pp.patchi)].type + " patch " +
+                                              mesh.patches[static_cast<std::size_t>(pp.patchi)].name +
+                                              " in a decomposed run is not supported yet (processor patches are)");
+        shared_ = std::make_unique<parallel::SharedPoints>(mesh, procs_);
+        procFace_.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
+        for (const parallel::ProcessorPatch& pp : procs_)
+            for (label f = pp.start; f < pp.start + pp.size; ++f) procFace_[static_cast<std::size_t>(f)] = 1;
     }
     const bool moveInternal = laplacian_ || coeffs.getOrDefault<bool>("moveInternalFaces", true);
     facesToMove_.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
@@ -635,12 +643,12 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         sizes.push_back(static_cast<label>(pp.points.size()));
         patches_.push_back(std::move(pp));
     }
-    const fs::path pmb = fs::path(c.dir()) / "constant" / "polyMesh" / "pointMesh" / "boundary";
+    // The processor's own in a decomposed run (decomposePar splits it).
+    const fs::path pmb = fs::path(c.dataDir()) / "constant" / "polyMesh" / "pointMesh" / "boundary";
     if (fs::exists(pmb)) {
-        for (auto& entry : io::readNamedDictListFile(pmb.string())) {
-            const std::string& name = entry.first;
-            const io::Dictionary& d = entry.second;
-            const std::string type = d.get<std::string>("type");
+        for (io::PointBoundaryPatch& bp : io::readPointMeshBoundary(pmb.string())) {
+            const std::string& name = bp.name;
+            const std::string type = bp.dict.get<std::string>("type");
             const auto it =
                 std::find_if(patches_.begin(), patches_.end(), [&](const PointPatch& q) { return q.name == name; });
             if (it != patches_.end()) continue;  // a mesh patch
@@ -650,12 +658,8 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
             PointPatch pp;
             pp.name = name;
             pp.meshPoint = true;
-            pp.points = readLabels(d.lookupStream("meshPoints"), pmb.string() + "/" + name + "/meshPoints");
-            const auto cs = readConstraints(d.lookupStream("constraints"), pmb.string() + "/" + name + "/constraints");
-            if (cs.size() != pp.points.size())
-                throw std::runtime_error(pmb.string() + ": patch " + name +
-                                         ": sizes of meshPoints and constraints differ");
-            for (const auto& x : cs) pp.constraintDirs.push_back(x.second);
+            pp.points = std::move(bp.meshPoints);
+            for (const auto& x : bp.constraints) pp.constraintDirs.push_back(x.second);
             io::PatchInfo info;
             info.name = name;
             info.type = "meshPoint";
@@ -680,6 +684,17 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         pp.type = d.type;
         if (pp.polyPatch >= 0) {
             const std::string& mt = mesh.patches[static_cast<std::size_t>(pp.polyPatch)].type;
+            if (mt == "processor") {
+                // processorPointPatchField: nothing of its own (the shared
+                // points are synchronised by pointConstraints).
+                if (pp.type != "processor" && pp.type != "calculated")
+                    throw std::runtime_error(path + ": patch " + pp.name +
+                                             " of type processor needs a processor "
+                                             "condition, not " +
+                                             pp.type);
+                pp.type = "processor";
+                continue;
+            }
             if (mt != "patch" && mt != "wall")
                 io::refuse("dynamicMesh", path + ": displacementPointSmoothing with a " + mt + " patch (" + pp.name +
                                               ") is not supported yet");
@@ -754,6 +769,7 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
         if (i >= cd.patches.size()) throw std::runtime_error(startTime + "/cellDisplacement: too few patches");
         const std::string& ct = cd.patches[i].type;
         specs[i].fieldName = "cellDisplacement";
+        if (mesh.patches[i].type == "processor") continue;  // the coupled condition
         if (ct == "cellMotion") {
             cellMotionPatch_[i] = 1;
             specs[i].type = "fixedValue";
@@ -792,6 +808,13 @@ void PointSmoothingMotion::projectionReach(const PolyMesh& mesh) {
     for (const Vec3& p : mesh.points) {
         lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
         hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    if (parallel::nRanks() > 1) {
+        // boundBox of a polyMesh reduces over the processors.
+        scalar b[6] = {-lo.x, -lo.y, -lo.z, hi.x, hi.y, hi.z};
+        parallel::max(b, 6);
+        lo = Vec3{-b[0], -b[1], -b[2]};
+        hi = Vec3{b[3], b[4], b[5]};
     }
     const Vec3 span = hi - lo;
     projectLen_ = std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
@@ -868,12 +891,17 @@ std::vector<Vec3> PointSmoothingMotion::laplacianPoints(const PolyMesh& mesh, do
     services.log(eqn.solve(services.solver(std::string("cellDisplacement") + (finalIter ? "Final" : ""))));
     cellDisp_->correctBoundaryConditions();
     {
-        const functionObjects::CellPointInterpolation interp(mesh);
+        const functionObjects::CellPointInterpolation interp =
+            procs_.empty() ? functionObjects::CellPointInterpolation(mesh)
+                           : functionObjects::CellPointInterpolation(mesh, procs_);
         pd_ = interp.pointValues(*cellDisp_);
     }
-    // pointConstraints::constrain: correctBoundaryConditions (no corner
-    // constraints from plain and meshPoint patches).
+    // pointConstraints::constrain: correctBoundaryConditions, the shared
+    // points' largest copy (no corner constraints from plain and meshPoint
+    // patches); then, the point field having more patches than the cell
+    // field, correctBoundaryConditions once more.
     evaluate(mesh, t, deltaT);
+    syncMaxMagSqr(pd_);
     if (patches_.size() != mesh.patches.size()) evaluate(mesh, t, deltaT);
     std::vector<Vec3> p(pd_.size());
     for (std::size_t i = 0; i < p.size(); ++i) p[i] = points0_[i] + pd_[i];
@@ -979,6 +1007,7 @@ void PointSmoothingMotion::markAffectedFaces(const std::vector<char>& changed, s
         const label* v = mesh_.face(f);
         for (label k = 0; k < mesh_.faceSize(f); ++k) pts[static_cast<std::size_t>(v[k])] = 1;
     }
+    syncOr(pts);
     for (label p = 0; p < mesh_.nPoints(); ++p) {
         if (!pts[static_cast<std::size_t>(p)]) continue;
         for (label c : pointCells_[static_cast<std::size_t>(p)])
@@ -1076,24 +1105,25 @@ void PointSmoothingMotion::smooth(const std::vector<label>& faces, const std::ve
         smoothGeometric(faces, current);
 }
 
-// laplacianPointSmoother::calculate (serial: only internal faces count as
-// internal).
+// laplacianPointSmoother::calculate: processor faces count as internal;
+// the points to reset and to average (pointsToMove) and the sums are
+// synchronised over the processors.
 void PointSmoothingMotion::smoothLaplacian(const std::vector<label>& faces, const std::vector<Vec3>& current) {
     (void)current;
-    const label nIF = mesh_.nInternalFaces();
     std::vector<label> counts(static_cast<std::size_t>(mesh_.nPoints()), 0);
     std::vector<char> move(static_cast<std::size_t>(mesh_.nPoints()), 0);
     for (label f : faces) {
         const label* v = mesh_.face(f);
         for (label k = 0; k < mesh_.faceSize(f); ++k) move[static_cast<std::size_t>(v[k])] = 1;
     }
+    syncOr(move);
     for (std::size_t p = 0; p < move.size(); ++p)
         if (move[p]) {
             counts[p] = 0;
             pd_[p] = Vec3{0, 0, 0};
         }
     for (label f : faces) {
-        if (f < nIF) continue;
+        if (internalOrProcessor(f)) continue;
         const label* v = mesh_.face(f);
         for (label k = 0; k < mesh_.faceSize(f); ++k) {
             const std::size_t p = static_cast<std::size_t>(v[k]);
@@ -1102,7 +1132,7 @@ void PointSmoothingMotion::smoothLaplacian(const std::vector<label>& faces, cons
         }
     }
     for (label f : faces) {
-        if (f >= nIF) continue;
+        if (!internalOrProcessor(f)) continue;
         const label* v = mesh_.face(f);
         for (label k = 0; k < mesh_.faceSize(f); ++k) {
             const std::size_t p = static_cast<std::size_t>(v[k]);
@@ -1113,6 +1143,8 @@ void PointSmoothingMotion::smoothLaplacian(const std::vector<label>& faces, cons
             }
         }
     }
+    syncSum(counts);
+    syncSum(pd_);
     for (std::size_t p = 0; p < move.size(); ++p)
         if (move[p] && counts[p] != 0) pd_[p] = pd_[p] / static_cast<scalar>(counts[p]);
 }
@@ -1316,10 +1348,12 @@ std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t
         correctGeometry(cur, faces);
         smooth(faces, cur);
         evaluate(mesh, t, deltaT);
+        syncMaxMagSqr(pd_);
     }
     relax(mesh);
     for (std::size_t p = 0; p < nP; ++p) pd_[p] = relaxed_[p] - points0_[p];
     evaluate(mesh, t, deltaT);
+    syncMaxMagSqr(pd_);
     for (std::size_t p = 0; p < nP; ++p) relaxed_[p] = points0_[p] + pd_[p];
     return relaxed_;
 }
@@ -1370,7 +1404,7 @@ std::unique_ptr<LaplacianMotion> newPointSmoothingMotion(const PolyMesh& mesh, c
 
 bool needsV2412PointConditions(const io::Case& c, const std::string& startTime) {
     if (!io::v2412Dialect()) return false;
-    if (fs::exists(fs::path(c.dir()) / "constant" / "polyMesh" / "pointMesh" / "boundary")) return true;
+    if (fs::exists(fs::path(c.dataDir()) / "constant" / "polyMesh" / "pointMesh" / "boundary")) return true;
     const fs::path f = fs::path(c.dataDir()) / startTime / "pointDisplacement";
     if (!fs::exists(f)) return false;
     const std::string s = readText(f.string());

@@ -71,6 +71,7 @@ set(VELA_HOST_SOURCES
   src/io/writer.cpp
   src/io/file_handler.cpp
   src/io/mesh_io.cpp
+  src/io/point_mesh_boundary.cpp
   src/io/field_io.cpp
   src/io/case.cpp
   src/io/foundation_fv_models.cpp

@@ -77,6 +77,26 @@ std::vector<label> readSetLabels(const std::string& path);
 // faMesh/faBoundary).
 std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
+// constant/polyMesh/pointMesh/boundary (OpenFOAM v2412): the point
+// patches, in file order. Patches of the polyMesh carry only their
+// dictionary; meshPoint patches also their points and pointConstraints
+// (number of constraints, direction).
+struct PointBoundaryPatch {
+    std::string name;
+    Dictionary dict;
+    bool meshPoint = false;
+    std::vector<label> meshPoints;
+    std::vector<std::pair<label, Vec3>> constraints;
+};
+std::vector<PointBoundaryPatch> readPointMeshBoundary(const std::string& path);
+// Writes it in v2412 layout (class pointBoundaryMesh).
+void writePointMeshBoundary(const std::string& path, const std::vector<PointBoundaryPatch>& patches,
+                            const WriteOptions& opts);
+// A List<label> entry (N(a b c), N{a} or a compound) and a
+// List<pointConstraint> entry (N((n (x y z)) ...) or N{(n (x y z))}).
+std::vector<label> parseLabelList(const TokenList& tokens, const std::string& where);
+std::vector<std::pair<label, Vec3>> parsePointConstraints(const TokenList& tokens, const std::string& where);
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 
