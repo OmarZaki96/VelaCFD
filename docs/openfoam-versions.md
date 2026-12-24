@@ -422,7 +422,11 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. In `incompressibleVoF` (as in `compressibleVoF`) the first step's old density is taken after the alpha solve (OpenFOAM 13 does not store it at start-up), Crank-Nicolson ddt0 fields advance once per time step (gate of13Waves), and
+  `transportProperties`. In `incompressibleVoF` the first step's old
+  density is the density of its first momentum equation, kept by the later
+  outer correctors (OpenFOAM 13 does not store it at start-up), and
+  Crank-Nicolson ddt0 fields advance once per time step (gate of13Waves).
+  In `incompressibleVoF` (as in `compressibleVoF`)
   `div(phi,alpha) Gauss interfaceCompression <scheme> <c>` is OpenFOAM
   13's own: the `<scheme>` face value plus c sign(phi) a(1-a) along the
   interface normal, clipped to [0, 1]. In the other VoF modules it runs as

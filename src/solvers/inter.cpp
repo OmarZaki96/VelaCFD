@@ -1544,8 +1544,12 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     fv::volVectorField& U = *U_;
     // OpenFOAM 13 incompressibleVoF keeps no old level of rho until the
     // momentum equation asks for one: on the run's first time step the old
-    // rho is the rho after the alpha predictor (ddt(rho) = 0).
-    if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) rho0_ = rho_->internal().clone();
+    // rho is the rho of the first momentum equation (ddt(rho) = 0 there),
+    // kept by the later outer correctors of that step.
+    if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) {
+        rho0_ = rho_->internal().clone();
+        lazyRho0_ = false;
+    }
     // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).
     if (vofCavitation_.model >= 0) vofCavitationContinuity();
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
@@ -2023,11 +2027,6 @@ void InterSolver::step() {
                       nu_->boundary().data());
             refreshLaminarNu();
             updateRho();
-            // OpenFOAM 13 never asks for rho's old time before the first
-            // fvm::ddt(rho, U) of a run, so that first old time is a copy of
-            // rho after this alpha solve (v1912's interFoam stores it at
-            // start-up). Later steps keep the start-of-step rho.
-            if (outer == 1 && time_->timeIndex() == startTimeIndex_ + 1) rho0_ = rho_->internal().clone();
         } else {
             // interFoam corrects the mixture once more after the alpha
             // sub-cycles: a no-op for the interface except on contact-angle
