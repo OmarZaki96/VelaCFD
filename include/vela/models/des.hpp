@@ -77,7 +77,10 @@ private:
     std::unique_ptr<VorticityDelta> vortDelta_;  // delta DeltaOmegaTilde or SLADelta (v2412)
     void updateVorticityDelta();
     Array<Vec3> wallN_;                           // ZDES2020: wallDist n [nCells]
+
+public:
     // ZDES2020: grad(nuTilda) & n and grad(mag(curl(U))) & n per cell.
+    // (Public: CUDA device lambdas need a public enclosing function.)
     void zdesTerms(Array<scalar>& gn, Array<scalar>& gw) const;
 };
 
