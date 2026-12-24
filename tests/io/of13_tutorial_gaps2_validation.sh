@@ -64,10 +64,17 @@
 #                  the energy as read. p_rgh and U, both close to zero in
 #                  this quiescent tank, differ by 8e-5 of their small
 #                  maxima (open).
+#   planarPoiseuille incompressibleFluid Maxwell laminar model between a wall
+#                  and a symmetryPlane, translational cyclics left and right,
+#                  1 step, U, sigma and the graphCell line (cellPoint): OpenFOAM
+#                  13's volPointInterpolation sums the weights and weighted
+#                  values of matched cyclic points over both sides (and takes
+#                  the larger boundary factor), and puts no constraint on them.
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
 # 1000 -> 1001, launderSharma nu x1.01, motorBikeSA nu x1.01,
-# elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001.
+# elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001,
+# planarPoiseuille nu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -82,7 +89,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox planarPoiseuille}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -108,6 +115,7 @@ control() {  # case dir: the must-fail change
         lockExchange) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
         launderSharma) sed -i 's/ 1e-05;/ 1.01e-05;/' "$2/constant/physicalProperties" ;;
         motorBikeSA) sed -i 's/ 1.5e-05;/ 1.515e-05;/' "$2/constant/physicalProperties" ;;
+        planarPoiseuille) sed -i 's/ 0\.1; / 0.101; /' "$2/constant/physicalProperties" ;;
         oscillatingBox) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
         elipsekkLOmega) sed -i 's/ 1\.86e-05;/ 1.8786e-05;/' "$2/constant/physicalProperties" ;;
     esac
@@ -127,6 +135,24 @@ compare() {
         [ "$sub" = "$f" ] && sub=.
         python3 "$FIELDS" "$2/$t/$sub" "$r/$sub" "$TOL" "$name" || ok=1
     done
+    # A stored graph (sets line): the sampled values, relative to their maximum.
+    if [ -f "$DATA/$1/graph/line.xy.gz" ]; then
+        gunzip -c "$DATA/$1/graph/line.xy.gz" > "$r/line.xy"
+        python3 - "$2/postProcessing/graph/$t/line.xy" "$r/line.xy" "$TOL" <<'PY2' || ok=1
+import sys
+def rows(p):
+    return [[float(x) for x in l.split()] for l in open(p) if l.strip() and not l.startswith('#')]
+a, b, tol = rows(sys.argv[1]), rows(sys.argv[2]), float(sys.argv[3])
+if len(a) != len(b) or any(len(x) != len(y) for x, y in zip(a, b)):
+    sys.exit("graph: different layout")
+for j in range(len(b[0])):
+    scale = max(abs(r[j]) for r in b) or 1.0
+    d = max(abs(x[j] - y[j]) for x, y in zip(a, b))
+    print(f"  graph column {j}: max |diff| = {d:.3e} (max |ref| = {scale:.3e})")
+    if d > tol * scale and d > 1e-15:
+        sys.exit("graph: FAILED")
+PY2
+    fi
     return $ok
 }
 

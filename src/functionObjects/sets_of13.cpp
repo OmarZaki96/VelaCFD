@@ -761,12 +761,50 @@ struct PointInterp13 {
         }
         for (label f = ni; f < nf; ++f)
             for (label i = 0; i < m.faceSize(f); ++i) pf[static_cast<std::size_t>(m.face(f)[i])].push_back(f);
+        // Translational cyclics: OpenFOAM 13 synchronises the boundary factor
+        // (max) and sums the weights and weighted values of the matched points
+        // of both sides (syncPointList, plusEqOp), so every point of a matched
+        // group takes the same value. Groups by union-find over the pairs of
+        // cyclicPolyPatch::coupledPoints (face i of one side against face i of
+        // the other, vertex j against vertex (n - j) % n).
+        std::vector<label> root(static_cast<std::size_t>(np));
+        for (label p = 0; p < np; ++p) root[static_cast<std::size_t>(p)] = p;
+        auto find = [&](label a) {
+            while (root[static_cast<std::size_t>(a)] != a) a = root[static_cast<std::size_t>(a)] =
+                                                                 root[static_cast<std::size_t>(root[static_cast<std::size_t>(a)])];
+            return a;
+        };
+        bool anyPair = false;
+        for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+            const Patch& pp = m.patches[pi];
+            if (pp.type != "cyclic" || pp.coupling.transform == "rotational") continue;
+            std::size_t nbi = m.patches.size();
+            for (std::size_t k = 0; k < m.patches.size(); ++k)
+                if (m.patches[k].name == pp.coupling.neighbourPatch) nbi = k;
+            if (nbi == m.patches.size() || nbi < pi || m.patches[nbi].size != pp.size) continue;
+            const Patch& nb = m.patches[nbi];
+            for (label i = 0; i < pp.size; ++i) {
+                const label fa = pp.start + i, fb = nb.start + i;
+                const label na = m.faceSize(fa);
+                if (na != m.faceSize(fb)) continue;
+                for (label j = 0; j < na; ++j) {
+                    const label a = find(m.face(fa)[j]), b = find(m.face(fb)[(na - j) % na]);
+                    if (a != b) root[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b), anyPair = true;
+                }
+            }
+        }
+        std::vector<double> groupF(static_cast<std::size_t>(np), 0);
+        std::vector<double> pointF(static_cast<std::size_t>(np), 0);
+        for (label p = 0; p < np; ++p) {
+            for (label bf : pf[static_cast<std::size_t>(p)])
+                if (faceKind[static_cast<std::size_t>(bf - ni)]) pointF[static_cast<std::size_t>(p)] = 1;
+            auto& g = groupF[static_cast<std::size_t>(find(p))];
+            g = std::max(g, pointF[static_cast<std::size_t>(p)]);
+        }
         offsets.assign(static_cast<std::size_t>(np) + 1, 0);
         for (label p = 0; p < np; ++p) {
             const Vec3& x = m.points[static_cast<std::size_t>(p)];
-            double f = 0;
-            for (label bf : pf[static_cast<std::size_t>(p)])
-                if (faceKind[static_cast<std::size_t>(bf - ni)]) f = 1;
+            const double f = groupF[static_cast<std::size_t>(find(p))];
             const std::size_t first = weights.size();
             double sum = 0;
             if (!(f > 1 - kRootSmall)) {
@@ -784,10 +822,41 @@ struct PointInterp13 {
                 sources.push_back(-(bf - ni) - 1);
                 weights.push_back(w);
             }
+            if (anyPair) {
+                offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
+                continue;
+            }
             for (std::size_t i = first; i < weights.size(); ++i) sum += weights[i];
             for (std::size_t i = first; i < weights.size(); ++i) weights[i] /= sum;
             offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
         }
+        if (!anyPair) return;
+        // Merge each group: own sources first, then the other members' (in
+        // point order), normalised by the group's sum of weights.
+        std::vector<std::vector<label>> members(static_cast<std::size_t>(np));
+        for (label p = 0; p < np; ++p) members[static_cast<std::size_t>(find(p))].push_back(p);
+        std::vector<label> offs(static_cast<std::size_t>(np) + 1, 0), src;
+        std::vector<double> wts;
+        for (label p = 0; p < np; ++p) {
+            const auto& g = members[static_cast<std::size_t>(find(p))];
+            const std::size_t first = wts.size();
+            auto add = [&](label q) {
+                for (label i = offsets[static_cast<std::size_t>(q)]; i < offsets[static_cast<std::size_t>(q) + 1]; ++i) {
+                    src.push_back(sources[static_cast<std::size_t>(i)]);
+                    wts.push_back(weights[static_cast<std::size_t>(i)]);
+                }
+            };
+            add(p);
+            for (label q : g)
+                if (q != p) add(q);
+            double sum = 0;
+            for (std::size_t i = first; i < wts.size(); ++i) sum += wts[i];
+            for (std::size_t i = first; i < wts.size(); ++i) wts[i] /= sum;
+            offs[static_cast<std::size_t>(p) + 1] = static_cast<label>(wts.size());
+        }
+        offsets.swap(offs);
+        sources.swap(src);
+        weights.swap(wts);
     }
 
     // bnd: values per polyMesh boundary face (nFaces - nInternalFaces).
@@ -893,8 +962,10 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
     };
     for (const Patch& pp : m.patches) {
         if (pp.size == 0) continue;
-        if (pp.type == "symmetry" || pp.type == "wedge" || pp.type.rfind("cyclic", 0) == 0 || pp.type == "processor" ||
-            pp.type == "processorCyclic")
+        // A translational cyclic has no point constraint in OpenFOAM 13.
+        const bool translational = pp.type == "cyclic" && pp.coupling.transform != "rotational";
+        if (pp.type == "symmetry" || pp.type == "wedge" || (pp.type.rfind("cyclic", 0) == 0 && !translational) ||
+            pp.type == "processor" || pp.type == "processorCyclic")
             refuse("cellPoint sets of vector fields next to " + pp.type + " patches");
         if (pp.type != "symmetryPlane") continue;
         const Vec3 n = symmetryPlaneNormal(sm, pp);
