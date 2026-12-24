@@ -195,10 +195,11 @@ void PimpleSolver::step() {
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = setup_.plainPiso || d.getOrDefault<bool>("momentumPredictor", true);
-    // OpenFOAM 13 also names it transportCorrectionFinal.
-    const bool turbFinalOnly = io::foundationDialect() && d.found("transportCorrectionFinal")
-                                   ? d.get<bool>("transportCorrectionFinal")
-                                   : d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 also names it transportCorrectionFinal (io::Case copies
+    // that to turbOnFinalIterOnly too, so both are read).
+    bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    if (io::foundationDialect() && d.found("transportCorrectionFinal"))
+        turbFinalOnly = d.get<bool>("transportCorrectionFinal");
     // OpenFOAM 13 transportPredictionFirst (default on): the transport
     // models' predict() runs in the first outer corrector only. Their
     // predictions here (generalisedNewtonian nu) equal the last correction
