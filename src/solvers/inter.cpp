@@ -180,7 +180,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     if (overset_) {
         createTurbulence(nullptr, false);
         detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
-        if (turbulence_->type() != "Stokes" && !rhoVariable_) {
+        if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
@@ -2166,9 +2166,10 @@ int InterSolver::run() {
 
 void InterSolver::readTurbulenceDensity() {
     const std::string& app = case_.control().application;
-    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam" && app != "overInterDyMFoam") ||
-        (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver) &&
-         typeid(*this) != typeid(OverInterSolver)))
+    // overInterDyMFoam builds incompressible::turbulenceModel (never reads
+    // density); interFoam and interIsoFoam the interPhase transport model.
+    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam") ||
+        (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver)))
         return;
     const std::string d = turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
     if (d != "variable" && d != "uniform")
