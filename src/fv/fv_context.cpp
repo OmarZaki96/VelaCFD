@@ -170,8 +170,8 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         }
         // Decomposed runs: of the whole mesh (a processor may hold no empty
         // faces, and every processor must solve the same components).
-        for (int d = 0; d < 3; ++d) sum[d] = parallel::sum(sum[d]);
-        total = parallel::sum(total);
+        for (int d = 0; d < 3; ++d) sum[d] = double(parallel::sum(scalar(sum[d])));
+        total = double(parallel::sum(scalar(total)));
         for (int d = 0; d < 3; ++d) solveDir_[d] = !(total > 0 && sum[d] > 0.1 * total);
     }
 
