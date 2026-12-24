@@ -1,0 +1,1 @@
+- `vela snappyHexMesh`: layer addition with a `displacementMotionSolver` shrinker no longer stops on "sequential PCG: preconditioner GAMG" under the default `solverSelection auto`; the shrinker keeps the preconditioner its dictionary names (iglooWithFridges with layers).

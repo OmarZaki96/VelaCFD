@@ -95,6 +95,7 @@ struct GhostView {
     const scalar* donorWeights{nullptr};
     const label* transform{nullptr};  // per ghost, -1 for none
     const Tensor* transforms{nullptr};
+    const label* donorTransform{nullptr};  // per donor, -1 for none; null if none
 };
 
 // Owns the device-resident finite-volume mesh. Built once from a PolyMesh:
@@ -267,7 +268,7 @@ private:
     bool moving_ = false;
     bool presetV0_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
-    Array<label> donorOffsets_, donorCells_, ghostTransform_;
+    Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
     Array<Tensor> transforms_;
 };

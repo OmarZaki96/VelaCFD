@@ -144,6 +144,14 @@ public:
     // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
     // other models.
     virtual bool lesRegion(scalar* /*out*/) const { return false; }
+    // Its boundary values (device, nBoundaryFaces) where the model computes
+    // them; false: 0 on walls and 1 elsewhere (the Spalart-Allmaras models).
+    virtual bool lesRegionBoundary(scalar* /*boundary*/) const { return false; }
+    // DES models (OpenFOAM v2412 DESModel::fd(), the turbulenceFields field
+    // fd): writes the shielding function to out[c] (device, nCells) and
+    // its boundary value to *boundary; false for other models. Models
+    // without a delayed form give 0, as v2412.
+    virtual bool desFd(scalar* /*out*/, scalar* /*boundary*/) const { return false; }
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }

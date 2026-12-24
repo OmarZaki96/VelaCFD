@@ -103,6 +103,7 @@ private:
     // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
     // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
     std::set<std::string> filmRegionNames_;
+    bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
     // A stop the external program asked for (v1912 Time::stopAt): writeNow

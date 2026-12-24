@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -79,6 +80,18 @@ private:
     bool mixture_ = false;  // interFoam: p in Pa, rho*nuEff of the mixture
     Array<scalar> muEffB_;
     Vec3 CofR_{};
+    // OpenFOAM v2412 forces/forceCoeffs (rewritten after v1912): a
+    // coordinate system (axes_ its columns e1 e2 e3, origin CofR_) in
+    // which the sums are written, files written at write times, the
+    // coefficient selection (sorted names), no bins.
+    bool v2412_ = false;
+    Vec3 axes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    bool coeffActive_[12] = {};
+    Vec3 local(const Vec3& v) const;
+    void readCoordinateSystem2412(const io::Dictionary& dict);
+    void logForces2412();
+    void writeForces2412();
+    void coefficients2412(Vec3 out[12]) const;
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
     Array<label> faces_;
@@ -133,6 +146,60 @@ private:
     // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
     fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
+};
+
+// electricPotential (OpenFOAM v2412): the electric potential V (default
+// field electricPotential:V, read from the start time) of -laplacian(sigma,
+// V) = 0 with sigma constant or the phase-fraction-weighted conductivity
+// (phases), relaxed and solved nCorr times (stopping once the initial
+// residual is below tolerance). Writes V, with writeDerivedFields the
+// current density J = -sigma grad(V) and the free-charge density
+// rho = div(epsilon0 epsilonr (-grad V)), with electricField E = -grad(V),
+// and electrostaticDeposition:h when V has electrostaticDeposition walls.
+// graphFunctionObject (OpenFOAM v2412): the results of other function
+// objects against time, written as an SVG graph at every write.
+class GraphFunctionObject : public FunctionObject {
+public:
+    GraphFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "graphFunctionObject"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Curve {
+        std::string object, entry, title, colour, dashes;
+        std::vector<std::size_t> columns;  // into values_, one per component
+    };
+    static long long axis(bool logScale, double& lo, double& hi, double& tick);
+    std::vector<Curve> curves_;
+    std::vector<double> times_;
+    std::vector<std::vector<double>> values_;
+    double xMin_ = 0, xMax_ = 0, yMin_ = 0, yMax_ = 0;
+    std::string xlabel_, ylabel_;
+    label width_ = 800, height_ = 600, strokeWidth_ = 2, precision_ = 6;
+    bool logScaleX_ = false, logScaleY_ = false, drawGrid_ = true;
+};
+
+class ElectricPotential : public FunctionObject {
+public:
+    ElectricPotential(Host& host, std::string name, const io::Dictionary& dict);
+    ~ElectricPotential() override;
+    std::string type() const override { return "electricPotential"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+    // Public for nvcc device lambdas.
+    fv::volScalarField mixture(const std::vector<scalar>& values, scalar single, const std::string& name) const;
+
+private:
+    std::string Vname_, Ename_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> V_;
+    std::vector<std::string> phases_;
+    std::vector<scalar> sigmas_, epsilonrs_;
+    scalar sigma_ = 1, epsilonr_ = 1, tol_ = 1;
+    label nCorr_ = 1;
+    bool writeDerived_ = false, electricField_ = false, registered_ = false;
+    std::vector<std::string> registeredPhases_;  // added to the field registry here
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
@@ -457,7 +524,17 @@ private:
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
+        // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
+        // with windowType approximate (beta = dt/window once the averaging
+        // time exceeds it) or exact (the stored fields inside the window).
+        double window = -1;
+        enum class Window { none, approximate, exact } windowType = Window::none;
+        std::string meanName, prime2MeanName;  // OpenFOAM names (<field>Mean[_<windowName>], prefixed)
+        std::deque<double> windowTimes;        // exact: time since each stored field (oldest first)
+        std::deque<std::pair<Array<scalar>, Array<scalar>>> windowS;  // exact: stored scalar fields
+        std::deque<std::pair<Array<Vec3>, Array<Vec3>>> windowV;      // exact: stored vector fields
     };
+    void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
@@ -797,6 +874,15 @@ struct EnsightSurfaceSeries {
     long long geometryOf = -1;  // build count of the last geometry written
 };
 
+struct VtpArray;
+// One collated EnSight write of cell values on a surface (the series of
+// `surface` under foDir); v2412: OpenFOAM v2412's state file (fieldsDict).
+void writeEnsightSurfaceSeries(const std::filesystem::path& foDir, const std::string& surface,
+                               const std::string& timeName, double time, int P, bool binary, bool collate,
+                               bool meshChanged, EnsightSurfaceSeries& series, const std::vector<Vec3>& points,
+                               const std::vector<label>& conn, const std::vector<label>& offsets,
+                               const std::vector<VtpArray>& arrays, bool v2412);
+
 class Surfaces : public FunctionObject {
 public:
     Surfaces(Host& host, std::string name, const io::Dictionary& dict);
@@ -805,8 +891,26 @@ public:
     void write() override;
 
 private:
+    // A surface's writer: the function object's surfaceFormat, or the
+    // surface's own, with formatOptions of both levels merged.
+    struct Format {
+        enum Kind { Raw, Vtk, Ensight, BoundaryData, None, Unknown };
+        Kind kind = Raw;
+        bool vtpAscii = false;       // vtk { format ascii; }
+        bool ensightBinary = false;  // ensight { format binary; }
+        bool ensightCollate = true;  // ensight { collateTimes; }
+        bool written() const { return kind != None && kind != Unknown; }
+        bool polyData() const { return kind == Vtk || kind == Ensight; }
+    };
     struct Surface {
         std::string name;
+        std::string type;
+        Format fmt;
+        // invariant true: once cut at a write, not cut again when the mesh
+        // moves (kept: cut at an earlier write and kept since).
+        bool invariant = false, fixed = false, kept = false;
+        long long builtGen = 0;        // build the geometry comes from (ensight)
+        std::vector<label> pointFace;  // patch: per surface point, the first face using it
         Array<label> faces;    // boundary-face indices, or cells (onCells)
         bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
@@ -846,18 +950,15 @@ private:
     std::string scheme_;
     long long builtAt_ = -1;
     bool disabled_ = false;
-    bool noFormat_ = false;  // surfaceFormat none: sampled, never written
-    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
-    bool boundaryData_ = false;  // surfaceFormat boundaryData (timeVaryingMapped input)
+    bool noFormat_ = false;  // a surface with surfaceFormat none: sampled, never written
+    std::string topFormat_;  // the function object's surfaceFormat
+    Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
+    std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
+    void faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]);
     void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
                            std::size_t width, int precision) const;
     void writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const std::filesystem::path& dir,
                          int precision) const;
-    bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
-    // surfaceFormat ensight: formatOptions { ensight { format; collateTimes; } }
-    bool ensight_ = false;
-    bool ensightBinary_ = false;
-    bool ensightCollate_ = true;
     std::map<std::string, EnsightSurfaceSeries> ensightSeries_;
     long long builds_ = 0;  // times the surfaces were cut
 };
@@ -1197,6 +1298,7 @@ private:
     double threshold_ = 0, minDiameter_ = 0, maxDiameter_ = 0;
     int nBins_ = 1;
     std::vector<std::string> fields_;
+    std::string format_ = "raw";     // setFormat: raw or (v2412) gnuplot
     std::vector<label> patchCells_;  // owner cells of the faces of `patches`
     std::vector<scalar> volumes_;
     std::vector<parallel::ProcessorPatch> procs_;  // decomposed runs
@@ -1297,6 +1399,10 @@ public:
 private:
     std::vector<std::pair<label, label>> pairs_;
     DatFile* file_ = nullptr;
+    // v2412 writeFields: <patch>_src.vtp / <nbr>_tgt.vtp with the weight
+    // sums of each face, in postProcessing/<name>/<time>/.
+    bool writeFields_ = false;
+    void writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const;
 };
 
 // sixDoFRigidBodyState (OpenFOAM's sixDoFRigidBodyState library): at each
@@ -1818,6 +1924,20 @@ public:
 private:
     Vec3 force() const;
     void compute();
+    // OpenFOAM v2412 form: the acoustic pressure p(Curle) at observer
+    // points (input point) or at the face centres of a surface file (input
+    // surface), written per observer (output point, observer<i>.dat) or as
+    // an EnSight surface series (output surface).
+    void execute2412();
+    std::vector<scalar> pBoundary() const;
+    bool v2412_ = false;
+    bool surfaceOut_ = false, ensightBinary_ = false, ensightCollate_ = true;
+    std::string pName_ = "p";
+    std::vector<Vec3> observers_;
+    std::vector<Vec3> surfPoints_;
+    std::vector<label> surfConn_, surfOffsets_;
+    EnsightSurfaceSeries series_;
+    std::vector<scalar> pb0_, pb00_;  // p's patch values at the old and old-old times
     std::vector<label> patchIds_;
     double c0_ = 0;
     std::string result_;
@@ -2271,7 +2391,7 @@ private:
     void call(int kind);
     void updateGeometry();
     int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
-    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, bool runField);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, int mode);
     static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
                            const double** dims);
     static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,

@@ -86,6 +86,11 @@ int esiBannerVersion(const std::string& caseDir);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);
+// OptimisationSwitches of the case's controlDict that change v2412 results:
+// useCombinedWallPatch (cellDistFuncs, default 1). Read when a command
+// starts.
+void readOptimisationSwitches(const std::string& caseDir);
+bool useCombinedWallPatch();
 int esiVersion();
 // The steady OpenFOAM Foundation run maps to a solver that runs every
 // PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
@@ -93,10 +98,10 @@ int esiVersion();
 // a notice.
 void setFoundationSteadyCorrectors(bool on);
 bool foundationSteadyCorrectors();
-// The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
-// reconstructionScheme, ...): where v2412 computes something differently
-// from v1912 and nothing else tells them apart (setFlow vortex2D's flux),
-// v2412's rules apply.
+// v2412's rules apply where v2412 computes something differently from
+// v1912: for a case whose banner names v2412 or later (esiVersion(), not a
+// Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
+// reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
@@ -126,6 +131,7 @@ struct FoundationOptions {
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
+    std::vector<std::string> vofCavitationTypes;  // the type of each vofCavitation entry
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;

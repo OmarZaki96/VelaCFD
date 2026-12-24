@@ -12,25 +12,30 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
 
+#include "../utilities/meshed_surface_io.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
-#include "vela/io/case.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/utilities/shape_mesh.hpp"
+#include "vtp_surface.hpp"
 
 namespace vela::functionObjects {
 
@@ -302,6 +307,9 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     // the cylindrical positions (cylindrical true only).
     (void)dict.getOrDefault<bool>("writeMomentum", false);
     (void)dict.getOrDefault<bool>("writeVelocity", false);
+    // v2412 useNamePrefix only renames those unwritten fields ("<name>:momentum"),
+    // so it changes no output (kivaTest, pipeCyclic, cavity checked against v2412).
+    (void)dict.getOrDefault<bool>("useNamePrefix", false);
     const MeshGeometry g = computeGeometry(host.polyMesh());
     volumes_ = g.cellVolumes;
     if (cylindrical_) {
@@ -820,7 +828,7 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
     field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
     if (!host.turbulence().lesRegion(field_->internal().data())) {
-        throw std::runtime_error(dict.path() + ": DESModelRegions needs a SpalartAllmaras DES model (found " +
+        throw std::runtime_error(dict.path() + ": DESModelRegions needs a DES model (found " +
                                  host.turbulence().type() + ")");
     }
     // Wall faces (boundary-face flags) for the boundary values.
@@ -839,7 +847,8 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
 void DESModelRegions::execute() {
     // As OpenFOAM v1912: the LES cells' share of the volume, in per cent.
     host_.turbulence().lesRegion(field_->internal().data());
-    regionBoundary(field_->boundary().size(), wall_.data(), field_->boundary().data());
+    if (!host_.turbulence().lesRegionBoundary(field_->boundary().data()))
+        regionBoundary(field_->boundary().size(), wall_.data(), field_->boundary().data());
     const std::vector<scalar> r = field_->internalToHost();
     double les = 0, total = 0;
     for (std::size_t c = 0; c < r.size(); ++c) {
@@ -1974,6 +1983,83 @@ namespace vela::functionObjects {
 
 Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     patchIds_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    if (io::v2412Dialect()) {
+        // OpenFOAM v2412 Curle::read.
+        v2412_ = true;
+        std::sort(patchIds_.begin(), patchIds_.end());
+        patchIds_.erase(std::unique(patchIds_.begin(), patchIds_.end()), patchIds_.end());
+        pName_ = dict.getOrDefault<std::string>("p", "p");
+        if (pName_ != "p") io::refuse("functionObjects", dict.path() + ": Curle of a field other than p");
+        const std::string input = dict.get<std::string>("input");
+        if (input == "point") {
+            observers_ = dict.get<std::vector<Vec3>>("observerPositions");
+        } else if (input == "surface") {
+            const std::string file = dict.get<std::string>("surface");
+            const std::filesystem::path path = std::filesystem::path(file).is_absolute()
+                                                   ? std::filesystem::path(file)
+                                                   : std::filesystem::path(host.caseRef().dir()) / file;
+            const std::string ext = utilities::msurf::extOf(file);
+            std::ifstream in(path, std::ios::binary);
+            if (!in) throw std::runtime_error(dict.path() + ": cannot read surface " + path.string());
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            utilities::msurf::MeshedSurface ms;
+            if (ext == "obj")
+                ms = utilities::msurf::readMeshedObj(text, path.string(), "Curle");
+            else if (ext == "stl" || ext == "stlb")
+                ms = utilities::msurf::readMeshedStl(text, path.string(), "Curle");
+            else
+                io::refuse("functionObjects", dict.path() + ": Curle surface format ." + ext + " (obj and stl only)");
+            for (const auto& q : ms.points)
+                surfPoints_.push_back(
+                    Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])});
+            for (const auto& f : ms.faces) {
+                std::vector<label> lf(f.begin(), f.end());
+                observers_.push_back(utilities::faceCentre(lf, surfPoints_));
+                surfConn_.insert(surfConn_.end(), lf.begin(), lf.end());
+                surfOffsets_.push_back(static_cast<label>(surfConn_.size()));
+            }
+        } else {
+            throw std::runtime_error(dict.path() + ": Curle input " + input + " is not point or surface");
+        }
+        if (observers_.empty()) io::refuse("functionObjects", dict.path() + ": Curle without observer positions");
+        const std::string output = dict.get<std::string>("output");
+        if (output == "point") {
+            for (std::size_t i = 0; i < observers_.size(); ++i) {
+                DatFile& f = file("observer" + std::to_string(i));
+                if (!parallel::master()) continue;
+                f.headerValue("Observer", std::to_string(i));
+                f.headerValue("Position", f.fmt(observers_[i]));
+                f.columns({"p(Curle)"});
+            }
+        } else if (output == "surface") {
+            if (input != "surface")
+                throw std::runtime_error(dict.path() + ": surface output is only available when input mode is surface");
+            surfaceOut_ = true;
+            const std::string writer = dict.get<std::string>("surfaceType");
+            if (writer != "ensight")
+                io::refuse("functionObjects", dict.path() + ": Curle surfaceType " + writer + " (ensight only)");
+            if (const io::Dictionary* fo = dict.findDict("formatOptions")) {
+                if (const io::Dictionary* eo = fo->findDict("ensight")) {
+                    ensightBinary_ = eo->getOrDefault<std::string>("format", "ascii") == "binary";
+                    ensightCollate_ = eo->getOrDefault<bool>("collateTimes", true);
+                }
+                for (const io::Entry* e : fo->entries()) e->markUsed();
+            }
+            if (!ensightCollate_)
+                io::refuse("functionObjects", dict.path() + ": Curle EnSight output with collateTimes false");
+        } else {
+            throw std::runtime_error(dict.path() + ": Curle output " + output + " is not point or surface");
+        }
+        c0_ = dict.get<double>("c0");
+        if (c0_ < 1e-300) throw std::runtime_error(dict.path() + ": Curle c0 must be positive");
+        if (host.schemes().ddt("ddt(p)").kind == fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("functionObjects", dict.path() + ": Curle with the CrankNicolson ddt scheme");
+        if (!host.postProcessing() && host.keepsOldTime("p")) {
+            pb0_ = pBoundary();
+            have0_ = true;
+        }
+        return;
+    }
     c0_ = dict.get<double>("c0");
     result_ = dict.getOrDefault<std::string>("result", "Curle");
     if (host.schemes().ddt("ddt(p)").kind == fv::DdtScheme::Kind::CrankNicolson)
@@ -2072,9 +2158,87 @@ void Curle::compute() {
     field_->boundary().assign(bd);
 }
 
-void Curle::execute() { compute(); }
+std::vector<scalar> Curle::pBoundary() const { return host_.p().boundaryToHost(); }
+
+void Curle::execute2412() {
+    // fvc::ddt(p) on the patches: p's old times are copies of p when first
+    // asked for; backward takes deltaT0 = GREAT at time index 1 only.
+    const std::vector<scalar> pb = pBoundary();
+    std::vector<scalar> dpdt(pb.size(), scalar(0));
+    const fv::DdtScheme s = host_.schemes().ddt("ddt(p)");
+    if (!host_.postProcessing() && s.kind != fv::DdtScheme::Kind::steadyState) {
+        if (!have0_) {
+            pb0_ = pb;
+            have0_ = true;
+        }
+        if (!have00_) {
+            pb00_ = pb0_;
+            have00_ = true;
+        }
+        const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
+        if (s.kind == fv::DdtScheme::Kind::backward) {
+            const scalar dt = static_cast<scalar>(host_.deltaT());
+            const scalar dt0 = host_.timeIndex() < 2 ? scalar(1e15) : static_cast<scalar>(host_.deltaT0());
+            const scalar ct = 1 + dt / (dt + dt0);
+            const scalar ct00 = dt * dt / (dt0 * (dt + dt0));
+            const scalar ct0 = ct + ct00;
+            for (std::size_t i = 0; i < pb.size(); ++i)
+                dpdt[i] = rDt * ((ct * pb[i] - ct0 * pb0_[i]) + ct00 * pb00_[i]);
+        } else {
+            for (std::size_t i = 0; i < pb.size(); ++i) dpdt[i] = rDt * (pb[i] - pb0_[i]);
+        }
+    }
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    std::vector<scalar> pDash(observers_.size(), scalar(0));
+    for (label pi : patchIds_) {
+        const label start = pl[sz(pi)].start, n = pl[sz(pi)].size;
+        for (std::size_t k = 0; k < observers_.size(); ++k) {
+            scalar sum = 0;
+            for (label f = start; f < start + n; ++f) {
+                const Vec3 r = observers_[k] - geo.faceCentres[sz(f)];
+                const scalar invMagR = 1 / (std::sqrt(dot(r, r)) + rootVSmall);
+                const std::size_t b = sz(f - nInt);
+                const Vec3 rn{r.x * invMagR, r.y * invMagR, r.z * invMagR};
+                sum += (pb[b] * (invMagR * invMagR) + invMagR / static_cast<scalar>(c0_) * dpdt[b]) *
+                       dot(geo.faceAreas[sz(f)], rn);
+            }
+            pDash[k] += sum;
+        }
+    }
+    const scalar fourPi = static_cast<scalar>(4 * M_PI);
+    for (scalar& v : pDash) v /= fourPi;
+    if (parallel::nRanks() > 1) parallel::sum(pDash.data(), static_cast<int>(pDash.size()));
+    if (!parallel::master()) return;
+    if (surfaceOut_) {
+        VtpArray a{"p(Curle)", 1, {}};
+        for (scalar v : pDash) a.values.push_back(static_cast<double>(v));
+        writeEnsightSurfaceSeries(std::filesystem::path(host_.caseRef().dir()) / "postProcessing" / name_, "surface",
+                                  host_.timeName(), host_.time(), host_.caseRef().control().writePrecision,
+                                  ensightBinary_, ensightCollate_, true, series_, surfPoints_, surfConn_, surfOffsets_,
+                                  {a}, true);
+        return;
+    }
+    for (std::size_t i = 0; i < observers_.size(); ++i) {
+        DatFile& f = file("observer" + std::to_string(i));
+        f.time(host_.timeName());
+        f.os() << f.fmt(static_cast<double>(pDash[i])) << std::endl;
+    }
+}
+
+void Curle::execute() {
+    if (v2412_) {
+        execute2412();
+        return;
+    }
+    compute();
+}
 
 void Curle::write() {
+    if (v2412_) return;
     compute();
     if (log_) host_.log() << "    functionObjects::Curle " << name_ << " writing field: " << result_ << "\n";
     writeField(solvers::toFieldData(*field_, dims_, "calculated"));
@@ -2082,6 +2246,11 @@ void Curle::write() {
 
 void Curle::afterStep() {
     if (host_.postProcessing() || !have0_) return;
+    if (v2412_) {
+        pb00_ = pb0_;
+        pb0_ = pBoundary();
+        return;
+    }
     F00_ = F0_;
     F0_ = force();
     copied00_ = false;
@@ -2195,7 +2364,7 @@ std::vector<double> sumOverProcessors(const std::vector<double>& v) {
 
 ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"), io::v2412Dialect());
     const PolyMesh& mesh = host.polyMesh();
     const auto& pl = host.context().patches();
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };

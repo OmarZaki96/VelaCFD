@@ -2425,9 +2425,8 @@ movingConeOther movingConeVelocity velocityLaplacian pointMotionU pointVectorFie
 # finite-area patch made by makeFaMesh) moved with the flux through it and
 # meeting the side walls at a 70 degree contact angle, with the
 # freeSurfaceVelocity / freeSurfacePressure conditions; backward in time.
-# 50 steps. OpenFOAM's end control points start ~6e-12 off the face
-# centres (not matched; it scales with cot(contact angle)), so the fields
-# differ ~1e-8 of their maxima.
+# 50 steps. The end control points start off the face centres (the
+# start-up move by the volume the rebuilt surface sweeps; ~6e-12 here).
 c=$WORK/contactAngleCavity
 newCase "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$c"
 tight "$c" p pFinal U UFinal '"cellMotionU|cellMotionUFinal"'
@@ -2463,8 +2462,12 @@ preload[contactAngleCavitySlosh]=1
 # points take the end control points' height) and with
 # pointNormalsCorrectionPatches (left right), which takes the wall normal
 # out of the end point normals. The tutorial's makeWave (a compiled
-# utility) is replaced by a tilted gravity; nu 0.01 (the tutorial's
-# commented value) instead of 0, for the must-fail control. 10 steps.
+# utility) is replaced by a tilted gravity and a surface that starts as
+# y = 1 + 0.01 cos(pi x) (the points below moved in proportion to their
+# height), so that the control points' start-up move (by the volume the
+# surface rebuilt from the face centres sweeps) is not zero; nu 0.01 (the
+# tutorial's commented value) instead of 0, for the must-fail control.
+# 10 steps.
 c=$WORK/sloshing2D
 newCase "$TUT/incompressible/pimpleFoam/laminar/sloshing2D" "$c"
 rm -rf "$c/makeWave"
@@ -2478,8 +2481,20 @@ fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
 fd -entry value -set "(0.5 -1 0)" "$c/constant/g"
 sed -i 's/^nu .*/nu              [0 2 -1 0 0 0 0] 0.01;/' "$c/constant/transportProperties"
-(cd "$c" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
-    { echo "sloshing2D: mesh generation failed"; exit 1; }
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "sloshing2D: blockMesh failed"; exit 1; }
+python3 - "$c/constant/polyMesh/points" <<'PY'
+import math, re, sys
+p = sys.argv[1]
+s = open(p).read()
+b = s.index('}') + 1
+m = re.search(r'\n(\d+)\s*\n\(', s[b:])
+head, body = s[:b + m.start()], s[b + m.end() - 1:]
+pts = [tuple(float(v) for v in t.split()) for t in re.findall(r'\(([^()]*)\)', body)]
+out = [head, '', str(len(pts)), '(']
+out += ['(%.17g %.17g %.17g)' % (x, y + y * 0.01 * math.cos(math.pi * x), z) for x, y, z in pts]
+open(p, 'w').write('\n'.join(out) + '\n)\n')
+PY
+(cd "$c" && makeFaMesh > log.makeFaMesh 2>&1) || { echo "sloshing2D: makeFaMesh failed"; exit 1; }
 cases+=("sloshing2D pimpleFoam velaPimple 0.2 U p phi meshPhi Us")
 tolerance[sloshing2D]=1e-9
 
