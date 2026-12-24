@@ -226,7 +226,7 @@ jobs:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
       - name: Install OpenFOAM
-        timeout-minutes: 30  # ci/install-openfoam.sh retries a stuck mirror itself
+        timeout-minutes: 55  # ci/install-openfoam.sh retries a stuck mirror itself
         run: |
           ci/install-openfoam.sh
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
@@ -312,7 +312,7 @@ jobs:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
       - name: Install OpenFOAM
-        timeout-minutes: 30  # ci/install-openfoam.sh retries a stuck mirror itself
+        timeout-minutes: 55  # ci/install-openfoam.sh retries a stuck mirror itself
         run: |
           ci/install-openfoam.sh
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
@@ -381,7 +381,7 @@ jobs:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
       - name: Install OpenFOAM
-        timeout-minutes: 30  # ci/install-openfoam.sh retries a stuck mirror itself
+        timeout-minutes: 55  # ci/install-openfoam.sh retries a stuck mirror itself
         run: |
           ci/install-openfoam.sh
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
@@ -453,7 +453,7 @@ jobs:
           path: ~/apt-archives
           key: openfoam-debs-ubuntu-24.04-v1
       - name: Install OpenFOAM
-        timeout-minutes: 30  # ci/install-openfoam.sh retries a stuck mirror itself
+        timeout-minutes: 55  # ci/install-openfoam.sh retries a stuck mirror itself
         run: |
           ci/install-openfoam.sh
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
