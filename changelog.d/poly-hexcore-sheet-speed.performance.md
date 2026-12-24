@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: the sheet-edge and sharp-edge steps of the cut skip faces with no sheet crossing and look up nearby surface triangles once per cube, point numbers of uncut cubes are looked up in parallel, and the overlapping-parts table no longer stores fluid points. The 3.6M-cell LES motorBike meshes in about 195 s instead of 250-300 s; meshes are unchanged.

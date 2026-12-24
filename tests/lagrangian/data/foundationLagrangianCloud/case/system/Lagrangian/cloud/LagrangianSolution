@@ -1,0 +1,10 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      LagrangianSolution;
+}
+
+maxTimeStepFraction 0.3;
+maxCellLengthScaleFraction 0.3;
+nCorrectors 0;

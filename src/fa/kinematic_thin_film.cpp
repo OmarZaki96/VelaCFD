@@ -107,6 +107,21 @@ struct KinematicThinFilm::Impl {
     double distMin = 0, distMax = 0, distMu = 0, distSigma = 1;
     lagrangian::CloudRandom rnd{0};
     std::vector<P3> lastForce, lastGradAlpha;
+    // Cloud coupling: the parcels' sources since the last step (per area
+    // face), their rates (rhoSp, USp, pnSp) and the injection's transfers.
+    std::vector<double> massSource, pnSource, rhoSp, pnSp;
+    std::vector<P3> momentumSource, USp;
+    std::vector<double> cloudMassTrans, cloudDiameterTrans;
+    // Injection: filmSeparation with the OwenRyley model.
+    bool separation = false;
+    double fThreshold = 1e-8, definedPatchRadii = 0, minHbyR1 = 0, minInvR1 = 5;
+    std::vector<T33> gradNHat;  // fac::grad(faceAreaNormals), internal values
+    // faOptions limitHeight (selectionMode all), in the file's order.
+    struct LimitHeight {
+        std::string name;
+        double max = 0;
+    };
+    std::vector<LimitHeight> limitHeights;
 
     AreaField<double> calculated(const std::string& name, const io::DimensionSet& d) const {
         return AreaField<double>(*mesh, name, d, 0.0);
@@ -130,6 +145,10 @@ struct KinematicThinFilm::Impl {
     }
 
     void readModel(const io::Dictionary& dict);
+    void readFaOptions(const std::string& dataDir, const io::ParseOptions& po);
+    void correctLimitHeight();
+    std::vector<T33> gradFaceNormals() const;
+    std::vector<double> separatedMassRatio() const;
     void correctThermoFields();
     void computePf(bool correct);
     std::vector<double> laplacianH() const;
@@ -139,9 +158,17 @@ struct KinematicThinFilm::Impl {
     void evolve(const std::vector<P3>& minusSnGradU, double deltaT);
 };
 
+namespace {
+std::vector<const KinematicThinFilm*>& filmRegistry() {
+    static std::vector<const KinematicThinFilm*> films;
+    return films;
+}
+}  // namespace
+
 KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::string& startTime,
                                      const io::Dictionary& dict, const std::string& where)
     : d_(std::make_unique<Impl>()) {
+    filmRegistry().push_back(this);
     Impl& s = *d_;
     s.where = where;
     io::ParseOptions po;
@@ -193,6 +220,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         s.g = gd.get<P3>("value");
     }
     s.readModel(dict);
+    s.readFaOptions(dataDir, po);
 
     // Schemes and solvers.
     const std::string hN = "hf_" + s.region, uN = "Uf_" + s.region;
@@ -281,9 +309,73 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         s.setAll(s.Tf, [&](std::size_t) { return T0; }, [&](std::size_t, std::size_t) { return T0; });
     }
     s.correctThermoFields();
+    const std::size_t nf = s.h.internal.size();
+    for (std::vector<double>* v :
+         {&s.massSource, &s.pnSource, &s.rhoSp, &s.pnSp, &s.cloudMassTrans, &s.cloudDiameterTrans})
+        v->assign(nf, 0.0);
+    s.momentumSource.assign(nf, P3{0, 0, 0});
+    s.USp.assign(nf, P3{0, 0, 0});
+    // rhoSp, USp and pnSp are relaxed (areaField::relax) with field factors.
+    if (const io::Entry* r = s.faSolution.findEntry("relaxationFactors"); r && r->isDict()) {
+        const io::Dictionary* d = &r->dict();
+        const io::Entry* f = d->findEntry("fields");
+        if (f && f->isDict()) d = &f->dict();
+        for (const char* k : {"rhoSp", "USp", "pnSp"})
+            if (d->found(k)) io::refuse(kApp, where + ": faSolution relaxation of " + k);
+        if (f && f->isDict() && d->found("default"))
+            io::refuse(kApp, where + ": faSolution field relaxation default (it relaxes rhoSp, USp and pnSp)");
+    }
+    if (s.separation) {
+        if (mag(s.g) < 1.0e-150)
+            throw std::runtime_error(where + ": OwenRyley: Gravitational acceleration must be non-zero.");
+        s.gradNHat = s.gradFaceNormals();
+    }
 }
 
-KinematicThinFilm::~KinematicThinFilm() = default;
+KinematicThinFilm::~KinematicThinFilm() {
+    auto& films = filmRegistry();
+    films.erase(std::remove(films.begin(), films.end(), this), films.end());
+}
+
+const std::vector<const KinematicThinFilm*>& KinematicThinFilm::instances() { return filmRegistry(); }
+
+void KinematicThinFilm::unlist() {
+    auto& films = filmRegistry();
+    films.erase(std::remove(films.begin(), films.end(), this), films.end());
+}
+
+double KinematicThinFilm::courantNumber(double deltaT) const {
+    const Impl& s = *d_;
+    const FaMesh& m = *s.mesh;
+    double co = 0;
+    bool any = false;
+    for (std::size_t e = 0; e < s.phif.size(); ++e) {
+        const double v = (m.deltaCoeffs[e] * std::abs(s.phif[e])) / m.magLe[e];
+        co = any ? std::max(co, v) : v;
+        any = true;
+    }
+    return co * deltaT;
+}
+
+void KinematicThinFilm::addSources(std::size_t face, double mass, const P3& momentum, double pressure) {
+    Impl& s = *d_;
+    if (face >= s.massSource.size()) throw std::logic_error(s.where + ": addSources: no area face");
+    s.massSource[face] += mass;
+    s.pnSource[face] += pressure;
+    s.momentumSource[face] = s.momentumSource[face] + momentum;
+}
+const std::vector<double>& KinematicThinFilm::cloudMassTrans() const { return d_->cloudMassTrans; }
+const std::vector<double>& KinematicThinFilm::cloudDiameterTrans() const { return d_->cloudDiameterTrans; }
+const std::vector<double>& KinematicThinFilm::h() const { return d_->h.internal; }
+const std::vector<P3>& KinematicThinFilm::Uf() const { return d_->Uf.internal; }
+const std::vector<double>& KinematicThinFilm::rho() const { return d_->rho.internal; }
+std::vector<double> KinematicThinFilm::Tf() const { return d_->Tf.internal; }
+std::vector<double> KinematicThinFilm::Cp() const {
+    const Impl& s = *d_;
+    std::vector<double> c(s.Tf.internal.size());
+    for (std::size_t i = 0; i < c.size(); ++i) c[i] = s.liquidView.Cp(s.pRef, s.Tf.internal[i], s.X.data());
+    return c;
+}
 
 void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     for (const char* k :
@@ -320,11 +412,26 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     if (shear != "simple") io::refuse(kApp, where + ": film shearStress " + shear + " (simple only)");
     Cf = tc.get<double>("Cf");
     if (tc.found("rho")) (void)tc.get<std::string>("rho");
-    // Injection: none.
+    // Injection (injectionModelList): filmSeparation (OwenRyley) or none;
+    // the coefficients of unlisted models are not read.
     const io::Entry* inj = dict.findEntry("injectionModels");
     if (!inj) throw std::runtime_error(where + ": missing entry 'injectionModels'");
-    if (const std::vector<std::string> models = dict.get<std::vector<std::string>>("injectionModels"); !models.empty())
-        io::refuse(kApp, where + ": film injectionModels (" + models.front() + ")");
+    for (const std::string& im : dict.get<std::vector<std::string>>("injectionModels")) {
+        if (im != "filmSeparation") io::refuse(kApp, where + ": film injectionModel " + im + " (filmSeparation only)");
+        if (separation) io::refuse(kApp, where + ": film injectionModel filmSeparation listed twice");
+        separation = true;
+        const io::Dictionary& c = dict.subDict("filmSeparationCoeffs");
+        const std::string model = c.get<std::string>("model");
+        if (model != "OwenRyley") io::refuse(kApp, where + ": filmSeparation model " + model + " (OwenRyley only)");
+        fThreshold = c.getOrDefault<double>("fThreshold", 1e-8);
+        definedPatchRadii = c.getOrDefault<double>("definedPatchRadii", 0.0);
+        minHbyR1 = c.getOrDefault<double>("deltaByR1Min", 0.0);
+        minInvR1 = c.getOrDefault<double>("minInvR1", 5.0);
+        (void)c.getOrDefault<bool>("log", true);
+    }
+    for (const char* k : {"filmSeparationCoeffs", "BrunDrippingInjectionCoeffs"})
+        if (const io::Entry* e = dict.findEntry(k); e && !(separation && std::string(k) == "filmSeparationCoeffs"))
+            markUsedTree(*e);
     // Forces.
     const std::vector<std::string> forces = dict.get<std::vector<std::string>>("forces");
     for (const std::string& f : forces) {
@@ -355,6 +462,62 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     }
 }
 
+// fa::options (constant/faOptions, else system/faOptions; the entries of
+// `options` when given): limitHeight with selectionMode all. Every option
+// acts on the film whatever its `region`; one on another h field is read
+// and never applied.
+void KinematicThinFilm::Impl::readFaOptions(const std::string& dataDir, const io::ParseOptions& po) {
+    std::string path = dataDir + "/constant/faOptions";
+    if (!io::fileExists(path)) path = dataDir + "/system/faOptions";
+    if (!io::fileExists(path)) return;
+    static thread_local io::Dictionary file;
+    file = io::readDictionary(path, po);
+    io::notices().watch(file, path);
+    const io::Dictionary* opts = &file;
+    if (const io::Entry* e = file.findEntry("options"); e && e->isDict()) opts = &e->dict();
+    const std::string hName = "hf_" + region;
+    for (const std::string& name : opts->keys()) {
+        const io::Entry* e = opts->findEntry(name);
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.get<std::string>("type");
+        if (type != "limitHeight")
+            io::refuse(kApp, path + ": faOption " + name + " type " + type + " (limitHeight only)");
+        (void)d.get<std::string>("region");
+        const bool on = d.getOrDefault<bool>("active", true);
+        const io::Dictionary& c = d.found(type + "Coeffs") ? d.subDict(type + "Coeffs") : d;
+        const std::string mode = c.get<std::string>("selectionMode");
+        if (mode != "all") io::refuse(kApp, path + ": faOption " + name + " selectionMode " + mode + " (all only)");
+        if (c.found("timeStart")) io::refuse(kApp, path + ": faOption " + name + " timeStart/duration");
+        const std::string h = c.getOrDefault<std::string>("h", "h");
+        const double max = c.get<double>("max");
+        if (on && h == hName) limitHeights.push_back(LimitHeight{name, max});
+    }
+}
+
+// fa::limitHeight::correct(h) for each option: values above max scaled down
+// to it (internal values, and the boundary values of patches that do not
+// fix the value), then the boundary conditions re-evaluated if any was.
+void KinematicThinFilm::Impl::correctLimitHeight() {
+    for (const LimitHeight& o : limitHeights) {
+        bool any = false;
+        for (double& v : h.internal)
+            if (v > o.max) {
+                v *= o.max / std::max(v, kSmall);
+                any = true;
+            }
+        for (auto& pfld : h.bf) {
+            if (pfld.kind == BcKind::FixedValue) continue;
+            for (double& v : pfld.value)
+                if (v > o.max) {
+                    v *= o.max / std::max(v, kSmall);
+                    any = true;
+                }
+        }
+        if (any) h.evaluate();
+    }
+}
+
 // liquidFilmModel::correctThermoFields: the liquid's properties at (pRef,
 // Tf) on faces and boundary edges, then pf = rho gn h - sigma laplacian(h).
 void KinematicThinFilm::Impl::correctThermoFields() {
@@ -381,9 +544,14 @@ void KinematicThinFilm::Impl::computePf(bool correct) {
     const FaMesh& m = *mesh;
     const std::vector<double> lap = laplacianH();
     const std::vector<double> lapN = m.neighbourValues(lap);
+    // In the PIMPLE loop (correct): + pnSp + ppf (ppf = 0: no gas pressure).
+    const bool withSp = correct && !pnSp.empty();
     setAll(
         pf,
-        [&](std::size_t i) { return rho.internal[i] * gn.internal[i] * h.internal[i] - sigma.internal[i] * lap[i]; },
+        [&](std::size_t i) {
+            const double v = rho.internal[i] * gn.internal[i] * h.internal[i] - sigma.internal[i] * lap[i];
+            return withSp ? v + pnSp[i] : v;
+        },
         [&](std::size_t p, std::size_t i) {
             const std::size_t e = pf.edgeOf(p, i);
             const double l = pf.coupled(p) ? lapN[e] : lap[static_cast<std::size_t>(m.owner[e])];
@@ -467,6 +635,17 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
     const std::size_t ne = static_cast<std::size_t>(m.nEdges());
     h.oldInternal = h.internal;
     Uf.oldInternal = Uf.internal;
+    // liquidFilmModel::preEvolveRegion: the cloud transfers zeroed, the
+    // parcels' sources per area and time step, divided by rho.
+    std::fill(cloudMassTrans.begin(), cloudMassTrans.end(), 0.0);
+    std::fill(cloudDiameterTrans.begin(), cloudDiameterTrans.end(), 0.0);
+    for (std::size_t i = 0; i < nf; ++i) {
+        const double rAreaDeltaT = 1.0 / dt / m.S[i];
+        const double f = rAreaDeltaT / rho.internal[i];
+        rhoSp[i] = massSource[i] * f;
+        USp[i] = momentumSource[i] * f;
+        pnSp[i] = pnSource[i] * f;
+    }
     // gs = g - ns (ns & g)
     std::vector<P3> gs(nf);
     for (std::size_t i = 0; i < nf; ++i) gs[i] = g - m.Nf[i] * dot(m.Nf[i], g);
@@ -493,6 +672,7 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
                 const std::vector<P3> f = contactForce();
                 for (std::size_t i = 0; i < nf; ++i) su[i] = su[i] + f[i];
             }
+            for (std::size_t i = 0; i < nf; ++i) su[i] = su[i] + USp[i];
             UsEqn.addSp(sp);
             UsEqn.addEqSu(su);
         }
@@ -539,8 +719,10 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
             for (int nFilm = 1; nFilm <= nFilmCorr; ++nFilm) {
                 FaMatrix<double> hEqn = famDdtEuler(h, dt);
                 hEqn += famDiv(phif, h, convectionWeights(divH, phif, h));
+                hEqn.addEqSu(rhoSp);
                 hEqn.relax(alphaH);
                 (void)hEqn.solve(hControls);
+                correctLimitHeight();
                 if (nFilm == nFilmCorr) phi2s = hEqn.flux();
             }
             // h = max(h, h0): internal values and the boundary values of the
@@ -564,8 +746,123 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
             }
         }
     }
-    // postEvolveRegion: liquid properties and pf again.
+    // liquidFilmModel::postEvolveRegion: the injection on the available
+    // mass (filmSeparation: all of it where the film separates, as drops
+    // of the film's thickness), the sources reset; then the liquid
+    // properties and pf again.
+    if (separation) {
+        const std::vector<double> ratio = separatedMassRatio();
+        for (std::size_t i = 0; i < nf; ++i) {
+            const double available = (h.internal[i] - h0) * rho.internal[i] * m.S[i];
+            cloudMassTrans[i] = ratio[i] * available;
+            cloudDiameterTrans[i] = ratio[i] * h.internal[i];
+        }
+    }
+    std::fill(massSource.begin(), massSource.end(), 0.0);
+    std::fill(pnSource.begin(), pnSource.end(), 0.0);
+    std::fill(momentumSource.begin(), momentumSource.end(), P3{0, 0, 0});
     correctThermoFields();
+}
+
+// fac::grad(faceAreaNormals) (Gauss linear: the normals interpolated to
+// the edges through the edge transformations, Le (x) n integrated, the
+// surface-normal part removed): internal values.
+std::vector<T33> KinematicThinFilm::Impl::gradFaceNormals() const {
+    const FaMesh& m = *mesh;
+    AreaField<P3> n(m, "faceAreaNormals", dimsOf({}), P3{0, 0, 0}, BcKind::Calculated);
+    n.internal = m.Nf;
+    for (std::size_t p = 0; p < n.bf.size(); ++p)
+        for (std::size_t i = 0; i < n.bf[p].value.size(); ++i) {
+            const std::size_t e = n.edgeOf(p, i);
+            n.bf[p].value[i] = n.coupled(p) ? m.nbrNf[e] : m.Ne[e];
+        }
+    const EdgeField<P3> ne = interpolate(n);
+    const std::size_t nf = m.Nf.size();
+    std::vector<T33> g(nf, T33{0, 0, 0, 0, 0, 0, 0, 0, 0});
+    const auto outer = [](const P3& a, const P3& b) {
+        return T33{a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1],
+                   a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]};
+    };
+    const auto add = [](T33& a, const T33& b, double sgn) {
+        for (int k = 0; k < 9; ++k) a[k] = sgn > 0 ? a[k] + b[k] : a[k] - b[k];
+    };
+    const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
+    for (std::size_t e = 0; e < ne.size(); ++e) {
+        const T33 t = outer(m.Le[e], ne[e]);
+        add(g[static_cast<std::size_t>(m.owner[e])], t, 1);
+        if (e < ni) add(g[static_cast<std::size_t>(m.neighbour[e])], t, -1);
+    }
+    for (std::size_t i = 0; i < nf; ++i) {
+        for (double& v : g[i]) v = v / m.S[i];
+        // gGrad -= n*(n & gGrad)
+        const P3& ni3 = m.Nf[i];
+        const P3 nG{ni3[0] * g[i][0] + ni3[1] * g[i][3] + ni3[2] * g[i][6],
+                    ni3[0] * g[i][1] + ni3[1] * g[i][4] + ni3[2] * g[i][7],
+                    ni3[0] * g[i][2] + ni3[1] * g[i][5] + ni3[2] * g[i][8]};
+        const T33 c = outer(ni3, nG);
+        add(g[i], c, -1);
+    }
+    return g;
+}
+
+// filmSeparationModels::OwenRyleyModel::separatedMassRatio: 1 where the
+// net force on the film (inertia, gravity across a curved film, surface
+// tension) plus fThreshold is negative.
+std::vector<double> KinematicThinFilm::Impl::separatedMassRatio() const {
+    const FaMesh& m = *mesh;
+    const std::size_t nf = h.internal.size();
+    constexpr double rootVSmall = 1.0e-150;
+    std::vector<P3> UHat(nf);
+    for (std::size_t i = 0; i < nf; ++i) UHat[i] = Uf.internal[i] / (mag(Uf.internal[i]) + rootVSmall);
+    // calcInvR1: UHat & (UHat & -gradNHat).
+    std::vector<double> invR1(nf);
+    for (std::size_t i = 0; i < nf; ++i) {
+        const T33& G = gradNHat[i];
+        const P3& u = UHat[i];
+        const P3 w{u[0] * -G[0] + u[1] * -G[3] + u[2] * -G[6], u[0] * -G[1] + u[1] * -G[4] + u[2] * -G[7],
+                   u[0] * -G[2] + u[1] * -G[5] + u[2] * -G[8]};
+        invR1[i] = dot(u, w);
+        if (definedPatchRadii > 0) invR1[i] = 1.0 / std::max(1e-6, definedPatchRadii);
+        if (std::fabs(invR1[i]) < 1e-6) invR1[i] = -1;
+    }
+    // calcCosAngle: per face, -gHat & UHat of the neighbour across its edge
+    // of largest outgoing flux phi2s.
+    const P3 gHat = normalised(g);
+    const P3 mgHat = -gHat;
+    std::vector<double> phiMax(nf, -1.0e15), cosAngle(nf, 0.0);
+    for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e) {
+        const std::size_t o = static_cast<std::size_t>(m.owner[e]), n = static_cast<std::size_t>(m.neighbour[e]);
+        const double phiEdge = phi2s[e];
+        if (phiEdge > phiMax[o]) {
+            phiMax[o] = phiEdge;
+            cosAngle[o] = dot(mgHat, UHat[n]);
+        }
+        if (-phiEdge > phiMax[n]) {
+            phiMax[n] = -phiEdge;
+            cosAngle[n] = dot(mgHat, UHat[o]);
+        }
+    }
+    for (std::size_t i = 0; i < nf; ++i) {
+        cosAngle[i] *= pos(invR1[i]);
+        cosAngle[i] = std::min(std::max(cosAngle[i], -1.0), 1.0);
+    }
+    // netForce
+    const double magG = mag(g);
+    std::vector<double> ratio(nf, 0.0);
+    for (std::size_t i = 0; i < nf; ++i) {
+        double Fnet = 0;
+        if (invR1[i] > minInvR1 && h.internal[i] * invR1[i] > minHbyR1) {
+            const double R1 = 1.0 / (invR1[i] + rootVSmall);
+            const double R2 = R1 + h.internal[i];
+            const double magSqrU = dot(Uf.internal[i], Uf.internal[i]);
+            const double Fi = -4.0 / 3.0 * h.internal[i] * rho.internal[i] * magSqrU * invR1[i];
+            const double Fb = -0.5 * rho.internal[i] * magG * invR1[i] * (R1 * R1 - R2 * R2) * cosAngle[i];
+            const double Fs = sigma.internal[i] / R2;
+            Fnet = Fi + Fb + Fs;
+        }
+        if (Fnet + fThreshold < 0) ratio[i] = 1;
+    }
+    return ratio;
 }
 
 const FaMesh& KinematicThinFilm::mesh() const { return *d_->mesh; }

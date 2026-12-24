@@ -1,0 +1,123 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "constant/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+9
+(
+    leftWall
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          50;
+        startFace       4419;
+    }
+    rightWall
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          50;
+        startFace       4469;
+    }
+    lowerWall
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          62;
+        startFace       4519;
+    }
+    atmosphere
+    {
+        type            patch;
+        nFaces          46;
+        startFace       4581;
+    }
+    defaultFaces
+    {
+        type            empty;
+        inGroups        1(empty);
+        nFaces          4536;
+        startFace       4627;
+    }
+    coupled_half0
+    {
+        type            cyclicACMI;
+        inGroups        2(cyclicACMI cyclicFaces);
+        nFaces          13;
+        startFace       9163;
+        matchTolerance  0.0001;
+        transform       unknown;
+        neighbourPatch  coupled_half1;
+        AMIMethod       faceAreaWeightAMI;
+        requireMatch    0;
+        restartUncoveredSourceFace 1;
+        nonOverlapPatch wall_block;
+        scale
+        {
+            type            coded;
+            code            #{
+                        const vector axis(0, 1, 0);
+                        const polyPatch& pp = this->patch();
+                        const scalar tm = this->time().value();
+                        const scalarField Fy(pp.faceCentres() & axis);
+                        auto tv = tmp<scalarField>::New(pp.size(), Zero);
+                        auto& v = tv.ref();
+                        if (tm > 0.0055)
+                        {
+                            forAll(Fy, i)
+                            {
+                                if(Fy[i] > 0.07 && Fy[i] < 0.1)
+                                {
+                                    v[i] = 1.0;
+                                }
+                            }
+                        }
+                        return tv;
+
+                    #};
+        }
+    }
+    coupled_half1
+    {
+        type            cyclicACMI;
+        inGroups        2(cyclicACMI cyclicFaces);
+        nFaces          13;
+        startFace       9176;
+        matchTolerance  0.0001;
+        transform       unknown;
+        neighbourPatch  coupled_half0;
+        AMIMethod       faceAreaWeightAMI;
+        requireMatch    0;
+        restartUncoveredSourceFace 1;
+        nonOverlapPatch wall_block2;
+    }
+    wall_block
+    {
+        type            symmetry;
+        inGroups        2(symmetry cyclicFaces);
+        nFaces          13;
+        startFace       9189;
+    }
+    wall_block2
+    {
+        type            symmetry;
+        inGroups        2(symmetry cyclicFaces);
+        nFaces          13;
+        startFace       9202;
+    }
+)
+
+// ************************************************************************* //

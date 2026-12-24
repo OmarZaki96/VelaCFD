@@ -165,7 +165,8 @@ from the [applications table](features.md#applications)). Results agree to
 the tolerances the gates state, but they are not bit-identical, because:
 
 - Linear solvers are the GPU equivalents of OpenFOAM's: `PBiCG` runs as
-  `PBiCGStab`, `PPCG` as `PCG`, and `DIC`/`DILU` preconditioners and
+  `PBiCGStab` only across cyclic or processor interfaces, `PPCG` as `PCG`,
+  and `DIC`/`DILU` preconditioners and
   Gauss-Seidel smoothers use a multicolour ordering, so iteration counts
   differ slightly. GAMG uses its own agglomeration. Converged solutions
   agree; residual histories are close but not identical. See

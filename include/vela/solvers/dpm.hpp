@@ -62,6 +62,12 @@ public:
 protected:
     void correctPhiContinuityErrors() override { continuityErrorsDPM(); }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override;
+    // OpenFOAM 13 cloud-function fields (<cloud>:alpha, <cloud>:massFlux,
+    // ...) as registered fields, refreshed after every evolve.
+    void updateCloudFunctionFields();
+    std::vector<std::unique_ptr<fv::volScalarField>> cloudFnCells_;
+    std::vector<std::unique_ptr<fv::surfaceScalarField>> cloudFnFaces_;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};
         return {};
