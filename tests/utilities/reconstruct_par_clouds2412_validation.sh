@@ -19,6 +19,9 @@
 #            rewritten in v2412's binary layout (clouds_to_binary2412.py),
 #            plus a second cloud without particles (as parallel collision
 #            runs leave a referredParticleCloud): both written in binary
+#   redecompose  the reconstructed binary case decomposed again
+#            (decomposePar -time 0.1): binary clouds, the empty cloud and the
+#            DimensionedFields on each processor
 # Must-fail control: the select run without -lagrangianFields must FAIL
 # (it writes every field).
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -133,6 +136,20 @@ recon() {  # case, args...
         (cd "$d" && "$BUILD/vela" reconstructPar "$@" > log.reconstructPar 2>&1)
     fi
 }
+redecompose() {  # case
+    rm -rf "$1"/processor*
+    if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+        (cd "$1" && decomposePar -time 0.1 > log.decomposePar 2>&1)
+    else
+        (cd "$1" && "$BUILD/vela" decomposePar -time 0.1 > log.decomposePar 2>&1)
+    fi
+}
+# The processor files of the redecomposed case (one stream: name, then the
+# file from FoamFile on).
+procfiles() {
+    (cd "$1" && for f in $(find processor*/0.1 -type f | grep -v /uniform/ | sort); do
+        echo "== $f"; sed -n '/^FoamFile/,$p' "$f"; done)
+}
 
 # The written forms from FoamFile on (time directory files), and the log
 # from the first time on.
@@ -144,7 +161,7 @@ lagrangian/referredParticleCloud/collisionRecordsPairAccessed"
 listing() { (cd "$1/0.1" && find . -type f | grep -v '^./uniform' | sort); }
 logbody() { sed -n '/^Time = /,$p' "$1/log.reconstructPar"; }
 
-rm -rf "$WORK/all" "$WORK/select" "$WORK/control" "$WORK/binary"
+rm -rf "$WORK/all" "$WORK/select" "$WORK/control" "$WORK/binary" "$WORK/redecompose"
 make_case "$WORK/all"
 cp -r "$WORK/all" "$WORK/select"
 cp -r "$WORK/all" "$WORK/control"
@@ -152,6 +169,8 @@ cp -r "$WORK/all" "$WORK/binary"
 sed -i 's/^writeFormat ascii;/writeFormat binary;/' "$WORK/binary/system/controlDict"
 python3 "$HERE/clouds_to_binary2412.py" "$WORK/binary"
 recon "$WORK/binary"
+cp -r "$WORK/binary" "$WORK/redecompose"
+redecompose "$WORK/redecompose"
 recon "$WORK/all"
 recon "$WORK/select" -lagrangianFields '(d collisionRecordsWallPRel)'
 recon "$WORK/control"
@@ -165,6 +184,7 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         listing "$WORK/$m" | gzip -9n > "$REF/$m/listing.gz"
         logbody "$WORK/$m" | gzip -9n > "$REF/$m/log.gz"
     done
+    procfiles "$WORK/redecompose" | gzip -9n > "$REF/redecompose.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -185,8 +205,9 @@ fail=0
 compare "$WORK/all" all || fail=1
 compare "$WORK/select" select || fail=1
 compare "$WORK/binary" binary || fail=1
+cmp -s <(procfiles "$WORK/redecompose") <(zcat "$REF/redecompose.gz") || { echo "  redecompose: the processor files differ"; fail=1; }
 [ $fail = 0 ] || { echo "reconstruct_par_clouds2412_validation.sh: FAIL"; exit 1; }
-echo "all, select and binary match v2412"
+echo "all, select, binary and redecompose match v2412"
 if compare "$WORK/control" select > /dev/null; then
     echo "FAIL: the control (no -lagrangianFields) matched the select reference"; exit 1
 fi

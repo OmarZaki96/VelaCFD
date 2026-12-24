@@ -507,7 +507,10 @@ binary layout; several clouds are reconstructed in directory order, and
 a cloud without particles (the referredParticleCloud of a parallel
 collision run) is written empty, as v2412 does (its coordinates and
 positions only with a collated or masterUncollated file handler). decomposePar splits the
-compact field fields too. DimensionedFields (`vol<Type>Field::Internal`) are written with
+compact field fields too, binary clouds and several clouds (a processor
+without particles of a cloud gets no directory for it), and on v2412 cases
+it decomposes DimensionedFields (such as a cloud's `kinematicCloud:UCoeff`)
+as well. DimensionedFields (`vol<Type>Field::Internal`) are written with
 one blank line after the dimensions, as v2412. Area fields are put in place by each
 processor's face and edge addressing (patch types fixedValue, calculated,
 zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
