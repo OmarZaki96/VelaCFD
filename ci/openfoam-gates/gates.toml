@@ -2089,6 +2089,13 @@ script = "tests/solvers/internal_value_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "v2412CoupledEpsilon"
+title = "v2412 kEpsilon decomposed: epsilon's processor values after the wall functions, vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/solvers/v2412_coupled_epsilon_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"

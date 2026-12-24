@@ -1951,8 +1951,10 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     // Decomposed runs (v1912): epsilon's processor values stay those of its
     // last evaluation while the wall function changes the wall cells, so
     // the epsilon equation (convection limiter, gradients) sees the old
-    // ones; solve() thaws them.
-    if (!foundation_ && !epsWallPatches_.empty()) {
+    // ones; solve() thaws them. v2412 evaluates the coupled patches after
+    // the wall function (evaluateCoupled<coupledFvPatch>), so there they
+    // are the new ones.
+    if (!foundation_ && !io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
         if (slots.size() > 0) epsilon_.freezeGhosts(slots);
     }
