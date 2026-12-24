@@ -4725,7 +4725,11 @@ decomposed run, each processor also writes the serial mesh's zone files and
 its part of `surfaceIndex`, and the processor addressing
 (`*ProcAddressing`) stays as the decomposition wrote it (v2412's
 `redistributePar -reconstruct` depends on that).
-`vela reconstructParMesh` reads v2412 collated processor data.
+`vela reconstructParMesh` reads v2412 collated processor data. A `-decomposeParDict` with method
+`ptscotch` (OpenFOAM's parallel Scotch, there for snappyHexMesh's own load
+balancing) is replaced by the case's `system/decomposeParDict` for that
+split, with a notice. `-profiling` is accepted; its timing report
+(`<time>/uniform/profiling`) is not written (an ignored notice).
 
 topoSet, checkMesh and patchSummary accept `-parallel` by running the
 serial utility on each rank's processor mesh (the files they write are

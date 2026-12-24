@@ -14,3 +14,7 @@
   / `maxMasterFileBufferSize=` are accepted (they only change write
   buffering). Both v2412 iglooWithFridges tutorials run their collated
   parallel snappyHexMesh with processor meshes identical to the serial route.
+- `snappyHexMesh -profiling` is accepted (no timing report), and with
+  `-parallel` a ptscotch `-decomposeParDict` falls back to the case's
+  `system/decomposeParDict`: v2412 pisoFoam/LES/motorBike's processor
+  meshes are identical to the serial route.

@@ -4728,6 +4728,20 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
                     fs::copy(e.path(), sp / t / e.path().filename(), fs::copy_options::recursive);
         }
         std::vector<std::string> dargs = {"-case", sp.string()};
+        // ptscotch (OpenFOAM's parallel Scotch, for snappyHexMesh's own
+        // load balancing): the processors are split again with the case's
+        // decomposeParDict, the one decomposePar made them with.
+        if (!decompDict.empty()) {
+            const fs::path dp = fs::path(decompDict).is_absolute() ? fs::path(decompDict) : root / decompDict;
+            const io::Dictionary dd = io::readDictionary(dp.string());
+            const std::string m = dd.get<std::string>(dd.found("decomposer") ? "decomposer" : "method");
+            if (m == "ptscotch") {
+                io::notices().approximated(dd, "method",
+                                           "ptscotch: -parallel decomposes the mesh again with system/"
+                                           "decomposeParDict (the processors' own decomposition method)");
+                decompDict.clear();
+            }
+        }
         if (!decompDict.empty()) {
             dargs.push_back("-decomposeParDict");
             dargs.push_back(fs::path(decompDict).is_absolute() ? decompDict : (root / decompDict).string());
@@ -4851,6 +4865,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 noOverwrite = true;
             else if (s == "-decomposeParDict")
                 value();  // read only in parallel runs (serial: method none)
+            else if (s == "-profiling")
+                io::notices().ignored("snappyHexMesh", "-profiling",
+                                      "the timing report (<time>/uniform/profiling) is not written");
             else if (s == "-fileHandler") {
                 const std::string h = value();
                 if (h != "uncollated") io::refuse(kTool, "-fileHandler " + h);
