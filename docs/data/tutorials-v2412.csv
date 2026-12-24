@@ -1,6 +1,6 @@
 tutorial,status,reason
 DNS/dnsFoam/boxTurb16,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
-IO/cavity_parProfiling,matches-next,
+IO/cavity_parProfiling,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 IO/fileHandler,matches,
 IO/fileHandler/machineA/fileHandler,matches,
 IO/systemCall,matches,
@@ -18,7 +18,7 @@ basic/laplacianFoam/multiWorld2/slab4,matches,
 basic/laplacianFoam/multiWorld2/top,matches,
 basic/laplacianFoam/twoBlocks-processorAgglom,matches,
 basic/overLaplacianDyMFoam/heatTransfer,matches,
-basic/overLaplacianDyMFoam/heatTransferFluxConservation1D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+basic/overLaplacianDyMFoam/heatTransferFluxConservation1D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 basic/overPotentialFoam/cylinder/cylinderAndBackground,matches,
 basic/overPotentialFoam/cylinder/cylinderMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
 basic/potentialFoam/cylinder,matches,
@@ -57,7 +57,7 @@ combustion/reactingFoam/laminar/counterFlowFlame2DLTS,matches,
 combustion/reactingFoam/laminar/counterFlowFlame2DLTS_GRI_TDAC,matches,
 combustion/reactingFoam/laminar/counterFlowFlame2D_GRI,matches,
 combustion/reactingFoam/laminar/counterFlowFlame2D_GRI_TDAC,matches,
-combustion/rhoReactingFoam/groundAbsorption,matches-next,
+combustion/rhoReactingFoam/groundAbsorption,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressible/acousticFoam/obliqueAirJet/main,runs-open,Runs; the difference from OpenFOAM is still being investigated.
 compressible/acousticFoam/obliqueAirJet/precursor,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 compressible/overRhoPimpleDyMFoam/twoSimpleRotors,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
@@ -66,7 +66,7 @@ compressible/overRhoSimpleFoam/hotCylinder/cylinderMesh,runs,"Runs; chemistry is
 compressible/rhoCentralFoam/LadenburgJet60psi,matches,
 compressible/rhoCentralFoam/biconic25-55Run35,openfoam-fails,OpenFOAM v2412's wedge-plane alignment check stops the run.
 compressible/rhoCentralFoam/forwardStep,matches,
-compressible/rhoCentralFoam/movingCone,matches-next,
+compressible/rhoCentralFoam/movingCone,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressible/rhoCentralFoam/obliqueShock,matches,
 compressible/rhoCentralFoam/shockTube,matches,
 compressible/rhoCentralFoam/wedge15Ma5,matches,
@@ -79,7 +79,7 @@ compressible/rhoPimpleFoam/RAS/angledDuct,matches,
 compressible/rhoPimpleFoam/RAS/angledDuctLTS,matches,
 compressible/rhoPimpleFoam/RAS/annularThermalMixer,matches,
 compressible/rhoPimpleFoam/RAS/cavity,matches,
-compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq,refused-next,Support is written and matches OpenFOAM; waiting for review.
+compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressible/rhoPimpleFoam/RAS/mixerVessel2D,matches,
 compressible/rhoPimpleFoam/RAS/squareBendLiq,matches,
 compressible/rhoPimpleFoam/laminar/helmholtzResonance,matches,
@@ -91,9 +91,9 @@ compressible/rhoPorousSimpleFoam/angledDuct/implicit,matches,
 compressible/rhoSimpleFoam/aerofoilNACA0012,matches,
 compressible/rhoSimpleFoam/angledDuctExplicitFixedCoeff,matches,
 compressible/rhoSimpleFoam/gasMixing/injectorPipe,matches,
-compressible/rhoSimpleFoam/squareBend,refused-next,Support is written and matches OpenFOAM; waiting for review.
-compressible/rhoSimpleFoam/squareBendLiq,refused-next,Support is written and matches OpenFOAM; waiting for review.
-compressible/rhoSimpleFoam/squareBendLiqNoNewtonian,matches-next,
+compressible/rhoSimpleFoam/squareBend,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+compressible/rhoSimpleFoam/squareBendLiq,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+compressible/rhoSimpleFoam/squareBendLiqNoNewtonian,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressible/sonicDyMFoam/movingCone,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 compressible/sonicFoam/RAS/nacaAirfoil,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 compressible/sonicFoam/RAS/prism,matches,
@@ -136,7 +136,7 @@ heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater,matches,
 heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeaterImplicit,matches,
 heatTransfer/chtMultiRegionFoam/windshieldCondensation,matches,
 heatTransfer/chtMultiRegionFoam/windshieldDefrost,matches,
-heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet,matches-next,
+heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater,matches,
 heatTransfer/chtMultiRegionSimpleFoam/heatExchanger,matches,
 heatTransfer/chtMultiRegionSimpleFoam/jouleHeatingSolid,matches,
@@ -237,15 +237,15 @@ incompressible/icoFoam/cavity/cavityGrade,matches,
 incompressible/icoFoam/cavity/cavityHighRe,matches,
 incompressible/icoFoam/cavityMappingTest,matches,
 incompressible/icoFoam/elbow,matches,
-incompressible/lumpedPointMotion/bridge/steady,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/lumpedPointMotion/bridge/steady,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/lumpedPointMotion/building/steady,matches,
 incompressible/nonNewtonianIcoFoam/offsetCylinder,matches,
 incompressible/overPimpleDyMFoam/cylinder/cylinderAndBackground,matches,
 incompressible/overPimpleDyMFoam/cylinder/cylinderMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
-incompressible/overPimpleDyMFoam/rotatingSquare,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/overPimpleDyMFoam/rotatingSquare,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/overPimpleDyMFoam/simpleRotor,matches,
-incompressible/overPimpleDyMFoam/twoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
-incompressible/overSimpleFoam/aeroFoil/aeroFoil_overset,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/overPimpleDyMFoam/twoSimpleRotors,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressible/overSimpleFoam/aeroFoil/aeroFoil_overset,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/overSimpleFoam/aeroFoil/aeroFoil_snappyHexMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
 incompressible/overSimpleFoam/aeroFoil/background_overset,matches,
 incompressible/overSimpleFoam/aeroFoil/background_snappyHexMesh,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
@@ -255,14 +255,14 @@ incompressible/pimpleFoam/LES/periodicHill/steadyState,matches,
 incompressible/pimpleFoam/LES/periodicHill/transient,matches,
 incompressible/pimpleFoam/LES/periodicPlaneChannel,matches,
 incompressible/pimpleFoam/LES/planeChannel/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
-incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase,matches-next,
+incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/pimpleFoam/LES/surfaceMountedCube/initChannel,matches,
 incompressible/pimpleFoam/LES/vortexShed,matches,
 incompressible/pimpleFoam/LES/wallMountedHump/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
 incompressible/pimpleFoam/RAS/TJunction,matches,
 incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTransport,matches,
 incompressible/pimpleFoam/RAS/TJunctionFan,matches,
-incompressible/pimpleFoam/RAS/TJunctionSwitching,matches-next,
+incompressible/pimpleFoam/RAS/TJunctionSwitching,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/pimpleFoam/RAS/axialTurbine_rotating_oneBlade,matches,
 incompressible/pimpleFoam/RAS/ellipsekkLOmega,matches,
 incompressible/pimpleFoam/RAS/oscillatingInletACMI2D,matches,
@@ -295,11 +295,11 @@ incompressible/porousSimpleFoam/angledDuct/implicit,matches,
 incompressible/porousSimpleFoam/straightDuctImplicit,matches,
 incompressible/shallowWaterFoam/squareBump,matches,
 incompressible/simpleFoam/T3A,matches,
-incompressible/simpleFoam/airFoil2D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+incompressible/simpleFoam/airFoil2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/simpleFoam/backwardFacingStep2D,matches,
 incompressible/simpleFoam/bump2D/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
 incompressible/simpleFoam/mixerVessel2D,matches,
-incompressible/simpleFoam/motorBike,matches-next,
+incompressible/simpleFoam/motorBike,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/simpleFoam/pipeCyclic,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 incompressible/simpleFoam/pitzDaily,matches,
 incompressible/simpleFoam/pitzDailyExptInlet,matches,
@@ -308,12 +308,12 @@ incompressible/simpleFoam/rotatingCylinders,runs,Runs; the difference is round-o
 incompressible/simpleFoam/rotorDisk,matches,
 incompressible/simpleFoam/simpleCar,matches,
 incompressible/simpleFoam/squareBend,matches,
-incompressible/simpleFoam/turbineSiting,matches-next,
+incompressible/simpleFoam/turbineSiting,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressible/simpleFoam/turbulentFlatPlate/setups.orig/common,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
 incompressible/simpleFoam/windAroundBuildings,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 lagrangian/DPMFoam/Goldschmidt,matches,
 lagrangian/MPPICDyMFoam/column,matches,
-lagrangian/MPPICDyMFoam/denseRotor2DAMI,matches-next,
+lagrangian/MPPICDyMFoam/denseRotor2DAMI,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 lagrangian/MPPICFoam/Goldschmidt,matches,
 lagrangian/MPPICFoam/column,matches,
 lagrangian/MPPICFoam/cyclone,matches,
@@ -325,10 +325,10 @@ lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState,matches,
 lagrangian/kinematicParcelFoam/drippingChair,runs,"Runs; too large to compare beyond the first steps, which match."
 lagrangian/kinematicParcelFoam/particleDrag/parcelInBox,matches,
 lagrangian/kinematicParcelFoam/pitzDailyWithSprinklers,matches,
-lagrangian/kinematicParcelFoam/spinningDisk,refused-next,Support is written and matches OpenFOAM; waiting for review.
+lagrangian/kinematicParcelFoam/spinningDisk,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 lagrangian/reactingHeterogenousParcelFoam/rectangularDuct,matches,
 lagrangian/reactingParcelFoam/airRecirculationRoom/steady,matches,
-lagrangian/reactingParcelFoam/airRecirculationRoom/transient,matches-next,
+lagrangian/reactingParcelFoam/airRecirculationRoom/transient,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 lagrangian/reactingParcelFoam/counterFlowFlame2DLTS,matches,
 lagrangian/reactingParcelFoam/cylinder,matches,
 lagrangian/reactingParcelFoam/filter,matches,
@@ -344,23 +344,23 @@ lagrangian/reactingParcelFoam/splashPanelFilm,runs,Runs; the difference is round
 lagrangian/reactingParcelFoam/verticalChannel,matches,
 lagrangian/reactingParcelFoam/verticalChannelLTS,openfoam-fails,OpenFOAM v2412 stops at the first time step.
 lagrangian/simpleReactingParcelFoam/verticalChannel,matches,
-lagrangian/sprayFoam/aachenBomb,refused-next,Support is written and matches OpenFOAM; waiting for review.
+lagrangian/sprayFoam/aachenBomb,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 lagrangian/uncoupledKinematicParcelDyMFoam/rotor2DAMI,matches,
 mesh/PDRblockMesh/box0,matches,
 mesh/blockMesh/mergePairs,matches,
-mesh/blockMesh/pipe,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/blockMesh/pipe,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/blockMesh/sphere,matches,
-mesh/blockMesh/sphere7,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/blockMesh/sphere7,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/blockMesh/sphere7ProjectedEdges,matches,
 mesh/blockMesh/spheroid7Projected,matches,
 mesh/blockMesh/spheroidProjected,matches,
-mesh/createPatch/TJunctionSwitching_createPatch,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/createPatch/TJunctionSwitching_createPatch/bottom,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/createPatch/TJunctionSwitching_createPatch/central,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/createPatch/TJunctionSwitching_createPatch/inlet,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/createPatch/TJunctionSwitching_createPatch/top,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/createPatch/TJunctionSwitching_createPatch,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/createPatch/TJunctionSwitching_createPatch/bottom,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/createPatch/TJunctionSwitching_createPatch/central,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/createPatch/TJunctionSwitching_createPatch/inlet,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/createPatch/TJunctionSwitching_createPatch/top,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/createPatch/multiRegionHeater_autoPatch,matches,
-mesh/extrudeMesh/faceZoneExtrusion,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/extrudeMesh/faceZoneExtrusion,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/extrudeMesh/polyline,matches,
 mesh/foamyHexMesh/blob,runs,Runs with VelaCFD's own mesher; meshes differ by design.
 mesh/foamyHexMesh/flange,not-a-case,Template folder that the tutorial's Allrun copies; not a case itself.
@@ -370,15 +370,15 @@ mesh/foamyQuadMesh/OpenCFD,not-a-case,Template folder that the tutorial's Allrun
 mesh/foamyQuadMesh/jaggedBoundary,runs,Runs with VelaCFD's own mesher; meshes differ by design.
 mesh/foamyQuadMesh/square,runs,Runs with VelaCFD's own mesher; meshes differ by design.
 mesh/moveDynamicMesh/SnakeRiverCanyon,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
-mesh/moveDynamicMesh/badMove,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/moveDynamicMesh/bendJunction,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/moveDynamicMesh/faceZoneBlock,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/moveDynamicMesh/relativeMotion/box2D_moveDynamicMesh,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/moveDynamicMesh/twistingColumn,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/moveDynamicMesh/badMove,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/moveDynamicMesh/bendJunction,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/moveDynamicMesh/faceZoneBlock,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/moveDynamicMesh/relativeMotion/box2D_moveDynamicMesh,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/moveDynamicMesh/twistingColumn,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/parallel/cavity,matches,
 mesh/parallel/filter,matches,
-mesh/polyDualMesh/missingCorner,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/polyDualMesh/missingCorner,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/refineMesh/refineFieldDirs,refused,"Not supported yet (application): refineMesh is not supported yet. Supported: icoUncoupledKinematicParcelDyMFoam, uncoupledKinemat"
 mesh/snappyHexMesh/addLayersToFaceZone,matches,
 mesh/snappyHexMesh/aerofoilNACA0012_directionalRefinement,matches,
@@ -386,13 +386,13 @@ mesh/snappyHexMesh/airfoilWithLayers,runs,Runs; the difference is round-off grow
 mesh/snappyHexMesh/block_with_curvature,matches,
 mesh/snappyHexMesh/distributedTriSurfaceMesh,not-checked,Too large to compare on the test machine.
 mesh/snappyHexMesh/flange,matches,
-mesh/snappyHexMesh/gap_detection,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/snappyHexMesh/insidePoints,refused-next,Support is written and matches OpenFOAM; waiting for review.
-mesh/snappyHexMesh/motorBike_leakDetection,matches-next,
+mesh/snappyHexMesh/gap_detection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/snappyHexMesh/insidePoints,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/snappyHexMesh/motorBike_leakDetection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/snappyHexMesh/opposite_walls,matches,
-mesh/snappyHexMesh/rotated_block,matches-next,
-mesh/snappyHexMesh/sphere_gapClosure,refused-next,Support is written and matches OpenFOAM; waiting for review.
+mesh/snappyHexMesh/rotated_block,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+mesh/snappyHexMesh/sphere_gapClosure,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 mesh/snappyHexMesh/sphere_multiRegion,matches,
 mesh/stitchMesh/simple-cube1,matches,
 multiphase/MPPICInterFoam/twoPhasePachuka,runs,"Runs; chemistry is tabulated with VelaCFD's own ISAT, so results agree approximately."
@@ -400,12 +400,12 @@ multiphase/cavitatingFoam/LES/throttle,runs,Runs; the difference is round-off gr
 multiphase/cavitatingFoam/LES/throttle3D,matches,
 multiphase/cavitatingFoam/RAS/throttle,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/compressibleInterDyMFoam/laminar/sloshingTank2D,matches,
-multiphase/compressibleInterDyMFoam/laminar/sphereDrop,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/compressibleInterDyMFoam/laminar/sphereDrop,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/compressibleInterFoam/laminar/climbingRod,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/compressibleInterFoam/laminar/depthCharge2D,matches,
 multiphase/compressibleInterFoam/laminar/depthCharge3D,matches,
 multiphase/compressibleInterFoam/laminar/waterCooler/fluid,matches,
-multiphase/compressibleInterFoam/laminar/waterCooler/solid,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/compressibleInterFoam/laminar/waterCooler/solid,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/compressibleInterIsoFoam/laminar/climbingRod,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/compressibleInterIsoFoam/laminar/depthCharge2D,matches,
 multiphase/compressibleInterIsoFoam/laminar/depthCharge3D,matches,
@@ -414,9 +414,9 @@ multiphase/driftFluxFoam/RAS/dahl,matches,
 multiphase/driftFluxFoam/RAS/mixerVessel2D,matches,
 multiphase/driftFluxFoam/RAS/tank3D,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/icoReactingMultiphaseInterFoam/evaporationMultiComponent,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
-multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent,matches-next,
-multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D,matches-next,
-multiphase/icoReactingMultiphaseInterFoam/oxideFormation,matches-next,
+multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/icoReactingMultiphaseInterFoam/oxideFormation,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/icoReactingMultiphaseInterFoam/poolEvaporation,refused,"Not supported yet (externalWallHeatFluxTemperature): patch left: supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only"
 multiphase/icoReactingMultiphaseInterFoam/poolEvaporationMultiComponent,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/icoReactingMultiphaseInterFoam/solidMelting2D,matches,
@@ -436,7 +436,7 @@ multiphase/interFoam/RAS/waterChannel,matches,
 multiphase/interFoam/RAS/weirOverflow,matches,
 multiphase/interFoam/laminar/capillaryRise,matches,
 multiphase/interFoam/laminar/damBreak/damBreak,matches,
-multiphase/interFoam/laminar/damBreakPermeable,matches-next,
+multiphase/interFoam/laminar/damBreakPermeable,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/interFoam/laminar/damBreakWithObstacle,matches,
 multiphase/interFoam/laminar/mixerVessel2D,matches,
 multiphase/interFoam/laminar/oscillatingBox,matches,
@@ -448,8 +448,8 @@ multiphase/interFoam/laminar/sloshingTank3D3DoF,matches,
 multiphase/interFoam/laminar/sloshingTank3D6DoF,matches,
 multiphase/interFoam/laminar/testTubeMixer,matches,
 multiphase/interFoam/laminar/vofToLagrangian/eulerianInjection,matches,
-multiphase/interFoam/laminar/vofToLagrangian/lagrangianDistributionInjection,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/interFoam/laminar/vofToLagrangian/lagrangianParticleInjection,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interFoam/laminar/vofToLagrangian/lagrangianDistributionInjection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/interFoam/laminar/vofToLagrangian/lagrangianParticleInjection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/interFoam/laminar/waves/cnoidal,matches,
 multiphase/interFoam/laminar/waves/irregularMultiDirection,matches,
 multiphase/interFoam/laminar/waves/mangroveInteraction,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
@@ -466,14 +466,14 @@ multiphase/interFoam/laminar/waves/waveMakerMultiPaddlePiston,runs,Runs; the dif
 multiphase/interFoam/laminar/waves/waveMakerPiston,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/interFoam/laminar/waves/waveMakerSolitary,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/interIsoFoam/damBreak,matches,
-multiphase/interIsoFoam/damBreakWithObstacle,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interIsoFoam/damBreakWithObstacle,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/interIsoFoam/discInConstantFlow,matches,
-multiphase/interIsoFoam/discInConstantFlowCyclicBCs,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/interIsoFoam/discInConstantPorousFlow,matches-next,
+multiphase/interIsoFoam/discInConstantFlowCyclicBCs,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/interIsoFoam/discInConstantPorousFlow,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/interIsoFoam/discInReversedVortexFlow,matches,
 multiphase/interIsoFoam/iobasin,matches,
 multiphase/interIsoFoam/notchedDiscInSolidBodyRotation,matches,
-multiphase/interIsoFoam/sloshingTank2D,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/interIsoFoam/sloshingTank2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/interIsoFoam/sphereInReversedVortexFlow,matches,
 multiphase/interIsoFoam/standingWave,matches,
 multiphase/interIsoFoam/waveExampleStreamFunction,matches,
@@ -488,18 +488,18 @@ multiphase/multiphaseEulerFoam/mixerVessel2D,matches,
 multiphase/multiphaseInterFoam/laminar/damBreak4phase,matches,
 multiphase/multiphaseInterFoam/laminar/damBreak4phaseFine,matches,
 multiphase/multiphaseInterFoam/laminar/mixerVessel2D,matches,
-multiphase/overCompressibleInterDyMFoam/compressibleTwoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/floatingBody/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/floatingBody/floatingBody,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/floatingBodyWithSpring/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/floatingBodyWithSpring/floatingBody,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/rigidBodyHull/background,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/rigidBodyHull/overset-1,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/rigidBodyHull/overset-2,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/simpleRotor,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterDyMFoam/twoSimpleRotors,matches-next,
-multiphase/overInterDyMFoam/twoSquaresOutDomain,refused-next,Support is written and matches OpenFOAM; waiting for review.
-multiphase/overInterPhaseChangeDyMFoam/twoSimpleRotors,refused-next,Support is written and matches OpenFOAM; waiting for review.
+multiphase/overCompressibleInterDyMFoam/compressibleTwoSimpleRotors,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/floatingBody/background,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/floatingBody/floatingBody,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/floatingBodyWithSpring/background,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/floatingBodyWithSpring/floatingBody,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/rigidBodyHull/background,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/rigidBodyHull/overset-1,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/rigidBodyHull/overset-2,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/simpleRotor,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/twoSimpleRotors,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/twoSquaresOutDomain,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterPhaseChangeDyMFoam/twoSimpleRotors,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphase/potentialFreeSurfaceDyMFoam/oscillatingBox,runs,Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed.
 multiphase/potentialFreeSurfaceFoam/oscillatingBox,matches,
 multiphase/reactingMultiphaseEulerFoam/RAS/wallBoiling1D_2phase,matches,

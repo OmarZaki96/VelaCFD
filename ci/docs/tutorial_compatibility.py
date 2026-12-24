@@ -24,13 +24,12 @@ PAGE = ROOT / "docs" / "tutorial-compatibility.md"
 # Order is the order of the sections on the page.
 STATUS = {
     "matches": "Matches OpenFOAM",
-    "matches-next": "Matches OpenFOAM with changes still in review",
+    "coming": "Coming: matches OpenFOAM once changes in review are released",
     "runs": "Runs; differences explained",
     "runs-open": "Runs; differences not yet explained",
     "mesh": "Mesh-only tutorial (the mesh is compared, no solver runs)",
     "openfoam-fails": "OpenFOAM itself cannot run it",
     "not-a-case": "Not a case on its own",
-    "refused-next": "Refused today, support in review",
     "refused": "Refused (VelaCFD stops with a message)",
     "not-checked": "Not checked",
 }
@@ -72,23 +71,27 @@ def render():
            "that OpenFOAM's own results move by as much when its input is "
            "perturbed by 1e-12 (chaotic or limiter-sensitive flows).", "",
            "Counts include the cases in each release's tutorial tree, one row per "
-           "case folder. *Other* covers mesh-only tutorials, templates, and "
-           "tutorials OpenFOAM itself cannot run.", "",
-           "| Release | Matches | Runs | Refused | Other | Total |", "|---|---:|---:|---:|---:|---:|"]
+           "case folder, for VelaCFD's main branch. *Coming* counts "
+           "tutorials whose support is written and matches OpenFOAM but is "
+           "not merged yet; they are not counted as matching. *Other* covers "
+           "mesh-only tutorials, templates, and tutorials OpenFOAM itself "
+           "cannot run.", "",
+           "| Release | Matches | Runs | Refused | Coming | Other | Total |", "|---|---:|---:|---:|---:|---:|---:|"]
     bodies = []
     for key, title, blurb in RELEASES:
         rows = read_table(key)
         if rows is None:
-            out.append(f"| {title} | | | | | recount in progress |")
+            out.append(f"| {title} | | | | | | recount in progress |")
             bodies += [f"## {title}", "", blurb, "",
                        "The recount for this release is still running; its "
                        "table will appear here.", ""]
             continue
         c = collections.Counter(r["status"] for r in rows)
-        m = c["matches"] + c["matches-next"]
+        m = c["matches"]
         ru = c["runs"] + c["runs-open"]
-        rf = c["refused"] + c["refused-next"]
-        out.append(f"| {title} | {m} | {ru} | {rf} | {len(rows) - m - ru - rf} | {len(rows)} |")
+        rf = c["refused"]
+        co = c["coming"]
+        out.append(f"| {title} | {m} | {ru} | {rf} | {co} | {len(rows) - m - ru - rf - co} | {len(rows)} |")
         bodies += [f"## {title}", "", blurb, ""]
         bodies += ["| Status | Tutorials |", "|---|---:|"]
         bodies += [f"| {STATUS[s]} | {c[s]} |" for s in STATUS if c[s]]
@@ -141,6 +144,9 @@ REASONS = {
         "OpenFOAM v2412's setTimeStep function object needs adjustTimeStep, which the tutorial leaves off.",
 }
 
+COMING = "Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+
+
 def plain_v2412(status, d, tutorial=""):
     u = d.upper()
     first = d.split(";")[0]
@@ -150,7 +156,7 @@ def plain_v2412(status, d, tutorial=""):
         return "not-a-case", "Re-evaluates the result of another tutorial's optimisation; checked with that tutorial."
     if status == "matches":
         if "PENDING MERGE" in first.upper() or "ONCE PR" in first.upper():
-            return "matches-next", ""
+            return "coming", COMING
         return "matches", ""
     if "ITSELF FAILS" in u:
         return "openfoam-fails", "OpenFOAM v2412 itself stops on this tutorial as shipped."
@@ -166,13 +172,13 @@ def plain_v2412(status, d, tutorial=""):
         return "not-checked", "Did not finish within the time limit of the comparison run."
     if status in ("runs",):
         if "PENDING MERGE" in first.upper() and "MATCH" in u:
-            return "matches-next", ""
+            return "coming", COMING
         if "NOISE" in u or "NOT A BUG" in u or "ROUND-OFF" in u or "NOT POINT-COMPARABLE" in u:
             return "runs", "Runs; the difference is round-off growth that OpenFOAM's own run shows when perturbed."
         return "runs-open", "Runs; the difference from OpenFOAM is still being investigated."
     if status == "refused":
         if "PENDING MERGE" in u or "MATCHES" in u or "IDENTICAL" in u:
-            return "refused-next", "Support is written and matches OpenFOAM; waiting for review."
+            return "coming", COMING
         m = re.search(r"unsupported \[([^\]]+)\]:\s*([^;|]*)", d)
         if m:
             return "refused", f"Not supported yet ({m.group(1)}): {m.group(2).strip()[:140]}"

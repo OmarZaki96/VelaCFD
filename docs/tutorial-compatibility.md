@@ -4,13 +4,13 @@
 
 Which OpenFOAM tutorials VelaCFD runs, and how its results compare with OpenFOAM's. *Matches* means the fields agree with OpenFOAM's to round-off (typically 1e-8 relative or better) over the steps compared. *Runs* means the case runs to completion but the fields are not point-for-point identical; the reason says why, most often that OpenFOAM's own results move by as much when its input is perturbed by 1e-12 (chaotic or limiter-sensitive flows).
 
-Counts include the cases in each release's tutorial tree, one row per case folder. *Other* covers mesh-only tutorials, templates, and tutorials OpenFOAM itself cannot run.
+Counts include the cases in each release's tutorial tree, one row per case folder, for VelaCFD's main branch. *Coming* counts tutorials whose support is written and matches OpenFOAM but is not merged yet; they are not counted as matching. *Other* covers mesh-only tutorials, templates, and tutorials OpenFOAM itself cannot run.
 
-| Release | Matches | Runs | Refused | Other | Total |
-|---|---:|---:|---:|---:|---:|
-| OpenFOAM v1912 | 345 | 0 | 0 | 48 | 393 |
-| OpenFOAM v2412 | 388 | 72 | 51 | 45 | 556 |
-| OpenFOAM 13 (Foundation) | | | | | recount in progress |
+| Release | Matches | Runs | Refused | Coming | Other | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
+| OpenFOAM v2412 | 369 | 72 | 3 | 67 | 45 | 556 |
+| OpenFOAM 13 (Foundation) | | | | | | recount in progress |
 
 ## OpenFOAM v1912
 
@@ -196,12 +196,11 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | Status | Tutorials |
 |---|---:|
 | Matches OpenFOAM | 369 |
-| Matches OpenFOAM with changes still in review | 19 |
+| Coming: matches OpenFOAM once changes in review are released | 67 |
 | Runs; differences explained | 68 |
 | Runs; differences not yet explained | 4 |
 | OpenFOAM itself cannot run it | 14 |
 | Not a case on its own | 28 |
-| Refused today, support in review | 48 |
 | Refused (VelaCFD stops with a message) | 3 |
 | Not checked | 3 |
 
@@ -314,29 +313,77 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 
 </details>
 
-### Matches OpenFOAM with changes still in review (19)
+### Coming: matches OpenFOAM once changes in review are released (67)
 
 | Tutorial | Reason |
 |---|---|
-| IO/cavity_parProfiling |  |
-| combustion/rhoReactingFoam/groundAbsorption |  |
-| compressible/rhoCentralFoam/movingCone |  |
-| compressible/rhoSimpleFoam/squareBendLiqNoNewtonian |  |
-| heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet |  |
-| incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase |  |
-| incompressible/pimpleFoam/RAS/TJunctionSwitching |  |
-| incompressible/simpleFoam/motorBike |  |
-| incompressible/simpleFoam/turbineSiting |  |
-| lagrangian/MPPICDyMFoam/denseRotor2DAMI |  |
-| lagrangian/reactingParcelFoam/airRecirculationRoom/transient |  |
-| mesh/snappyHexMesh/motorBike_leakDetection |  |
-| mesh/snappyHexMesh/rotated_block |  |
-| multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent |  |
-| multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D |  |
-| multiphase/icoReactingMultiphaseInterFoam/oxideFormation |  |
-| multiphase/interFoam/laminar/damBreakPermeable |  |
-| multiphase/interIsoFoam/discInConstantPorousFlow |  |
-| multiphase/overInterDyMFoam/twoSimpleRotors |  |
+| IO/cavity_parProfiling | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| basic/overLaplacianDyMFoam/heatTransferFluxConservation1D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| combustion/rhoReactingFoam/groundAbsorption | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| compressible/rhoCentralFoam/movingCone | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| compressible/rhoSimpleFoam/squareBend | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| compressible/rhoSimpleFoam/squareBendLiq | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| compressible/rhoSimpleFoam/squareBendLiqNoNewtonian | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/lumpedPointMotion/bridge/steady | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/overPimpleDyMFoam/rotatingSquare | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/overPimpleDyMFoam/twoSimpleRotors | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/overSimpleFoam/aeroFoil/aeroFoil_overset | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/pimpleFoam/RAS/TJunctionSwitching | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/simpleFoam/airFoil2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/simpleFoam/motorBike | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/simpleFoam/turbineSiting | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| lagrangian/MPPICDyMFoam/denseRotor2DAMI | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| lagrangian/kinematicParcelFoam/spinningDisk | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| lagrangian/reactingParcelFoam/airRecirculationRoom/transient | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| lagrangian/sprayFoam/aachenBomb | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/blockMesh/pipe | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/blockMesh/sphere7 | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/createPatch/TJunctionSwitching_createPatch | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/bottom | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/central | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/inlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/top | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/extrudeMesh/faceZoneExtrusion | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/badMove | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/bendJunction | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/faceZoneBlock | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/relativeMotion/box2D_moveDynamicMesh | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/moveDynamicMesh/twistingColumn | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/polyDualMesh/missingCorner | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/gap_detection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/insidePoints | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/motorBike_leakDetection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/rotated_block | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| mesh/snappyHexMesh/sphere_gapClosure | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/compressibleInterDyMFoam/laminar/sphereDrop | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/compressibleInterFoam/laminar/waterCooler/solid | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/icoReactingMultiphaseInterFoam/oxideFormation | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interFoam/laminar/damBreakPermeable | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interFoam/laminar/vofToLagrangian/lagrangianDistributionInjection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interFoam/laminar/vofToLagrangian/lagrangianParticleInjection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interIsoFoam/damBreakWithObstacle | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interIsoFoam/discInConstantFlowCyclicBCs | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interIsoFoam/discInConstantPorousFlow | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/interIsoFoam/sloshingTank2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overCompressibleInterDyMFoam/compressibleTwoSimpleRotors | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/floatingBody/background | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/floatingBody/floatingBody | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/floatingBodyWithSpring/background | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/floatingBodyWithSpring/floatingBody | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/background | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/overset-1 | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/overset-2 | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/simpleRotor | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/twoSimpleRotors | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/twoSquaresOutDomain | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterPhaseChangeDyMFoam/twoSimpleRotors | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 
 ### Runs; differences explained (68)
 
@@ -471,59 +518,6 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | verificationAndValidation/schemes/skewnessCavity/setups.orig/common | Template folder that the tutorial's Allrun copies; not a case itself. |
 | verificationAndValidation/turbulenceModels/planeChannel/setups.orig/common | Template folder that the tutorial's Allrun copies; not a case itself. |
 | verificationAndValidation/turbulentInflow/oneCellThickPlaneChannel/setups.orig/common | Template folder that the tutorial's Allrun copies; not a case itself. |
-
-### Refused today, support in review (48)
-
-| Tutorial | Reason |
-|---|---|
-| basic/overLaplacianDyMFoam/heatTransferFluxConservation1D | Support is written and matches OpenFOAM; waiting for review. |
-| compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq | Support is written and matches OpenFOAM; waiting for review. |
-| compressible/rhoSimpleFoam/squareBend | Support is written and matches OpenFOAM; waiting for review. |
-| compressible/rhoSimpleFoam/squareBendLiq | Support is written and matches OpenFOAM; waiting for review. |
-| incompressible/lumpedPointMotion/bridge/steady | Support is written and matches OpenFOAM; waiting for review. |
-| incompressible/overPimpleDyMFoam/rotatingSquare | Support is written and matches OpenFOAM; waiting for review. |
-| incompressible/overPimpleDyMFoam/twoSimpleRotors | Support is written and matches OpenFOAM; waiting for review. |
-| incompressible/overSimpleFoam/aeroFoil/aeroFoil_overset | Support is written and matches OpenFOAM; waiting for review. |
-| incompressible/simpleFoam/airFoil2D | Support is written and matches OpenFOAM; waiting for review. |
-| lagrangian/kinematicParcelFoam/spinningDisk | Support is written and matches OpenFOAM; waiting for review. |
-| lagrangian/sprayFoam/aachenBomb | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/blockMesh/pipe | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/blockMesh/sphere7 | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/createPatch/TJunctionSwitching_createPatch | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/createPatch/TJunctionSwitching_createPatch/bottom | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/createPatch/TJunctionSwitching_createPatch/central | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/createPatch/TJunctionSwitching_createPatch/inlet | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/createPatch/TJunctionSwitching_createPatch/top | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/extrudeMesh/faceZoneExtrusion | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/badMove | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/bendJunction | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/faceZoneBlock | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/relativeMotion/box2D_moveDynamicMesh | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/moveDynamicMesh/twistingColumn | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/polyDualMesh/missingCorner | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/snappyHexMesh/gap_detection | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/snappyHexMesh/insidePoints | Support is written and matches OpenFOAM; waiting for review. |
-| mesh/snappyHexMesh/sphere_gapClosure | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/compressibleInterDyMFoam/laminar/sphereDrop | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/compressibleInterFoam/laminar/waterCooler/solid | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/interFoam/laminar/vofToLagrangian/lagrangianDistributionInjection | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/interFoam/laminar/vofToLagrangian/lagrangianParticleInjection | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/interIsoFoam/damBreakWithObstacle | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/interIsoFoam/discInConstantFlowCyclicBCs | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/interIsoFoam/sloshingTank2D | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overCompressibleInterDyMFoam/compressibleTwoSimpleRotors | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/floatingBody/background | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/floatingBody/floatingBody | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/floatingBodyWithSpring/background | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/floatingBodyWithSpring/floatingBody | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/rigidBodyHull/background | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/rigidBodyHull/overset-1 | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/rigidBodyHull/overset-2 | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/simpleRotor | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterDyMFoam/twoSquaresOutDomain | Support is written and matches OpenFOAM; waiting for review. |
-| multiphase/overInterPhaseChangeDyMFoam/twoSimpleRotors | Support is written and matches OpenFOAM; waiting for review. |
 
 ### Refused (VelaCFD stops with a message) (3)
 
