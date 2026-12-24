@@ -8278,7 +8278,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             return nNew;
         };
-        // treeDataCell findInside: the lowest-numbered cell holding p.
+        // treeDataCell findInside: the lowest-numbered cell holding p
+        // (v1912 and OpenFOAM 13 runs; v2412 searches its cell tree).
         auto findInsideCell = [&](const MeshGeometry& g, const std::vector<std::vector<label> >& cellsF,
                                   const std::vector<label>& basePts, const Vec3& p) {
             for (label c = 0; c < mesh.nCells; ++c) {
@@ -8304,6 +8305,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const MeshGeometry g = computeGeometry(mesh);
             const auto cellsF = quality::cellFaces(mesh);
             const auto basePts = quality::faceBasePoints(mesh, g);
+            const CellTree2412 cellTree(mesh, g, cellsF, basePts);
             const auto& cl = curCellLevel();
             for (std::size_t si = 0; si < surfaces.size(); ++si) {
                 const RefSurface& rs = surfaces[si];
@@ -8340,7 +8342,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     GapInfo gi;
                     int gm;
                     mergeGapInfo(shellInfo[t], shellMode[t], reg.gap, reg.gapMode, gi, gm);
-                    const label c = findInsideCell(g, cellsF, basePts, ctrs[t]);
+                    const label c =
+                        io::v2412Dialect() ? cellTree.findInside(ctrs[t]) : findInsideCell(g, cellsF, basePts, ctrs[t]);
                     if (c == -1 || refine[static_cast<std::size_t>(c)]) continue;
                     const label nRays =
                         generateRays1(ctrs[t], normal[t], gi, gm, cl[static_cast<std::size_t>(c)], rayStart, rayEnd);
