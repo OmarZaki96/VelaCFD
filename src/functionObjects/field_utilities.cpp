@@ -29,6 +29,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/core/platform.hpp"
 
 namespace vela::functionObjects {
 
@@ -960,6 +961,14 @@ void Histogram::write() {
     f.os() << std::flush;
 }
 
+// =============================================== adjustTimeStepToChemistry
+
+AdjustTimeStepToChemistry::AdjustTimeStepToChemistry(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: adjustTimeStepToChemistry of a phase is not supported");
+}
+
 // ============================================================== systemCall
 
 SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
@@ -968,7 +977,7 @@ SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
     dict.readIfPresent("executeCalls", executeCalls_);
     dict.readIfPresent("writeCalls", writeCalls_);
     dict.readIfPresent("endCalls", endCalls_);
-    if (::geteuid() == 0) {
+    if (platform::runningAsRoot()) {
         host.log() << "--> FOAM Warning : \nSystem calls should not be executed by someone with administrator rights "
                       "for security reasons.\n\n\n\n\n";
         executeCalls_.clear();
@@ -1238,8 +1247,11 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
         if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
             io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
     }
-    const std::string format = dict.get<std::string>("setFormat");
-    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
+    format_ = dict.get<std::string>("setFormat");
+    if (format_ != "raw" && !(format_ == "gnuplot" && io::v2412Dialect())) {
+        io::refuse("functionObjects",
+                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2412 cases)");
+    }
     bool iso = false;
     dict.readIfPresent("isoPlanes", iso);
     if (iso) io::refuse("functionObjects", dict.path() + ": isoPlanes");
@@ -1398,7 +1410,10 @@ void RegionSizeDistribution::write() {
         totalMesh = t[1];
     }
     // v1912 takes d^3/6 (no pi) as the largest droplet volume.
-    const double maxDropletVol = maxDiameter_ * maxDiameter_ * maxDiameter_ / 6;
+    // v1912: d^3/6; v2412: the sphere's volume, pi d^3/6 (it also decides
+    // which regions are background).
+    const double d3 = maxDiameter_ * maxDiameter_ * maxDiameter_;
+    const double maxDropletVol = io::v2412Dialect() ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
     enum Kind : char { droplet, core, background, other };
     std::vector<char> kind(nR, other);
     {
@@ -1468,7 +1483,10 @@ void RegionSizeDistribution::write() {
     std::vector<std::size_t> drops;
     for (std::size_t r = 0; r < nR; ++r)
         if (kind[r] == droplet) drops.push_back(r);
-    if (drops.empty()) {
+    // OpenFOAM v2412 writes the bins (all zero) also when there are no
+    // droplets; v1912 writes nothing.
+    const bool v2412 = io::v2412Dialect();
+    if (drops.empty() && !v2412) {
         if (log_) log << "\n";
         return;
     }
@@ -1499,7 +1517,43 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b) f.os() << g((b + 0.5) * delta) << " \t" << g(v[sz(b)]) << "\n";
         f.os() << std::flush;
     };
-    writeDist("count", count);
+    // OpenFOAM v2412 coordSetWriter layout: one file per graph, named
+    // diameter_<columns>.xy (raw: x and the columns, " \t" between) or
+    // .gplt (gnuplot: a plot script with one inline data block per column).
+    const auto writeGraph = [&](const std::string& file, const std::vector<std::string>& names,
+                                const std::vector<const std::vector<double>*>& cols, bool logIt) {
+        const std::string ext = format_ == "gnuplot" ? ".gplt" : ".xy";
+        if (log_ && logIt) {
+            log << "    Writing distribution of " << names.front().substr(0, names.front().rfind('_')) << " to \""
+                << caseDir << "/postProcessing/" << name_ << "/" << host_.timeName() << "/" << file << ext << "\"\n";
+        }
+        DatFile f(host_, name_, file, ext, host_.timeName());
+        if (!parallel::master()) return;
+        std::ostream& os = f.os();
+        if (format_ == "gnuplot") {
+            os << "set term pngcairo\nset output \"" << file << ".png\"\n";
+            for (std::size_t k = 0; k < names.size(); ++k)
+                os << (k ? ", \\\n" : "plot \\\n") << "  '-' title \"" << names[k] << "\" with lines";
+            os << "\n\n";
+            for (const std::vector<double>* c : cols) {
+                for (int b = 0; b < nBins_; ++b) os << g((b + 0.5) * delta) << " \t" << g((*c)[sz(b)]) << "\n";
+                os << "end_data\n\n";
+            }
+            os << "# end plot\n";
+        } else {
+            for (int b = 0; b < nBins_; ++b) {
+                os << g((b + 0.5) * delta);
+                for (const std::vector<double>* c : cols) os << " \t" << g((*c)[sz(b)]);
+                os << "\n";
+            }
+        }
+        os << std::flush;
+    };
+    if (v2412) {
+        writeGraph("diameter_count", {"count"}, {&count}, false);
+    } else {
+        writeDist("count", count);
+    }
     if (log_) {
         log << "    Bins:\n    \tBin\tMin diameter\tCount:\n";
         for (int b = 0; b < nBins_; ++b) log << "    \t" << b << '\t' << g(b * delta) << '\t' << count[sz(b)] << "\n";
@@ -1515,6 +1569,11 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b)
             if (count[sz(b)] > 0)
                 dev[sz(b)] = std::sqrt(std::max(dev[sz(b)] / count[sz(b)] - avg[sz(b)] * avg[sz(b)], 0.0));
+        if (v2412) {
+            const std::vector<std::string> cols{name + "_sum", name + "_avg", name + "_dev"};
+            writeGraph("diameter_" + cols[0] + "_" + cols[1] + "_" + cols[2], cols, {&sum, &avg, &dev}, true);
+            return;
+        }
         writeDist(name + "_sum", sum);
         writeDist(name + "_avg", avg);
         writeDist(name + "_dev", dev);
@@ -1538,15 +1597,17 @@ void RegionSizeDistribution::write() {
         return v;
     };
     // Scalar fields, then vector fields; names that are not fields are
-    // skipped, as in v1912.
-    for (const std::string& name : fields_) {
+    // skipped, as in v1912. v2412 takes each kind in name order.
+    std::vector<std::string> names = fields_;
+    if (v2412) std::sort(names.begin(), names.end());
+    for (const std::string& name : names) {
         if (const fv::volScalarField* s = scalarField(name)) {
             if (log_) log << "    Scalar field " << name << "\n";
             const std::vector<scalar> x = s->internalToHost();
             stats(name, average([&](std::size_t c) { return static_cast<double>(x[c]); }));
         }
     }
-    for (const std::string& name : fields_) {
+    for (const std::string& name : names) {
         if (scalarField(name)) continue;
         if (const fv::volVectorField* u = vectorField(name)) {
             if (log_) log << "    Vector field " << name << "\n";
@@ -1644,6 +1705,193 @@ void FieldValueDelta::write() {
     }
     f.endRow();
     if (log_) host_.log() << "\n";
+}
+
+// ============================================================== multiFieldValue
+MultiFieldValue::MultiFieldValue(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    operation_ = dict.get<std::string>("operation");
+    static const char* const ops[] = {"sum", "add", "subtract", "divide", "cmptDivide", "min", "max", "average"};
+    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops))
+        throw std::runtime_error(dict.path() + ": operation " + operation_ +
+                                 " (sum, add, subtract, divide, cmptDivide, min, max or average)");
+    const io::Dictionary& fd = dict.subDict("functions");
+    for (const io::Entry* e : fd.entries()) {
+        if (!e->isDict()) throw std::runtime_error(fd.path() + ": functions must be specified in dictionary format");
+        e->markUsed();
+        const io::Dictionary& d = e->dict();
+        if (const io::Entry* l = d.findEntry("libs")) l->markUsed();
+        const std::string type = d.get<std::string>("type");
+        // IOobject::scopedName: <name>:<function>.
+        auto fo = create(type, host, name_ + ":" + e->keyword(), d);
+        if (!fo) throw std::runtime_error(d.path() + ": function object type " + type + " is not supported");
+        functions_.push_back(std::move(fo));
+        resultFields_.push_back(d.found("resultFields") ? d.get<std::vector<std::string>>("resultFields")
+                                                        : std::vector<std::string>{});
+        if (log_) {
+            host.log() << "multiFieldValue " << name_ << ":\n    " << name_ << ":" << e->keyword();
+            if (resultFields_.back().empty()) {
+                host.log() << " - using all available entries";
+            } else {
+                host.log() << " " << resultFields_.back().size() << "(";
+                for (std::size_t k = 0; k < resultFields_.back().size(); ++k)
+                    host.log() << (k ? " " : "") << resultFields_.back()[k];
+                host.log() << ")";
+            }
+            host.log() << "\n\n";
+        }
+    }
+    if (functions_.empty()) throw std::runtime_error(fd.path() + ": no functions specified");
+}
+
+void MultiFieldValue::write() {
+    if (log_) host_.log() << "multiFieldValue " << name_ << " write:\n";
+    const std::size_t nf = functions_.size();
+    // Each function's result entries: the names of its results (as
+    // OpenFOAM's stateFunctionObject lists them: grouped by type, scalar
+    // results before vector ones in the order first met, each in the order
+    // they were set), or resultFields.
+    std::vector<std::vector<std::string>> entries(nf);
+    std::vector<std::vector<std::vector<double>>> values(nf);
+    for (std::size_t fi = 0; fi < nf; ++fi) {
+        FunctionObject& f = *functions_[fi];
+        f.execute();
+        f.write();
+        const auto& named = f.namedResults();
+        std::vector<std::string> e = resultFields_[fi];
+        if (e.empty()) {
+            // Names in the order of the function's results (its fields).
+            std::vector<std::string> ordered;
+            for (const auto& [field, v] : f.results()) {
+                (void)v;
+                for (const auto& [k, nv] : named) {
+                    (void)nv;
+                    const std::string tail = field + ")";
+                    if (k.size() > tail.size() && k.compare(k.size() - tail.size(), tail.size(), tail) == 0) {
+                        const char c = k[k.size() - tail.size() - 1];
+                        if ((c == '(' || c == ',') && std::find(ordered.begin(), ordered.end(), k) == ordered.end())
+                            ordered.push_back(k);
+                    }
+                }
+            }
+            for (const auto& [k, nv] : named) {
+                (void)nv;
+                if (std::find(ordered.begin(), ordered.end(), k) == ordered.end()) ordered.push_back(k);
+            }
+            // Grouped by type, in the order the types were first set.
+            std::vector<std::size_t> typeOrder;
+            for (const std::string& k : ordered) {
+                const std::size_t n = named.at(k).size();
+                if (std::find(typeOrder.begin(), typeOrder.end(), n) == typeOrder.end()) typeOrder.push_back(n);
+            }
+            for (std::size_t n : typeOrder)
+                for (const std::string& k : ordered)
+                    if (named.at(k).size() == n) e.push_back(k);
+        }
+        for (const std::string& k : e) {
+            const auto it = named.find(k);
+            if (it == named.end()) {
+                std::string avail;
+                for (const auto& [kk, vv] : named) {
+                    (void)vv;
+                    avail += " " + kk;
+                }
+                throw std::runtime_error("function object " + name_ + ": unable to find result " + k + " of " +
+                                         f.name() + " (available:" + avail + ")");
+            }
+            if (it->second.size() != 1 && it->second.size() != 3)
+                throw std::runtime_error("function object " + name_ + ": result " + k + " of " + f.name() +
+                                         " is neither a scalar nor a vector (not supported)");
+            // OpenFOAM keeps a vector result as a dictionary entry made
+            // through text (IOstream precision = writePrecision), so it
+            // reads it back rounded to that many significant digits; a
+            // scalar result stays exact.
+            std::vector<double> v = it->second;
+            if (v.size() == 3)
+                for (double& x : v) {
+                    char b[64];
+                    std::snprintf(b, sizeof b, "%.*g", host_.caseRef().control().writePrecision, x);
+                    x = std::strtod(b, nullptr);
+                }
+            values[fi].push_back(std::move(v));
+        }
+        entries[fi] = std::move(e);
+        if (entries[fi].size() != entries[0].size())
+            throw std::runtime_error("function object " + name_ + ": inconsistent number of result entries (" +
+                                     functions_[0]->name() + ", " + f.name() + ")");
+    }
+    const std::size_t ne = entries[0].size();
+    DatFile& file = this->file("multiFieldValue");
+    if (!headerWritten_) {
+        for (std::size_t i = 0; i < ne; ++i) {
+            file.header("Group" + std::to_string(i));
+            for (std::size_t fi = 0; fi < nf; ++fi) file.header("  - " + functions_[fi]->name() + ":" + entries[fi][i]);
+        }
+        file.headerValue("Operation", operation_);
+        std::vector<std::string> cols;
+        for (std::size_t i = 0; i < ne; ++i) cols.push_back("Group" + std::to_string(i));
+        file.columns(cols);
+        headerWritten_ = true;
+    }
+    file.time(host_.timeName());
+    constexpr double kSmall = 1e-15;
+    auto stabilise = [](double s) { return s >= 0 ? s + kSmall : s - kSmall; };
+    for (std::size_t i = 0; i < ne; ++i) {
+        const std::size_t nc = values[0][i].size();
+        for (std::size_t fi = 1; fi < nf; ++fi)
+            if (values[fi][i].size() != nc)
+                throw std::runtime_error("function object " + name_ + ": inconsistent function result types (" +
+                                         functions_[0]->name() + ", " + functions_[fi]->name() + ")");
+        std::vector<double> r(nc, 0.0);
+        const auto magOf = [&](const std::vector<double>& v) {
+            double m2 = 0;
+            for (double x : v) m2 += x * x;
+            return nc == 1 ? std::abs(v[0]) : std::sqrt(m2);
+        };
+        if (operation_ == "sum" || operation_ == "add" || operation_ == "average") {
+            for (std::size_t fi = 0; fi < nf; ++fi)
+                for (std::size_t c = 0; c < nc; ++c) r[c] += values[fi][i][c];
+            if (operation_ == "average")
+                for (double& x : r) x /= double(nf);
+        } else if (operation_ == "min" || operation_ == "max") {
+            r = values[0][i];
+            for (std::size_t fi = 1; fi < nf; ++fi)
+                for (std::size_t c = 0; c < nc; ++c)
+                    r[c] = operation_ == "min" ? std::min(r[c], values[fi][i][c]) : std::max(r[c], values[fi][i][c]);
+        } else {
+            r = values[0][i];
+            for (std::size_t fi = 1; fi < nf; ++fi) {
+                const std::vector<double>& v = values[fi][i];
+                if (operation_ == "subtract") {
+                    for (std::size_t c = 0; c < nc; ++c) r[c] -= v[c];
+                } else if (operation_ == "divide") {
+                    const double d = stabilise(magOf(v));
+                    for (double& x : r) x /= d;
+                } else {  // cmptDivide
+                    for (std::size_t c = 0; c < nc; ++c) r[c] /= stabilise(v[c]);
+                }
+            }
+        }
+        std::string rn = operation_ + "(";
+        for (std::size_t fi = 0; fi < nf; ++fi) rn += (fi ? "," : "") + entries[fi][i];
+        rn += ")";
+        namedResults_[rn] = r;
+        if (nc == 1) {
+            file << r[0];
+        } else {
+            file.word("(" + file.fmt(r[0]) + " " + file.fmt(r[1]) + " " + file.fmt(r[2]) + ")");
+        }
+        if (log_) {
+            host_.log() << "    " << rn << " = ";
+            if (nc == 1) {
+                host_.log() << host_.num(r[0]) << "\n";
+            } else {
+                host_.log() << "(" << host_.num(r[0]) << " " << host_.num(r[1]) << " " << host_.num(r[2]) << ")\n";
+            }
+        }
+    }
+    if (log_) host_.log() << (ne == 0 ? "    none\n" : "") << "\n";
+    file.endRow();
 }
 
 }  // namespace vela::functionObjects

@@ -6,7 +6,9 @@
 // cases (no OpenFOAM source read); each one is matched to round-off:
 //
 //  - control points: one per surface face, created at the face centres at
-//    the first move (and on a restart). Each mesh update moves them along
+//    the first move (and on a restart) and moved there by the volume the
+//    surface rebuilt from them sweeps (initializeControlPointsPosition,
+//    read in the v1912 source later). Each mesh update moves them along
 //    motionDir by phiRel dt/(c Sf.motionDir), phiRel being the relative
 //    flux through the face left by the previous outer corrector and c the
 //    ddt coefficient (1 for Euler, 1 + dt/(dt + dt0) for backward);
@@ -32,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -152,8 +155,7 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
                 if (tok.isNumber() && tok.number() == 0) continue;
                 empty = false;
             }
-            if (!empty)
-                io::refuse("interfaceTracking", d.path() + "/" + key + ": only an empty list is supported yet");
+            if (!empty) io::refuse("interfaceTracking", d.path() + "/" + key + ": only an empty list is supported yet");
         }
     }
 
@@ -165,7 +167,12 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
 
     // The finite-area mesh (makeFaMesh): its faces must be the patch's, and
     // its patches name the surface's edges on the side walls.
-    const std::string faDir = c.dir() + "/constant/faMesh";
+    // (OpenFOAM v2412 layout: constant/finite-area/faMesh.)
+    std::string faDir = c.dir() + "/constant/faMesh";
+    if (!io::fileExists(faDir + "/faceLabels") && io::fileExists(c.dir() + "/constant/finite-area/faMesh/faceLabels")) {
+        faDir = c.dir() + "/constant/finite-area/faMesh";
+        faSub_ = "/finite-area";  // area fields in <time>/finite-area
+    }
     if (!io::fileExists(faDir + "/faceLabels") || !io::fileExists(faDir + "/faBoundary"))
         throw std::runtime_error(faDir + ": no finite-area mesh (run makeFaMesh)");
     const std::vector<label> faceLabels = readLabelListFile(faDir + "/faceLabels");
@@ -183,7 +190,8 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
             const std::string body = (*it)[2];
             std::smatch m;
             if (std::regex_search(body, m, typeRe)) pi.type = m[1];
-            if (std::regex_search(body, m, ngbRe)) faPatchOfPoly[std::stoi(m[1])] = static_cast<label>(faPatches_.size());
+            if (std::regex_search(body, m, ngbRe))
+                faPatchOfPoly[std::stoi(m[1])] = static_cast<label>(faPatches_.size());
             faPatches_.push_back(pi);
         }
     }
@@ -270,7 +278,8 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         const std::string& sideName = mesh.patches[static_cast<std::size_t>(side)].name;
         if (std::find(normalsCorrection.begin(), normalsCorrection.end(), sideName) != normalsCorrection.end()) {
             for (label g : edgeFaces[e])
-                if (patchOfFace[static_cast<std::size_t>(g)] == side) correctedEndWallFace_[static_cast<std::size_t>(end)] = g;
+                if (patchOfFace[static_cast<std::size_t>(g)] == side)
+                    correctedEndWallFace_[static_cast<std::size_t>(end)] = g;
         }
     }
     for (const std::string& n : normalsCorrection) {
@@ -297,7 +306,7 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
 
     // Contact angles (degrees) on the side walls: <start>/contactAngle.
     {
-        const std::string f = c.dataDir() + "/" + startTime + "/contactAngle";
+        const std::string f = c.dataDir() + "/" + startTime + faSub_ + "/contactAngle";
         if (!io::fileExists(f)) {
             // No contact angle field: the end points take the end control
             // points' height (90 degrees), as OpenFOAM v1912 does.
@@ -306,13 +315,14 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         }
     }
     if (hasContactAngle_) {
-        const std::string f = c.dataDir() + "/" + startTime + "/contactAngle";
+        const std::string f = c.dataDir() + "/" + startTime + faSub_ + "/contactAngle";
         contactAngleText_ = readText(f);
         const io::FieldData ca = io::readField(f);
         for (int end = 0; end < 2; ++end) {
             const io::Dictionary* pd = ca.boundaryField.findDict(endPatches_[static_cast<std::size_t>(end)]);
             if (!pd) throw std::runtime_error(f + ": no entry for " + endPatches_[static_cast<std::size_t>(end)]);
-            contactAngle_[static_cast<std::size_t>(end)] = static_cast<scalar>(io::readPatchEntry(*pd, "value", 1, 1)[0]);
+            contactAngle_[static_cast<std::size_t>(end)] =
+                static_cast<scalar>(io::readPatchEntry(*pd, "value", 1, 1)[0]);
         }
     }
     // Fluid properties and gravity.
@@ -333,7 +343,8 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         const std::string f = c.dataDir() + "/" + startTime + "/p";
         const io::FieldData pf = io::readField(f);
         const io::Dictionary* pd = pf.boundaryField.findDict(fsName);
-        if (!pd || !pd->found("pa")) throw std::runtime_error(f + ": patch " + fsName + " needs freeSurfacePressure with pa");
+        if (!pd || !pd->found("pa"))
+            throw std::runtime_error(f + ": patch " + fsName + " needs freeSurfacePressure with pa");
         const std::vector<double> pa = io::readPatchEntry(*pd, "pa", 1, static_cast<std::size_t>(pp.size));
         pa_.assign(faces_.size(), 0);
         // pa is in patch-face order.
@@ -354,12 +365,13 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         auto h = [&](const Vec3& v) { return v - motionDir_ * dot(v, motionDir_) - ez * dot(v, ez); };
         const scalar a = mag(h(p - g.Cf[j - 1])), b = mag(h(g.Cf[j] - p));
         if (std::abs(a - b) > scalar(1e-6) * (a + b))
-            io::refuse("interfaceTracking", "patch " + fsName + ": only uniformly spaced free-surface faces are "
-                                                                "supported yet");
+            io::refuse("interfaceTracking", "patch " + fsName +
+                                                ": only uniformly spaced free-surface faces are "
+                                                "supported yet");
     }
     fsNetPhi_.assign(faces_.size(), 0);
-    log_ << "Free surface: patch " << fsName << ", " << faces_.size() << " faces, contact angles "
-         << contactAngle_[0] << " and " << contactAngle_[1] << " deg\n";
+    log_ << "Free surface: patch " << fsName << ", " << faces_.size() << " faces, contact angles " << contactAngle_[0]
+         << " and " << contactAngle_[1] << " deg\n";
 }
 
 InterfaceTracking::~InterfaceTracking() = default;
@@ -374,7 +386,7 @@ void InterfaceTracking::setupFiniteArea(const io::Case& c, const io::Dictionary&
         io::refuse("interfaceTracking", d.path() +
                                             "/pointNormalsCorrectionPatches: only an empty list is supported "
                                             "with normalMotionDir, a surfactant or a closed surface");
-    if (io::fileExists(c.dataDir() + "/" + startTime + "/contactAngle"))
+    if (io::fileExists(c.dataDir() + "/" + startTime + faSub_ + "/contactAngle"))
         io::refuse("interfaceTracking", "contact angles with normalMotionDir, a surfactant or a closed surface");
     if (const io::Entry* e = d.findEntry("nonReflectingFreeSurfacePatches")) {
         bool empty = true;
@@ -426,7 +438,7 @@ void InterfaceTracking::setupFiniteArea(const io::Case& c, const io::Dictionary&
         surf.bulkDiffusion = ds("bulkDiffusion");
         surf.diffusion = ds("diffusion");
         surf.T = ds("temperature");
-        const std::string f = c.dataDir() + "/" + startTime + "/Cs";
+        const std::string f = c.dataDir() + "/" + startTime + faSub_ + "/Cs";
         if (!io::fileExists(f)) throw std::runtime_error(f + " not found (the surfactant concentration)");
         CsFile_ = io::readField(f);
         Cs0 = CsFile_.internal;
@@ -553,15 +565,55 @@ void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector
     const Geometry g = geometry(mesh);
     const std::size_t n = faces_.size();
     const Vec3 d = motionDir_;
+    // The surface points' heights along d from the control points.
+    auto target = [&](std::size_t j, label q) {
+        const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
+        if (j == 0 || j == n) {
+            const Vec3& cp = controlPoints_[j == 0 ? 0 : n - 1];
+            const scalar theta = contactAngle_[j == 0 ? 0 : 1] * kPi / 180;
+            // distance to the wall in the plane of the surface's cross
+            // section (normal to d and to the span)
+            const Vec3 ez = unit(mesh.points[static_cast<std::size_t>(columns_[j][1])] -
+                                 mesh.points[static_cast<std::size_t>(columns_[j][0])]);
+            const Vec3 r = p - cp;
+            const scalar h = mag(r - d * dot(r, d) - ez * dot(r, ez));
+            return dot(cp, d) + h * std::cos(theta) / std::sin(theta);
+        }
+        return (dot(controlPoints_[j - 1], d) + dot(controlPoints_[j], d)) / 2;
+    };
     if (!haveControlPoints_) {
         log_ << "Creating new control points\n";
         controlPoints_ = g.Cf;
         haveControlPoints_ = true;
+        // initializeControlPointsPosition: each control point moves along d
+        // by the volume that the surface rebuilt from them sweeps from the
+        // current surface over its face, divided by the rebuilt face's unit
+        // normal along d (a volume, not a height, as in OpenFOAM v1912 and
+        // v2412).
+        std::map<label, std::size_t> local;
+        std::vector<Vec3> p0, p1;
+        for (std::size_t j = 0; j < columns_.size(); ++j)
+            for (label q : columns_[j]) {
+                const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
+                local[q] = p0.size();
+                p0.push_back(p);
+                p1.push_back(p + d * (target(j, q) - dot(p, d)));
+            }
+        for (std::size_t i = 0; i < n; ++i) {
+            const label f = polyFaces_[i];
+            const label* v = mesh.face(f);
+            std::vector<label> lf(static_cast<std::size_t>(mesh.faceSize(f)));
+            for (std::size_t k = 0; k < lf.size(); ++k) lf[k] = static_cast<label>(local.at(v[k]));
+            const scalar sv = -itFaceSweptVol(p0, p1, lf);
+            Vec3 c, an;
+            itFaceGeometry(p1, lf, c, an);
+            const scalar dh = sv / (dot(an / mag(an), d) + scalar(1e-15));
+            controlPoints_[i] = controlPoints_[i] + d * dh;
+        }
     }
     for (std::size_t i = 0; i < n; ++i) {
         fsNetPhi_[i] = phiRel[static_cast<std::size_t>(faces_[i])];
-        const scalar h = fsNetPhi_[i] * static_cast<scalar>(deltaT) /
-                         (static_cast<scalar>(ddtCoeff) * dot(g.Sf[i], d));
+        const scalar h = fsNetPhi_[i] * static_cast<scalar>(deltaT) / (static_cast<scalar>(ddtCoeff) * dot(g.Sf[i], d));
         controlPoints_[i] = controlPoints_[i] + d * h;
     }
     // The surface points from the control points.
@@ -571,27 +623,14 @@ void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector
     for (std::size_t j = 0; j < columns_.size(); ++j) {
         for (label q : columns_[j]) {
             const Vec3 p = mesh.points[static_cast<std::size_t>(q)];
-            scalar target = 0;
-            if (j == 0 || j == n) {
-                const Vec3& cp = controlPoints_[j == 0 ? 0 : n - 1];
-                const scalar theta = contactAngle_[j == 0 ? 0 : 1] * kPi / 180;
-                // distance to the wall in the plane of the surface's cross
-                // section (normal to d and to the span)
-                const Vec3 ez = unit(mesh.points[static_cast<std::size_t>(columns_[j][1])] -
-                                     mesh.points[static_cast<std::size_t>(columns_[j][0])]);
-                const Vec3 r = p - cp;
-                const scalar h = mag(r - d * dot(r, d) - ez * dot(r, ez));
-                target = dot(cp, d) + h * std::cos(theta) / std::sin(theta);
-            } else {
-                target = (dot(controlPoints_[j - 1], d) + dot(controlPoints_[j], d)) / 2;
-            }
             pts.push_back(q);
-            vel.push_back(d * ((target - dot(p, d)) * rDt));
+            vel.push_back(d * ((target(j, q) - dot(p, d)) * rDt));
         }
     }
     if (!motion.setFixedPointValues(patchi_, pts, vel))
-        io::refuse("interfaceTracking", "the point motion of the free-surface patch must be fixedValue "
-                                        "(velocityLaplacian, pointMotionU)");
+        io::refuse("interfaceTracking",
+                   "the point motion of the free-surface patch must be fixedValue "
+                   "(velocityLaplacian, pointMotionU)");
 }
 
 void InterfaceTracking::meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, fv::VolField<scalar>& p, double deltaT) {
@@ -696,38 +735,41 @@ void InterfaceTracking::write(const std::string& timeDir, const std::string& tim
         }
         return f;
     };
+    // (v2412 layout: area fields in <time>/finite-area, location "<time>/finite-area")
+    const std::string faLocation = timeName + faSub_;
+    if (!faSub_.empty()) std::filesystem::create_directories(timeDir + faSub_);
     {
         std::vector<double> v;
         for (std::size_t k = 0; k < n; ++k) {
             const Vec3 u = usAt(k);
             v.insert(v.end(), {u.x, u.y, u.z});
         }
-        io::writeField(timeDir + "/Us", areaField("Us", "areaVectorField", 3, dimensions(0, 1, -1), v, false, "slip"),
-                       timeName, opts);
+        io::writeField(timeDir + faSub_ + "/Us",
+                       areaField("Us", "areaVectorField", 3, dimensions(0, 1, -1), v, false, "slip"), faLocation, opts);
     }
     {
         std::vector<double> v;
         for (std::size_t k = 0; k < n; ++k) v.push_back(phiAt(k));
-        io::writeField(timeDir + "/fsNetPhi",
+        io::writeField(timeDir + faSub_ + "/fsNetPhi",
                        areaField("fsNetPhi", "areaScalarField", 1, dimensions(0, 3, -1), v, false, "calculated"),
-                       timeName, opts);
+                       faLocation, opts);
     }
     if (fa && fa_->surfactant().on) {
         io::DimensionSet dims;
         dims.exponents = {0, -2, 0, 0, 1, 0, 0};
         std::vector<double> v(fa_->Cs().begin(), fa_->Cs().end());
-        io::writeField(timeDir + "/Cs", areaField("Cs", "areaScalarField", 1, dims, v, false, "zeroGradient"), timeName,
-                       opts);
+        io::writeField(timeDir + faSub_ + "/Cs", areaField("Cs", "areaScalarField", 1, dims, v, false, "zeroGradient"),
+                       faLocation, opts);
     }
     if (hasContactAngle_) {
-        io::FieldData ca = areaField("contactAngle", "areaScalarField", 1, dimensions(0, 0, 0), {0.0}, true,
-                                     "calculated");
+        io::FieldData ca =
+            areaField("contactAngle", "areaScalarField", 1, dimensions(0, 0, 0), {0.0}, true, "calculated");
         for (io::PatchFieldData& pd : ca.patches) {
             for (int end = 0; end < 2; ++end)
                 if (pd.name == endPatches_[static_cast<std::size_t>(end)])
                     pd.value = {static_cast<double>(contactAngle_[static_cast<std::size_t>(end)])};
         }
-        io::writeField(timeDir + "/contactAngle", ca, timeName, opts);
+        io::writeField(timeDir + faSub_ + "/contactAngle", ca, faLocation, opts);
     }
 }
 

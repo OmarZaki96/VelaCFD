@@ -1,0 +1,12 @@
+Reading surf from "bump.stl" ...
+Writing surf to "out.obj" ...
+Set centre of rotation to (0.1 0.2 0)
+Rotating points by
+    roll  10
+    pitch 20
+    yaw   30
+Rotating points by (0.813798 -0.469846 0.34202 0.543838 0.823173 -0.163176 -0.204874 0.318796 0.925417)
+Unset centre of rotation from (0.1 0.2 0)
+Scaling points uniformly by 0.001
+End
+

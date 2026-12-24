@@ -18,6 +18,7 @@
 #include "vela/utilities/merge_meshes.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -121,6 +122,304 @@ Source readCase(const fs::path& caseDir, const std::string& region) {
     return s;
 }
 
+// OpenFOAM 13's list option values: "(a b)" or "N(a b)" of words or quoted
+// names, or of tuples "((a b) (c d))"; each element's items.
+std::vector<std::vector<std::string>> listOption13(const std::string& v, std::size_t tupleSize) {
+    std::vector<std::string> toks;
+    std::string cur;
+    auto flush = [&] {
+        if (!cur.empty()) toks.push_back(cur);
+        cur.clear();
+    };
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const char c = v[i];
+        if (c == '"') {
+            flush();
+            std::size_t j = v.find('"', i + 1);
+            if (j == std::string::npos) throw std::runtime_error("unterminated string in " + v);
+            toks.push_back("\"" + v.substr(i + 1, j - i - 1));
+            i = j;
+        } else if (c == '(' || c == ')') {
+            flush();
+            toks.push_back(std::string(1, c));
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            flush();
+        } else {
+            cur += c;
+        }
+    }
+    flush();
+    std::size_t k = 0;
+    if (k < toks.size() && !toks[k].empty() && std::isdigit(static_cast<unsigned char>(toks[k][0]))) ++k;
+    if (k >= toks.size() || toks[k] != "(" || toks.back() != ")") throw std::runtime_error("bad list " + v);
+    std::vector<std::vector<std::string>> out;
+    auto item = [](const std::string& t) { return t[0] == '"' ? t.substr(1) : t; };
+    for (++k; k + 1 < toks.size();) {
+        if (tupleSize == 1) {
+            if (toks[k] == "(" || toks[k] == ")") throw std::runtime_error("bad list " + v);
+            out.push_back({item(toks[k++])});
+            continue;
+        }
+        if (toks[k] != "(") throw std::runtime_error("bad tuple list " + v);
+        std::vector<std::string> t;
+        for (++k; k < toks.size() && toks[k] != ")"; ++k) t.push_back(item(toks[k]));
+        if (t.size() != tupleSize) throw std::runtime_error("bad tuple in " + v);
+        out.push_back(t);
+        ++k;
+    }
+    return out;
+}
+
+// OpenFOAM 13's mergeMeshes: -mesh/-region pick the mesh that receives the
+// others (-addMeshes, -addRegions, -addMeshRegions, -addCases,
+// -addCaseMeshes, -addCaseRegions, -addCaseMeshRegions), merged without
+// stitching by mergePolyMesh + polyTopoChange: points and cells appended,
+// a patch reused when one of the same name and type exists (else a new
+// one, "<name>_<case name>" on a name clash), internal faces in
+// upper-triangular order (per cell, the faces it masters by neighbour),
+// boundary faces patch by patch in face order. Overwrites unless
+// -noOverwrite. Zones are refused.
+int runMergeMeshes13(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", meshName, region;
+    bool noOverwrite = false, overwriteOpt = false;
+    struct Add {
+        fs::path caseDir;  // empty: this case
+        std::string mesh, region;
+    };
+    // The option lists in OpenFOAM 13's order: -addMeshRegions, then
+    // -addMeshes, then -addRegions; -addCaseMeshRegions, then -addCases,
+    // -addCaseMeshes, -addCaseRegions.
+    std::vector<Add> addMR, addM, addR, caseMR, caseC, caseM, caseR;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        const bool more = i + 1 < argv.size();
+        if (s == "-case" && more) {
+            caseDir = argv[++i];
+        } else if (s == "-mesh" && more) {
+            meshName = argv[++i];
+        } else if (s == "-region" && more) {
+            region = argv[++i];
+        } else if (s == "-noOverwrite") {
+            noOverwrite = true;
+        } else if (s == "-overwrite") {
+            overwriteOpt = true;
+        } else if (s == "-addMeshes" && more) {
+            for (const auto& t : listOption13(argv[++i], 1)) addM.push_back({{}, t[0], ""});
+        } else if (s == "-addRegions" && more) {
+            for (const auto& t : listOption13(argv[++i], 1)) addR.push_back({{}, "", t[0]});
+        } else if (s == "-addMeshRegions" && more) {
+            for (const auto& t : listOption13(argv[++i], 2)) addMR.push_back({{}, t[0], t[1]});
+        } else if (s == "-addCases" && more) {
+            for (const auto& t : listOption13(argv[++i], 1)) caseC.push_back({t[0], "", ""});
+        } else if (s == "-addCaseMeshes" && more) {
+            for (const auto& t : listOption13(argv[++i], 2)) caseM.push_back({t[0], t[1], ""});
+        } else if (s == "-addCaseRegions" && more) {
+            for (const auto& t : listOption13(argv[++i], 2)) caseR.push_back({t[0], "", t[1]});
+        } else if (s == "-addCaseMeshRegions" && more) {
+            for (const auto& t : listOption13(argv[++i], 3)) caseMR.push_back({t[0], t[1], t[2]});
+        } else if (!s.empty() && s[0] == '-') {
+            io::refuse(kTool, s + " is not supported yet with OpenFOAM 13 cases");
+        } else {
+            throw std::runtime_error("unexpected argument " + s + " (vela mergeMeshes -help)");
+        }
+    }
+    std::vector<Add> adds = addMR, caseAdds = caseMR;
+    adds.insert(adds.end(), addM.begin(), addM.end());
+    adds.insert(adds.end(), addR.begin(), addR.end());
+    for (const auto* v : {&caseC, &caseM, &caseR}) caseAdds.insert(caseAdds.end(), v->begin(), v->end());
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const StartTime s0 = startTimeOf(control, caseDir);
+    std::cout << "Create time\n\n";
+    printOptimisationSwitches(control, kTool);
+    std::cout << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << s0.name
+              << "\n\n";
+    if (overwriteOpt) std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+    auto localOf = [](const std::string& mesh, const std::string& rg) {
+        fs::path p = mesh.empty() ? fs::path() : fs::path("meshes") / mesh;
+        if (!rg.empty() && rg != "region0") p /= rg;
+        return p;
+    };
+    struct Mesh13 {
+        PolyMesh mesh;
+        io::MeshExtras extras;
+        std::vector<double> xyz;
+        std::string caseName;
+    };
+    auto readMesh = [&](const fs::path& cdir, const fs::path& local) {
+        for (const io::TimeDir& td : io::listTimes(cdir.string()))
+            if (fs::exists(cdir / td.name / local / "polyMesh" / "faces"))
+                io::refuse(kTool, "a mesh in time directory " + td.name + " of " + cdir.string());
+        Mesh13 m;
+        const std::string dir = (cdir / "constant" / local / "polyMesh").string();
+        m.mesh = io::readPolyMesh(dir, &m.extras);
+        if (!m.extras.cellZones.empty() || !m.extras.faceZones.empty() || !m.extras.pointZones.empty())
+            io::refuse(kTool, "zones in a merged mesh (OpenFOAM 13 form not ported)");
+        std::string resolved;
+        io::Lexer lx(io::readFileContents((fs::path(dir) / "points").string(), &resolved), resolved);
+        io::FileHeader h;
+        if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+        m.xyz = lx.readScalarList(3);
+        m.caseName = fs::absolute(cdir).lexically_normal().filename().string();
+        if (m.caseName.empty()) m.caseName = fs::absolute(cdir).lexically_normal().parent_path().filename().string();
+        return m;
+    };
+    const fs::path root(caseDir);
+    const fs::path masterLocal = localOf(meshName, region);
+    std::vector<Mesh13> meshes;
+    meshes.push_back(readMesh(root, masterLocal));
+    const std::string absCase = absolutePath(root);
+    for (const Add& a : adds) {
+        const std::string rg = a.region.empty() ? "region0" : a.region;
+        const fs::path shown = (a.mesh.empty() ? fs::path() : fs::path("meshes") / a.mesh) / rg;
+        std::cout << "Reading polyMesh \"" << shown.string() << "\"\n";
+        meshes.push_back(readMesh(root, localOf(a.mesh, a.region)));
+        std::cout << "Adding mesh \"" << (fs::path(absCase) / s0.name / shown).string() << "\"\n";
+    }
+    for (const Add& a : caseAdds) {
+        const std::string rg = a.region.empty() ? "region0" : a.region;
+        const fs::path shownLocal = (a.mesh.empty() ? fs::path() : fs::path("meshes") / a.mesh) / rg;
+        const std::string ac = absolutePath(a.caseDir);
+        std::cout << "Reading polyMesh for case \"" << (fs::path(ac) / "constant" / shownLocal).string() << "\"\n";
+        meshes.push_back(readMesh(a.caseDir, localOf(a.mesh, a.region)));
+        // (a case's Time without its controlDict starts at 0)
+        std::cout << "Adding mesh \"" << (fs::path(ac) / "0" / shownLocal).string() << "\"\n";
+    }
+    std::cout << "\nMerging all meshes\n";
+
+    // mergePolyMesh: the patch list (names and types), each mesh's faces.
+    std::vector<std::string> pNames, pTypes;
+    std::vector<io::PatchInfo> pInfos;
+    std::vector<Patch> pFirst;
+    for (std::size_t p = 0; p < meshes[0].mesh.patches.size(); ++p) {
+        pNames.push_back(meshes[0].mesh.patches[p].name);
+        pTypes.push_back(meshes[0].mesh.patches[p].type);
+        pInfos.push_back(meshes[0].extras.patches[p]);
+        pFirst.push_back(meshes[0].mesh.patches[p]);
+    }
+    std::vector<double> xyz;
+    std::vector<std::vector<label>> faces;
+    std::vector<label> own, nei, regionOf;
+    label nCells = 0, nPoints = 0;
+    for (std::size_t k = 0; k < meshes.size(); ++k) {
+        const Mesh13& m = meshes[k];
+        std::vector<label> patchIdx(m.mesh.patches.size());
+        for (std::size_t p = 0; p < m.mesh.patches.size(); ++p) {
+            const Patch& pp = m.mesh.patches[p];
+            if (pp.type == "processor" || pp.type == "processorCyclic") io::refuse(kTool, "processor patch " + pp.name);
+            if (k == 0) {
+                patchIdx[p] = static_cast<label>(p);
+                continue;
+            }
+            bool nameFound = false;
+            label found = -1;
+            for (std::size_t q = 0; q < pNames.size() && found < 0; ++q)
+                if (pNames[q] == pp.name) {
+                    if (pTypes[q] == pp.type)
+                        found = static_cast<label>(q);
+                    else
+                        nameFound = true;
+                }
+            if (found < 0) {
+                found = static_cast<label>(pNames.size());
+                std::string name = pp.name;
+                if (nameFound) {
+                    name += "_" + m.caseName;
+                    std::cout << "label patchIndex(const polyPatch& p) : Patch " << p << " named " << pp.name
+                              << " in mesh " << m.caseName << " already exists, but patch types  do not match.\n"
+                              << "Creating a composite name as " << name << "\n";
+                }
+                pNames.push_back(name);
+                pTypes.push_back(pp.type);
+                pInfos.push_back(m.extras.patches[p]);
+                pFirst.push_back(pp);
+            }
+            patchIdx[p] = found;
+        }
+        xyz.insert(xyz.end(), m.xyz.begin(), m.xyz.end());
+        for (label f = 0; f < m.mesh.nFaces(); ++f) {
+            std::vector<label> fv(m.mesh.face(f), m.mesh.face(f) + m.mesh.faceSize(f));
+            for (label& v : fv) v += nPoints;
+            faces.push_back(std::move(fv));
+            own.push_back(m.mesh.owner[static_cast<std::size_t>(f)] + nCells);
+            if (f < m.mesh.nInternalFaces()) {
+                nei.push_back(m.mesh.neighbour[static_cast<std::size_t>(f)] + nCells);
+                regionOf.push_back(-1);
+            } else {
+                nei.push_back(-1);
+                regionOf.push_back(patchIdx[static_cast<std::size_t>(m.mesh.whichPatch(f))]);
+            }
+        }
+        nPoints += static_cast<label>(m.xyz.size() / 3);
+        nCells += m.mesh.nCells;
+    }
+    // polyTopoChange::getFaceOrder.
+    const std::size_t nF = faces.size();
+    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(nCells));
+    for (std::size_t f = 0; f < nF; ++f) {
+        cellFaces[static_cast<std::size_t>(own[f])].push_back(static_cast<label>(f));
+        if (nei[f] >= 0) cellFaces[static_cast<std::size_t>(nei[f])].push_back(static_cast<label>(f));
+    }
+    std::vector<label> newOrder;  // new -> old
+    newOrder.reserve(nF);
+    for (label c = 0; c < nCells; ++c) {
+        std::vector<std::pair<label, label>> nb;  // (neighbour, face)
+        for (label f : cellFaces[static_cast<std::size_t>(c)]) {
+            const std::size_t fu = static_cast<std::size_t>(f);
+            if (nei[fu] < 0) continue;
+            const label other = nei[fu] == c ? own[fu] : nei[fu];
+            if (c < other) nb.emplace_back(other, f);
+        }
+        std::stable_sort(nb.begin(), nb.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& x : nb) newOrder.push_back(x.second);
+    }
+    const label nInternal = static_cast<label>(newOrder.size());
+    std::vector<label> pSize(pNames.size(), 0);
+    for (std::size_t f = 0; f < nF; ++f)
+        if (regionOf[f] >= 0) ++pSize[static_cast<std::size_t>(regionOf[f])];
+    for (std::size_t p = 0; p < pNames.size(); ++p)
+        for (std::size_t f = 0; f < nF; ++f)
+            if (regionOf[f] == static_cast<label>(p)) newOrder.push_back(static_cast<label>(f));
+    PolyMesh out;
+    out.nCells = nCells;
+    for (std::size_t i = 0; i + 2 < xyz.size(); i += 3)
+        out.points.emplace_back(static_cast<scalar>(xyz[i]), static_cast<scalar>(xyz[i + 1]),
+                                static_cast<scalar>(xyz[i + 2]));
+    out.faceOffsets.push_back(0);
+    for (std::size_t i = 0; i < newOrder.size(); ++i) {
+        const std::size_t f = static_cast<std::size_t>(newOrder[i]);
+        for (label v : faces[f]) out.faceVertices.push_back(v);
+        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+        out.owner.push_back(own[f]);
+        if (static_cast<label>(i) < nInternal) out.neighbour.push_back(nei[f]);
+    }
+    io::MeshExtras ox;
+    ox.topoChangeNote = true;  // (the polyTopoChange owner note)
+    label start = nInternal;
+    for (std::size_t p = 0; p < pNames.size(); ++p) {
+        Patch np = pFirst[p];
+        np.name = pNames[p];
+        np.start = start;
+        np.size = pSize[p];
+        start += np.size;
+        if (np.type == "cyclic" || np.type == "cyclicAMI" || np.type == "nonConformalCyclic")
+            io::refuse(kTool, "coupled patch " + np.name);
+        out.patches.push_back(np);
+        ox.patches.push_back(pInfos[p]);
+    }
+    io::WriteOptions wo = control.writeOptions();
+    wo.pointsMinPrecision = 0;
+    std::string timeName = "constant";
+    fs::path outDir = root / "constant" / masterLocal / "polyMesh";
+    if (noOverwrite) {
+        timeName = io::timeName(s0.value + control.deltaT, control);
+        outDir = root / timeName / masterLocal / "polyMesh";
+    }
+    std::cout << "Writing mesh to \"" << timeName << "\"\n";
+    io::writePolyMesh(out, outDir.string(), wo, &ox, (fs::path(timeName) / masterLocal / "polyMesh").string());
+    std::cout << "End\n\n";
+    return 0;
+}
+
 }  // namespace
 
 int runMergeMeshes(const std::vector<std::string>& argv) {
@@ -128,6 +427,17 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
     std::vector<std::string> cases;
     bool overwrite = false;
     try {
+        {
+            std::string c = ".";
+            bool of13Opts = false;
+            for (std::size_t i = 0; i < argv.size(); ++i) {
+                if (argv[i] == "-case" && i + 1 < argv.size()) c = argv[i + 1];
+                for (const char* o : {"-addMeshes", "-addRegions", "-addMeshRegions", "-addCases", "-addCaseMeshes",
+                                      "-addCaseRegions", "-addCaseMeshRegions", "-mesh", "-noOverwrite"})
+                    if (argv[i] == o) of13Opts = true;
+            }
+            if (of13Opts || io::isFoundationCase(c)) return runMergeMeshes13(argv);
+        }
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             if (s == "-overwrite") {
@@ -330,7 +640,8 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             outDir = fs::path(io::polyMeshDir(masterDir.string(), masterRegion));
             location = (fs::path("constant") / regionPath / "polyMesh").string();
         } else {
-            const double t = resultTime.empty() ? startTimeOf(control, masterDir.string()).value + control.deltaT : std::stod(resultTime);
+            const double t = resultTime.empty() ? startTimeOf(control, masterDir.string()).value + control.deltaT
+                                                : std::stod(resultTime);
             timeName = io::timeName(t, control);
             outDir = masterDir / timeName / regionPath / "polyMesh";
             location = (fs::path(timeName) / regionPath / "polyMesh").string();

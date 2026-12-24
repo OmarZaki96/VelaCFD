@@ -1,0 +1,13 @@
+Reading surf from "bump.obj" ...
+Writing surf to "out.obj" ...
+Adjust centre (0.80345 0.40025 0.0047266) -> (0 0 0)
+Translating points by (1 2 3)
+Set centre of rotation to (1 2 3)
+Rotating points 
+    about (1 1 0)
+    angle 33
+Rotating points by (0.919335 0.0806647 0.385118 0.0806647 0.919335 -0.385118 -0.385118 0.385118 0.838671)
+Unset centre of rotation from (1 2 3)
+Scaling points by (2 1 0.5)
+End
+

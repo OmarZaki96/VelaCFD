@@ -1,0 +1,1 @@
+- Utilities on OpenFOAM 13 cases no longer read non-conformal couples as cyclicAMI pairs (which they then wrote back as cyclicAMI patch fields); only the solvers do.

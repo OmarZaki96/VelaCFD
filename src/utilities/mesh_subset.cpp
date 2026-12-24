@@ -72,18 +72,34 @@ void warnUnmapped(const std::string& type, bool real, const std::string& cls0, c
                              " gaining exposed faces (whether OpenFOAM warns is not decoded)");
     const std::string& b = it->second;
     if (b.empty()) return;
-    const int line = b == "fixedValue" ? 81 : b == "fixedGradient" ? 74 : b == "mixed" ? 80 : 63;
+    // (v2412: its own line numbers and "From <function>".)
+    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    const int line = b == "fixedValue"      ? (esi2412 ? 82 : 81)
+                     : b == "fixedGradient" ? (esi2412 ? 119 : 74)
+                     : b == "mixed"         ? (esi2412 ? 157 : 80)
+                                            : 63;
     const char* t = cls0.find("SphericalTensor") != std::string::npos ? "Foam::SphericalTensor<double>"
                     : cls0.find("SymmTensor") != std::string::npos    ? "Foam::SymmTensor<double>"
                     : cls0.find("Tensor") != std::string::npos        ? "Foam::Tensor<double>"
                     : cls0.find("Vector") != std::string::npos        ? "Foam::Vector<double>"
                                                                       : "double";
     const std::string cls = b + "FvPatchField";
-    std::cout << "--> FOAM Warning : \n    From function Foam::" << cls << "<Type>::" << cls << "(const Foam::" << cls
+    // v2412: a type of another library runs its own instance of the base
+    // constructor, compiled with another file path (fvMotionSolvers': the
+    // lnInclude one); others are not decoded.
+    std::string file = "fields/fvPatchFields/basic/" + b + "/" + cls + ".C";
+    if (esi2412 && !finiteVolumeTypes().count(type)) {
+        if (type != "cellMotion")
+            io::refuse(tool, path + ": patch " + patch + ": " + type +
+                                 " gaining exposed faces (its library's OpenFOAM v2412 warning is not decoded)");
+        file = "./src/finiteVolume/lnInclude/" + cls + ".C";
+    }
+    std::cout << "--> FOAM Warning : \n    From " << (esi2412 ? "" : "function ") << "Foam::" << cls
+              << "<Type>::" << cls << "(const Foam::" << cls
               << "<Type>&, const Foam::fvPatch&, const Foam::DimensionedField<Type, Foam::volMesh>&, const "
                  "Foam::fvPatchFieldMapper&) [with Type = "
-              << t << "]\n    in file fields/fvPatchFields/basic/" << b << "/" << cls << ".C at line " << line
-              << "\n    On field subset" << field << " patch " << patch << " patchField " << b
+              << t << "]\n    in file " << file << " at line " << line << "\n    On field subset" << field << " patch "
+              << patch << " patchField " << b
               << " : mapper does not map all values.\n    To avoid this warning fully specify the mapping in derived "
                  "patch fields.\n";
 }
@@ -199,7 +215,9 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
     // With controlDict libs, their patch types are real classes, written
     // in their own form.
     std::vector<char> libForm(f.patches.size(), 0);
-    if (!libNames.empty()) {
+    // (v2412 constructs more types itself: always.)
+    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    if (!libNames.empty() || esi2412) {
         for (std::size_t p = 0; p < f.patches.size(); ++p) {
             const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
             if (how == LibraryPatchType::unknown)
@@ -208,6 +226,12 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
             libForm[p] = how == LibraryPatchType::library;
         }
         decomposeLibraryForms(f, path, mesh, wo, libNames, tool);
+        // genericPatchField (v2412) writes its other entries with every
+        // token separated by a space.
+        if (esi2412)
+            for (io::PatchFieldData& pd : f.patches)
+                if (libraryPatchType(f.className, pd.type, libNames) == LibraryPatchType::generic)
+                    spaceGenericEntries(pd, wo);
         // A value the library form writes last is held outside the
         // dictionary: put it there for the mapping.
         const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
@@ -304,6 +328,11 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
                                      " on exposed faces (OpenFOAM leaves it uninitialised)");
             // fixedFluxPressure zeroes the gradient of unmapped faces.
             const bool zeroExposed = ffp && e.key == "gradient";
+            // v2412 maps a real type's other entries into uninitialised
+            // lists too (only the value takes the cells' values).
+            if (exposedHere && e.key != "value" && !zeroExposed && !io::foundationDialect() && io::esiVersion() >= 2412)
+                io::refuse(tool, path + ": patch " + pp.name + ": " + src.type + " entry " + e.key +
+                                     " on exposed faces (OpenFOAM v2412 leaves it uninitialised)");
             std::vector<double> v;
             for (label i = 0; i < pp.size; ++i) {
                 const SubsetFace& nf = faces[static_cast<std::size_t>(pp.start + i)];

@@ -11,19 +11,22 @@
 #
 #   droplet       the tutorial, 25 steps of 5e-5 s
 #   dropletClean  pureFreeSurface true (no surfactant), 25 steps
+#   dropletSkew   the tutorial with its own skewCorrected linear schemes
+#                 (div(phi,U), div(phi,C) and the default interpolation:
+#                 flux, Uf, interpolate(rAU), ddtCorr), 25 steps
 #
 # The tutorial's makePerturbation utility (compiled in its Allrun) is
 # replaced by droplet_perturbation.py plus one moveDynamicMesh step. The
-# interpolation is linear instead of skewCorrected linear (VelaCFD
-# approximates skewCorrected as linear), and all solver tolerances are
-# 1e-14. OpenFOAM v1912 itself goes unstable at 0.0014 s on this case
+# interpolation of droplet and dropletClean is linear instead of
+# skewCorrected linear, and all solver tolerances are 1e-14. OpenFOAM v1912 itself goes unstable at 0.0014 s on this case
 # (also with the tutorial's own schemes and without the surfactant), so
 # the runs stop before that.
 #
 # Compared: U, p, phi, meshPhi, the area fields Us, fsNetPhi, Cs and the
 # bulk C, below 1e-9 of the reference's largest magnitude, and the moved
-# points below 1e-12 of the droplet's size. Must-fail control: sigma x
-# 1.001 in the VelaCFD copy of droplet.
+# points below 1e-12 of the droplet's size. Must-fail controls: sigma x
+# 1.001 in the VelaCFD copy of droplet; dropletSkew run by VelaCFD with
+# linear in place of skewCorrected linear.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/interface_surfactant_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -84,13 +87,14 @@ fd -entry functions -remove "$pert/system/controlDict"
     { echo "droplet: moveDynamicMesh failed"; tail "$pert/log.moveDynamicMesh"; exit 1; }
 cp "$pert/5e-05/polyMesh/points" "$base/constant/polyMesh/points"
 
-# newCase name: the tutorial on the perturbed mesh, linear interpolation,
-# tight tolerances, 25 steps.
+# newCase name [skew]: the tutorial on the perturbed mesh, linear
+# interpolation (skew: the tutorial's skewCorrected linear), tight
+# tolerances, 25 steps.
 newCase() {
     local c=$WORK/$1
     rm -rf "${c:?}"
     cp -r "$base" "$c"
-    sed -i 's/skewCorrected linear/linear/g' "$c/system/fvSchemes"
+    [ "${2:-}" = skew ] || sed -i 's/skewCorrected linear/linear/g' "$c/system/fvSchemes"
     for k in p pFinal U UFinal '"cellMotionU|cellMotionUFinal"' '"C|CFinal"'; do
         fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
         fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
@@ -104,7 +108,10 @@ newCase() {
 newCase droplet
 newCase dropletClean
 fd -entry pureFreeSurface -set true "$WORK/dropletClean/constant/dynamicMeshDict"
-cases=(droplet dropletClean)
+newCase dropletSkew skew
+grep -q "skewCorrected linear" "$WORK/dropletSkew/system/fvSchemes" ||
+    { echo "dropletSkew: the tutorial has no skewCorrected schemes"; exit 1; }
+cases=(droplet dropletClean dropletSkew)
 
 compare_points() {  # vela-points of-points
     python3 - "$1" "$2" <<'EOF'
@@ -160,6 +167,21 @@ if [ -z "${VELA_CASES:-}" ] || [[ droplet =~ $VELA_CASES ]]; then
         failed=1
     else
         echo "control (sigma x 1.001): detected"
+    fi
+fi
+
+if [ -z "${VELA_CASES:-}" ] || [[ dropletSkew =~ $VELA_CASES ]]; then
+    c=$WORK/dropletSkew
+    rm -rf "${c:?}.control"
+    cp -r "$c.vela" "$c.control"
+    rm -rf "$c.control"/0.0*
+    sed -i 's/skewCorrected linear/linear/g' "$c.control/system/fvSchemes"
+    (cd "$c.control" && "$BUILD/vela" -case . > log.vela 2>&1) || { echo "skew control: VelaCFD failed"; exit 1; }
+    if python3 "$COMPARE" "$c.control/0.00125" "$c/0.00125" 1e-9 $fields Cs C > /dev/null; then
+        echo "control (dropletSkew without the skewness correction): NOT DETECTED"
+        failed=1
+    else
+        echo "control (dropletSkew without the skewness correction): detected"
     fi
 fi
 

@@ -1,0 +1,1 @@
+- OpenFOAM 13 `vela createPatch` no longer renumbers face zones (OpenFOAM 13 leaves their labels), `vela splitBaffles` writes the topology-change owner note, and `vela blockMesh -dict <path>` logs the dictionary's absolute path as OpenFOAM 13 does.
