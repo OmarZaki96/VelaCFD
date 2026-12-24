@@ -998,6 +998,14 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
             << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
 }
 
+// OpenFOAM 13 legacy applications that keep their own (v1912-like)
+// equations: on an OpenFOAM 13 case they take only OpenFOAM 13's library
+// rules (io::setFoundationLegacy, from selectEsiVersion), not the module
+// forms of the Foundation dialect (div(phi,K), its stress form, ...).
+bool foundationLibraryOnlyApp(const std::string& app) {
+    return app == "rhoPorousSimpleFoam" || app == "porousSimpleFoam" || app == "adjointShapeOptimisationFoam";
+}
+
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
@@ -1011,8 +1019,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
-        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
-                   legacyFoundationCase(o.caseDir)) {
+        } else if (!foundationLibraryOnlyApp(app) && (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
+                                                      legacyFoundationCase(o.caseDir))) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
