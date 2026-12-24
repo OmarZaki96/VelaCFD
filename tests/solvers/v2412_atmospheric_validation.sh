@@ -233,7 +233,10 @@ from pathlib import Path
 vela, ref, tol = Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3])
 num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 bad = 0
-for rf in sorted(ref.glob("postProcessing/*/0/*.dat")):
+refs = sorted(ref.glob("postProcessing/*/0/*.dat"))
+if not refs:
+    print(f"  no stored disk tables under {ref}/postProcessing"); bad = 1
+for rf in refs:
     vf = vela / rf.relative_to(ref)
     if not vf.exists():
         print(f"  {rf.relative_to(ref)}: missing"); bad = 1; continue

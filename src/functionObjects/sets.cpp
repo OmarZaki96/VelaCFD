@@ -1190,7 +1190,8 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
         // v1912 ensightSurfaceWriter: EnSight Gold, collated by default
         // (<surface>/<surface>.case, data/<index>/geometry and fields).
         f.kind = Format::Ensight;
-        const std::string fmt = opts.getOrDefault<std::string>("format", "ascii");
+        // v2412's writer is binary by default (v1912: ascii).
+        const std::string fmt = opts.getOrDefault<std::string>("format", io::v2412Dialect() ? "binary" : "ascii");
         if (fmt != "ascii" && fmt != "binary") {
             throw std::runtime_error(where + ": ensight format " + fmt + " (ascii or binary)");
         }
@@ -3689,7 +3690,7 @@ void Surfaces::write() {
                 const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
                 writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, s.fmt.ensightBinary,
                                     s.fmt.ensightCollate, s.interpolate, meshChanged, series, points, conn, offsets,
-                                    arrays);
+                                    arrays, io::v2412Dialect());
                 if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
                 continue;
             }
