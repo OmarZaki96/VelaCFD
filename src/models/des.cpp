@@ -6,11 +6,10 @@
 // kOmegaSSTIDDES. The DES length scale
 // replaces the wall distance (SA) or the k-omega length scale (SST) where the
 // LES filter width is smaller. All field work runs in device kernels.
-#include <limits>
-#include "vela/io/case.hpp"
 #include "vela/models/des.hpp"
 
 #include <cmath>
+#include <limits>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"

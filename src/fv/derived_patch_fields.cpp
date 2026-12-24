@@ -5496,9 +5496,7 @@ ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& 
     }
 }
 
-scalar ExternalCoupledMixedPatchField::Tref() const {
-    return TrefFn_ ? TrefFn_->value(ctx_.registry().time()) : Tref_;
-}
+scalar ExternalCoupledMixedPatchField::Tref() const { return TrefFn_ ? TrefFn_->value(ctx_.registry().time()) : Tref_; }
 
 std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {
     std::vector<std::pair<std::string, std::string>> out = {
