@@ -2625,8 +2625,6 @@ void ColumnAverage::write() {
 
 LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": layerAverage in a decomposed run (serial runs only)");
     const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
     if (dict.found("zones") && !dict.get<std::vector<std::string>>("zones").empty())
         io::refuse("functionObjects", dict.path() + ": layerAverage from faceZones (patches only)");
@@ -2657,40 +2655,72 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         io::refuse("functionObjects", dict.path() + ": layerAverage layer extrusions collide (OpenFOAM stops too)");
     };
     cellLayer_.assign(sz(mesh.nCells), -1);
+    // Decomposed: the walk goes on across processor faces on the
+    // neighbouring processor (OpenFOAM's FaceCellWave), exchanged until no
+    // processor has a walk left.
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(mesh, host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>{};
+    label nGhost = 0;
+    for (const auto& pp : procs) nGhost = std::max(nGhost, pp.ghostStart + pp.size);
+    std::vector<label> toSend(sz(nGhost), -1);
+    bool sent = false;
+    const auto procSlot = [&](label f) -> label {
+        for (const auto& pp : procs)
+            if (f >= pp.start && f < pp.start + pp.size) return pp.referPatch >= 0 ? -2 : pp.ghostStart + f - pp.start;
+        return -1;
+    };
+    // From face f into cell c, which is layer `layer`.
+    const auto walk = [&](label f, label c, label layer) {
+        for (;;) {
+            if (cellLayer_[sz(c)] >= 0) collided();
+            cellLayer_[sz(c)] = layer;
+            nLayers_ = std::max(nLayers_, layer + 1);
+            // cell::opposingFaceLabel: the one face of the same size that
+            // shares no point (none, or several: the walk stops).
+            label opp = -1, n = 0;
+            for (label g : cellFaces[sz(c)]) {
+                if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
+                opp = g;
+                ++n;
+            }
+            if (n != 1) break;
+            if (opp >= mesh.nInternalFaces()) {
+                if (const label slot = procSlot(opp); slot >= 0) {
+                    toSend[sz(slot)] = layer + 1;
+                    sent = true;
+                    break;
+                } else if (slot == -2) {
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                }
+                std::string t;
+                for (const Patch& q : mesh.patches)
+                    if (opp >= q.start && opp < q.start + q.size) t = q.type;
+                if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                break;
+            }
+            c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+            f = opp;
+            ++layer;
+        }
+    };
     for (label id : ids) {
         const Patch* pp = nullptr;
         for (const Patch& q : mesh.patches)
             if (q.name == pl[sz(id)].name) pp = &q;
         if (!pp) continue;
-        for (label i = 0; i < pp->size; ++i) {
-            label f = pp->start + i, c = mesh.owner[sz(f)], layer = 0;
-            for (;;) {
-                if (cellLayer_[sz(c)] >= 0) collided();
-                cellLayer_[sz(c)] = layer;
-                nLayers_ = std::max(nLayers_, layer + 1);
-                // cell::opposingFaceLabel: the one face of the same size that
-                // shares no point (none, or several: the walk stops).
-                label opp = -1, n = 0;
-                for (label g : cellFaces[sz(c)]) {
-                    if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
-                    opp = g;
-                    ++n;
-                }
-                if (n != 1) break;
-                if (opp >= mesh.nInternalFaces()) {
-                    std::string t;
-                    for (const Patch& q : mesh.patches)
-                        if (opp >= q.start && opp < q.start + q.size) t = q.type;
-                    if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
-                        io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
-                    break;
-                }
-                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
-                f = opp;
-                ++layer;
-            }
-        }
+        for (label i = 0; i < pp->size; ++i) walk(pp->start + i, mesh.owner[sz(pp->start + i)], 0);
     }
+    while (parallel::nRanks() > 1 && parallel::any(sent)) {
+        const std::vector<label> got = parallel::exchangeFaceLabels(procs, toSend);
+        std::fill(toSend.begin(), toSend.end(), -1);
+        sent = false;
+        for (const auto& pp : procs)
+            for (label i = 0; i < pp.size; ++i)
+                if (const label l = got[sz(pp.ghostStart + i)]; l >= 0) walk(pp.start + i, mesh.owner[sz(pp.start + i)], l);
+    }
+    if (parallel::nRanks() > 1) nLayers_ = static_cast<label>(parallel::max(static_cast<scalar>(nLayers_)));
     if (nLayers_ == 0) io::refuse("functionObjects", dict.path() + ": layerAverage found no layers");
     const MeshGeometry& g = host.context().mesh().hostGeometry();
     layerVolume_.assign(sz(nLayers_), 0.0);
@@ -2700,6 +2730,20 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         if (l < 0) continue;
         layerVolume_[sz(l)] += g.cellVolumes[sz(c)];
         vc[sz(l)] = vc[sz(l)] + static_cast<scalar>(g.cellVolumes[sz(c)]) * g.cellCentres[sz(c)];
+    }
+    if (parallel::nRanks() > 1) {
+        std::vector<scalar> buf(sz(4 * nLayers_));
+        for (label l = 0; l < nLayers_; ++l) {
+            buf[sz(4 * l)] = static_cast<scalar>(layerVolume_[sz(l)]);
+            buf[sz(4 * l + 1)] = vc[sz(l)].x;
+            buf[sz(4 * l + 2)] = vc[sz(l)].y;
+            buf[sz(4 * l + 3)] = vc[sz(l)].z;
+        }
+        parallel::sum(buf.data(), static_cast<int>(buf.size()));
+        for (label l = 0; l < nLayers_; ++l) {
+            layerVolume_[sz(l)] = buf[sz(4 * l)];
+            vc[sz(l)] = Vec3{buf[sz(4 * l + 1)], buf[sz(4 * l + 2)], buf[sz(4 * l + 3)]};
+        }
     }
     layerCentre_.resize(sz(nLayers_));
     for (label l = 0; l < nLayers_; ++l) layerCentre_[sz(l)] = (1.0 / layerVolume_[sz(l)]) * vc[sz(l)];
@@ -2720,6 +2764,11 @@ void LayerAverage13::write() {
         std::vector<double> l(sz(nLayers_), 0.0);
         for (label c = 0; c < nc; ++c)
             if (cellLayer_[sz(c)] >= 0) l[sz(cellLayer_[sz(c)])] += g.cellVolumes[sz(c)] * cell[sz(c)];
+        if (parallel::nRanks() > 1) {
+            std::vector<scalar> buf(l.begin(), l.end());
+            parallel::sum(buf.data(), static_cast<int>(buf.size()));
+            l.assign(buf.begin(), buf.end());
+        }
         for (label i = 0; i < nLayers_; ++i) l[sz(i)] /= layerVolume_[sz(i)];
         if (symmetric_) {
             for (label i = 0; i < nLayers_ / 2; ++i) l[sz(i)] = (l[sz(i)] + coeff * l[sz(nLayers_ - i - 1)]) / 2;

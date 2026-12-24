@@ -2578,6 +2578,7 @@ class LayerAverage13 : public FunctionObject {
 public:
     LayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "layerAverage"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
