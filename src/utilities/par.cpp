@@ -2757,6 +2757,23 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             else
                 std::cout
                     << "Finished decomposition\n\nDistributing cells to processors\n\nConstructing processor meshes\n";
+            // A stale hexRef8 file (fewer entries than the mesh, as
+            // mergeMeshes leaves it): v2412 picks the processor entries past
+            // its end, whatever memory follows the list. Vela writes no
+            // processor copy of it.
+            if (esi24) {
+                auto stale = [&](bool& has, const std::vector<label>& lv, std::size_t n, const char* name) {
+                    if (!has || lv.size() >= n) return;
+                    has = false;
+                    io::notices().approximated(
+                        (root / ("constant" + rsuf) / "polyMesh" / name).string(), name,
+                        std::string("fewer entries than the mesh (a stale hexRef8 file): OpenFOAM v2412 decomposes "
+                                    "it past its end; Vela writes no processor ") +
+                            name);
+                };
+                stale(hasCellLevel, cellLevel, static_cast<std::size_t>(mesh.nCells), "cellLevel");
+                stale(hasPointLevel, pointLevel, mesh.points.size(), "pointLevel");
+            }
             procs = splitMesh(mesh, extras, cellProc, nProcs, nonConformal ? &ncPolyFaces : nullptr);
             std::string cellDistLog;
             if (a.cellDist) {
