@@ -70,7 +70,9 @@ snappyHexMesh,
 cubes of level min up to max are split until a gap between facing walls
 holds n cubes, measured from the surface across to the facing one as
 snappyHexMesh's small-gap refinement; a max above 12 means 12;
-`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below),
+`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below;
+`edgeRefinement { levels 1; angle 30; }` refines the cubes where a wall face came out turned more than
+`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -460,7 +462,7 @@ poly-hexcore mesh with the same levels:
 | Tutorial | Compared | poly-hexcore against snappyHexMesh |
 |---|---|---|
 | motorBike (simpleFoam) | drag coefficient | +0.4% at the tutorial's levels (0.4172 against 0.4156) |
-| windAroundBuildings | building drag | -4.6%, -1.9% one level finer (below) |
+| windAroundBuildings | building drag | -4.6%; -1.2% with `edgeRefinement { levels 2; }` (below) |
 | rotorDisk | rotor lift, drag | +1.0%, -0.9% |
 | turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
@@ -477,10 +479,10 @@ layers on boxes, an inlet's area); the gate now checks what a case's
 - **Thin parts and plates** thinner than the local cells: cut cells lose
   their area (a warning names each patch more than 10% short). Refine
   there, use `thinRefinement`, or wrap the part.
-- **Coarse meshes without wall layers where drag matters:** there
-  poly-hexcore needs one more level on the body than snappyHexMesh to reach
-  the same accuracy (windAroundBuildings, above). With layers, as on
-  motorBike, the tutorial's levels are enough.
+- **Sharp-edged bodies with steps smaller than the cells:** without
+  `edgeRefinement` the cut chamfers those edges (windAroundBuildings 4.6%
+  low; with it 1.2% low). With layers, as on motorBike, the tutorial's
+  levels are enough without it.
 - **Sharp edges at coarse levels:** with layers on, sharp edges are
   rounded off and some area is lost at them.
 - **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
@@ -546,14 +548,28 @@ Fx mean over the last 100):
 | poly-hexcore, surface (3 3) | 259k | 14 s | 142 s | 852k |
 | poly-hexcore, surface (4 4) | 750k | 25 s | 528 s | 888k |
 
-This case has no wall layers, and here poly-hexcore still needs one more
-level: snappyHexMesh moves 1.3% with one more level, poly-hexcore 4.2%,
-and it needs the finer level to come within 2% of snappyHexMesh's finer
-value. The missing drag is all pressure on the windward faces, about 7%
-lower on every building, while the leeward faces agree within 3%. Wall
-distance and face area at the windward walls are not the cause: the
-cells there are as close to the wall as snappyHexMesh's (0.70 against
-0.79 m) and cover the same area.
+This case has no wall layers. The missing drag was suction over the
+roofs and round the corners: many roofs have ledges and rooftop boxes set
+back by less than a cube (1.5 m against 1.75 m cubes), so two sharp edges
+fall in one cube and the cut goes straight across them, a 45° chamfer
+about one cube deep (2235 m² of such faces, against 624 m² of real slopes
+in the surface and 701 m² on snappyHexMesh's mesh). A chamfered edge
+separates less, so the suction is weaker. `edgeRefinement` finds those
+faces and refines their cubes:
+
+| Mesh | Cells | Fx (N) |
+|---|---|---|
+| poly-hexcore, surface (3 3) | 259k | 852k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` | 264k | 875k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 2; }` | 274k | 883k |
+| poly-hexcore, (3 3), nCellsBetweenLevels 1 | 128k | 843k |
+
+`edgeRefinement` is off by default: on motorBike, with layers, it lowers
+the layer coverage (63% to 47% of the wall faces) and the drag gets
+worse (0.4245 against 0.4172). Use it on sharp-edged bodies without
+layers, such as buildings. With it off and no layers, the mesher still
+counts those faces and prints a warning naming `edgeRefinement` when more
+than 0.5% of the wall faces (and at least 20) are cut across an edge.
 
 ### Why cut cells rather than a tetrahedral gap
 

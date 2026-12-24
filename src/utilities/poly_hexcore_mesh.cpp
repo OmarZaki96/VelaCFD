@@ -4824,6 +4824,19 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             if (thinLevels < 0 || thinFraction < 0)
                 throw std::runtime_error("thinRefinement: levels >= 0, minLostFraction >= 0");
         }
+        // Sharp edges the cut could not keep (two edges in one cube, such
+        // as a ledge narrower than the cube): a wall face turned by more
+        // than edgeRefinement's angle from the surface under it marks its
+        // cube, which is refined once and the cut redone, up to `levels` times.
+        int edgeLevels = 0;
+        double edgeCos = std::cos(30.0 * M_PI / 180.0);
+        if (const io::Dictionary* er = refinement.findDict("edgeRefinement")) {
+            edgeLevels = static_cast<int>(er->getOrDefault<double>("levels", 1.0));
+            const double angle = er->getOrDefault<double>("angle", 30.0);
+            if (edgeLevels < 0 || angle <= 0 || angle >= 90)
+                throw std::runtime_error("edgeRefinement: levels >= 0, 0 < angle < 90");
+            edgeCos = std::cos(angle * M_PI / 180.0);
+        }
 
         // Prism layer settings (used after the cut cells, and before them
         // when the layers grow from the surface).
@@ -5682,7 +5695,9 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         cellSize[static_cast<std::size_t>(cellOfLeaf[l])] = tree.cellSize(tree.leaves()[l].level);
             }
             mesh.validate();
-            if (thinPass > 0 || !cutCellsOn) break;
+            // One redo for thin parts; one per edgeRefinement level for
+            // sharp edges (each finds the faces still cut across an edge).
+            if (!cutCellsOn || thinPass >= std::max(1, edgeLevels)) break;
             // Surface points next to the fluid with no wall within half a
             // cube: the cubes they are in are refined thinLevels times over,
             // and the cut redone once.
@@ -5847,6 +5862,79 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             }
             // Only patches that lost a real share of their area (a plate
             // gone): scattered small losses are not worth a second cut.
+            // Wall faces cut across a sharp edge (edgeRefinement).
+            std::vector<D3> edgeLost;
+            // Off, the check still runs once without layers (with layers
+            // the refinement costs coverage) and names the setting when
+            // many faces are cut across an edge.
+            const bool edgeWarn = edgeLevels == 0 && thinPass == 0 && !(addLayersOn && nLayers > 0);
+            if (edgeLevels > 0 || edgeWarn) {
+                std::vector<label> wallFaces;
+                for (const Patch& pp : mesh.patches) {
+                    const auto pi = static_cast<label>(&pp - mesh.patches.data());
+                    if (pi < 6 || pi >= nSurfacePatchesNow) continue;
+                    for (label f = pp.start; f < pp.start + pp.size; ++f) wallFaces.push_back(f);
+                }
+                std::vector<char> across(wallFaces.size(), 0);
+                std::vector<D3> centre(wallFaces.size());
+#pragma omp parallel
+                {
+                    std::vector<int> near;
+#pragma omp for schedule(dynamic, 1024)
+                    for (long long i = 0; i < static_cast<long long>(wallFaces.size()); ++i) {
+                        const label f = wallFaces[static_cast<std::size_t>(i)];
+                        const label* fv = mesh.face(f);
+                        const auto nv = static_cast<std::size_t>(mesh.faceSize(f));
+                        D3 fc{0, 0, 0}, n{0, 0, 0};
+                        for (std::size_t k = 0; k < nv; ++k) {
+                            const Vec3& q = mesh.points[static_cast<std::size_t>(fv[k])];
+                            fc = add(fc, D3{q.x, q.y, q.z});
+                        }
+                        fc = mul(1.0 / static_cast<double>(nv), fc);
+                        double r2 = 0;
+                        for (std::size_t k = 0; k < nv; ++k) {
+                            const Vec3& q0 = mesh.points[static_cast<std::size_t>(fv[k])];
+                            const Vec3& q1 = mesh.points[static_cast<std::size_t>(fv[(k + 1) % nv])];
+                            const D3 e0 = sub(D3{q0.x, q0.y, q0.z}, fc), e1 = sub(D3{q1.x, q1.y, q1.z}, fc);
+                            n = add(n, cross(e0, e1));
+                            r2 = std::max(r2, dot(e0, e0));
+                        }
+                        const double mn = std::sqrt(dot(n, n));
+                        if (mn <= 0) continue;
+                        n = mul(1.0 / mn, n);
+                        // The triangle nearest the face's centre, and its
+                        // normal (either orientation).
+                        const double r = std::sqrt(r2);
+                        gridPtr->query(sub(fc, D3{r, r, r}), add(fc, D3{r, r, r}), near);
+                        double best = std::numeric_limits<double>::max();
+                        D3 tn{0, 0, 0};
+                        for (int t : near) {
+                            const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                            if (tr.zone) continue;
+                            const D3 c = closestOnTriangle(fc, tr.p[0], tr.p[1], tr.p[2]);
+                            const double d2 = dot(sub(c, fc), sub(c, fc));
+                            if (d2 < best) {
+                                best = d2;
+                                tn = tr.normal;
+                            }
+                        }
+                        if (best == std::numeric_limits<double>::max()) continue;
+                        const double mt = std::sqrt(dot(tn, tn));
+                        if (mt <= 0 || std::abs(dot(n, tn)) >= edgeCos * mt) continue;
+                        across[static_cast<std::size_t>(i)] = 1;
+                        centre[static_cast<std::size_t>(i)] = fc;
+                    }
+                }
+                for (std::size_t i = 0; i < wallFaces.size(); ++i)
+                    if (across[i]) edgeLost.push_back(centre[i]);
+                if (edgeWarn) {
+                    if (edgeLost.size() >= 20 && 200 * edgeLost.size() >= wallFaces.size())
+                        std::cout << "Warning: " << edgeLost.size() << " of " << wallFaces.size()
+                                  << " wall faces are cut across a sharp edge (steps smaller than the cubes): "
+                                     "refinement { edgeRefinement { levels 1; } } refines there (docs/meshing.md)\n";
+                    edgeLost.clear();
+                }
+            }
             std::vector<D3> lost;
             std::size_t nThinPatches = 0;
             for (std::size_t q = 0; q < patchArea.size(); ++q)
@@ -5854,20 +5942,27 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             for (const auto& [pt, q] : lostAt)
                 if (lostArea[static_cast<std::size_t>(pt)] > thinFraction * patchArea[static_cast<std::size_t>(pt)])
                     lost.push_back(q);
-            if (lost.empty()) break;
-            if (thinLevels == 0) {
+            if (thinPass > 0) lost.clear();  // thin parts: refined on the first pass only
+            if (!lost.empty() && thinLevels == 0) {
                 std::cout << "Warning: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
                           << "% of their area in the cut where parts are thinner than the cubes: "
                              "refinement { thinRefinement { levels 2; } } refines there (docs/meshing.md)\n";
-                break;
+                lost.clear();
             }
-            std::cout << "Thin parts: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
-                      << "% of their area in the cut; refining there\n";
+            if (lost.empty() && edgeLost.empty()) break;
+            if (!lost.empty())
+                std::cout << "Thin parts: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
+                          << "% of their area in the cut; refining there\n";
+            if (!edgeLost.empty())
+                std::cout << "Sharp edges: " << edgeLost.size() << " wall faces cut across an edge; refining there\n";
             std::sort(lost.begin(), lost.end());
-            for (int k = 0; k < thinLevels; ++k) {
+            for (int k = 0; k < std::max(lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1); ++k) {
                 std::vector<char> flags(tree.size(), 0);
                 std::size_t nFlag = 0;
-                for (const D3& q : lost) {
+                std::vector<D3> marks;
+                if (k < thinLevels) marks.insert(marks.end(), lost.begin(), lost.end());
+                if (k == 0) marks.insert(marks.end(), edgeLost.begin(), edgeLost.end());
+                for (const D3& q : marks) {
                     const long lq = tree.findLeaf(q);
                     if (lq < 0 || flags[static_cast<std::size_t>(lq)] ||
                         tree.leaves()[static_cast<std::size_t>(lq)].level >= int(mesher::Octree::kMaxLevel))
@@ -5878,8 +5973,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (nFlag == 0) break;
                 // Only the 2:1 balance around them, not nCellsBetweenLevels.
                 const std::size_t nSplit = tree.refine(flags, 0);
-                std::cout << "Thin-part refinement " << k + 1 << ": " << nFlag << " cubes the cut lost surface in, "
-                          << nSplit << " split, " << tree.size() << " cubes\n";
+                std::cout << "Thin-part / edge refinement " << k + 1 << ": " << nFlag << " cubes marked, " << nSplit
+                          << " split, " << tree.size() << " cubes\n";
             }
             if (fromSurface) {
                 tris = tris0;
