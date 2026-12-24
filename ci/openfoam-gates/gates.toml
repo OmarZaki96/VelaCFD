@@ -1466,6 +1466,13 @@ script = "tests/lagrangian/engine_validation.sh"
 estimate = 80
 
 [[gate]]
+name = "recycleInteractionV2412"
+title = "v2412 multiInteraction and recycleInteraction patch interaction models against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/recycle_interaction_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "cloudFunctionsV2412"
 title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
 shard = "multiphase-a"
