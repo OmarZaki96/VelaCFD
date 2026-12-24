@@ -66,7 +66,10 @@ moves through it. Supported:
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
-  quadrilaterals) models, with `fixedValue` or `normal` sizes and
+  quadrilaterals; v2412's `velocityType` `fixedValue` (`U0`), `patchValue`
+  (the carrier's value on the injection face) or `zeroGradient` (its value
+  in the face's cell); in a v2412 case the random point on a face triangle
+  draws its two numbers in v2412's order) models, with `fixedValue` or `normal` sizes and
   `parcelBasisType fixed`, `number` or `mass`. The models run in
   dictionary order and draw from the cloud's random numbers (OpenFOAM's
   generator, seed 0, on the host, in OpenFOAM's order). Parcels are placed

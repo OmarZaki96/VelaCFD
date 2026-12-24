@@ -153,14 +153,28 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
             edges[{std::min(a, b), std::max(a, b)}].push_back(t);
         }
     const double cosFeature = std::cos(s.featureAngle * 3.14159265358979323846 / 180.0);
+    const double cosConvex =
+        std::cos((s.convexFeatureAngle < 0 ? s.featureAngle : s.convexFeatureAngle) * 3.14159265358979323846 / 180.0);
     std::vector<std::vector<std::size_t>> nbr(nP);
     for (const auto& [e, ts] : edges) {
         const auto a = static_cast<std::size_t>(e.first), b = static_cast<std::size_t>(e.second);
         nbr[a].push_back(b);
         nbr[b].push_back(a);
         bool st = ts.size() != 2;
-        if (!st) st = layered[ts[0]] != layered[ts[1]] || dot(triN[ts[0]], triN[ts[1]]) < cosFeature;
-        else if (ts.size() == 1 && s.domainLo[0] <= s.domainHi[0]) {
+        if (!st) {
+            const double c = dot(triN[ts[0]], triN[ts[1]]);
+            st = layered[ts[0]] != layered[ts[1]] || c < cosFeature;
+            if (st && layered[ts[0]] == layered[ts[1]] && c >= cosConvex) {
+                // Convex: the far vertex of the second triangle lies behind
+                // the first one's plane (normals face the fluid).
+                int far = -1;
+                for (int j = 0; j < 3; ++j) {
+                    const int q = tris[ts[1]][j];
+                    if (q != e.first && q != e.second) far = q;
+                }
+                st = dot(triN[ts[0]], sub(points[static_cast<std::size_t>(far)], points[a])) >= 0;
+            }
+        } else if (ts.size() == 1 && s.domainLo[0] <= s.domainHi[0]) {
             // Open edge outside the domain: the surface goes on beyond it.
             const V3 m = mul(0.5, add(points[a], points[b]));
             for (int k = 0; k < 3; ++k) {

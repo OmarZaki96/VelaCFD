@@ -1,0 +1,3 @@
+volVectorField::Internal [0 1 -2 0 0 0 0] uniform (6e-06 0 0)
+volVectorField::Internal [0 1 -2 0 0 0 0] uniform (6e-05 0 0)
+volVectorField::Internal [0 1 -2 0 0 0 0] uniform (0.0006 0 0)

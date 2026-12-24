@@ -33,6 +33,7 @@ public:
     // co: the Courant number of the current fluxes (rhoCentralFoam) or of
     // the previous step's (rhoCentralDyMFoam).
     void setDeltaTCentral(scalar co, bool initial = false);
+    void setRDeltaTFoundation();
     void setRDeltaTCentral();
     void step();
     // Conserved fields from the primitive ones (cells and boundary faces).
@@ -53,6 +54,9 @@ private:
     std::unique_ptr<fv::volVectorField> rhoU_;
     std::unique_ptr<fv::volScalarField> rhoE_;
     std::unique_ptr<fv::volTensorField> tauMC_;
+    // OpenFOAM 13: muEff (rho*nuEff) for maxwellSlipU's devTau flux; tauMC
+    // then holds dev2(T(grad(U))) alone.
+    std::unique_ptr<fv::volScalarField> tauMCMu_;
     std::unique_ptr<FaceStates> faces_;
 };
 

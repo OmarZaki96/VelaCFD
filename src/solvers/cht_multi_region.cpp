@@ -2827,15 +2827,16 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
     return w;
 }
 
-cht_detail::ExternalWall ChtMultiRegionSolver::parseFoundationExternalWall(Region& r, label patchi) {
-    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
-    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
-    const std::string where = "region " + r.name + ", patch " + p.name + ": externalTemperature: ";
+namespace {
+// OpenFOAM 13 externalTemperature settings of patch `patchi` (dictionary pd).
+cht_detail::ExternalWall readFoundationExternalWall(const fv::FvContext& ctx, const io::Dictionary& pd, label patchi,
+                                                    const std::string& where) {
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
     const std::size_t n = static_cast<std::size_t>(p.size);
     cht_detail::ExternalWall w;
     w.patch = patchi;
     w.foundation = true;
-    const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
+    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
     for (label k = 0; k < p.size; ++k) w.area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
     w.area = parallel::sum(w.area);
     if (pd.found("Q")) w.Qfn = fv::Function1<scalar>::New("Q", pd);
@@ -2868,6 +2869,14 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseFoundationExternalWall(Regio
         w.qrPrevious.assign(std::vector<scalar>(prev.begin(), prev.end()));
     }
     return w;
+}
+}  // namespace
+
+cht_detail::ExternalWall ChtMultiRegionSolver::parseFoundationExternalWall(Region& r, label patchi) {
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
+    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    return readFoundationExternalWall(*r.ctx, pd, patchi,
+                                      "region " + r.name + ", patch " + p.name + ": externalTemperature: ");
 }
 
 cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
@@ -4186,6 +4195,63 @@ void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter
     }
     f.outerCorrector(finalIter, true);
     if (finalIter) f.rhoFromThermo();
+}
+
+// ------------------------------------------- single-region externalTemperature
+struct FoundationExternalTemperatures::Impl {
+    BuoyantSolver* fluid = nullptr;
+    std::vector<cht_detail::ExternalWall> walls;
+    Array<scalar> kappaB;
+};
+
+FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fluid)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->fluid = &fluid;
+    const fv::FvContext& ctx = fluid.context();
+    fv::volScalarField& T = fluid.thermo().T();
+    for (label patchi = 0; patchi < static_cast<label>(ctx.patches().size()); ++patchi) {
+        if (T.patchField(patchi).type() != fv::foundationExternalTemperatureType()) continue;
+        const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+        const io::Dictionary& pd = fluid.thermo().Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+        const std::string where = "patch " + p.name + ": externalTemperature: ";
+        if (pd.found("qr"))
+            io::refuse("externalTemperature", where + "qr on a single-region fluid (no radiative flux is coupled)");
+        impl_->walls.push_back(readFoundationExternalWall(ctx, pd, patchi, where));
+    }
+    if (!impl_->walls.empty()) impl_->kappaB.assign(std::vector<scalar>(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0));
+}
+
+FoundationExternalTemperatures::~FoundationExternalTemperatures() = default;
+
+bool FoundationExternalTemperatures::empty() const { return impl_->walls.empty(); }
+
+void FoundationExternalTemperatures::update(double t) {
+    BuoyantSolver& f = *impl_->fluid;
+    thermo::FluidThermo& th = f.thermo();
+    fv::volScalarField& T = th.T();
+    const fv::FvContext& ctx = f.context();
+    // kappaEff on the boundary, as for a fluid region of foamMultiRun.
+    const fv::volScalarField* at = f.alphat();
+    if (f.keepsThermoCp())
+        storedKappaKernel(ctx.nBoundaryFaces(), th.alpha().boundary().data(), f.thermoCpBoundary().data(),
+                          at ? at->boundary().data() : nullptr, impl_->kappaB.data());
+    else
+        boundaryKappaKernel(ctx.nBoundaryFaces(), th.mixtureView(), th.p().boundary().data(), T.boundary().data(),
+                            at ? at->boundary().data() : nullptr, impl_->kappaB.data());
+    for (cht_detail::ExternalWall& w : impl_->walls) {
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
+        if (mp.size() == 0) continue;
+        const scalar Ta = w.Ta ? static_cast<scalar>(w.Ta->value(t)) : scalar(0);
+        scalar q0 = 0;
+        if (w.Qfn) q0 += static_cast<scalar>(w.Qfn->value(t)) / w.area;
+        if (w.qfn) q0 += static_cast<scalar>(w.qfn->value(t));
+        const scalar h = w.hfn ? static_cast<scalar>(w.hfn->value(t)) : scalar(0);
+        foundationExternalWallKernel(mp.size(), mp.start(), ctx.mesh().view(), impl_->kappaB.data(),
+                                     T.boundary().data(), T.internal().data(), w.Qfn || w.qfn, q0, nullptr,
+                                     w.qrRelaxation, w.qrPrevious.data(), w.hfn || w.haveEmissivity, h, w.emissivity,
+                                     static_cast<scalar>(stefanBoltzmann()), Ta, w.solidRes, w.relaxation,
+                                     mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+    }
 }
 
 namespace {

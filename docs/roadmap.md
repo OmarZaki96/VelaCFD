@@ -230,8 +230,10 @@ scratch:
 3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
    our own code or a permissively licensed library, never a GPL or AGPL one,
    so the dual licence is kept. First version, tetrahedra only:
-   `vela delaunayMesh` ([delaunay-mesh.md](delaunay-mesh.md)); prism
-   inflation and graded sizes to follow.
+   `vela delaunayMesh` ([delaunay-mesh.md](delaunay-mesh.md)), with
+   graded sizes and prism layers. Worked example from messy CAD to a drag
+   result: [example-messy-cad.md](example-messy-cad.md). The wrapped
+   motorBike does not solve on tetrahedra yet.
 4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
    surface first. First version: `vela surfaceWrap`
    ([surface-wrapping.md](surface-wrapping.md)); local wrap sizes and

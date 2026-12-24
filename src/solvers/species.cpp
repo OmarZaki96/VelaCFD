@@ -14,6 +14,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/schemes.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -333,7 +334,12 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     }
     for (label i = 0; i < n; ++i) {
         // (v1912: composition.active(i), false for TDAC's inactive species)
-        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) {
+            // OpenFOAM 13 evaluates the conditions of the species it does
+            // not solve (Yi.correctBoundaryConditions(), in specie order).
+            if (io::foundationDialect()) thermo_->Y(i).correctBoundaryConditions();
+            continue;
+        }
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
@@ -354,7 +360,9 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
         fvOptions_->constrain(eqn);
-        logSolve(eqn.solve(linearSolver("Yi")));
+        // OpenFOAM 13: YiEqn.solve("Yi") takes YiFinal in the final outer
+        // corrector; v1912 always "Yi".
+        logSolve(eqn.solve(linearSolver(finalIter && io::foundationDialect() ? "YiFinal" : "Yi")));
         fvOptions_->correct(Yi);
         // Yi.max(0); Yt += Yi
         scalar* yc = Yi.internal().data();

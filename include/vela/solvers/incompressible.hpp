@@ -224,6 +224,9 @@ struct PressureCorrectorOptions {
     // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
     // "p min/max" log line.
     bool simpleParcel = false;
+    // OpenFOAM 13 isothermalFluid::correctPressure with steadyState ddt:
+    // the steady corrector starting from the relaxed thermodynamic density.
+    bool foundationSteady = false;
     // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
     // psi*p before and += psi*p after the solution instead of correctRho.
     bool simpleCoal = false;
@@ -751,6 +754,9 @@ protected:
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component mixture (the
+    // thermophysical transport's, the same for every specie); null without.
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -1153,9 +1159,22 @@ protected:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
 
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // OpenFOAM 13 incompressibleFluid local time stepping (ddt default
+    // localEuler): the per-cell reciprocal time step "rDeltaT", set before
+    // each step from the local Courant number (setRDeltaT.C).
+    bool lts_ = false;
+    long long ltsStartIndex_ = 0;
+    std::unique_ptr<fv::volScalarField> rDeltaT_;
+
+public:
+    // Public only because nvcc refuses extended __device__ lambdas in
+    // private member functions.
+    void setRDeltaT();
 };
 
 // nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of

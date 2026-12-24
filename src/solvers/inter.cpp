@@ -1365,6 +1365,13 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     logPhaseFraction();
 }
 
+const fv::surfaceScalarField* InterSolver::findExtraSurfaceField(const std::string& name) const {
+    if (name == "rhoPhi") return rhoPhi_.get();
+    if (name == "alphaPhiUn") return alphaPhiUnV2412_.get();
+    if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase1_) return alphaPhi10_.get();
+    return nullptr;
+}
+
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                Array<scalar>& divU) {
     if (vofCavitation_.model >= 0) {
