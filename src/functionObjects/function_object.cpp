@@ -189,6 +189,12 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
         (void)e;
         toFile_ = dict.get<bool>("writeToFile");
     }
+    // writeFile's other inherited entries: writePrecision applies to the
+    // object's own files (file() below); useUserTime picks user time over
+    // time for their time column, and the two are the same outside engine
+    // cases. Read here so that objects that write no such file accept them.
+    if (const io::Entry* e = dict.findEntry("writePrecision")) e->markUsed();
+    if (dict.findEntry("useUserTime")) (void)dict.get<bool>("useUserTime");
     // Entries named _<name> are templates for ${_<name>} substitutions (as
     // in the v1912 tutorials): OpenFOAM never reads them, so neither do we.
     const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
