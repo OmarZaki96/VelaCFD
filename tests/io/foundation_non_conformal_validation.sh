@@ -82,6 +82,8 @@ ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
+VOFEND=1
+VOFFIELDS="U p_rgh alpha.water phi Uf meshPhi"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
 ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
@@ -537,6 +539,77 @@ EOF
     sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
 }
 
+# The rotor case with incompressibleVoF: water below y = -0.2, air above,
+# the interface crossing the rotating couple (MULES sub-cycles with the
+# semi-implicit correction, and correctMeshPhi).
+vofCase() {  # dir omega
+    local c=$1
+    rotorCase "$c" "$2"
+    sed -i 's/^solver incompressibleFluid;/solver incompressibleVoF;/; s/endTime [^;]*;/endTime 1;/; s/writeInterval 10;/writeInterval 50;/' \
+        "$c/system/controlDict"
+    rm -f "$c/constant/physicalProperties" "$c/0/p"
+    { header dictionary phaseProperties; printf 'phases (water air);\nsigma 0.07;\n'; } > "$c/constant/phaseProperties"
+    { header dictionary physicalProperties.water; printf 'viscosityModel constant;\nnu 1e-2;\nrho 1000;\n'; } \
+        > "$c/constant/physicalProperties.water"
+    { header dictionary physicalProperties.air; printf 'viscosityModel constant;\nnu 1e-2;\nrho 1;\n'; } \
+        > "$c/constant/physicalProperties.air"
+    { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n'; } \
+        > "$c/constant/g"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(rhoPhi,U) Gauss linearUpwind grad(U);
+    div(phi,alpha) Gauss interfaceCompression vanLeer 1;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.water.*"
+    {
+        nAlphaCorr 1; nAlphaSubCycles 2; MULESCorr yes; nLimiterIter 3;
+        solver smoothSolver; smoother symGaussSeidel; tolerance 1e-15; relTol 0; maxIter 5000;
+    }
+    "(pcorr|p_rgh).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    MeshPhi { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-2; relTol 0; }
+}
+PIMPLE
+{
+    momentumPredictor yes; nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0;
+    correctPhi yes; correctMeshPhi yes; pRefCell 0; pRefValue 0;
+}
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary setFieldsDict
+      cat <<'EOF'
+defaultFieldValues ( volScalarFieldValue alpha.water 0 );
+regions ( boxToCell { box (-2 -2 -1) (2 -0.2 1); fieldValues ( volScalarFieldValue alpha.water 1 ); } );
+EOF
+    } > "$c/system/setFieldsDict"
+    local walls="rotor stator nonCouple1 nonCouple2" w
+    { header volScalarField p_rgh
+      printf 'dimensions [1 -1 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n'
+      printf '    #includeEtc "caseDicts/setConstraintTypes"\n'
+      for w in $walls; do printf '    %s { type fixedFluxPressure; value uniform 0; }\n' "$w"; done
+      printf '}\n'; } > "$c/0/p_rgh"
+    { header volScalarField alpha.water
+      printf 'dimensions [0 0 0 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n'
+      printf '    #includeEtc "caseDicts/setConstraintTypes"\n'
+      for w in $walls; do printf '    %s { type zeroGradient; }\n' "$w"; done
+      printf '}\n'; } > "$c/0/alpha.water"
+}
+
 # The patches createNonConformalCouples adds (zero faces, at the end of the
 # boundary; the faces stay on the original patches).
 addCouplePatches() {  # dir
@@ -602,7 +675,7 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid" "$REF/vof"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
@@ -610,12 +683,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rotorCase "$WORK/refmeshphi" 1 meshphi
     slideCase "$WORK/refslide" 0.25
     fluidCase "$WORK/reffluid" 1
+    vofCase "$WORK/refvof" 2
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
     for c in ref reffan refrotor refmeshphi refslide reffluid; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
+    (cd "$WORK/refvof" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refvof"; exit 1; }
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
@@ -623,6 +699,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
+    for f in $VOFFIELDS; do gzip -9 -n -c "$WORK/refvof/$VOFEND/$f" > "$REF/vof/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -649,10 +726,17 @@ for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
+rv="$WORK/reference/vof/$VOFEND"
+mkdir -p "$rv"
+for f in $VOFFIELDS; do gunzip -c "$REF/vof/$f.gz" > "$rv/$f"; done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
+    if [ -f "$1/system/setFieldsDict" ]; then
+        (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" setFields > log.setFields 2>&1) ||
+            { echo "vela setFields failed for $1"; tail -20 "$1/log.setFields"; exit 1; }
+    fi
     # The fields' #includeEtc "caseDicts/setConstraintTypes" must resolve to
     # OpenFOAM 13's (with nonConformalCyclic/nonConformalError), not to a
     # v1912 installation the environment points at (CI): VelaCFD then reads
@@ -830,6 +914,25 @@ if python3 "$FIELDS" "$WORK/fluidcontrol/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS >
     echo "must-fail control PASSED: the comparison cannot see the fluid case's rotation"; fail=1
 else
     echo "PASS must-fail control (fluid omega 1 -> 1.001)"
+fi
+
+vofCase "$WORK/vof" 2
+runVela "$WORK/vof"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/vof/$VOFEND" "$rv" "$ROTTOL" $VOFFIELDS; then
+    echo "PASS incompressibleVoF on a rotating non-conformal couple"
+else
+    echo "FAIL incompressibleVoF on a rotating non-conformal couple"; fail=1
+fi
+
+vofCase "$WORK/vofcontrol" 2.002
+runVela "$WORK/vofcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/vofcontrol/$VOFEND" "$rv" "$ROTTOL" $VOFFIELDS > "$WORK/vofcontrol/compare.log" 2>&1; then
+    cat "$WORK/vofcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the VoF case's rotation"; fail=1
+else
+    echo "PASS must-fail control (VoF omega 2 -> 2.002)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

@@ -129,6 +129,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           s.movingRefinement = !overset;  // InterSolver itself (not its derived solvers)
           s.overset = overset;
           s.acmiScale = !overset;
+          // OpenFOAM 13 non-conformal couples are stitched again at each
+          // move (fvMeshStitcher), as in incompressibleFluid.
+          s.stitchMovingCouples = !overset;
           return s;
       }()) {
     // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and

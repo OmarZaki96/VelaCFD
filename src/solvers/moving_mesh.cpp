@@ -1022,10 +1022,10 @@ std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorr
 // face velocity and the fluxes at every level.
 void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
                                                    const NonConformalStitchLayout& after, double deltaT) {
-    if (setup_.pressureName != "p" || !setup_.stitchMovingCouples)
+    if (!setup_.stitchMovingCouples)
         io::refuse("nonConformalCyclic",
                    "OpenFOAM 13 non-conformal couples on moving meshes are supported in "
-                   "incompressibleFluid and fluid only");
+                   "incompressibleFluid, fluid and incompressibleVoF only");
     const label nf = ctx_->nFaces();
     if (meshPhiPrev_.size() == nf) remapNonConformalMeshFlux(&before, after, meshPhiPrev_);
     {

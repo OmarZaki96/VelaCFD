@@ -1,0 +1,1 @@
+- OpenFOAM 13 incompressibleVoF now stitches its non-conformal couples again at every mesh move, as incompressibleFluid and fluid already did, instead of running them as cyclicAMI pairs. A rotating couple with the interface crossing it matches OpenFOAM 13 (gate foundationNonConformal, case vof).
