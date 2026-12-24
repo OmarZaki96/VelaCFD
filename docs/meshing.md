@@ -245,10 +245,40 @@ copy keeps the same patch, as snappyHexMesh does (opposite_walls' plates,
 the end of injectorPipe's air pipe inside the main pipe). A part whose free
 edges all lie on the domain's sides or on other surfaces (terrain, an inlet
 disc meeting a pipe wall) still bounds the fluid, and so does a nearly
-closed body with a small gap in its triangulation (motorBike's parts). The
+closed body with a small gap in its triangulation (motorBike's parts, see
+below). A sheet joined to a body along edges shared by three or more
+triangles (cpuCabinet's fan shroud on the cabinet wall) is a part of its
+own here, so it becomes a baffle without the body. The
 area check counts a baffle's area once, as it may be wetted on one side
 only, and leaves out triangles lying on the domain's sides (a car's bottom
 on the ground is wetted by nothing).
+
+Surface repair (CAD exports): on reading, corners closer than 1e-6 of the
+surface's size are merged (float32 STL round-off, solids exported one by
+one), triangles that collapse are dropped, and a corner lying on another
+triangle's free edge (a T-junction, one side of a seam split finer) splits
+that edge, so the surface is watertight where it was meant to be. The log
+says how much was repaired.
+
+Holes in closed bodies: a free-edge loop inside the domain and on no other
+surface, whose rim triangles face roughly the way the loop does (at least
+0.3 on average: the hole continues the surface around it), is closed with
+a fan of triangles when the part's holes are short against its size
+(total length below the square root of its area). Without this the
+inside/outside test leaks through the hole and the whole body vanishes
+(sphere_gapClosure, motorBike_leakDetection's rider). Loops on the domain's
+sides or on another surface stay open (tyres cut flat on the ground), and
+so does the open end of a duct (walls along the loop's normal: a fan
+shroud). The log reports `Gaps closed: N holes`. Bigger holes make the part
+a baffle, wetted inside and out.
+
+Robustness check (2026-12-24): 37 surfaces that no tutorial meshes
+with poly-hexcore (v1912 and v2412 tutorial geometry such as NACA4412,
+bendJunction, cpuCabinet, rigidBodyHull, sphere_with_hole, plus a sphere
+with flipped, duplicated, inverted, unwelded, overlapping, cracked, holed
+and T-junction triangles): all mesh; the ones short of area are parts
+thinner than their cells (fsi-bridge1's 1 cm girder plates, the hull's
+propeller at the hull's cell size), which the area warning names.
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
 copy (coincident triangles with opposite normals, as motorBike's fairing,
@@ -307,7 +337,10 @@ wall points for layers cannot invert it). Once the mesh is finished
 coordinates of box cells) the same two steps run again, measured exactly
 as checkMesh does, with joins up to 70 degrees and no margin, and where no
 single neighbour gives a valid cell (the merged cell would be concave), with
-two neighbours at once. motorBike: 249 skewed faces to 2. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+two neighbours at once. A skewed internal face (a thin prism-layer cell
+beside a cut cell) merges its two cells, or either of them with another
+neighbour (the layer cell with the cell above it), under the same checks
+(adjoint motorBike: 10 skewed faces to 4). motorBike: 249 skewed faces to 2. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
 lattice. Layers grow on surfaces that run through the domain's sides (2-D
 aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
 annularCombustorTurbine (its cylindrical background would need over 1e9
@@ -331,9 +364,26 @@ Skewed faces on the box's sides: a baffle ending on a side of the domain
 box cuts small faces there; they join a neighbouring face of their own
 patch like any skewed wall face (opposite_walls now passes checkMesh).
 
-Known limits: a few skewed wall triangles whose cell cannot merge without a concave cell
-(mixerVesselAMI: 2 faces at skewness 4.35 where the vessel's top rim meets the outlet); `cutCells
-false` writes the staircase core only.
+Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
+
+- **Skewed wall triangles** (motorBike variants 2-23 faces, mixerVesselAMI
+  2): tiny cut triangles whose every merge makes a concave cell. These
+  are boundary faces under snappyHexMesh's own `maxBoundarySkewness 20`
+  (worst 16, LES motorBike), and snappyHexMesh's LES motorBike mesh has
+  more of them (121 faces, worst 8.2, against 23 here).
+- **propeller** (8 faces at 4.9): slivers on the rotating zone's faces
+  near the caps whose two cells across the zone differ; a fix needs a
+  merge on one side of the zone only.
+- **annularCombustorTurbine**: a rotational cyclic sector; its sides
+  cannot stay matched on a cube lattice (and its cylindrical background
+  would need over 1e9 cubes).
+- **addLayersToFaceZone**: `castellatedMesh false`, layers on an existing
+  mesh, which is snappyHexMesh's job, not a mesher's.
+- **foamyHexMesh blob and flange**: their snappyHexMeshDict works on
+  foamyHexMesh's mesh; poly-hexcore meshes both surfaces directly (Mesh
+  OK).
+
+`cutCells false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
 closed triangulated surfaces:
