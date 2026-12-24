@@ -403,3 +403,19 @@ and epsilon for that reason.
 Each process uses its share of the node's cores for OpenMP (cores divided
 by the processes on the node) unless `OMP_NUM_THREADS` is set: oversubscribed
 OpenMP threads make the halo exchanges wait on each other's spinning threads.
+
+Separate runs on one machine (two cases at once, or a script that starts
+several) compete in the same way: OpenMP threads spin for a while at every
+barrier before they sleep, and with more threads than cores each barrier
+waits for a time slice. Two 4-thread pitzDaily runs on 4 cores took 270 s
+side by side against 0.5 s alone. So on Linux each CPU run notes its thread
+count in `/dev/shm/vela-omp-<uid>/` (a file per process, removed at exit),
+and a run that finds the cores already taken, by other Vela runs or by
+other busy programs, restarts itself once with brief spinning
+(`GOMP_SPINCOUNT=1000`, `KMP_BLOCKTIME=0`). The same two runs then take
+2.5 to 2.9 s. A run on an idle machine keeps the OpenMP runtime's default
+waiting, since brief spinning costs a single run 3% to 26% (damBreak at
+145k cells). Waiting changes no result. Any `OMP_WAIT_POLICY`,
+`GOMP_SPINCOUNT`, `KMP_BLOCKTIME` or `KMP_LIBRARY` setting wins, and
+`VELA_OMP_WAIT=spin` turns the check off. Setting `OMP_NUM_THREADS` so that
+the runs' threads add up to the cores is still the fastest.
