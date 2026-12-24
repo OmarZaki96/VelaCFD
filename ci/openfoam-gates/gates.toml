@@ -1466,6 +1466,20 @@ script = "tests/lagrangian/hpolynomial_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "electricPotentialV2412"
+title = "electricPotential function object and electrostaticDeposition walls (OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/electric_potential_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "graphV2412"
+title = "graphFunctionObject SVG graphs and the runTimePostProcessing no-op (OpenFOAM v2412)"
+shard = "solvers-2"
+script = "tests/functionObjects/graph_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"

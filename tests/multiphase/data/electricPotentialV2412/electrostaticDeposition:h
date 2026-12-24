@@ -1,0 +1,76 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "0.02";
+    object      electrostaticDeposition:h;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 1 0 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    top
+    {
+        type            calculated;
+        value           uniform 0;
+    }
+    sheet
+    {
+        type            calculated;
+        value           nonuniform List<scalar> 
+20
+(
+6.0549170530298003e-08
+2.7898284163471999e-08
+1.2102801668361998e-08
+5.1617935364160016e-09
+2.1733412372360004e-09
+8.9835024048000002e-10
+3.6260202393400003e-10
+1.4246321458400001e-10
+5.4411772252000003e-11
+2.0200568092000004e-11
+7.2944752619999995e-12
+2.5647009759999999e-12
+8.7908118400000012e-13
+2.94130588e-13
+9.6192786000000008e-14
+3.0789463999999996e-14
+9.659531999999999e-15
+2.9833740000000003e-15
+9.4052999999999992e-16
+4.1473199999999997e-16
+)
+;
+    }
+    anode
+    {
+        type            calculated;
+        value           uniform 0;
+    }
+    sides
+    {
+        type            calculated;
+        value           uniform 0;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //

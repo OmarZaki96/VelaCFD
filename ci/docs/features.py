@@ -59,7 +59,9 @@ def split_item(item):
 
 def function_objects():
     src = (ROOT / "src/functionObjects/function_object.cpp").read_text()
-    return sorted(set(re.findall(r'type == "([A-Za-z0-9_:]+)"', src)), key=str.lower)
+    # runTimePostProcessing is accepted but does nothing (listed as not supported).
+    found = set(re.findall(r'type == "([A-Za-z0-9_:]+)"', src)) - {"runTimePostProcessing"}
+    return sorted(found, key=str.lower)
 
 
 def gates():
@@ -201,6 +203,8 @@ def render(vela):
           "not listed is reported as *ignored* and not run. See "
           "[function-objects.md](function-objects.md).", ""]
     L += columns(fos, 3)
+    L += ["", "Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but VelaCFD does not "
+          "render these images and says so in the log; ParaView can make them from the written results."]
     L += ["", "## Discretisation schemes", "", "`fvSchemes` entries. See [numerics.md](numerics.md#schemes-fvschemes).", ""]
     L += table([tuple(x.split(": ", 1)) if ": " in x else (x, "") for x in s.get("Schemes", [])],
                ["Dictionary", "Supported"])

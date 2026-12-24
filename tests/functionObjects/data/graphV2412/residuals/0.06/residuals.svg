@@ -1,0 +1,43 @@
+<svg viewBox="0 0 800 600" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:bx="https://www.boxy-svg.com/bx">
+<rect x="80" y="60" width="640" height="480" style="fill:none;stroke:rgb(105,105,105);"></rect>
+<text x="400" y="590" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:24;">Time</text>
+<text x="0" y="0" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" alignment-baseline="middle" transform="translate(20,300) rotate(270)" style="font-size:24;">log10(Initial residual)</text>
+<line x1="240" y1="540" x2="240" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="400" y1="540" x2="400" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="560" y1="540" x2="560" y2="60" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="444" x2="720" y2="444" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="348" x2="720" y2="348" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="252" x2="720" y2="252" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="156" x2="720" y2="156" style="stroke:rgb(200,200,200);stroke-width:1;stroke-dasharray:4;"></line>
+<line x1="80" y1="540" x2="80" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="80" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0</text>
+<line x1="240" y1="540" x2="240" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="240" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.02</text>
+<line x1="400" y1="540" x2="400" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="400" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.04</text>
+<line x1="560" y1="540" x2="560" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="560" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.06</text>
+<line x1="720" y1="540" x2="720" y2="544" style="stroke:rgb(105,105,105);stroke-width:2;"></line>
+<text x="720" y="569" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">0.08</text>
+<line x1="80" y1="540" x2="76" y2="540" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="548" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-3</tspan></tspan></text>
+<line x1="80" y1="444" x2="76" y2="444" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="452" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-2</tspan></tspan></text>
+<line x1="80" y1="348" x2="76" y2="348" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="356" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">-1</tspan></tspan></text>
+<line x1="80" y1="252" x2="76" y2="252" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="260" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">0</tspan></tspan></text>
+<line x1="80" y1="156" x2="76" y2="156" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="164" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">1</tspan></tspan></text>
+<line x1="80" y1="60" x2="76" y2="60" style="stroke:rgb(105,105,105);stroke-width:1;"></line>
+<text x="66" y="68" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;"><tspan>10<tspan style="font-size:12px" dy="-8">2</tspan></tspan></text>
+<text x="650" y="90" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">Ux</text>
+<line stroke-dasharray="0" x1="660" y1="80" x2="700" y2="80" style="stroke:#CC6677;stroke-width:2;"></line>
+<path d=" M 1.200000e+02 2.520000e+02 L 1.600000e+02 3.310000e+02 L 2.000000e+02 3.810000e+02 L 2.400000e+02 4.080000e+02 L 2.800000e+02 4.270000e+02 L 3.200000e+02 4.430000e+02 L 3.600000e+02 4.570000e+02 L 4.000000e+02 4.690000e+02 L 4.400000e+02 4.810000e+02 L 4.800000e+02 4.920000e+02 L 5.200000e+02 5.030000e+02 L 5.600000e+02 5.140000e+02" style="stroke:#CC6677; fill:none; stroke-width:2;" stroke-dasharray="0" />
+<text x="650" y="120" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">Uy</text>
+<line stroke-dasharray="0" x1="660" y1="110" x2="700" y2="110" style="stroke:#332288;stroke-width:2;"></line>
+<path d=" M 1.200000e+02 1.560000e+02 L 1.600000e+02 3.090000e+02 L 2.000000e+02 3.580000e+02 L 2.400000e+02 3.800000e+02 L 2.800000e+02 3.980000e+02 L 3.200000e+02 4.130000e+02 L 3.600000e+02 4.260000e+02 L 4.000000e+02 4.380000e+02 L 4.400000e+02 4.500000e+02 L 4.800000e+02 4.610000e+02 L 5.200000e+02 4.710000e+02 L 5.600000e+02 4.820000e+02" style="stroke:#332288; fill:none; stroke-width:2;" stroke-dasharray="0" />
+<text x="650" y="150" text-anchor="end" font-family="Arial, Helvetica, sans-serif" style="font-size:20;">p</text>
+<line stroke-dasharray="0" x1="660" y1="140" x2="700" y2="140" style="stroke:#DDCC77;stroke-width:2;"></line>
+<path d=" M 1.200000e+02 2.520000e+02 L 1.600000e+02 2.920000e+02 L 2.000000e+02 3.440000e+02 L 2.400000e+02 3.750000e+02 L 2.800000e+02 3.920000e+02 L 3.200000e+02 4.080000e+02 L 3.600000e+02 4.210000e+02 L 4.000000e+02 4.340000e+02 L 4.400000e+02 4.460000e+02 L 4.800000e+02 4.570000e+02 L 5.200000e+02 4.680000e+02 L 5.600000e+02 4.790000e+02" style="stroke:#DDCC77; fill:none; stroke-width:2;" stroke-dasharray="0" />
+</svg>

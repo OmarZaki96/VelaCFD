@@ -1377,6 +1377,42 @@ and flux are those from before the initialisation, as in v1912.
 hot box (compressible, pInf with a restart, incompressiblePerfectGas):
 initial and final fields within 1e-9 of v1912's.
 
+## electricPotential, graphFunctionObject and runTimePostProcessing (OpenFOAM v2412)
+
+- `electricPotential` (`phases` with `sigma` and, with
+  `writeDerivedFields`, `epsilonr` per phase fraction, or single `sigma`
+  and `epsilonr`; `V`, `E`, `nCorr`, `tolerance`, `writeDerivedFields`,
+  `electricField`): solves -laplacian(sigma, V) = 0 for
+  `electricPotential:V` with the phase-fraction-weighted conductivity,
+  relaxed with the `electricPotential:V` equation factor of fvSolution.
+  `writeDerivedFields` writes the current density
+  `electricPotential:J` = -sigma grad(V) and the charge density
+  `electricPotential:rho` = div(eps0 epsilonr (-grad(V))); `electricField`
+  writes `electricPotential:E` = -grad(V). Its fields are written after it
+  runs at write times, as v2412. fvOptions in the function object are
+  refused.
+- The `electrostaticDeposition` wall condition of `electricPotential:V`
+  (`h`, `CoulombicEfficiency`, `resistivity`, `phases` with `sigma`,
+  optional `jMin`, `qMin`, `Rbody`, `Vi`, `Vanode`, `qCumulative`,
+  `Vfilm`; uniform or nonuniform values) grows the coating thickness h
+  from the current density once per time step and raises the wall
+  potential with the film and body resistance, capped at `Vanode`. It
+  writes its state as v2412 (constant coefficients as `constant`, defaults
+  left out) and the field `electrostaticDeposition:h`.
+- `graphFunctionObject` (`functions` with `object`, `entry`, `title`,
+  `colour`, `dashes`; `xMin`, `xMax`, `yMin`, `yMax`, `xlabel`, `ylabel`,
+  `width`, `height`, `strokeWidth`, `logScaleX`, `logScaleY`, `drawGrid`,
+  `writePrecision`): plots results of other function objects (solverInfo
+  `<field>_initial`, `_final`, `_iters`; forceCoeffs, surfaceFieldValue
+  and volFieldValue results) against time, written as
+  `postProcessing/<name>/<time>/<name>.svg` at its write times, byte for
+  byte as v2412. Where v2412 stops with a floating-point exception (an axis
+  range that is empty or reversed, such as `logScaleX` with times below 1
+  and no `xMin`), VelaCFD stops with an error.
+- `runTimePostProcessing` is **not supported**: the case runs, but VelaCFD
+  does not render these images, and says so in the log. ParaView can make
+  them from the written results.
+
 ## Running function objects on existing results (-postProcess)
 
 `vela -postProcess` (or `velaSimple -postProcess`, ...) runs the

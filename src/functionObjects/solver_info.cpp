@@ -105,6 +105,10 @@ void SolverInfo::write() {
         const bool vector = first.size() > 1 || first.front().fieldName != name;
         if (!residualsOnly_) f.word(first.front().solverName);
         for (const auto& c : first) {
+            // v2412 publishes the numbers as results (graphFunctionObject).
+            namedResults_[c.fieldName + "_initial"] = {static_cast<double>(c.initialResidual)};
+            namedResults_[c.fieldName + "_final"] = {static_cast<double>(c.finalResidual)};
+            namedResults_[c.fieldName + "_iters"] = {static_cast<double>(c.nIterations)};
             f << c.initialResidual;
             if (!residualsOnly_) {
                 f << c.finalResidual;
