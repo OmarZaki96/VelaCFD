@@ -40,9 +40,14 @@
 #                  (linear sludge convection: vanLeer ties on the sharp
 #                  start are round-off): OpenFOAM 13 mixes rhoConst densities
 #                  harmonically, rho = 1/sum(Y_i/rho_i) (v1912 by mass).
+#   launderSharma  incompressibleFluid pitzDaily with LaunderSharmaKE on a
+#                  coarse mesh, k 1 and epsilon 0.01 at the start, 3 steps:
+#                  OpenFOAM 13 bounds epsilon by boundEpsilon (nut <=
+#                  nutMaxCoeff nu) at the start of correctNut and after the
+#                  epsilon solve, instead of v1912's epsilonMin.
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
-# 1000 -> 1001.
+# 1000 -> 1001, launderSharma nu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -57,7 +62,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -81,6 +86,7 @@ control() {  # case dir: the must-fail change
         ductSecondaryFlow) sed -i 's/^nu  *1e-6;/nu 1.01e-6;/' "$2/constant/physicalProperties" ;;
         pitzDaily) sed -i 's/mu  *1\.8e-05;/mu 1.818e-05;/' "$2/constant/physicalProperties" ;;
         lockExchange) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
+        launderSharma) sed -i 's/ 1e-05;/ 1.01e-05;/' "$2/constant/physicalProperties" ;;
     esac
 }
 
