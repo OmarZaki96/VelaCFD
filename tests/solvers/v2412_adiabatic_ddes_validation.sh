@@ -22,6 +22,8 @@
 # (sheared across the channel; from rest the vanDriest y* of the walls is
 # decided by round-off of the wall-cell velocity, in either code). 8 steps of 1e-5 s, backward.
 # U, p, T, rho, nuTilda and nut within 1e-8 of their largest reference value.
+# A second case sets lowReCorrection false, where v2412 leaves psi at 0 (its
+# stored reference is in lowRe/).
 # Must-fail control: ft2 true (the term v1912 always has) must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -50,8 +52,8 @@ hdr() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-makeCase() {  # <dir> <ft2 switch>
-    local c=$1 ft2=$2
+makeCase() {  # <dir> <ft2 switch> [lowReCorrection switch]
+    local c=$1 ft2=$2 lowRe=${3:-true}
     rm -rf "$c"
     mkdir -p "$c/system" "$c/constant" "$c/0"
     {
@@ -135,7 +137,7 @@ LES
     printCoeffs on;
     delta vanDriest;
     vanDriestCoeffs { delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 2; } }
-    SpalartAllmarasDDESCoeffs { ft2 $ft2; }
+    SpalartAllmarasDDESCoeffs { ft2 $ft2; lowReCorrection $lowRe; }
 }
 X
     } > "$c/constant/turbulenceProperties"
@@ -184,9 +186,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     makeCase "$of" false
     (cd "$of" && blockMesh > log.blockMesh 2>&1 && rhoPimpleAdiabaticFoam > log.run 2>&1) ||
         { echo "OpenFOAM v2412 failed (see $of)"; exit 1; }
+    ofl=$WORK/ofLowRe
+    makeCase "$ofl" false false
+    (cd "$ofl" && blockMesh > log.blockMesh 2>&1 && rhoPimpleAdiabaticFoam > log.run 2>&1) ||
+        { echo "OpenFOAM v2412 failed (see $ofl)"; exit 1; }
     rm -rf "${REF:?}"
-    mkdir -p "$REF/$END"
-    for f in $FIELDS_LIST; do cp "$of/$END/$f" "$REF/$END/"; done
+    mkdir -p "$REF/$END" "$REF/lowRe/$END"
+    for f in $FIELDS_LIST; do cp "$of/$END/$f" "$REF/$END/"; cp "$ofl/$END/$f" "$REF/lowRe/$END/"; done
     echo "references written to $REF"
     exit 0
 fi
@@ -204,6 +210,16 @@ makeCase "$c" false
 if runCase "$c" -strict; then
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$c/$END" "$REF/$END" "$TOL" $FIELDS_LIST || fail=1
+else
+    fail=1
+fi
+# lowReCorrection false: v2412 leaves psi at 0 (v1912: 1).
+cl=$WORK/lowRe
+makeCase "$cl" false false
+if runCase "$cl" -strict; then
+    echo "lowReCorrection false:"
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$cl/$END" "$REF/lowRe/$END" "$TOL" $FIELDS_LIST || fail=1
 else
     fail=1
 fi
