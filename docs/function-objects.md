@@ -707,6 +707,20 @@ patches, and adds SMALL to the denominators of `L` and `I` (v1912 too).
 `mag` and `magSqr` also take the symmetric tensors turbulenceFields writes
 (`turbulenceProperties:R`): sqrt(t && t).
 
+## Wall heat transfer in icoReactingMultiphaseInterFoam (OpenFOAM v2412)
+
+`wallHeatFlux` (`patches`, `qr`) and `multiphaseInterHtcModel` (`field T`,
+`patches`, `htcModel fixedReferenceTemperature` with `TRef`, or
+`localReferenceTemperature`, `qr`) work on icoReactingMultiphaseInterFoam's
+T, which has no fluidThermo. Both take v2412's
+`multiphaseInterSystem::kappaEff(patchi)` = kappa + Cp mut/Prt of the
+mixture on the faces: `wallHeatFlux` = kappaEff snGrad(T) - qr, and
+`multiphaseInterHtcModel(T)` = (kappaEff snGrad(T) + qr) / (Tref - Tw +
+ROOTVSMALL). As in v2412, `wallHeatFlux` reports its min/max/integ rows at
+every execute and only writes the field at write times.
+`externalWallHeatFluxTemperature` with `kappaMethod fluidThermo` uses the
+same kappaEff.
+
 ## momentumError and exprField (OpenFOAM v2412)
 
 `momentumError` writes `momentError` = div(phi, U) + grad(p) +
