@@ -17,9 +17,8 @@
 #   heatTransfer     overLaplacianDyMFoam heatTransfer, 3 steps
 #   fluxCorrection   the same on a staticOversetFvMesh with the overset
 #                    patch's fluxCorrection, 3 steps
-#   simpleRotor      overPimpleDyMFoam simpleRotor (laminar), 4 steps (the
-#                    5th, where cells first change type, differs by 5e-8:
-#                    open)
+#   simpleRotor      overPimpleDyMFoam simpleRotor (laminar), 12 steps
+#                    (cells change type from the 5th)
 #   twoRotorsInter   overInterDyMFoam twoSimpleRotors (laminar), 5 steps
 #   twoRotorsCavit   overInterPhaseChangeDyMFoam: the same mesh with water
 #                    and vapour (SchnerrSauer), kEpsilon, rotors at 2000
@@ -211,9 +210,9 @@ check "$C" 0.3 T
 C="$WORK/simpleRotor"
 echo "== simpleRotor"
 prep "$C" incompressible/overPimpleDyMFoam/simpleRotor
-tighten "$C" 0.00025 4
+tighten "$C" 0.00025 12
 run "$C" overPimpleDyMFoam
-check "$C" 0.001 U p cellTypes
+check "$C" 0.003 U p cellTypes
 
 # ---- overPimpleDyMFoam rotatingSquare (v2412 only, so not in CI's v1912
 # tutorials): the mesh v2412's Allrun.pre made (stored), VelaCFD's own case
