@@ -1144,7 +1144,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // to a calculated cell takes that cell's value, in internal-face order
     // (decomposed: this processor's internal faces, not its processor faces).
     if constexpr (nc == 1 || nc == 3) {
-        if (io::v2412Dialect() && ov.copyHoleNeighbours(psi_->internal().data())) psi_->updateGhosts();
+        if (io::v2412Dialect()) {
+            // Every process exchanges (the halo is collective), also one
+            // without such hole cells.
+            const bool copied = ov.copyHoleNeighbours(psi_->internal().data());
+            if (copied || ov.distributed()) psi_->updateGhosts();
+        }
     }
     return perfs;
 }

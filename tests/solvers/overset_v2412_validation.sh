@@ -340,6 +340,24 @@ rotatingSquare "$C" "Gauss linear" 3
 run "$C" overPimpleDyMFoam
 check "$C" 0.06 U p cellTypes
 
+# The same on 2 processors, against the same v2412 results: holes next to
+# live cells copy their value on one processor only (the ghost exchange
+# after it must run on every processor).
+if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    D="$WORK/rotatingSquareParallel"
+    echo "== rotatingSquareParallel"
+    rotatingSquare "$D" "Gauss linear" 3
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+    (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
+    CHECK_NAME=rotatingSquare check "$D" 0.06 U p cellTypes
+fi
+
 # limitedLinear limits on magSqr(U), a field result that v2412 interpolates
 # at the acceptors; 2 steps (from the 3rd a limiter flips on round-off).
 C="$WORK/rotatingSquareLimited"
