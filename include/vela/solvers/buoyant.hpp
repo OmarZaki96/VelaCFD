@@ -48,6 +48,10 @@ public:
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
     // thermoPressure().
     const fv::volScalarField& pRgh() const { return *p_; }
+    // OpenFOAM 13: a fluid region without p_rgh is not buoyant (p is solved,
+    // g is ignored).
+    static bool foundationNonBuoyantRegion(const std::string& caseDir, const std::string& region);
+    bool nonBuoyant() const { return nonBuoyant_; }
     const fv::volScalarField& gh() const { return *gh_; }
 
     // Building blocks. Public because nvcc does not allow device lambdas in
@@ -116,6 +120,7 @@ protected:
     std::shared_ptr<ParcelCloud> parcelCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool nonBuoyant_ = false;
     bool qrRegistered_ = false;  // qr added to the field registry
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
@@ -149,6 +154,9 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
+    // foamMultiRun moveMesh (first outer corrector): the region's mesh
+    // moves and its couples are stitched again, then correctPhi.
+    void foundationMoveMesh(bool final);
     BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
                         bool movingMesh = false, bool overset = false, bool reacting = false);
     int run() override;

@@ -243,7 +243,8 @@ protected:
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
     // v1912 interFoam creates alphaPhiUn (zero) for scalarTransport and
-    // never sets it; its derived applications do not create it.
+    // never sets it; its derived applications do not create it. OpenFOAM
+    // v2412 sets it to the last unlimited alpha flux (alphaPhiUnV2412_).
     bool zeroFluxField(const std::string& name) const override {
         return name == "alphaPhiUn" && typeid(*this) == typeid(InterSolver);
     }
@@ -359,6 +360,10 @@ protected:
     // ... and the geometry in PolyMesh face numbering (fvc::sweep's face centres).
     std::unique_ptr<MeshGeometry> ltsGeometry_;
     std::unique_ptr<fv::surfaceScalarField> rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
+    // OpenFOAM v2412 interFoam (plain InterSolver, v2412 banner): the
+    // unlimited alpha flux of the last alpha corrector, which scalarTransport's
+    // phase form convects with (v1912: a zero field). Null otherwise.
+    std::unique_ptr<fv::surfaceScalarField> alphaPhiUnV2412_;
     Array<scalar> rho0_;  // rho at the start of the time step
     // Crank-Nicolson ddt(rho,U): rho at the start of the previous step and
     // the stored derivative ddt0(rho,U) with this step's coefficients.

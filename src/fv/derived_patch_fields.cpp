@@ -717,12 +717,13 @@ PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFi
     }
     return s;
 }
-// OpenFOAM's dynamicPressure conditions: the value, else p0.
+
+// OpenFOAM 13 dynamicPressure: without a value the patch starts at p0.
 PatchFieldSpec<scalar> valueOrP0Spec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
-    if (s.value.empty() && ctx.patches()[patchi].size > 0)
-        s.value = readPatchValues<scalar>(d, d.found("value") ? "value" : "p0", ctx.patches()[patchi].size);
-    return s;
+    if (s.value.empty() && ctx.patches()[patchi].size > 0 && !d.found("value") && d.found("p0"))
+        s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+    return needValueSpec(ctx, patchi, std::move(s), type);
 }
 }  // namespace
 

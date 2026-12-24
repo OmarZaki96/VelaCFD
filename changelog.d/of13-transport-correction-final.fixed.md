@@ -1,0 +1,1 @@
+- OpenFOAM 13 PIMPLE `transportCorrectionFinal` no longer stops `-strict` incompressibleFluid runs (planarCouette, planarPoiseuille, planarContraction) with an unread `turbOnFinalIterOnly`.

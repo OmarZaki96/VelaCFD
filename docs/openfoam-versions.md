@@ -21,6 +21,43 @@ adjoint dictionaries) also select v2412's forms.
 v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
 log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
 the volumetric B-spline product order of adjoint shape optimisation;
+particle tracking (a new particle is located from its cell's centre
+starting in the tet a trial track goes furthest in, tet faces are hit only
+below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
+stops); MPPIC damping and packing corrections applied inside each tracking
+step from fields built before the injection, the normal size distribution
+(`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
+point's random draws in v2412's order; DSMC's random points in a tet
+(dsmcInitialise) and on an inflow face drawn in order (s, t, u); `hConst`
+and `eConst` with Tref = Tstd (298.15 K) when `Tref` is absent; fvDOM's
+2-D rays with the 3-D solid angle of theta = pi/2, dTheta = pi;
+reactingEulerFoam's phase-fraction clamp to [SMALL, 1 - SMALL], its
+internal-energy pressure work with `- contErr/rho` and its kinetic energy K
+kept between steps (cells and boundary reset at each corrector, the
+old level stored per step);
+twoPhaseEulerFoam's second-phase pressure work `p ddt(alpha2)`;
+interCondensatingEvaporatingFoam's phase change from the current
+temperature with the mixture's implicit latent-heat source, `rhoCpPhi =
+rhoPhi (Cp1 - Cp2) + phi rho2 Cp2`, rho kept as the phase-fraction mixture
+and the interface curvature corrected after the phase fraction;
+`oscillatingLinearMotion` with `omega` and `amplitude` as Function1s of
+time and the optional `phaseShift` and `verticalShift`, `amplitude
+sin(omega (t + phaseShift)) + verticalShift`; scalarTransport with a
+`phase` in interFoam convecting with the last unlimited alpha flux
+(`alphaPhiUn`, zero in v1912), writing its field itself after executing
+and stopping its correctors below `tolerance` (default 1);
+`dynamicRefineFvMesh` with a `solvers` dictionary of motion solvers
+(v2412's is a dynamicMotionSolverListFvMesh): each mesh update refines at
+the current points, then moves the mesh, the motion's initial points
+(`points0`, written with the mesh) mapped through each refinement, a new
+point's from its master point's plus its offset scaled by the
+bounding-box spans (serial runs started at time 0; v1912 ignores the
+dictionary); multiphaseEulerFoam's phase-pair hash (`h(greater name,
+seed h(lesser name))`, v1912 `h(a) + h(b)`), which sets the order its
+drag models and their coefficients are visited in, and so which
+coefficient goes with which phase pair in the pressure equation; and the
+wall-distance and wall-function details listed with the adjoint and
+the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
 the wall-distance and wall-function details listed with the adjoint and
@@ -30,6 +67,7 @@ interIsoFoam sections below.
 
 | Case file entry | Handling |
 | --- | --- |
+| `useImplicit true` on a coupled (cyclicAMI, cyclic) patch condition | approximated: v2412 assembles the coupling into one matrix; VelaCFD couples through the patch interface, which is what `useImplicit false` computes (the basic/simpleFoam/implicitAMI tutorial matches v2412 to 3e-11 with `useImplicit false`, and differs by 4e-2 in the face flux with `true`). |
 | `streamLine` / `wallBoundedStreamLine` `direction forward \| backward \| bidirectional` | read (v1912's `trackForward` still works; giving both is an error). Bidirectional seeds a backward and a forward particle per seed point, written as separate tracks, as v2412 does. |
 | Mesh in a time directory (`PDRMesh -overwrite` writes `0/polyMesh`) | the mesh is read from the latest time directory, at or before the start time, that has `polyMesh/faces`, else from `constant/polyMesh` (OpenFOAM's faces instance rule). `cellSet` selections of fvOptions are read next to it. |
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
@@ -257,7 +295,7 @@ set at the start of each iteration. The gas walls' kappaEff takes the
 thermo's stored kappa and Cp (set when the thermo was last corrected). The
 energy equation updates the coupled wall temperatures before the
 `radiation` fvModel solves G (gate foundationReverseBurner: a coarse
-multiRegion/CHT/reverseBurner, 1e-8).
+multiRegion/CHT/reverseBurner, burning, 1e-8).
 
 Steady cases (`steadyState` ddt) run OpenFOAM 13's PIMPLE loop in SIMPLE
 mode, in `foamMultiRun` and in single-region `fluid` cases with gravity:
@@ -287,6 +325,20 @@ coefficient models and interpolation methods are refused. Gate
 foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
 circuitBoardCooling and heatExchanger, 1e-8.
 
+
+Chemistry in an OpenFOAM 13 case runs OpenFOAM 13's `chemistryModel`,
+which differs from v1912's: it integrates the mass fractions (not the
+molar concentrations) from the old-time Y, T and p, with the jacobian of
+the mass-fraction system (`jacobian fast` or `exact`), and the reaction
+rates are rho0 (Y - Y0)/deltaT with the solver's old-time density. There
+is no `Treact` and no `equilibriumRateLimiter` (both ignored with a
+notice), the chemistry is integrated once per time step, the chemical
+time scale of PaSR is OpenFOAM 13's (rate-weighted over the forward and
+reverse rates), PaSR's nuEff takes the thermo's density, the kappa field is
+written as `PaSR:kappa` and Qdot is not written. Supported yet: the
+`EulerImplicit` solver (`ode` and the TDAC method are refused),
+(ir)reversible and nonEquilibriumReversible Arrhenius reactions, perfect
+gas species. Cases that need v1912's chemistry set `VELA_V1912_FORMS`.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -332,6 +384,10 @@ Other region modules are refused. In such a case:
 - `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
   so p_rgh carries the level there); gravity in `constant/<region>/g` when
   there is no `constant/g`.
+- A transient fluid region without `p_rgh` is not buoyant, as in OpenFOAM
+  13: it solves p with the single-region fluid's momentum and pressure
+  equations, ignores g and writes no p_rgh (gate
+  foundationNonBuoyantRegion, 1e-10).
 - The `heatSource` fvModel (`q` per volume, or `Q` in total) is a
   scalarSemiImplicitSource on the region's energy; fvModels of a region
   that VelaCFD does not translate are refused.
@@ -758,8 +814,8 @@ switches on round-off and the runs agree to ~1e-6):
   `b` and `Xi` go back to 1 (current and old time levels) and a transport
   `Su` to the unstrained speed. It needs the `inhomogeneousEGRMixture`
   (OpenFOAM 13 cannot reset the others) and Euler ddt. Engine cases that
-  use it (engine2Valve2D) still need the `multiValveEngine` mesh mover and
-  the meshToMesh topology changer, which are refused.
+  use it (engine2Valve2D) run with the `multiValveEngine` mesh mover and
+  the meshToMesh topology changer (see the mesh swaps below).
 - `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
   thermo mixes from `ft` and `fu`; v1912 derives fu from `b`).
   `inhomogeneousEGRMixture` adds the exhaust gas fraction `egr`
@@ -792,14 +848,26 @@ along `direction`). OpenFOAM 13's `pressureInletOutletVelocity`
 OpenFOAM 13. `CrankNicolson ocCoeff <Function1>` (a ramped off-centring
 coefficient) is evaluated at the current time. The wave and waveSubSurface
 tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves). The `waveForcing`
-fvModel (incompressibleVoF, static meshes, a fixed `lambda`) forces the
-liquid fraction and velocity toward the waves' level-set cell fraction and
-velocity, with the phase-fraction sources in the MULES step and
-`scale (ddt(rho) + div(rhoPhi))` in the momentum equation; the
-forcedUpstreamWave tutorial matches OpenFOAM 13 to 1e-12. Not implemented
-yet: `lambdaCoeff` (a forcing rate from the wave speed), waveForcing on
-moving meshes, `writeForceFields` and the `interfaceHeight` function
-object.
+fvModel (incompressibleVoF) forces the liquid fraction and velocity toward
+the waves' level-set cell fraction and velocity, with the phase-fraction
+sources in the MULES step and `scale (ddt(rho) + div(rhoPhi))` in the
+momentum equation; the forcedUpstreamWave tutorial matches OpenFOAM 13 to
+1e-12. `lambdaCoeff` (a forcing rate from the wave speed) and waveForcing
+on moving meshes follow OpenFOAM 13 too (gate of13FloatingBody).
+`writeForceFields` (waveForcing, isotropicDamping and verticalDamping)
+writes `<type>:scale` and `<type>:forceCoeff` once, in the start time
+directory, as OpenFOAM 13 does.
+
+The `interfaceHeight` function object follows OpenFOAM 13 (serial runs):
+at each location, a lineCellFace set along gravity through the whole mesh
+(from `location + gHat |bounds|` to `location - gHat |bounds|`), and the
+trapezoidal integral of alpha along it (`interpolationScheme` cellPoint,
+the default, or cell) gives the interface height above the boundary and
+above the location (`liquid false` integrates `1 - alpha`).
+`postProcessing/<name>/<start time>/height.dat` and `position.dat` are
+written at the start and at every write, in OpenFOAM 13's layout (gate
+foundationInterfaceHeight; the wave tutorial's files are identical to
+OpenFOAM 13's at the first writes).
 
 ### incompressibleVoF tutorials (OpenFOAM 13)
 
@@ -900,16 +968,53 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### Engine meshes: the multiValveEngine mover (OpenFOAM 13)
+
+`mover { type multiValveEngine; piston {...} valves {...} }` moves a piston
+(`crankConnectingRodMotion` or a Function1 of crank angle) and valves (lift
+tables, `minLift`) along their axes, each scaling its displacement per point
+from 1 at the object to 0 at the static patches and frozen zones (frozen
+layer thicknesses, `maxMotionDistance`, `travelInterval`, `cosineScale`), in
+serial runs of `fluid`, `XiFluid` and `incompressibleFluid`. With it:
+
+- controlDict `userTime { type engine; omega|rpm ...; }` runs in crank-angle
+  degrees (times, write intervals, Function1 arguments, written time
+  steps);
+- the `cylinderHeadPoints` zone generator (constant/zonesGenerator) makes
+  the point zone `cylinderHead`: the points above, along the piston axis,
+  the lowest point shared by a liner patch and a static patch;
+- zone generators with `moveUpdate yes` are generated again after every
+  motion, as OpenFOAM 13 does; the zones' users keep the zones they started
+  with, so the run stops if a motion would change one (zones in frozen parts
+  of the mesh, such as kivaTest's ignition sphere, stay the same);
+- OpenFOAM 13's `setTimeStep` function object sets the step from its
+  `deltaT` Function1 (in crank-angle degrees, arguments and values) at the
+  start of every step but the first, and only when `adjustTimeStep` is off
+  (v1912's acts only when it is on);
+- OpenFOAM 13's `fluidMaxDeltaT` function object (engine2Valve2D) limits
+  the adjustable step to min(maxDeltaT(t), maxCo(t)/Co deltaT), both
+  Function1s of crank angle, with the solver's other limits;
+- `leanInhomogeneousMixture` (XiFluid) is v1912's inhomogeneousMixture:
+  species ft and b, the fuel fraction from b.
+
+kivaTest matches OpenFOAM 13 to 2e-7 through its ignition (-180 to -12 CAD)
+with upwind schemes; with the tutorial's limitedLinear the limiters switch
+on round-off of its near-uniform fields. Gates
+`foundationMultiValveEngine` (cases "fluid", "head" and "maxDeltaT") and
+`foundationXiFluid` (case "lean").
+
 ### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)
 
 `topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
-`velocityLaplacian` or `velocityComponentLaplacian` mover runs in
-`incompressibleFluid` and `shockFluid` (serial, from time 0), as OpenFOAM
-13's movingCone tutorials:
+`velocityLaplacian`, `velocityComponentLaplacian` or `multiValveEngine`
+mover runs in `incompressibleFluid`, `fluid`, `XiFluid` and `shockFluid`
+(serial, from time 0), as OpenFOAM 13's movingCone and engine2Valve2D
+tutorials:
 
 - The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
   time (the run time, or with `repeat` / `cycle` the time folded back and
   forth) rounds to a listed time; the time step lands on the next swap.
+  With an engine `userTime` the listed times are crank angles.
 - The volume fields are mapped by cell-volume intersection (the overlaps
   OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
   the nearest mapped one) and the patch fields by face-area intersection
@@ -921,6 +1026,11 @@ static tank with sub-cycled alpha and an MRF annulus):
   they are, not recomputed from the mapped temperature (the wave speeds of
   the first step after the swap come from the mapped psi), and K, and
   swaps before the step with the time step set from the old mesh's fluxes.
+- `fluid` and `XiFluid` map the thermo's fields the same way (e and, for
+  XiFluid, heu too) and build rhoUf from the mapped rho*U, as OpenFOAM 13's
+  `rhoU` does; on a mesh with non-conformal couples rhoUf on the stitched
+  faces is interpolated from rho*U after every move, and the case's
+  `constant/zonesGenerator` zones are regenerated on each new mesh.
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 
@@ -928,8 +1038,11 @@ movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
 to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
 projects along point normals and so couples a little of the faces next to
 the cone's corners; VelaCFD leaves those slivers out, which changes the wall
-pressure there before the first corrector of the step after a swap. Gate
-`foundationMeshToMesh`.
+pressure there before the first corrector of the step after a swap
+(reported as an approximation). The `fluid` cone matches to 1e-10 after its
+first swap. XiFluid/engine2Valve2D matches OpenFOAM 13 to 1e-12 up to the
+first swap that opens a valve (100 CAD, upwind schemes), then differs by about 1e-3 in the
+cells of the valve gap. Gate `foundationMeshToMesh`.
 
 ### MRF and SRF tutorials (OpenFOAM 13)
 
@@ -984,11 +1097,119 @@ values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
 
 OpenFOAM 13's `createNonConformalCouples` writes zero-face
 `nonConformalCyclic` and `nonConformalError` patches and keeps the faces on
-their `originalPatch` patches. VelaCFD runs each pair of original patches as
-a `cyclicAMI` pair (with the couple's transform) and skips the zero-face
-patches; this is reported as approximated, since AMI weights are not
-OpenFOAM 13's stitched faces (mixerVessel2D runs within about 0.5 % of
-OpenFOAM 13 after one step). Also read for these cases:
+their `originalPatch` patches. On a static mesh the couples are stitched as
+OpenFOAM 13 does: the original faces are intersected
+(projected along the point normals of the original patches), each overlap
+becomes a coupled face with its own area and centre, and the original faces
+keep the uncovered rest, with OpenFOAM 13's edge and error corrections (the
+stitched geometry is bit-identical to OpenFOAM 13's). Face fields carry the
+coupled faces' values on the `nonConformalCyclic` patches, in OpenFOAM 13's
+order (a restart reads them back). `fanPressureJump` and the other jump
+conditions with `patchType nonConformalCyclic` act on the coupled faces
+(not `energyJump` or `porousBafflePressure`). Wall functions on original
+patches that are walls follow OpenFOAM 13's wall-cell fractions: a wall
+cell whose wall is partly covered by the couple has its epsilon (omega) and
+G set in proportion to the uncovered wall area.
+
+Couples with a transform (`rotational` with `rotationAngle`, or
+`translational` with `separation`) are stitched with the neighbour patch
+moved by the transform, as OpenFOAM 13 does, and the coupled faces carry
+the rotation (as a rotational cyclic does). Where the original patches end
+on a cyclic (a periodic sector), the point normals, edge corrections and
+counts at those edges are summed across the cyclic, as OpenFOAM 13's
+stitcher does, so the stitched geometry stays bit-identical. A rotational
+couple without `rotationAngle` is refused.
+
+On a moving mesh in `incompressibleFluid` (pimpleFoam) the couples are
+stitched again after every move, as OpenFOAM 13's moving stitcher does:
+the face fields (Uf, phi and their old time levels, the mesh flux) are
+mapped across the new stitch (area-weighted onto the original faces, then
+shared out to the new coupled faces), and each original patch's
+`nonConformalError` patch gets two faces per original face that carry the
+mesh-flux mismatch of the faceted interface. On those faces the velocity is
+`movingWallSlipVelocity` when the original patch's velocity is a moving
+wall (`movingWallVelocity`, `movingWallSlipVelocity`), and the face
+velocity Uf of every coupled and error face is the interpolate of U after
+the stitch. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
+adjustable time steps, laminar and kEpsilon, restarts from OpenFOAM 13 or
+VelaCFD output), and so does a rotating sector with rotated couples and
+rotational cyclics. The moving impeller tutorial (cellLimited gradients)
+cannot be compared beyond round-off: OpenFOAM 13 against itself with the
+rotation speed changed by 1e-12 differs by 4e-3 after one step, because the
+mesh flux of the error faces is round-off and its sign sets their wall
+velocity. PIMPLE `correctMeshPhi yes` corrects the mesh flux of the cells
+at the couples after each stitch so that it matches their volume change,
+as OpenFOAM 13 does: the owner side of each coupled face takes the
+neighbour side's flux, the `MeshPhi` equation (a Laplace equation on the
+cells next to the couples, with the solver set in fvSolution; serial runs
+only) takes up the rest, and what that solve leaves is swept back onto the
+coupled faces. A rotating ring with a rotor interface that is not
+concentric with the stator's matches OpenFOAM 13 to round-off, and so
+does the first step of the incompressibleFluid propeller tutorial (about
+1e-11). Not yet supported there (refused): a ddt(U) scheme other
+than Euler, `moveMeshOuterCorrectors`, MRF zones,
+jump conditions on the couple, and turbulence models with a wall original
+patch. The error patches must be the last patches of the mesh (as
+`createNonConformalCouples` writes them). The other solvers' moving
+meshes and processor
+couples still run each pair of original patches as a `cyclicAMI` pair
+(with the couple's transform), reported as approximated (mixerVessel2D
+then runs within about 0.5 % of OpenFOAM 13 after one step).
+
+Couples between two regions of a foamMultiRun case (an owner and a
+neighbour in different regions: `nonConformalMappedWall` patches) are
+stitched as OpenFOAM 13 stitches them: the regions' original patches are
+intersected together, the owner flag of the patch decides which side
+cuts, each region gets the coupled faces in the same order on both sides
+(so coupledTemperature maps face to face) and the rest of each original
+face stays on the original patch and its `nonConformalError` patch. The
+coupled faces are wall faces (patch-normal delta). The multiRegion/CHT
+misalignedDuct tutorial matches OpenFOAM 13 to round-off over 5 steps
+(gate `foundationRegionNcc`).
+
+When a region of the case moves, all regions move first and then every
+region with such couples is stitched again with all the moved points, as
+OpenFOAM 13 does. The coupled faces keep fixed storage (unused slots are
+placeholders), and the boundary values and condition state of the
+coupled faces are carried across each restitch: area-weighted over the
+old faces on the same original face, and a face over a part that had no
+coupled faces before takes OpenFOAM 13's per-condition value (zero for
+`movingMappedWallVelocity` and `noSlip`, the cell value for the others,
+a zero gradient for `fixedFluxPressure`). `movingMappedWallVelocity`
+takes the neighbour wall's motion; wall functions and the near-wall
+distance include the coupled faces, and the wall distance wave crosses
+sliding `nonConformalCyclic` faces one side at a time as OpenFOAM 13
+does. The multiRegion/CHT notchedRoller tutorial (rotating fluid zone,
+rotating roller, static block) matches OpenFOAM 13 to about 1e-7 over 3
+steps with its own schemes and to 1e-8 with upwind turbulence (gate
+`foundationRegionNcc` case "moving"). Refused: these couples in
+decomposed cases, with a transform, and outside the multi-region
+solvers.
+
+OpenFOAM 13 engine foamMultiRun cases (multiRegion/CHT/engine2Valve2D)
+run up to their first mesh swap: the engine user time (`userTime { type
+engine; rpm|omega; }`) names times and sets the time step in crank-angle
+degrees for every region, solid regions move with any single mover
+(`solidBody` with `sixDoFMotion` and so on) and write their moved points
+per region, `mappedWall` patches with `method intersection` couple the
+temperatures area-weighted over the overlapping faces (recomputed as the
+regions move; without a method they map from the nearest face), and a
+fluid region without `p_rgh` and `g` runs without buoyancy. Function1
+gains `repeat`, `crankConnectingRodMotion`, `scale` with `xScale`, a
+unit on `constant` values and `table` with `format csv`; arguments of
+mesh-motion functions are read in the user time unit, and
+`$<file>!<path>` takes an entry from another dictionary file (relative to
+the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
+`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
+and `thermalInertia` on intersection walls.
+
+`incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
+time step: maxCo (no default) and maxDeltaT (no default) limit it once the
+Courant number is above small, the step grows by at most `deltaTFactor`
+(1.2), and without a limit (the first step of a run from rest) the step is
+left as given, not fitted to the write times.
+Also read for these cases:
 
 - `movingWallSlipVelocity`: slip on a moving wall, whose normal velocity is
   the mesh flux velocity (or the normal part of the file value on a static

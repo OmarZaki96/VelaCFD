@@ -273,6 +273,11 @@ struct CycleLevel {
     // otherwise one kernel per colour.
     bool blockLocal = false;
     const label* color = nullptr;  // colour of each cell
+    // CPU builds: the cells of each block grouped by colour (offsets
+    // [block * nColors + colour], see GAMGHierarchy::Level::bgsStart), so
+    // a block-local sweep visits each cell once instead of once per colour.
+    const label* bgsStart = nullptr;
+    const label* bgsCells = nullptr;
     // Colour-ordered coefficients (LduMatrix::sweepValues; null if not
     // cached or in single precision) and their layout (Coloring::ell*).
     const V* ellValues = nullptr;
@@ -369,6 +374,32 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     const label nColors = L.nColors;
     const label* color = L.color;
     const V* pb = L.b;
+#if !defined(VELA_ENABLE_CUDA)
+    if (L.bgsStart) {
+        // Same arithmetic: within a colour the cells do not couple, so
+        // visiting only the block's cells of that colour gives the same x.
+        const label* start = L.bgsStart;
+        const label* cells = L.bgsCells;
+        parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
+            const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
+            for (label kk = 0; kk < nColors; ++kk) {
+                const label k = forward ? kk : nColors - 1 - kk;
+                const label p0 = start[j * nColors + k], p1 = start[j * nColors + k + 1];
+                ctx.forEach(p1 - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    V s = 0;
+                    for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
+                        const label col = M.addr.rowCols[e];
+                        s += M.rowCoeff(e) * (col >= lo && col < hi ? xOut[col] : xIn[col]);
+                    }
+                    xOut[c] = (pb[c] - s) / M.diag[c];
+                });
+            }
+        });
+        return;
+    }
+#endif
     parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
         const label lo = j * B, hi = lo + B < n ? lo + B : n;
         ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
@@ -1286,6 +1317,13 @@ struct GAMGHierarchy::Level {
     // single-precision copies.
     Array<scalar> rD, dicCoef;
     Array<float> rDF, dicCoefF;
+
+    // CPU builds, block-local Gauss-Seidel: each block's cells grouped by
+    // colour (see CycleLevel::bgsStart), built for the colouring bgsColor.
+    std::vector<label> bgsStart, bgsCells;
+    const label* bgsColor = nullptr;
+    const void* bgsMaps = nullptr;
+    label bgsN = -1, bgsNColors = -1;
 };
 
 // The gathered coarse level of a decomposed run and the serial hierarchy
@@ -2401,6 +2439,28 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // Not with halo columns (processor or cyclic ghost entries): the
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
+#if !defined(VELA_ENABLE_CUDA)
+        if (d.blockLocal) {
+            const label n = A.addressing().nCells();
+            if (lev.bgsColor != d.color || lev.bgsMaps != lev.m.get() || lev.bgsN != n || lev.bgsNColors != d.nColors ||
+                lev.bgsStart.empty()) {
+                constexpr label B = BlockContext::maxThreads;
+                const label nb = (n + B - 1) / B, nC = d.nColors;
+                lev.bgsStart.assign(nb * nC + 1, 0);
+                for (label c = 0; c < n; ++c) ++lev.bgsStart[(c / B) * nC + d.color[c] + 1];
+                for (label i = 0; i < nb * nC; ++i) lev.bgsStart[i + 1] += lev.bgsStart[i];
+                lev.bgsCells.assign(n, 0);
+                std::vector<label> pos(lev.bgsStart.begin(), lev.bgsStart.end() - 1);
+                for (label c = 0; c < n; ++c) lev.bgsCells[pos[(c / B) * nC + d.color[c]]++] = c;
+                lev.bgsColor = d.color;
+                lev.bgsMaps = lev.m.get();
+                lev.bgsN = n;
+                lev.bgsNColors = nC;
+            }
+            d.bgsStart = lev.bgsStart.data();
+            d.bgsCells = lev.bgsCells.data();
+        }
+#endif
         d.postForward = !symmetric;
         if (dicActive_ && l < std::min({fuseStart_, L, dicLevels()})) {
             const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());

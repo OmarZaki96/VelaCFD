@@ -130,6 +130,7 @@ public:
     ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
+    void write() override;
     std::vector<io::FieldData> writeData() const override;
     const fv::volScalarField& field() const { return *s_; }
 
@@ -141,6 +142,10 @@ private:
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
     bool registered_ = false;  // s_ is in the field registry
+    // OpenFOAM v2412 (v2412 banner): the object writes s itself after
+    // executing, and the corrector loop stops below tol_ (default 1).
+    bool v2412Write_ = false;
+    scalar tol_ = 1;
     // Two-phase form (phase keyword): the phase fraction field and the
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
@@ -980,6 +985,31 @@ private:
     std::vector<std::string> fields_;
     std::string interp_;
     std::vector<Set> sets_;
+};
+
+// interfaceHeight in OpenFOAM 13's form: at each location, a lineCellFace
+// set along gravity through the whole mesh; the integral of alpha
+// (cellPoint by default) along it gives the interface height above the
+// boundary (hB) and above the location (hL), and the interface position.
+// postProcessing/<name>/<start>/height.dat and position.dat, written at the
+// start and at every write.
+class InterfaceHeightOF13 : public FunctionObject {
+public:
+    InterfaceHeightOF13(Host& host, std::string name, const io::Dictionary& dict);
+    ~InterfaceHeightOF13() override;
+    std::string type() const override { return "interfaceHeight"; }
+    void execute() override {}
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    struct Cache;
+    std::string alpha_, interp_;
+    bool liquid_ = true;
+    std::vector<Vec3> locations_;
+    Vec3 g_{};
+    std::unique_ptr<DatFile> height_, position_;
+    std::unique_ptr<Cache> cache_;
 };
 
 // streamlines in OpenFOAM 13's form: particles seeded on a set are tracked
@@ -1912,6 +1942,21 @@ public:
     SetTimeStepFaRegion(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "setTimeStepFaRegion"; }
     void execute() override {}
+};
+
+// OpenFOAM 13 fluidMaxDeltaT: the time step limited by a maxCo and a
+// maxDeltaT given as Function1s of time (user time: crank-angle degrees
+// under an engine userTime), min(maxDeltaT(t), maxCo(t)/Co dt).
+class FluidMaxDeltaT : public FunctionObject {
+public:
+    FluidMaxDeltaT(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fluidMaxDeltaT"; }
+    void execute() override {}
+    double maxDeltaT(double t, double co, double dt) const override;
+
+private:
+    std::shared_ptr<fv::Function1<scalar>> maxCo_, maxDeltaT_;
+    double scale_ = 1;
 };
 
 // fieldCoordinateSystemTransform: vector fields in the axes of

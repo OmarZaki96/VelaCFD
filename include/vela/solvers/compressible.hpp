@@ -331,6 +331,9 @@ public:
     void correctReaction();
     // diffusionMulticomponent::correct (the chemistry's species rates).
     void correctDiffusionMulticomponent();
+    // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
+    void correctReaction13();
+    long long chemistryTimeIndex_ = -1;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
@@ -352,6 +355,9 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     void storeDivRhoU();
+    // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
+    // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
+    fv::volScalarField meshPressureWork13();
     // Compressible CorrectPhi: correctUphiBCs with rho, then
     // ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr) = divrhoU.
     void correctPhiAfterMotion() override;

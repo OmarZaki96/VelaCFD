@@ -27,6 +27,10 @@ namespace vela::solvers {
 // but passes nothing on (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
                                           const std::vector<Vec3>* points = nullptr, double maxDist = 0);
+// The same wave from the given seed points (in this order; repeats are
+// skipped) at positions X; unreached points get `unreached`.
+std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached);
 }  // namespace vela::solvers
 
 namespace vela::solvers::bodymotion {

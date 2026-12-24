@@ -272,6 +272,15 @@ boundaryField
     CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
+    // Inside a value: the file's tokens go in place (OpenFOAM 13
+    // engine2Valve2D: "times ( #include "$FOAM_CASE/constant/meshTimes" );").
+    writeText(tmp / "case/system/times", "FoamFile { class dictionary; object times; }\n0\n100 // c\n$last\n");
+    writeText(tmp / "case/system/inList",
+              "last 720;\ntimes ( #include \"$FOAM_CASE/system/times\" #includeIfPresent \"nope\" 800 );\n");
+    const auto times = readDictionary(tmp / "case/system/inList", po).get<std::vector<double>>("times");
+    CHECK(times.size() == 4 && times[1] == 100 && times[2] == 720 && times[3] == 800);
+    writeText(tmp / "case/system/inListMissing", "times ( #include \"nope\" );\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/inListMissing", po); }, "nope"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
 
