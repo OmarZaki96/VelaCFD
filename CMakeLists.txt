@@ -71,6 +71,7 @@ set(VELA_HOST_SOURCES
   src/io/writer.cpp
   src/io/file_handler.cpp
   src/io/mesh_io.cpp
+  src/io/point_mesh_boundary.cpp
   src/io/field_io.cpp
   src/io/case.cpp
   src/io/foundation_fv_models.cpp
@@ -218,6 +219,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/coded_motion.cpp
+  src/solvers/point_smoothing_motion.cpp
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp

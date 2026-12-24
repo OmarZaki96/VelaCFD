@@ -118,13 +118,16 @@ std::string generateSource(const Source& src) {
     const std::string T = src.fieldType == "vector" ? "Foam::vector" : "Foam::scalar";
     const std::string id = identifier(src.name);
     const bool fo = src.kind == Source::Kind::functionObject;
+    const bool motion = src.kind == Source::Kind::motionSolver;
     const char* typeName = src.kind == Source::Kind::fixedValue ? "codedFixedValue"
                            : src.kind == Source::Kind::mixed    ? "codedMixed"
                            : fo                                 ? "coded function object"
+                           : motion                             ? "coded motion solver"
                                                                 : "codedSource";
     const std::string base = src.kind == Source::Kind::fixedValue ? "Foam::codedFixedValueBase<" + T + ">"
                              : src.kind == Source::Kind::mixed    ? "Foam::codedMixedBase<" + T + ">"
                              : fo                                 ? std::string("Foam::codedFunctionObjectBase")
+                             : motion                             ? std::string("Foam::codedMotionSolverBase")
                                                                   : "Foam::codedSourceBase<" + T + ">";
     const std::string where = escapeLiteral(src.where);
     std::ostringstream os;
@@ -159,6 +162,8 @@ std::string generateSource(const Source& src) {
         method("void setValue(Foam::fvMatrix<" + T + ">& eqn, const Foam::label fieldi)", "codeSetValue",
                src.codeSetValue);
         method("void correct(Foam::volField<" + T + ">& field)", "codeCorrect", src.codeCorrect);
+    } else if (motion) {
+        method("Foam::tmp<Foam::pointField> curPoints() const", "code", src.code);
     } else {
         method("void updateCoeffs()", "code", src.code);
     }
@@ -228,7 +233,9 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "Field.H",
                               "Ostream.H",
                               "IOstreams.H",
-                              "word.H"})
+                              "word.H",
+                              "transformField.H",
+                              "boundBox.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         writeIfChanged(dir / "code.C", source);
         log << "Creating new library in \"" << lib.string() << "\"\n";

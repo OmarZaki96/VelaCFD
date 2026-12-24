@@ -536,7 +536,13 @@ const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
-    if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (times.empty()) {
+        // OpenFOAM starts at controlDict's startTime with no time directory
+        // (cases whose motion or fields need nothing from it, e.g. a coded
+        // motion solver in moveDynamicMesh).
+        if (!startTimeOverride().empty()) throw ParseError(caseDir + ": no time directory " + startTimeOverride());
+        return TimeDir{c.startTime, timeName(c.startTime, c)};
+    }
     if (!startTimeOverride().empty()) {
         for (const auto& t : times)
             if (t.name == startTimeOverride()) return t;
