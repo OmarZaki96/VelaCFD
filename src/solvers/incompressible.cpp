@@ -24,6 +24,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -142,6 +143,7 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
+    if (stepStartDt_ && index_ > startIndex_) setDeltaT(stepStartDt_(t_));
     // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
     // increment (in the first step, the start's time step). A run from
     // index 0 has no use for it in its first step (backward is Euler
@@ -332,6 +334,9 @@ public:
     std::string filmRegionName() const override { return s().filmRegionName(); }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     void setDeltaTAdjuster(std::function<double(double)> f) override { s().time_->setDeltaTAdjuster(std::move(f)); }
+    void setStepStartDeltaTFunction(std::function<double(double)> f) override {
+        s().time_->setStepStartDeltaTFunction(std::move(f));
+    }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;
@@ -384,6 +389,27 @@ private:
     IncompressibleSolver& s() const { return *sp_; }
 };
 
+double foundationUserTimeScale(const io::ControlDict& control) {
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (!userTime) return 1;
+    const std::string type = userTime->get<std::string>("type");
+    if (type == "engine") {
+        const bool omega = userTime->found("omega"), rpm = userTime->found("rpm");
+        if (omega == rpm)
+            throw std::runtime_error(
+                "system/controlDict/userTime: give one of the rotational speeds omega "
+                "and rpm");
+        constexpr double pi = 3.14159265358979323846;
+        const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
+        const double userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
+        io::setUserTimeUnit("CAD", 1 / userScale);
+        return userScale;
+    }
+    if (type != "real")
+        throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
+    return 1;
+}
+
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
     : IncompressibleSolver(caseDir, log, algorithm, Setup{}) {}
 
@@ -430,11 +456,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
-    if (setup.engineMesh) {
-        const std::string eg = case_.constantDir() + "/engineGeometry";
-        io::ParseOptions po;
-        po.caseDir = caseDir;
-        userScale = engineUserTimeScale(io::readDictionary(eg, po));
+    // OpenFOAM 13: controlDict `userTime { type engine; omega <rad/s>; }`
+    // (or rpm) runs in crank-angle degrees too.
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (userTime) userScale = foundationUserTimeScale(control);
+    if (setup.engineMesh || (userTime && userScale != 1)) {
+        if (setup.engineMesh) {
+            const std::string eg = case_.constantDir() + "/engineGeometry";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            userScale = engineUserTimeScale(io::readDictionary(eg, po));
+        }
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
         // (timeStart/timeEnd and runTime intervals are converted by the
@@ -446,12 +478,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum")
+                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded and momentum are supported");
+                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
             }
         }
+    }
+    // OpenFOAM 13 writes uniform/time's deltaT and deltaT0 in user time.
+    if (userTime && userScale != 1 && !setup.engineMesh) {
+        restartDt /= userScale;
+        restartDt0 /= userScale;
+        restartDeltaT0_ = restartDt0;
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     schemes_.setTimeSource([this] { return time_->value(); });
@@ -464,7 +502,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
-    polyMesh_ = &case_.readMesh();
+    {
+        struct StitchScope {
+            explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
+            ~StitchScope() { allowMovingNonConformalStitch(false); }
+        } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        polyMesh_ = &case_.readMesh();
+    }
     // A static mesh whose start time holds its own points (written by a
     // shape optimisation's cycles): OpenFOAM reads the points from their
     // own instance, the start time.
@@ -534,7 +578,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                haloOffset);
     }
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
-    ctx_->registry().setTime(t0.value);
+    ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
     // fvSolution cache { grad(U); ... }: gradients reused while their field
@@ -592,8 +636,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         // OpenFOAM Foundation's pressureReference asks for a level only
         // when the fluid is incompressible: a transient compressible closed
-        // domain runs without one.
-        const bool foundationNoRef = io::foundationDialect() && compressible_ && algorithm_ != "SIMPLE" &&
+        // domain runs without one (OpenFOAM 13: a steady one too, its level
+        // set by the initial mass; an incompressible thermo without pRefCell
+        // fails in OpenFOAM 13 itself).
+        const bool foundationNoRef = io::foundationDialect() && compressible_ &&
+                                     (algorithm_ != "SIMPLE" || io::foundationCompressibleForms()) &&
                                      !ad->found("pRefCell") && !ad->found("pRefPoint");
         if (foundationNoRef) {
         } else if (ad->found("pRefCell")) {
@@ -1669,7 +1716,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
         // Euler weights on the first time step only (see fvm::ddt): after a
         // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
+        // OpenFOAM 13: backward once U's first ddt of the step has run (the
+        // momentum equation; see VolField::markBackwardDdt).
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
+                              (time_->timeIndex() >= 2 || (io::foundationDialect() && U.backwardDdtSeen()));
+        if (ddtU.kind == fv::DdtScheme::Kind::backward) U.markBackwardDdt();
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1934,7 +1985,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             const scalar* h1 = H1.data();
             const scalar* r = rAU.internal().data();
             scalar* rt = rAtUField->internal().data();
-            const bool limit = o.transient;
+            // OpenFOAM 13 incompressibleFluid clips it in steady runs too.
+            const bool limit = o.transient || (io::foundationDialect() && !o.porous);
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     scalar d = scalar(1) / r[c] - h1[c];

@@ -158,6 +158,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     wallBlendN_.assign(blendN);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
+    if (foundation_) setFoundationWallFractions(wall_, polyMesh_, mc.U.context().mesh());
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);
@@ -173,7 +174,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 void KOmegaSST::meshMoved() {
     EddyViscosity::meshMoved();
     if (yCells_.size() == 0) return;
-    const WallDistance wd = caseWallDistance(mc_, type());
+    const WallDistance wd = caseWallDistance(mc_, type(), false, nullptr, wall_.of13 ? movedPolyMesh() : nullptr);
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
     setProcessorWallDistance(wd);
@@ -382,6 +383,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     }
     if (foundation_) {
         foundationOmegaWallFunction(G);
+        lazyWallOldTime(omega_);
         return;
     }
     const FvMeshView m = k_.context().mesh().view();
@@ -483,6 +485,10 @@ void KOmegaSST::foundationOmegaWallFunction(Array<scalar>& G) {
     const label* faces = wall_.wallFaces.data();
     scalar* wi = omega_.internal().data();
     scalar* g = G.data();
+    // Stitched meshes: the fraction of each wall cell the wall functions
+    // constrain (OpenFOAM 13 wallCellFraction).
+    const scalar* fr = wall_.cellFraction.empty() ? nullptr : wall_.cellFraction.data();
+    scalar* wv = wall_.wallCellValue.empty() ? nullptr : wall_.wallCellValue.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -521,8 +527,16 @@ void KOmegaSST::foundationOmegaWallFunction(Array<scalar>& G) {
                 sumG += a * gf;
             }
             const scalar d = sumSw > scalar(1e-300) ? sumSw : scalar(1e-300);
-            wi[c] = sumW / d;
-            g[c] = sumG / d;
+            const scalar ov = sumW / d, gv = sumG / d;
+            if (fr) {
+                const scalar f = fr[i];
+                wi[c] = (1 - f) * wi[c] + f * ov;
+                g[c] = (1 - f) * g[c] + f * gv;
+                wv[c] = ov;
+            } else {
+                wi[c] = ov;
+                g[c] = gv;
+            }
         });
     scalar* wb = omega_.boundary().data();
     for (label pi : omegaWallPatches_) {
@@ -742,8 +756,7 @@ void KOmegaSST::correct(bool finalIter) {
                 eqn.addSource(q, 1);
             }
         }
-        relax(eqn, finalIter);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        relaxWallCells(eqn, finalIter, omega_);
         solve(eqn, finalIter);
         if (foundation_)
             boundOmega13();

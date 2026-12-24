@@ -11,6 +11,8 @@
 //   verticalDamping:  S = -forceCoeff (gg & rho U)  (explicit; gg = g g/|g|^2)
 // with c = rho forceCoeff in density-weighted momentum equations.
 
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -25,6 +27,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/wave13.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -132,6 +135,48 @@ protected:
         coefLambdaBoundary_ = lambdaBoundary_;
     }
     virtual void updateLambda() {}
+    // writeForceFields (OpenFOAM 13 forcing::writeForceFields, called once
+    // by the constructors): <type>:scale and <type>:forceCoeff as
+    // volScalarField::Internal files in the start time directory.
+    void writeForceFields() {
+        if (!coeffs().getOrDefault<bool>("writeForceFields", false)) return;
+        host_.log << "    Writing forcing fields: forcing:scale, forcing:forceCoeff\n";
+        refresh();
+        // The solver's write format (controlDict read again without notices).
+        io::WriteOptions opts;
+        {
+            io::ParseOptions po;
+            po.caseDir = host_.caseDir;
+            const io::Dictionary cd = io::readDictionary(host_.caseDir + "/system/controlDict", po);
+            opts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
+            opts.precision = cd.getOrDefault<int>("writePrecision", 6);
+            const io::Entry* wc = cd.findEntry("writeCompression");
+            if (wc && wc->isStream()) {
+                const std::string v = io::toString(wc->stream());
+                opts.compress = v == "on" || v == "yes" || v == "true" || v == "compressed";
+            }
+        }
+        // OpenFOAM 13's type name (foundationWaveForcing -> waveForcing).
+        std::string ofType = type_.rfind("foundation", 0) == 0 ? type_.substr(10) : type_;
+        if (!ofType.empty()) ofType[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(ofType[0])));
+        auto write = [&](const std::string& field, const std::vector<scalar>& v, std::array<double, 7> dims) {
+            io::FieldData out;
+            out.name = ofType + ":" + field;
+            out.className = "volScalarField::Internal";
+            out.nComponents = 1;
+            out.dimensions.exponents = dims;
+            bool uniform = !v.empty();
+            for (scalar x : v) uniform = uniform && x == v.front();
+            out.internalUniform = uniform;
+            if (uniform)
+                out.internal.push_back(static_cast<double>(v.front()));
+            else
+                for (scalar x : v) out.internal.push_back(static_cast<double>(x));
+            io::writeField(host_.dir(host_.startTime) + "/" + out.name, out, host_.startTime, opts);
+        };
+        write("scale", scaleHost_, {0, 0, 0, 0, 0, 0, 0});
+        write("forceCoeff", forceCoeff_.toHost(), {0, 0, -1, 0, 0, 0, 0});
+    }
     std::string UName_;
     double lambda_ = 0, lambdaBoundary_ = 0, coefLambda_ = -1, coefLambdaBoundary_ = -1;
     std::vector<Vec3> origins_, directions_, scaleCentres_;
@@ -148,6 +193,7 @@ public:
     FoundationIsotropicDamping(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FoundationForcing(std::move(name), std::move(type), dict, host), value_(readVec(coeffs(), "value")) {
         readLambda();
+        writeForceFields();
     }
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
@@ -191,6 +237,7 @@ public:
         gg_[3] = g.y * g.y / m2;
         gg_[4] = g.y * g.z / m2;
         gg_[5] = g.z * g.z / m2;
+        writeForceFields();
     }
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
@@ -228,9 +275,6 @@ public:
         const io::Dictionary& c = coeffs();
         alphaName_ = "alpha." + c.get<std::string>("liquidPhase");
         setFieldNames({alphaName_, UName_});
-        if (c.getOrDefault<bool>("writeForceFields", false))
-            io::notices().ignored(c, "writeForceFields",
-                                  "the forcing:scale and forcing:forceCoeff fields are not written");
         if (c.found("lambdaCoeff")) {
             lambdaCoeff_ = c.get<double>("lambdaCoeff");
             lambdaBoundaryCoeff_ = c.getOrDefault<double>("lambdaBoundaryCoeff", 0.0);
@@ -242,6 +286,7 @@ public:
         } else {
             readLambda();
         }
+        writeForceFields();
     }
     const std::string& phaseFraction() const override { return alphaName_; }
     // alphaWaves and Uwaves only enter multiplied by forceCoeff: they are

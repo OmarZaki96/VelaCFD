@@ -1191,6 +1191,166 @@ std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& g
     return tetBasePts13(mesh, geometry);
 }
 
+// ------------------------------------------------------ InterfaceHeightOF13
+
+struct InterfaceHeightOF13::Cache {
+    std::unique_ptr<SampleMesh> sm;
+    std::unique_ptr<PointInterp13> cp;
+    struct Line {
+        Samples smp;
+        std::vector<CellPointInterpolation::Weights> w;
+    };
+    std::vector<Line> lines;
+};
+
+InterfaceHeightOF13::~InterfaceHeightOF13() = default;
+
+InterfaceHeightOF13::InterfaceHeightOF13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) refuse("OpenFOAM 13 interfaceHeight in decomposed runs is not implemented");
+    alpha_ = dict.getOrDefault<std::string>("alpha", "alpha");
+    liquid_ = dict.getOrDefault<bool>("liquid", true);
+    locations_ = dict.get<std::vector<Vec3>>("locations");
+    interp_ = dict.getOrDefault<std::string>("interpolationScheme", "cellPoint");
+    if (interp_ != "cell" && interp_ != "cellPoint")
+        refuse("interfaceHeight interpolationScheme " + interp_ + " (cell and cellPoint are implemented)");
+    // g: constant/g (uniformDimensionedVectorField).
+    const fs::path gp = fs::path(host.caseRef().constantDir()) / "g";
+    if (!fs::exists(gp)) throw std::runtime_error("interfaceHeight " + name_ + ": constant/g not found");
+    io::ParseOptions po;
+    po.caseDir = host.caseRef().dir();
+    const io::Dictionary gd = io::readDictionary(gp.string(), po);
+    g_ = gd.get<Vec3>("value");
+    if (!(lg::dotOF(g_, g_) > 0)) throw std::runtime_error("interfaceHeight " + name_ + ": g is zero");
+
+    const bool toFile = dict.getOrDefault<bool>("writeToFile", true);
+    height_ = std::make_unique<DatFile>(host, name_, "height", ".dat", "", toFile);
+    position_ = std::make_unique<DatFile>(host, name_, "position", ".dat", "", toFile);
+    if (dict.found("writePrecision")) {
+        height_->setPrecision(dict.get<int>("writePrecision"));
+        position_->setPrecision(dict.get<int>("writePrecision"));
+    }
+    // writeFileHeader: the locations, the column descriptions, then the
+    // location and name rows (each column valueWidth(1) wide, left aligned).
+    auto vec = [](const DatFile& f, const Vec3& x) { return f.fmt(x); };
+    for (DatFile* f : {height_.get(), position_.get()}) {
+        std::ostream& os = f->os();
+        if (!os) continue;
+        for (std::size_t li = 0; li < locations_.size(); ++li)
+            f->headerValue("Location " + std::to_string(li), vec(*f, locations_[li]));
+        if (f == height_.get()) {
+            f->headerValue("hB", "Interface height above the boundary");
+            f->headerValue("hL", "Interface height above the location");
+        } else {
+            f->headerValue("p", "Interface position");
+        }
+        const int w = f->width() + 1;
+        os << std::left;
+        os << "# " << std::setw(f->width() - 2) << "Location";
+        for (std::size_t li = 0; li < locations_.size(); ++li) {
+            os << std::setw(w) << li << std::setw(w) << ' ';
+            if (f == position_.get()) os << std::setw(w) << ' ' << "  ";
+        }
+        os << "\n# " << std::setw(f->width() - 2) << "Time";
+        for (std::size_t li = 0; li < locations_.size(); ++li) {
+            if (f == height_.get())
+                os << std::setw(w) << "hB" << std::setw(w) << "hL";
+            else
+                os << std::setw(w) << "p" << std::setw(w) << ' ' << std::setw(w) << ' ' << "  ";
+        }
+        os << std::endl;
+    }
+}
+
+void InterfaceHeightOF13::write() {
+    const fv::volScalarField* alpha = scalarField(alpha_);
+    if (!alpha) throw std::runtime_error("interfaceHeight " + name_ + ": cannot find the field " + alpha_);
+    const Vec3 gHat = g_ / static_cast<scalar>(std::sqrt(lg::dotOF(g_, g_)));
+    const PolyMesh& pm = host_.polyMesh();
+    const bool cellPoint = interp_ == "cellPoint";
+    // The sampling lines and their interpolation weights depend on the mesh
+    // only: kept until the mesh moves.
+    if (!cache_ || host_.meshMoving()) {
+        cache_ = std::make_unique<Cache>();
+        cache_->sm = std::make_unique<SampleMesh>(pm);
+        const SampleMesh& sm = *cache_->sm;
+        if (cellPoint) cache_->cp = std::make_unique<PointInterp13>(sm);
+        // polyMesh::bounds().mag(): the points' bounding box.
+        Vec3 lo = pm.points.front(), hi = lo;
+        for (const Vec3& x : pm.points) {
+            lo = Vec3(std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z));
+            hi = Vec3(std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z));
+        }
+        const scalar L = static_cast<scalar>(std::sqrt(lg::dotOF(hi - lo, hi - lo)));
+        for (const Vec3& loc : locations_) {
+            Cache::Line line;
+            lineSamples(sm, loc + gHat * L, loc - gHat * L, true, true, line.smp);
+            if (cellPoint)
+                for (std::size_t i = 0; i < line.smp.x.size(); ++i)
+                    line.w.push_back(cellPointWeight(sm, line.smp.x[i], line.smp.cell[i], line.smp.face[i]));
+            cache_->lines.push_back(std::move(line));
+        }
+    }
+    const std::vector<scalar> cells = alpha->internalToHost();
+    std::vector<scalar> points;
+    if (cellPoint) {
+        const std::vector<scalar> bf = alpha->boundaryToHost();
+        std::vector<scalar> bnd(static_cast<std::size_t>(pm.nFaces() - pm.nInternalFaces()), scalar(0));
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const Patch& pp = pm.patches[pi];
+            if (pp.type == "empty" || pp.size == 0) continue;
+            const label b0 = alpha->patchField(static_cast<label>(pi)).boundaryStart();
+            for (label k = 0; k < pp.size; ++k)
+                bnd[static_cast<std::size_t>(pp.start + k - pm.nInternalFaces())] =
+                    bf[static_cast<std::size_t>(b0 + k)];
+        }
+        points = cache_->cp->values(cells, bnd);
+    }
+    const std::string t = host_.timeName();
+    height_->time(t);
+    position_->time(t);
+    std::ostream& ho = height_->os();
+    std::ostream& po = position_->os();
+    const int P = height_->precision();
+    const int w = height_->width() + 1;
+    ho << std::left << std::scientific << std::setprecision(P);
+    po << std::left << std::scientific << std::setprecision(position_->precision());
+    for (std::size_t li = 0; li < locations_.size(); ++li) {
+        const Cache::Line& line = cache_->lines[li];
+        const Samples& smp = line.smp;
+        const Vec3& loc = locations_[li];
+        auto value = [&](std::size_t i) -> double {
+            const label c = smp.cell[i];
+            if (!cellPoint) return cells[static_cast<std::size_t>(c)];
+            const auto& wi = line.w[i];
+            scalar v = cells[static_cast<std::size_t>(c)] * wi.w[0];
+            v += points[static_cast<std::size_t>(wi.p[0])] * wi.w[1];
+            v += points[static_cast<std::size_t>(wi.p[1])] * wi.w[2];
+            v += points[static_cast<std::size_t>(wi.p[2])] * wi.w[3];
+            return v;
+        };
+        // The location's height above the boundary (the set's first point).
+        const double hLB = smp.x.empty() ? -kVGreat : -lg::dotOF(gHat, loc - smp.x.front());
+        double sumLength = 0, sumLengthAlpha = 0;
+        for (std::size_t si = 0; si + 1 < smp.x.size(); ++si) {
+            if (smp.seg[si] != smp.seg[si + 1]) continue;
+            if (smp.face[si] != -1 && smp.face[si + 1] != -1) continue;
+            const double a0 = value(si), a1 = value(si + 1);
+            const double l = -lg::dotOF(gHat, smp.x[si + 1] - smp.x[si]);
+            sumLength += l;
+            sumLengthAlpha += l * (a0 + a1) / 2;
+        }
+        const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
+        const double hIL = hIB - hLB;
+        const Vec3 p = loc - gHat * static_cast<scalar>(hIL);
+        ho << std::setw(w) << hIB << std::setw(w) << hIL;
+        po << '(' << std::setw(w) << static_cast<double>(p.x) << std::setw(w) << static_cast<double>(p.y)
+           << std::setw(w - 1) << static_cast<double>(p.z) << ") ";
+    }
+    height_->endRow();
+    position_->endRow();
+}
+
 // ---------------------------------------------------------------- SetsOF13
 
 SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)

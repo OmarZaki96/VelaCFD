@@ -1,0 +1,1 @@
+- OpenFOAM 13 `fluid` on moving meshes uses OpenFOAM 13's pressure corrector (Vela used the v1912 one on every dynamic mesh: 1e-5 off from the second outer corrector, even with the mesh at rest), and its moving non-conformal couples are stitched again at every move (they ran as cyclicAMI pairs), with rhoUf mapped across each new stitch.

@@ -688,6 +688,12 @@ void FunctionObjectList::writeState() const {
         false);
 }
 
+double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {
+    double r = 1e300;
+    for (const auto& it : items_) r = std::min(r, it->fo->maxDeltaT(t, co, dt));
+    return r;
+}
+
 void FunctionObjectList::end() {
     for (auto& it : items_) {
         if (it->executeControl.onEnd()) it->fo->execute();
@@ -781,6 +787,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "fluidMaxDeltaT",
                                   "filmFlux",
                                   "fluxSummary",
                                   "flowType",
@@ -900,6 +907,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
     if (type == "setTimeStepFaRegion") return std::make_unique<SetTimeStepFaRegion>(host, name, dict);
+    if (type == "fluidMaxDeltaT") return std::make_unique<FluidMaxDeltaT>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
@@ -991,6 +999,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
     if (type == "streamlines" && io::foundationDialect()) return std::make_unique<StreamlinesOF13>(host, name, dict);
+    if (type == "interfaceHeight" && io::foundationDialect())
+        return std::make_unique<InterfaceHeightOF13>(host, name, dict);
     if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
     if (type == "sets") {
         if (io::foundationDialect()) return std::make_unique<SetsOF13>(host, name, dict);

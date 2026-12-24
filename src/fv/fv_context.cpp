@@ -69,6 +69,8 @@ void FvContext::buildAddressing() {
         for (label g : cp.rawWeightGhosts) raw[static_cast<std::size_t>(g)] = 1;
         const bool shares = !cp.uncoveredGhosts.empty() || !cp.rawWeightGhosts.empty();
         for (label g = 0; g < cp.nGhosts; ++g) {
+            // The placeholders of moving non-conformal couples: no entries.
+            if (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[static_cast<std::size_t>(g)]) continue;
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
             if (d0 == d1) {

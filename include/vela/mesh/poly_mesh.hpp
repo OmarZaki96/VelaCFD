@@ -43,6 +43,15 @@ struct PatchCoupling {
     // by the solvers that rescale the overlap in time, fv/acmi_scaling).
     std::shared_ptr<const io::Dictionary> scaleOwner;
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
+    std::string originalPatch;       // nonConformalCyclic: the patch it is stitched from
+    // OpenFOAM 13 nonConformalMappedWall: the region of the neighbour patch
+    // and whether this side owns the couple (its original patch is the
+    // source of the intersection).
+    std::string neighbourRegion;
+    bool nonConformalOwner{false};
+    // nonConformalCyclic on a moving mesh: stitched again at every move,
+    // with room for more stitched faces than the first stitch makes.
+    bool stitchMoving{false};
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
     // cyclicPeriodicAMI: the stored number of periodic transforms (updated
@@ -130,8 +139,9 @@ struct Patch {
 // from it): wall functions and wall distance apply to both.
 // OpenFOAM 13's mappedExtrudedWall (the fluid side of an extruded film or
 // solid region) is a wallPolyPatch too.
+// OpenFOAM 13's nonConformalMappedWall (a couple of two regions' walls) too.
 inline bool isWallPatchType(const std::string& type) {
-    return type == "wall" || type == "mappedWall" || type == "mappedExtrudedWall";
+    return type == "wall" || type == "mappedWall" || type == "mappedExtrudedWall" || type == "nonConformalMappedWall";
 }
 
 struct PolyMesh {

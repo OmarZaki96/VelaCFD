@@ -135,6 +135,11 @@ public:
     // wall-function weights of the nonOverlapPatch faces follow them (the
     // wall distance, as OpenFOAM's wallDist, does not).
     virtual void acmiAreasChanged() {}
+    // Moving meshes: the moved points (the model's PolyMesh keeps the
+    // initial ones). OpenFOAM 13's wall distances (nearWallDist, wallDist
+    // wall-face correction) measure to the moved wall faces.
+    void setMovedPolyMesh(const PolyMesh* m) { movedPolyMesh_ = m; }
+    const PolyMesh* movedPolyMesh() const { return movedPolyMesh_; }
     // The mass leaving a surface film into the gas in its last step, per
     // boundary face (device, boundary-face numbering; null: none), for the
     // nutkFilmWallFunction patches.
@@ -206,6 +211,7 @@ public:
 
 private:
     bool frozen_ = false;
+    const PolyMesh* movedPolyMesh_ = nullptr;
 
 protected:
     fv::volVectorField& U_;

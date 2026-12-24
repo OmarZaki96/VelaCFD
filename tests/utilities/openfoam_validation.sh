@@ -6837,7 +6837,10 @@ if selected surfaceSplitByTopology; then
         [ "$(ls "$S/of_$n")" = "$(ls "$S/vela_$n")" ] || ok=0
         for f in $(ls "$S/of_$n"); do
             [ "$f" = log ] && continue
-            cmp -s <(grep -av '^# Wavefront\|^o ' "$S/of_$n/$f") <(grep -av '^# Wavefront\|^o ' "$S/vela_$n/$f") || ok=0
+            # Legacy VTK headers carry the write time to the second
+            # ("surface written <date>T<time>"), so mask the time itself.
+            cmp -s <(grep -av '^# Wavefront\|^o ' "$S/of_$n/$f" | sed -E 's/^(surface written ).*/\1<time>/') \
+                   <(grep -av '^# Wavefront\|^o ' "$S/vela_$n/$f" | sed -E 's/^(surface written ).*/\1<time>/') || ok=0
         done
         if [ $ok = 1 ]; then echo "ok   surfaceSplitByTopology_$n ($(($(ls "$S/of_$n" | wc -l) - 2)) files)"
         else echo "FAIL surfaceSplitByTopology_$n differs"; fail=1; fi

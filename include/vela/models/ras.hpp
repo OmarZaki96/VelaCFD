@@ -61,7 +61,26 @@ struct WallData {
     // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
     // has it. [nBoundaryFaces]
     Array<scalar> lowRe;
+    // OpenFOAM 13 on stitched (non-conformal) meshes: the fraction of each
+    // wall cell that its wall functions constrain, from its wall faces'
+    // stitched (fv) and original (poly) areas, max((fv/poly - 0.1)/0.9, 0).
+    // Empty when the mesh is not stitched (all fractions 1). [nWallCells]
+    Array<scalar> cellFraction;
+    // The same per cell (1 for fixedInternalValue cells, 0 elsewhere), and
+    // the wall functions' values of the wall cells, for the fractional
+    // fvMatrix::setValues. [nCells]
+    Array<scalar> fractionMask;
+    mutable Array<scalar> wallCellValue;
+    // The patches with wall functions (makeWallData), for the faces of
+    // couples between regions, which the poly mesh does not have.
+    std::vector<bool> wallFunctionPatches;
 };
+
+// Sets the fractions above when `fvMesh` is stitched (else leaves them
+// empty). Call after makeWallData.
+// (wallDistance: also the wall distances across the stitched faces, at
+// construction; a moved mesh sets them itself)
+void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh, bool wallDistance = true);
 
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
 // weighted face only acts above this weight.
@@ -102,7 +121,10 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 // polygon of any wall patch, from a two-layer wall-face wave (the same on
 // each of the cell's wall faces; v1912 measures each face within its own
 // patch).
-std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+// ncc: the couplings of an OpenFOAM 13 non-conformal mesh, whose stitched
+// faces the wall-face wave crosses as OpenFOAM 13's fv wave does.
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
+                                               const Couplings* ncc = nullptr);
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
@@ -165,7 +187,8 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
 // replacing the distance of every cell and boundary face it reaches with
 // the exact distance to that polygon. Takes a wave without correctWalls.
 // No transfer across coupled patches.
-void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d);
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
+                                   const Couplings* ncc = nullptr);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -228,6 +251,18 @@ public:
     fv::volScalarField divU() const;
     // Equation relaxation and solution with the "<name>[Final]" settings.
     void relax(fv::fvScalarMatrix& eqn, bool finalIter) const;
+    // The wall functions' fvMatrix::setValues (after relax): OpenFOAM 13's
+    // fractional form on stitched meshes.
+    void setWallValues(fv::fvScalarMatrix& eqn, bool finalIter);
+    // OpenFOAM 13 makes the old time of epsilon (omega) on the run's first
+    // step when its equation first asks for it, after the wall functions
+    // set the wall cells: on stitched meshes the partly set cells then
+    // start from the set values. Called after the Foundation wall functions.
+    void lazyWallOldTime(fv::volScalarField& psi);
+    // relax() then the wall-function cells' values. OpenFOAM 13 sets the
+    // wall functions' own stored cell values (a constraint applied first
+    // does not change them); v1912 the field's values after the constraints.
+    void relaxWallCells(fv::fvScalarMatrix& eqn, bool finalIter, const fv::volScalarField& f);
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
@@ -347,6 +382,7 @@ protected:
     std::vector<KFilm> nutkFilmPatches_;
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
+    bool wallOldTimeDone_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
@@ -359,8 +395,10 @@ protected:
 // previous: after a mesh motion, OpenFOAM's advectionDiffusion method
 // (its meshWave predictor runs only once) iterates on from the last
 // distance field; meshWave recomputes it.
+// moved: the moved points of a moving mesh (OpenFOAM 13's wall-face
+// correction measures to the moved wall faces).
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false,
-                              const WallDistance* previous = nullptr);
+                              const WallDistance* previous = nullptr, const PolyMesh* moved = nullptr);
 
 // epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
 // in the wall cells from the cell k, the wall nut and the wall velocity
