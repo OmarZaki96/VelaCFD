@@ -217,6 +217,7 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    void boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov);
     // epsilonWallFunction/omegaWallFunction start-up: the face values are
     // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
     // "value uniform 0" from createBaffles does not trigger bounding).

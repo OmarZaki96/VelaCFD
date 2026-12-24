@@ -168,6 +168,11 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         log_ << "Using LTS\n";
     }
     if (overset_) {
+        // v2412 overInterDyMFoam builds incompressible::turbulenceModel on
+        // phi and never reads turbulenceProperties' `density` (interFoam's
+        // incompressibleInterPhaseTransportModel does): its tutorials carry
+        // `density variable` with no effect.
+        if (io::v2412Dialect()) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
         createTurbulence(nullptr, false);
         // realizableKE is validated in v2412 (rigidBodyHull).
         if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
@@ -701,7 +706,21 @@ void InterSolver::updateRho() {
     const scalar* a1b = alpha1_->boundary().data();
     const scalar* a2 = alpha2_->internal().data();
     const scalar* a2b = alpha2_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    if (acceptorPasses()) {
+        // v2412 overset: alpha1*rho1, alpha2*rho2 and their sum are field
+        // results, each interpolated at the acceptors (it shows where an
+        // acceptor's donor is an acceptor at the free surface: rigidBodyHull).
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1; });
+        acceptorPass(ri);
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = a2[i] * r2; });
+        acceptorPass(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = ri[i] + tp[i]; });
+        acceptorPass(ri);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    }
     parallel_for(nb, VELA_LAMBDA(label i) { rb[i] = a1b[i] * r1 + a2b[i] * r2; });
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }

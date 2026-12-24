@@ -386,8 +386,9 @@ public:
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
     void makeGh(bool log = true);
-    // Overset v2412: gh = (g & C) - ghRef is two field results, each
-    // interpolated at the acceptors once the stencil exists.
+    // Overset v2412: gh = (g & C) - ghRef gets one acceptor pass once the
+    // stencil exists (seen on rigidBodyHull, whose hull and propeller
+    // meshes are each other's donors: a second pass moves p there).
     virtual void ghAcceptorPasses(scalar* /*ghCells*/) {}
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.

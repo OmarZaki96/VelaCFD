@@ -748,7 +748,6 @@ void OverInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
 void OverInterSolver::ghAcceptorPasses(scalar* ghCells) {
     if (!acceptorPasses()) return;
     overset_->interpolate(ghCells);
-    overset_->interpolate(ghCells);
 }
 
 }  // namespace vela::solvers

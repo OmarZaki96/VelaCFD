@@ -394,6 +394,49 @@ Array<label> EddyViscosity::processorGhostSlots() const {
     return slots;
 }
 
+void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov) {
+    // v2412 overset: max(psi, psiMin) and fvc::average of it are field
+    // results, each interpolated at the acceptors; the bounded cell values
+    // are then assigned (no pass on the result). It matters where a donor of
+    // an acceptor is itself bounded. Cell values only: bound() clips the
+    // boundary.
+    const fv::FvView v = psi.context().view();
+    const label nc = v.m.nCells;
+    scalar* pi = psi.internal().data();
+    const scalar* pb = psi.boundary().data();
+    Array<scalar> m(nc), avg(nc);
+    scalar* mp = m.data();
+    scalar* ap = avg.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { mp[c] = maxS(pi[c], psiMin); });
+    ov.interpolate(mp);
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar s = 0, a = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                scalar val;
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    const scalar x = mp[v.m.owner[f]], y = mp[v.m.neighbour[f]];
+                    val = w * (x - y) + y;
+                } else {
+                    const label b = f - v.m.nInternalFaces;
+                    if (v.boundaryActive[b] == 0) continue;
+                    val = maxS(pb[b], psiMin);
+                }
+                s += v.m.magSf[f] * val;
+                a += v.m.magSf[f];
+            }
+            ap[c] = s / a;
+        });
+    ov.interpolate(ap);
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar p = pi[c];
+            pi[c] = maxS(p <= 0 ? maxS(p, ap[c]) : p, psiMin);
+        });
+}
+
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
     const fv::FvView v = psi.context().view();
     // Faces of trailing empty patches have no values (and are skipped).
@@ -429,34 +472,39 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
 
     // psi = max(max(psi, average(max(psi, psiMin))*pos0(-psi)), psiMin), with
     // fvc::average the face-area weighted mean of the linear face values.
-    Array<scalar> out(nc);
-    scalar* o = out.data();
-    parallel_for(
-        nc, VELA_LAMBDA(label c) {
-            const scalar p = pi[c];
-            scalar r = p;
-            if (p <= 0) {
-                scalar s = 0, a = 0;
-                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                    const label f = v.m.cellFaces[k];
-                    scalar val;
-                    if (f < v.m.nInternalFaces) {
-                        const scalar w = v.m.weights[f];
-                        const scalar a = maxS(pi[v.m.owner[f]], psiMin), b = maxS(pi[v.m.neighbour[f]], psiMin);
-                        val = w * (a - b) + b;
-                    } else {
-                        const label b = f - v.m.nInternalFaces;
-                        if (v.boundaryActive[b] == 0) continue;
-                        val = maxS(pb[b], psiMin);
+    const fv::Overset* ov = psi.context().overset();
+    if (io::v2412Dialect() && ov && !ov->solving()) {
+        boundOversetV2412(psi, psiMin, *ov);
+    } else {
+        Array<scalar> out(nc);
+        scalar* o = out.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar p = pi[c];
+                scalar r = p;
+                if (p <= 0) {
+                    scalar s = 0, a = 0;
+                    for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                        const label f = v.m.cellFaces[k];
+                        scalar val;
+                        if (f < v.m.nInternalFaces) {
+                            const scalar w = v.m.weights[f];
+                            const scalar a = maxS(pi[v.m.owner[f]], psiMin), b = maxS(pi[v.m.neighbour[f]], psiMin);
+                            val = w * (a - b) + b;
+                        } else {
+                            const label b = f - v.m.nInternalFaces;
+                            if (v.boundaryActive[b] == 0) continue;
+                            val = maxS(pb[b], psiMin);
+                        }
+                        s += v.m.magSf[f] * val;
+                        a += v.m.magSf[f];
                     }
-                    s += v.m.magSf[f] * val;
-                    a += v.m.magSf[f];
+                    r = maxS(p, s / a);
                 }
-                r = maxS(p, s / a);
-            }
-            o[c] = maxS(r, psiMin);
-        });
-    parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+                o[c] = maxS(r, psiMin);
+            });
+        parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+    }
     if (io::foundationDialect()) {
         // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
         const label* fc = v.m.owner + v.m.nInternalFaces;

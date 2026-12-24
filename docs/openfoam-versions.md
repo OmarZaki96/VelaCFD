@@ -1096,8 +1096,13 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   face values, so the moving-mesh rhoUf follows. Faces between an acceptor
   and a hole stay about 4e-8 from v2412's.
 - overInterDyMFoam's written `p` (`p_rgh + rho*gh`): v2412 interpolates
-  rho*gh and then the sum at the acceptors, and `gh` itself gets two passes
-  each time it is rebuilt after a mesh update.
+  rho*gh and then the sum at the acceptors, and `gh` itself gets one pass
+  each time it is rebuilt after a mesh update. The pass count only shows
+  where meshes are each other's donors (rigidBodyHull's hull and propeller).
+- `bound()` on overset meshes (v2412, k and epsilon): `max(psi, psiMin)` and
+  its `fvc::average` are each interpolated at the acceptors before the
+  bounded values are assigned, so a bounded acceptor takes the interpolated
+  average of its donors' neighbourhoods.
 - `staticOversetFvMesh`: the stencil is built once and fields are not
   interpolated by a mesh update.
 - `fluxCorrection true` (or `massCorrection`) on a scalar overset patch, with
