@@ -212,5 +212,30 @@ if [ -z "${VELA_CASES:-}" ]; then
     done
 fi
 
+# Decomposed hotCylinder (2 processors): its hole rows (zero diagonal) take
+# the normalisation walk across the processor faces.
+if [ -z "${VELA_CASES:-}" ] || [[ hotCylinderParallel =~ $VELA_CASES ]]; then
+    if command -v mpirun > /dev/null; then
+        MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+        [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+        c="$WORK/hotCylinder"
+        v="$WORK/hotCylinderParallel_vela"
+        rm -rf "$v" && cp -r "$c" "$v" && rm -rf "$v"/[1-9]* "$v"/log.of
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$v/system/decomposeParDict"
+        if (cd "$v" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1); then
+            e=${endt[hotCylinder]}
+            echo "== hotCylinderParallel (2 processors, t = $e)"
+            python3 "$COMPARE" "$v/$e" "$c/$e" "${tol[hotCylinder]}" ${fields[hotCylinder]} || fail=1
+        else
+            echo "hotCylinderParallel: decomposed vela run failed"; tail -5 "$v/log.vela"; fail=1
+        fi
+    else
+        echo "SKIP hotCylinderParallel: no mpirun"
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all overRhoPimpleDyMFoam and overRhoSimpleFoam validation gates passed"
