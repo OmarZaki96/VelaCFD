@@ -114,6 +114,37 @@ label FaMesh::findPatch(const std::string& name) const {
 void FaMesh::calcPointNormals() {
     const std::size_t np = points.size();
     pointNormals.assign(np, P3{0, 0, 0});
+    if (io::v2412Dialect()) {
+        // v2412 faMesh::calcPointAreaNormals ("face dual method"): per face
+        // corner, the inverse-distance-squared weighted area normals of the
+        // two triangles (corner, half edge, face centre).
+        if (parallel::active()) unsupported("v2412 point normals in a decomposed run");
+        for (const FaPatch& p : patches)
+            if (p.type == "wedge") unsupported("v2412 point normals with a wedge patch");
+        const auto weighted = [](const P3& a, const P3& b) {
+            const double s = 2 * magSqr(a) * magSqr(b);
+            return s < kRootVSmall ? P3{0, 0, 0} : cross(a, b) / s;
+        };
+        for (const std::vector<label>& f : faces) {
+            const std::size_t n = f.size();
+            P3 centre{0, 0, 0};
+            for (label q : f) centre += points[static_cast<std::size_t>(q)];
+            centre = centre / static_cast<double>(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const P3& base = points[static_cast<std::size_t>(f[i])];
+                const P3& right = points[static_cast<std::size_t>(f[(i + 1) % n])];
+                const P3& left = points[static_cast<std::size_t>(f[(i + n - 1) % n])];
+                const P3 mid = centre - base;
+                pointNormals[static_cast<std::size_t>(f[i])] +=
+                    weighted(0.5 * (right - base), mid) + weighted(mid, 0.5 * (left - base));
+            }
+        }
+        for (P3& v : pointNormals) {
+            const double m = mag(v);
+            v = m < kRootVSmall ? P3{0, 0, 0} : v / m;
+        }
+        return;
+    }
     std::vector<char> internal(np, 1);
     for (std::size_t e = static_cast<std::size_t>(nPpInternalEdges); e < ppEdges.size(); ++e) {
         internal[static_cast<std::size_t>(ppEdges[e][0])] = 0;
@@ -293,12 +324,44 @@ void FaMesh::calcGeometry() {
         n -= u * dot(u, n);
         Ne[e] = n;
     }
-    for (std::size_t e = 0; e < ne; ++e) Ne[e] = Ne[e] / mag(Ne[e]);
+    const bool v2412 = io::v2412Dialect();
+    // v2412 imposeMinVectorLength: vectors shorter than SMALL become
+    // (1 1 1) 0.57735 SMALL.
+    const auto minLength = [&](P3& v) {
+        if (v2412 && magSqr(v) < kSmall * kSmall) v = P3{0.57735 * kSmall, 0.57735 * kSmall, 0.57735 * kSmall};
+    };
+    for (std::size_t e = 0; e < ne; ++e) {
+        if (v2412) {
+            const double m = mag(Ne[e]);
+            Ne[e] = m < kRootVSmall ? P3{0, 0, 0} : Ne[e] / m;
+            minLength(Ne[e]);
+        } else {
+            Ne[e] = Ne[e] / mag(Ne[e]);
+        }
+    }
     Le.resize(ne);
     for (std::size_t e = 0; e < ne; ++e) {
         P3 l = cross(vec(e), Ne[e]);
-        l = l * -signOf(dot(l, Cf[static_cast<std::size_t>(owner[e])] - Ce[e]));
-        l = l * (magLe[e] / mag(l));
+        if (v2412) {
+            // calcLeVector: one scale factor, and the centre-to-edge
+            // direction when the cross product degenerates.
+            const P3 centreToEdge = Ce[e] - Cf[static_cast<std::size_t>(owner[e])];
+            const double s = mag(l);
+            if (s < kRootVSmall) {
+                const P3 v = vec(e);
+                const double sv = mag(v);
+                const P3 u = sv < kRootVSmall ? P3{0, 0, 0} : v / sv;
+                l = centreToEdge - u * dot(u, centreToEdge);
+                const double sl = mag(l);
+                l = sl < kRootVSmall ? P3{0, 0, 0} : l * (magLe[e] / sl);
+            } else {
+                l = l * (magLe[e] / s * signOf(dot(l, centreToEdge)));
+            }
+            minLength(l);
+        } else {
+            l = l * -signOf(dot(l, Cf[static_cast<std::size_t>(owner[e])] - Ce[e]));
+            l = l * (magLe[e] / mag(l));
+        }
         Le[e] = l;
     }
 
@@ -317,6 +380,9 @@ void FaMesh::calcGeometry() {
     // largest |skewCorr|/lPN of this processor's internal edges reaches 0.1,
     // a per-processor decision in v1912).
     {
+        // v2412 (built without FA_SKEW_CORRECTION) keeps them always, and
+        // leaves an edge's vector at zero when |d x e|^2 < SMALL.
+        const bool v2412 = io::v2412Dialect();
         std::vector<P3> sc(ne, P3{0, 0, 0});
         double skewCoeff = 0;
         for (std::size_t e = 0; e < ni; ++e) {
@@ -324,6 +390,7 @@ void FaMesh::calcGeometry() {
             const P3& N = Cf[static_cast<std::size_t>(neighbour[e])];
             const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
             const P3 ev = vec(e);
+            if (v2412 && dot(cross(N - P, ev), cross(N - P, ev)) < kSmall) continue;
             const double alpha =
                 -(dot(cross(N - P, Sp - P), cross(N - P, ev))) / dot(cross(N - P, ev), cross(N - P, ev));
             const P3 E = Sp + alpha * ev;
@@ -335,13 +402,14 @@ void FaMesh::calcGeometry() {
             const double r = mag(sc[e]) / mag(dPN);
             if (e == 0 || r > skewCoeff) skewCoeff = r;
         }
-        if (ni > 0 && skewCoeff >= 0.1) {
+        if (ni > 0 && (v2412 || skewCoeff >= 0.1)) {
             for (std::size_t e = ni; e < ne; ++e) {
                 if (!coupled(e)) continue;
                 const P3& P = Cf[static_cast<std::size_t>(owner[e])];
                 const P3& N = nbrCf[e];
                 const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
                 const P3 ev = vec(e);
+                if (v2412 && dot(cross(N - P, ev), cross(N - P, ev)) < kSmall) continue;
                 const double alpha =
                     -(dot(cross(N - P, Sp - P), cross(N - P, ev))) / dot(cross(N - P, ev), cross(N - P, ev));
                 sc[e] = Ce[e] - (Sp + alpha * ev);

@@ -23,7 +23,11 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../utilities/primitive_patch.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fa/fa_io.hpp"
+#include "vela/fa/fa_mesh.hpp"
+#include "vela/fa/fa_operators.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
@@ -730,6 +734,13 @@ void AdjointOptimisationSolver::readOptimisationDict() {
         if (const io::Dictionary* av = pc.findDict("averaging")) {
             mean_.average = av->getOrDefault<bool>("average", false);
             mean_.startIter = av->getOrDefault<label>("startIter", -1);
+            // SIMPLEControl::read: no averaging when it would start after
+            // the last iteration.
+            if (mean_.average && mean_.startIter > primalIters_) {
+                log_ << "--> FOAM Warning : \n    Average start iteration is larger than nIter in solver "
+                     << primalName_ << "\n\tDisabling averaging ...\n\n";
+                mean_.average = false;
+            }
         }
         mean_.averageIter = primals.subDict(primalName_).getOrDefault<label>("averageIter", 0);
         if (mean_.average && renamed)
@@ -1288,7 +1299,9 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     s.surfacePatches = sd != &d && sd->found("patches")
                            ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities")
                            : s.patches;
-    s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si || s.type == "surface");
+    // v2412's sensitivitySurface derives from sensitivitySurfacePoints, whose
+    // includeSurfaceArea defaults to false; v1912's surface type defaults to true.
+    s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si || (s.type == "surface" && !v2412Layout_));
     if (s.type == "surface" && d.getOrDefault<bool>("writeGeometricInfo", false))
         io::refuse("writeGeometricInfo", "surface sensitivities with writeGeometricInfo");
     s.includePressure = sd->getOrDefault<bool>("includePressure", true);
@@ -1308,6 +1321,19 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     s.includeMeshMovement = !fi && sd->getOrDefault<bool>("includeMeshMovement", true);
     s.includeObjective = sd->getOrDefault<bool>("includeObjectiveContribution", true);
     s.writeAll = sd->getOrDefault<bool>("writeAllSurfaceFiles", false);
+    if (v2412Layout_ && (s.type == "surface" || s.type == "surfacePoints"))
+        s.suffix = d.getOrDefault<std::string>("suffix", "");
+    if (v2412Layout_ && s.type == "surface") {
+        s.smooth = d.getOrDefault<bool>("smoothSensitivities", false);
+        if (s.smooth) {
+            s.smoothIters = d.getOrDefault<label>("iters", 500);
+            s.smoothTolerance = d.getOrDefault<scalar>("tolerance", 1e-6);
+            if (d.found("radius"))
+                s.smoothRadius = d.get<scalar>("radius");
+            else
+                s.radiusMultiplier = d.getOrDefault<scalar>("meanRadiusMultiplier", 10);
+        }
+    }
     if (const io::Dictionary* mm = sd->findDict("adjointMeshMovementSolver")) {
         s.meshMovementIters = mm->getOrDefault<label>("iters", 1000);
         s.meshMovementTolerance = mm->getOrDefault<scalar>("tolerance", 1e-6);
@@ -5442,10 +5468,11 @@ void AdjointOptimisationSolver::computeSensitivities() {
 
     derivativeFiles_.clear();
     faceSensFields_.clear();
+    pointSensFields_.clear();
     std::vector<std::pair<std::string, std::string>> laterFiles;
     for (const SensitivitySpec& sp : sensSpecs_) {
         if (multipleSens_) log_ << "Computing sensitivities " << sp.name << "\n";
-        if (sp.type == "surfacePoints" && v2412Layout_) {
+        if ((sp.type == "surfacePoints" || sp.type == "surface") && v2412Layout_) {
             // v2412 sensitivitySurfacePoints (an E-SI form): face multipliers
             // -snGrad(ma)|Sf| + Sf & gradDxDbMult (zeroGradient patches) and
             // the objectives' direct terms on every non-coupled,
@@ -5547,7 +5574,38 @@ void AdjointOptimisationSolver::computeSensitivities() {
             // the point sensitivity vectors over the sensitivity patches in
             // patch order, each patch's points in order of first use by its
             // faces; empty directions zero.
-            {
+            // sensitivitySurface (v2412): sensitivitySurfacePoints' point
+            // sensitivities taken back to the patch faces by the adjoint of
+            // volPointInterpolation's boundary weights.
+            std::vector<Vec3> faceSens, rawFaceSens;
+            std::vector<scalar> smoothedNormal;
+            if (sp.type == "surface") {
+                faceSens = v2412PointToFaceSens(sp, pointSens, pointMagSf);
+                // The written faceSens* fields hold the unsmoothed values;
+                // the smoothed ones become the derivatives.
+                rawFaceSens = faceSens;
+                if (sp.smooth) smoothedNormal = smoothSurfaceSens(sp, faceSens);
+            }
+            if (multipleSens_) {
+                // sensitivityMultiple returns no sensitivities to the solver.
+                v2412Derivatives_[static_cast<std::size_t>(activeAdjoint_)].clear();
+                v2412DerivativesSet_[static_cast<std::size_t>(activeAdjoint_)] = 1;
+            } else if (sp.type == "surface") {
+                // sensitivitySurface::derivatives_: the face vectors over the
+                // sensitivity patches in patch order; empty directions zero.
+                std::vector<label> ids(sp.patches.begin(), sp.patches.end());
+                std::sort(ids.begin(), ids.end());
+                std::vector<scalar>& dv = v2412Derivatives_[static_cast<std::size_t>(activeAdjoint_)];
+                dv.clear();
+                for (label pi : ids)
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const Vec3& fs = faceSens[patches[pi].start + i - nIF];
+                        dv.push_back(ctx_->solveDirection(0) ? fs.x : scalar(0));
+                        dv.push_back(ctx_->solveDirection(1) ? fs.y : scalar(0));
+                        dv.push_back(ctx_->solveDirection(2) ? fs.z : scalar(0));
+                    }
+                v2412DerivativesSet_[static_cast<std::size_t>(activeAdjoint_)] = 1;
+            } else {
                 std::vector<label> ids(sp.patches.begin(), sp.patches.end());
                 std::sort(ids.begin(), ids.end());
                 std::vector<scalar>& dv = v2412Derivatives_[static_cast<std::size_t>(activeAdjoint_)];
@@ -5570,7 +5628,52 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 }
                 v2412DerivativesSet_[static_cast<std::size_t>(activeAdjoint_)] = 1;
             }
-            pointSensSuffix_ = adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI");
+            // v2412 sensitivityMultiple names each type's fields by its
+            // entry in sensitivityTypes, without the solver name or (E)SI.
+            pointSensSuffix_ =
+                multipleSens_ ? sp.name : adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI") + sp.suffix;
+            if (sp.type == "surface") {
+                FaceSensFields e;
+                e.suffix = pointSensSuffix_;
+                e.patches = sp.patches;
+                e.normal.assign(nb, 0);
+                if (sp.writeAll) {
+                    e.vec.assign(nb, Vec3{});
+                    e.normalVec.assign(nb, Vec3{});
+                }
+                for (label pi : sp.patches)
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i, b = f - nIF;
+                        const Vec3 nf = unitNormal(m, f);
+                        e.normal[b] = dot(rawFaceSens[b], nf);
+                        if (sp.writeAll) {
+                            // (faceSensVec is written from the sensitivity
+                            // vectors after the smoothing has replaced them.)
+                            e.vec[b] = faceSens[b];
+                            e.normalVec[b] = e.normal[b] * nf;
+                        }
+                    }
+                faceSensFields_.push_back(std::move(e));
+                if (sp.smooth) {
+                    FaceSensFields sm;
+                    sm.prefix = "smoothedSurfaceSens";
+                    sm.suffix = pointSensSuffix_;
+                    sm.patches = sp.patches;
+                    sm.normal = std::move(smoothedNormal);
+                    faceSensFields_.push_back(std::move(sm));
+                }
+            }
+            if (multipleSens_) {
+                PointSensFields ps;
+                ps.suffix = pointSensSuffix_;
+                ps.normal = std::move(pointSensNormal_);
+                if (sp.writeAll) {
+                    ps.vec = std::move(pointSensVec_);
+                    ps.normalVec = std::move(pointSensNormalVec_);
+                }
+                pointSensNormal_.clear();
+                pointSensFields_.push_back(std::move(ps));
+            }
             continue;
         }
         if (sp.type == "surfacePoints") {
@@ -5842,7 +5945,7 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
                 }
             data.push_back(toFieldData(f, dimensions(0, 0, 0), "calculated"));
         };
-        addScalar("faceSensNormal" + e.suffix, e.normal);
+        addScalar(e.prefix + e.suffix, e.normal);
         if (!e.vec.empty()) {
             addVector("faceSensVec" + e.suffix, e.vec);
             addVector("faceSensNormalVec" + e.suffix, e.normalVec);
@@ -5879,10 +5982,214 @@ const fv::volScalarField* AdjointOptimisationSolver::findExtraScalarField(const 
     return nullptr;
 }
 
+std::vector<scalar> AdjointOptimisationSolver::smoothSurfaceSens(const SensitivitySpec& sp,
+                                                                 std::vector<Vec3>& faceSens) {
+    // v2412 sensitivitySurface::smoothSensitivities: a Helmholtz filter of
+    // the face sensitivity vectors on a finite-area mesh of the sensitivity
+    // patches, sens = smoothed - (R/(2 sqrt 3))^2 laplacian(smoothed),
+    // repeated (relaxed, with the faSolution solver) until the initial
+    // residual drops below the tolerance.
+    if (parallel::active()) io::refuse("smoothSensitivities", "smoothSensitivities in a decomposed run");
+    namespace fs = std::filesystem;
+    const std::string dir = case_.dir();
+    if (fs::exists(dir + "/system/faMeshDefinition") || fs::exists(dir + "/system/finite-area/faMeshDefinition"))
+        io::refuse("smoothSensitivities", "smoothSensitivities with a faMeshDefinition (only the sensitivity patches)");
+    const auto& m = ctx_->view().m;
+    const auto& patches = ctx_->patches();
+    const label nIF = m.nInternalFaces;
+    const PolyMesh& pm = *polyMesh_;
+    std::vector<label> ids(sp.patches.begin(), sp.patches.end());
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    for (label pi : ids)
+        if (patches[pi].type == "wedge") io::refuse("smoothSensitivities", "smoothSensitivities on a wedge patch");
+    std::vector<label> fvFaces, faceLabels;
+    std::vector<std::vector<label>> areaFaces;
+    for (label pi : ids)
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i, pf = polyFaceOf(f);
+            fvFaces.push_back(f);
+            faceLabels.push_back(pf);
+            areaFaces.emplace_back(pm.face(pf), pm.face(pf) + pm.faceSize(pf));
+        }
+    std::unique_ptr<fa::FaMesh> am;
+    if (fs::exists(dir + "/constant/finite-area/faMesh/faceLabels")) {
+        log_ << "Loaded the existing faMesh\n";
+        am = std::make_unique<fa::FaMesh>(fa::FaMesh::read(dir));
+        if (am->faceLabels != faceLabels)
+            io::refuse("smoothSensitivities", "smoothSensitivities on an faMesh other than the sensitivity patches");
+    } else {
+        log_ << "Create faMeshDefinition from sensitivity patches\n\n";
+        // faMeshDefinition with the sensitivity patches and an empty
+        // boundary: every boundary edge goes to the default patch
+        // "undefined" (type patch).
+        const utilities::PrimitivePatch pp(areaFaces);
+        fa::FaPatch undef;
+        undef.name = "undefined";
+        undef.type = "patch";
+        for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) undef.edgeLabels.push_back(e);
+        std::vector<fa::FaPatch> faPatches;
+        if (!undef.edgeLabels.empty()) faPatches.push_back(std::move(undef));
+        std::vector<fa::P3> pts(pm.points.size());
+        for (std::size_t i = 0; i < pts.size(); ++i) pts[i] = {pm.points[i].x, pm.points[i].y, pm.points[i].z};
+        am = std::make_unique<fa::FaMesh>(pts, areaFaces, faceLabels, faPatches);
+    }
+    const fa::FaMesh& a = *am;
+    // faSchemes / faSolution (system/finite-area).
+    io::ParseOptions po;
+    po.caseDir = dir;
+    const io::Dictionary faSchemes = io::readDictionary(dir + "/system/finite-area/faSchemes", po);
+    const io::Dictionary faSolution = io::readDictionary(dir + "/system/finite-area/faSolution", po);
+    io::notices().watch(faSchemes, "system/finite-area/faSchemes", {});
+    io::notices().watch(faSolution, "system/finite-area/faSolution", {});
+    std::istringstream lap(fa::faScheme(faSchemes, "laplacianSchemes", "laplacian(RpdeSqr,smoothedSens)"));
+    std::string w1, w2, rest, t;
+    lap >> w1 >> w2;
+    while (lap >> t) rest += (rest.empty() ? "" : " ") + t;
+    const double limitCoeff = fa::lnGradLimitCoeff(rest);
+    if (w1 != "Gauss" || w2 != "linear" || limitCoeff < 0)
+        io::refuse("smoothSensitivities", "faSchemes laplacianSchemes other than Gauss linear <lnGrad scheme>");
+    if (limitCoeff > 0 && fa::faScheme(faSchemes, "gradSchemes", "lnGradCorr(smoothedSens)") != "Gauss linear")
+        io::refuse("smoothSensitivities", "faSchemes gradSchemes other than Gauss linear");
+    linalg::SolverControls controls = fa::faSolverControls(faSolution, "smoothedSens");
+    // The filter's few iterations follow v2412's: its serial DIC solves
+    // the strip-like area matrices exactly in one sweep.
+    if (controls.solver == "PCG" && (controls.preconditioner == "DIC" || controls.preconditioner == "diagonal" ||
+                                     controls.preconditioner == "none"))
+        controls.sequential = true;
+    double relax = 0;
+    if (const io::Dictionary* r = faSolution.findDict("relaxationFactors")) {
+        const io::Dictionary* d = r->findDict("equations");
+        if (!d && !r->findDict("fields")) d = r;
+        if (d)
+            relax = d->found("smoothedSens") ? d->get<double>("smoothedSens") : d->getOrDefault<double>("default", 0);
+    }
+    // computeRadius: meanRadiusMultiplier x (mean face area per unit length
+    // of the empty directions)^(1/(nGeometricD - 1)).
+    scalar R = sp.smoothRadius;
+    if (R < 0) {
+        double avg = 0;
+        for (double x : a.S) avg += x;
+        avg /= static_cast<double>(std::max<std::size_t>(a.S.size(), 1));
+        int nD = 0;
+        for (int d = 0; d < 3; ++d) {
+            if (ctx_->solveDirection(d)) {
+                ++nD;
+                continue;
+            }
+            double lo = 1e300, hi = -1e300;
+            for (const Vec3& q : pm.points) {
+                const double c = d == 0 ? q.x : d == 1 ? q.y : q.z;
+                lo = std::min(lo, c);
+                hi = std::max(hi, c);
+            }
+            avg /= hi - lo;
+        }
+        R = sp.radiusMultiplier * std::pow(avg, 1.0 / (nD - 1));
+        log_ << "Computed a mean radius of " << R << "\n";
+    }
+    const double RpdeSqr = (R / (2 * std::sqrt(3.0))) * (R / (2 * std::sqrt(3.0)));
+    // sens: zeroGradient, its boundary values left at zero (v2412 sets only
+    // the internal field); smoothedSens starts as a copy.
+    fa::AreaField<fa::P3> sens(a, "sens", io::DimensionSet{}, fa::P3{0, 0, 0}, fa::BcKind::ZeroGradient);
+    for (std::size_t i = 0; i < fvFaces.size(); ++i) {
+        const Vec3& v = faceSens[static_cast<std::size_t>(fvFaces[i] - nIF)];
+        sens.internal[i] = {v.x, v.y, v.z};
+    }
+    fa::AreaField<fa::P3> smoothed = sens;
+    smoothed.name = "smoothedSens";
+    const fa::EdgeField<double> gamma(static_cast<std::size_t>(a.nEdges()), RpdeSqr);
+    const std::vector<double> one(static_cast<std::size_t>(a.nFaces()), 1.0);
+    for (label iter = 0; iter < sp.smoothIters; ++iter) {
+        log_ << "Sensitivity smoothing iteration " << iter << "\n";
+        fa::FaMatrix<fa::P3> eqn(smoothed);
+        eqn.addSp(one);
+        eqn -= fa::famLaplacianLimited(gamma, smoothed, limitCoeff);
+        eqn.addEqSu(sens.internal);
+        eqn.relax(relax);
+        const std::vector<linalg::SolverPerformance> perf = eqn.solve(controls);
+        double r2 = 0;
+        for (const auto& pf : perf) {
+            log_ << pf.str(16) << "\n";
+            r2 += pf.initialResidual * pf.initialResidual;
+        }
+        if (std::sqrt(r2) < sp.smoothTolerance) {
+            log_ << "\n***Reached smoothing equation convergence limit, iteration " << iter << "***\n\n";
+            break;
+        }
+    }
+    const label nb = m.nFaces - nIF;
+    std::vector<scalar> normal(static_cast<std::size_t>(nb), 0);
+    for (std::size_t i = 0; i < fvFaces.size(); ++i) {
+        const fa::P3& v = smoothed.internal[i];
+        const std::size_t b = static_cast<std::size_t>(fvFaces[i] - nIF);
+        faceSens[b] = Vec3{v[0], v[1], v[2]};
+        const fa::P3& n = a.Nf[i];
+        normal[b] = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    }
+    return normal;
+}
+
+std::vector<Vec3> AdjointOptimisationSolver::v2412PointToFaceSens(const SensitivitySpec& sp,
+                                                                  const std::vector<Vec3>& pointSens,
+                                                                  const std::vector<scalar>& pointMagSf) const {
+    // volPointInterpolationAdjoint::interpolateSensitivitiesField: each point
+    // value goes to the boundary faces around it with the normalised inverse
+    // distance weights of volPointInterpolation (faces of non-empty,
+    // non-coupled, non-symmetry patches), halved at symmetry points; the
+    // face values are then divided by the face areas.
+    const auto& m = ctx_->view().m;
+    const auto& patches = ctx_->patches();
+    const label nIF = m.nInternalFaces, nb = m.nFaces - nIF;
+    const PolyMesh& pm = *polyMesh_;
+    const label np = pm.nPoints();
+    const auto symmetryType = [](const std::string& t) { return t == "symmetry" || t == "symmetryPlane"; };
+    const auto coupledType = [](const std::string& t) {
+        return t == "cyclic" || t == "cyclicAMI" || t == "processor" || t == "processorCyclic" || t == "cyclicSlip" ||
+               t == "cyclicPeriodicAMI" || t == "cyclicACMI" || t == "nonConformalCyclic";
+    };
+    std::vector<char> symm(static_cast<std::size_t>(np), 0);
+    std::vector<scalar> sumW(static_cast<std::size_t>(np), 0);
+    for (const auto& p : patches) {
+        const bool proper = p.type != "empty" && !coupledType(p.type) && !symmetryType(p.type);
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            const label* fv = pm.face(polyFaceOf(f));
+            for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) {
+                if (symmetryType(p.type)) symm[fv[k]] = 1;
+                if (proper) sumW[fv[k]] += 1 / mag(pm.points[fv[k]] - m.Cf[f]);
+            }
+        }
+    }
+    std::vector<char> onSens(static_cast<std::size_t>(np), 0);
+    for (label pi : sp.patches)
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i;
+            const label* fv = pm.face(polyFaceOf(f));
+            for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) onSens[fv[k]] = 1;
+        }
+    std::vector<Vec3> faceSens(static_cast<std::size_t>(nb), Vec3{});
+    for (label pi : sp.patches)
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i, b = f - nIF;
+            const label* fv = pm.face(polyFaceOf(f));
+            Vec3 v{};
+            for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) {
+                const label pt = fv[k];
+                if (!onSens[pt]) continue;
+                const scalar w = 1 / mag(pm.points[pt] - m.Cf[f]) / sumW[pt];
+                const Vec3 ps = sp.includeSurfaceArea ? pointSens[pt] : pointSens[pt] / pointMagSf[pt];
+                v += (symm[pt] ? scalar(0.5) : scalar(1)) * w * ps;
+            }
+            faceSens[b] = v / m.magSf[f];
+        }
+    return faceSens;
+}
+
 void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) const {
     // Point fields of the processor's own mesh: every processor writes its
     // own in a decomposed run.
-    if (pointSensNormal_.empty() && boxes_.empty() && dxidXj_.empty()) return;
+    if (pointSensNormal_.empty() && pointSensFields_.empty() && boxes_.empty() && dxidXj_.empty()) return;
     const io::WriteOptions o = case_.control().writeOptions();
     // sensitivitySurfacePoints writes point fields with the values in the
     // internal field and calculated (empty) boundaries.
@@ -5924,6 +6231,13 @@ void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) cons
                 for (int k = 0; k < 9; ++k) v.push_back(t[k]);
             writePointField("dxidXj_" + std::to_string(cp), v, 9);
         }
+    for (const PointSensFields& ps : pointSensFields_) {
+        writePointField("pointSensNormal" + ps.suffix, std::vector<double>(ps.normal.begin(), ps.normal.end()), 1);
+        if (!ps.vec.empty()) {
+            writePointField("pointSensVec" + ps.suffix, flatten(ps.vec), 3);
+            writePointField("pointSensNormalVec" + ps.suffix, flatten(ps.normalVec), 3);
+        }
+    }
     if (pointSensNormal_.empty()) return;
     writePointField("pointSensNormal" + pointSensSuffix_,
                     std::vector<double>(pointSensNormal_.begin(), pointSensNormal_.end()), 1);

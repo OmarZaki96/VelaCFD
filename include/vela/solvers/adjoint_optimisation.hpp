@@ -212,6 +212,11 @@ private:
         // BezierFI: the Laplace solves of dx/db (dxdbSolver).
         label dxdbIters = 1000;
         scalar dxdbTolerance = 1e-7;
+        // v2412 sensitivitySurface::smoothSensitivities.
+        bool smooth = false;
+        label smoothIters = 500;
+        scalar smoothTolerance = 1e-6, smoothRadius = -1, radiusMultiplier = 10;
+        std::string suffix;  // v2412 single types: appended to <solver>(E)SI
     };
     std::vector<SensitivitySpec> sensSpecs_;
     bool multipleSens_ = false;
@@ -231,12 +236,25 @@ private:
     // sensitivitySurface: faceSensNormal<suffix> (and with
     // writeAllSurfaceFiles faceSensVec, faceSensNormalVec) per boundary face.
     struct FaceSensFields {
+        std::string prefix = "faceSensNormal";
         std::string suffix;
         std::vector<label> patches;
         std::vector<scalar> normal;
         std::vector<Vec3> vec, normalVec;
     };
     std::vector<FaceSensFields> faceSensFields_;
+    // v2412 sensitivityMultiple: the point fields of each surface type.
+    struct PointSensFields {
+        std::string suffix;
+        std::vector<scalar> normal;
+        std::vector<Vec3> vec, normalVec;
+    };
+    std::vector<PointSensFields> pointSensFields_;
+    // Smooths the face sensitivities (per boundary face; the sensitivity
+    // patches' entries are replaced); returns their normal components.
+    std::vector<scalar> smoothSurfaceSens(const SensitivitySpec& sp, std::vector<Vec3>& faceSens);
+    std::vector<Vec3> v2412PointToFaceSens(const SensitivitySpec& sp, const std::vector<Vec3>& pointSens,
+                                           const std::vector<scalar>& pointMagSf) const;
     bool writeAllSurfaceFiles_ = false;
     std::vector<std::pair<std::string, std::string>> derivativeFiles_;  // path, content
     scalar operatingPointWeight_ = 1;
