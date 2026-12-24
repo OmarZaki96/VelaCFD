@@ -925,6 +925,7 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
+        bool isoCell = false;  // isoSurfaceCell: the cell algorithm, cell values only
         long long generation = 0;              // iso geometry version (ensight series)
         std::vector<Vec3> geomPoints;          // vtk: the surface's points
         std::vector<label> conn, offsets;      // vtk: its polygons

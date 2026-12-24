@@ -1800,3 +1800,10 @@ title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry 
 shard = "heat-b"
 script = "tests/io/foundation_zero_dimensional_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "v2412IsoSurfaceCell"
+title = "isoSurfaceCell sampled surfaces (v2412 porousDamBreak form) under -strict, against stored OpenFOAM v2412 results"
+shard = "multiphase-a"
+script = "tests/solvers/v2412_iso_surface_cell_validation.sh"
+estimate = 8

@@ -465,6 +465,14 @@ faces in order, each face's edges in vertex order, each point once) with
 values linear along the edge between the cellPoint point values; this
 matches OpenFOAM v1912 for either `triangulate` setting.
 
+`type isoSurfaceCell` is the cell algorithm of distanceSurface, cut anew at
+every write from `isoField`'s cell values and its point values at
+`isoValue` (`regularise` as for distanceSurface), and samples cell values
+(`interpolate false`); it matches OpenFOAM v2412 (the porousDamBreak
+tutorial's free surface). `interpolate true`, `bounds`, `zone(s)` and
+meshes with coupled patches or processors are reported and the surface is
+not written.
+
 `type cuttingPlane` and `type isoSurface` are OpenFOAM v1912's isoSurface
 point algorithm (the signed distance to the plane, or `isoField` at
 `isoValue`; isoSurface needs `interpolate true`, as v1912, and is cut anew

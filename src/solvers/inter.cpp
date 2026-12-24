@@ -327,7 +327,9 @@ void InterSolver::readProperties() {
     std::string tpFile;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readPhaseTransportProperties(case_.dir(), po, tpFile);
-    io::notices().watch(tp, tpFile, {});
+    // The phases keep the coefficients of viscosity models they do not
+    // select (damBreak's CrossPowerLawCoeffs); OpenFOAM never reads them.
+    io::notices().watch(tp, tpFile, {{"*/*Coeffs", io::UnreadLevel::quiet}, {"*/*Coeffs/**", io::UnreadLevel::quiet}});
     transportDict_ = &tp;
     const auto phases = tp.get<std::vector<std::string>>("phases");
     if (phases.size() != 2) throw std::runtime_error(tpFile + ": phases must name two phases");

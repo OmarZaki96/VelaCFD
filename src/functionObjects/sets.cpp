@@ -1353,6 +1353,47 @@ void Surfaces::build() {
             buildDistanceSurface(e->keyword(), d);
             continue;
         }
+        if (type == "isoSurfaceCell") {
+            // sampledIsoSurfaceCell (v1912 and v2412): the cell algorithm cut
+            // anew at every write from the iso field's cell values and its
+            // volPointInterpolation point values; cell values only.
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            const auto skip = [&](const std::string& what, const std::string& why) {
+                io::notices().ignored(file, key + (what.empty() ? "" : "/" + what),
+                                      "surfaces: isoSurfaceCell " + why + " and the surface is not written");
+                for (const io::Entry* x : d.entries()) x->markUsed();
+            };
+            bool coupled = parallel::nRanks() > 1;
+            for (const auto& p : host.polyMesh().patches)
+                coupled = coupled || p.type.find("cyclic") != std::string::npos || p.type == "processor";
+            if (coupled) {
+                skip("", "on decomposed meshes or meshes with coupled patches is not implemented");
+                continue;
+            }
+            if (d.getOrDefault<bool>("interpolate", false)) {
+                skip("interpolate", "interpolate true (point values) is not implemented");
+                continue;
+            }
+            const char* trim = nullptr;
+            for (const char* k : {"bounds", "zone", "zones", "exposedPatchName"})
+                if (!trim && d.findEntry(k)) trim = k;
+            if (trim) {
+                skip(trim, std::string(trim) + " is not implemented");
+                continue;
+            }
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            s.iso = true;
+            s.isoCell = true;
+            s.isoField = d.get<std::string>("isoField");
+            s.isoValue = d.get<double>("isoValue");
+            s.isoMergeTol = d.getOrDefault<double>("mergeTol", 1e-6);
+            s.isoRegularise = readRegularise(d);
+            if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            surfaces_.push_back(std::move(s));
+            continue;
+        }
         if (type == "isoSurface") {
             // v1912 sampledIsoSurface (point algorithm): cut at every write
             // from the iso field and its volPointInterpolation point values;
@@ -1395,8 +1436,8 @@ void Surfaces::build() {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
                 "surfaces: surface type " + type +
-                    " is not implemented (patch, patchInternalField, plane, cuttingPlane, isoSurface, triSurfaceMesh, "
-                    "distanceSurface) and is not written");
+                    " is not implemented (patch, patchInternalField, plane, cuttingPlane, isoSurface, isoSurfaceCell, "
+                    "triSurfaceMesh, distanceSurface) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -2302,6 +2343,21 @@ void Surfaces::cutIso(Surface& s) {
         }
     }
     for (scalar x : cellPoint_->pointValues(*f)) v.points.push_back(static_cast<double>(x));
+    if (s.isoCell) {
+        const IsoSurface iso = isoSurfaceCell(mesh, computeGeometry(mesh), v.cells, v.points, s.isoValue,
+                                              s.isoRegularise, s.isoMergeTol, {});
+        s.faces.assign(iso.cells);
+        s.geomPoints = iso.points;
+        for (const auto& t : iso.triangles) {
+            s.conn.insert(s.conn.end(), t.begin(), t.end());
+            s.offsets.push_back(static_cast<label>(s.conn.size()));
+            s.centres.push_back((iso.points[static_cast<std::size_t>(t[0])] +
+                                 iso.points[static_cast<std::size_t>(t[1])] +
+                                 iso.points[static_cast<std::size_t>(t[2])]) *
+                                scalar(1.0 / 3.0));
+        }
+        return;
+    }
     const TetCut cut = isoSurfacePoint(mesh, cutGeometry(host_), v, s.isoValue, s.isoRegularise, s.isoMergeTol);
     s.faces.assign(cut.cells);
     s.geomPoints = cut.points;
