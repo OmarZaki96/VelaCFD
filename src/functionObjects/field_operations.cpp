@@ -21,6 +21,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -333,7 +334,8 @@ void FieldOperation::execute() {
         switch (kind_) {
             case Kind::mag:
             case Kind::magSqr: {
-                if (!scalarField(fields_[0]) && !vectorField(fields_[0])) {
+                if (!scalarField(fields_[0]) && !vectorField(fields_[0]) &&
+                    !host_.functionObjectSymmTensors.count(fields_[0])) {
                     throw std::runtime_error("function object " + name_ + ": field " + fields_[0] + " not found");
                 }
                 const io::DimensionSet d = dimensionsOf(fields_[0]);
@@ -435,10 +437,25 @@ void FieldOperation::execute() {
             if (const fv::volScalarField* x = scalarField(fields_[0])) {
                 magScalar(x->internal().size(), x->internal().data(), sq, r.internal().data());
                 magScalar(x->boundary().size(), x->boundary().data(), sq, r.boundary().data());
-            } else {
-                const fv::volVectorField* v = vectorField(fields_[0]);
+            } else if (const fv::volVectorField* v = vectorField(fields_[0])) {
                 magVector(v->internal().size(), v->internal().data(), sq, r.internal().data());
                 magVector(v->boundary().size(), v->boundary().data(), sq, r.boundary().data());
+            } else {
+                // A symmetric tensor of an earlier function object (R,
+                // devReff): OpenFOAM magSqr counts the off-diagonals twice.
+                const auto& t = host_.functionObjectSymmTensors.at(fields_[0]);
+                auto magSymm = [sq](const std::vector<double>& in) {
+                    std::vector<scalar> o(in.size() / 6);
+                    for (std::size_t i = 0; i < o.size(); ++i) {
+                        const double* c = in.data() + 6 * i;
+                        const double m2 = c[0] * c[0] + 2 * c[1] * c[1] + 2 * c[2] * c[2] + c[3] * c[3] +
+                                          2 * c[4] * c[4] + c[5] * c[5];
+                        o[i] = static_cast<scalar>(sq ? m2 : std::sqrt(m2));
+                    }
+                    return o;
+                };
+                r.setInternal(magSymm(*t.internal));
+                r.boundary().assign(magSymm(*t.boundary));
             }
             break;
         }
@@ -630,7 +647,11 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},   {"R", {0, 2, -2}},     {"devReff", {0, 2, -2}},
         {"L", {0, 1, 0}},    {"I", {0, 0, 0}}};
     const auto& model = host.turbulence();
-    const bool hasK = model.findField("k") != nullptr;
+    // v2412 Spalart-Allmaras models estimate k, epsilon and omega (Bradshaw);
+    // v1912 ones return zero k and epsilon (with a warning) and no omega.
+    const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
+    const bool saEstimates = io::v2412Dialect() && sa;
+    const bool hasK = sa || model.findField("k") != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
     // OpenFOAM reads a single `field` before `fields` (v1912 and v2412).
     const std::vector<std::string> names = dict.found("field")
@@ -655,8 +676,15 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         const auto d = dims.find(f);
         if (d == dims.end()) throw std::runtime_error(dict.path() + ": turbulenceFields field " + f + " is not known");
         const bool needsK = f != "nut" && f != "nuEff" && f != "devReff";
+        if (sa && !saEstimates && (f == "omega" || f == "nuTilda" || f == "L" || f == "I")) {
+            io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  "turbulenceFields: " + f +
+                                      " of a v1912 Spalart-Allmaras model divides by its zero k or epsilon (OpenFOAM "
+                                      "v1912 stops with a floating-point exception)");
+            continue;
+        }
         if ((needsK && !hasK) ||
-            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega)) {
+            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa)) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f + " needs a k-epsilon or k-omega model");
             continue;
@@ -668,6 +696,8 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         // calculated field.
         if (f == "nut" && !model.findField("nut")) {
             // calculated
+        } else if (sa && f != "nut" && f != "nuTilda") {
+            // Calculated fields, as the model's estimates (R takes k's types).
         } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
         } else if (f == "omega" || f == "nuTilda") {
@@ -714,6 +744,56 @@ void TurbulenceFields::execute() {
             omega[w].assign(n, 0.0);
         }
     }
+    const auto* sa = dynamic_cast<const models::SpalartAllmaras*>(&model);
+    const bool saEstimates = io::v2412Dialect() && sa != nullptr;
+    std::vector<Tensor> G[2];
+    bool gradDone = false;
+    auto gradU = [&]() {
+        if (gradDone) return;
+        const auto g = fv::fvc::grad(host_.U(), host_.schemes().grad("grad(" + host_.U().name() + ")"));
+        G[0] = g.internalToHost();
+        G[1] = g.boundaryToHost();
+        gradDone = true;
+    };
+    if (saEstimates) {
+        // v2412 SpalartAllmarasBase k(), epsilon(), omega():
+        //   k = cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad(U))|
+        //   epsilon = sqrt(fv1) (sqrt(Cmu) k)^2/(nuTilda + nut + SMALL)
+        //   omega = epsilon/(betaStar (k + SMALL)), betaStar = 0.09
+        gradU();
+        std::vector<double> nuT[2], nuLam[2];
+        values(&sa->nuTilda(), nuT[0], nuT[1]);
+        values(model.laminarNuSource(), nuLam[0], nuLam[1]);
+        const double Cv1 = static_cast<double>(sa->coeffs().Cv1);
+        constexpr double small = 1e-15;
+        for (int w = 0; w < 2; ++w) {
+            const std::size_t n = nuT[w].size();
+            k[w].assign(n, 0.0);
+            eps[w].assign(n, 0.0);
+            omega[w].assign(n, 0.0);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double nuL = nuLam[w].empty() ? static_cast<double>(model.nu()) : nuLam[w][i];
+                const double chi = nuT[w][i] / nuL, chi3 = chi * chi * chi;
+                const double fv1 = chi3 / (chi3 + Cv1 * Cv1 * Cv1);
+                const Tensor& g = G[w][i];
+                const double sxy = 0.5 * (g.xy + g.yx), sxz = 0.5 * (g.xz + g.zx), syz = 0.5 * (g.yz + g.zy);
+                const double magS =
+                    std::sqrt(static_cast<double>(g.xx) * g.xx + 2 * sxy * sxy + 2 * sxz * sxz +
+                              static_cast<double>(g.yy) * g.yy + 2 * syz * syz + static_cast<double>(g.zz) * g.zz);
+                k[w][i] = std::cbrt(fv1) * nuT[w][i] * std::sqrt(2.0 / Cmu) * magS;
+                const double sk = std::sqrt(Cmu) * k[w][i];
+                eps[w][i] = std::sqrt(fv1) * sk * sk / (nuT[w][i] + nut[w][i] + small);
+                omega[w][i] = eps[w][i] / (0.09 * (k[w][i] + small));
+            }
+        }
+    }
+    if (sa && !saEstimates) {
+        // v1912 SpalartAllmaras k() and epsilon(): zero fields.
+        for (int w = 0; w < 2; ++w) {
+            k[w].assign(nut[w].size(), 0.0);
+            eps[w].assign(nut[w].size(), 0.0);
+        }
+    }
     for (int w = 0; w < 2; ++w) {
         if (eps[w].empty() && !omega[w].empty()) {
             for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(Cmu * k[w][i] * omega[w][i]);
@@ -723,7 +803,6 @@ void TurbulenceFields::execute() {
         }
     }
     std::vector<Vec3> U[2];
-    std::vector<Tensor> G[2];
     bool needU = false, needG = false;
     for (const Item& it : items_) {
         needU = needU || it.field == "I";
@@ -733,11 +812,7 @@ void TurbulenceFields::execute() {
         U[0] = host_.U().internalToHost();
         U[1] = host_.U().boundaryToHost();
     }
-    if (needG) {
-        const auto g = fv::fvc::grad(host_.U(), host_.schemes().grad("grad(" + host_.U().name() + ")"));
-        G[0] = g.internalToHost();
-        G[1] = g.boundaryToHost();
-    }
+    if (needG) gradU();
     for (Item& it : items_) {
         const bool tensor = it.field == "R" || it.field == "devReff";
         if (tensor) {
@@ -786,6 +861,7 @@ void TurbulenceFields::execute() {
                     }
                 }
             }
+            host_.functionObjectDimensions["turbulenceProperties:" + it.field] = it.dims;
             host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
                                                                                    &it.tensorBoundary};
             continue;
@@ -831,16 +907,18 @@ void TurbulenceFields::execute() {
                 } else if (it.field == "omega") {
                     v = omega[w][i];
                 } else if (it.field == "nuTilda") {
-                    v = div(k[w][i], omega[w][i]);
+                    v = io::v2412Dialect() ? k[w][i] / (omega[w][i] + 1e-15) : div(k[w][i], omega[w][i]);
                 } else if (it.field == "nut") {
                     v = nut[w][i];
                 } else if (it.field == "nuEff") {
                     v = nuEff[w][i];
                 } else if (it.field == "L") {
-                    v = div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
+                    v = io::v2412Dialect() ? std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15)
+                                           : div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
                 } else if (it.field == "I") {
                     const double up = std::sqrt(2.0 / 3.0 * std::max(k[w][i], 0.0));
-                    v = div(up, std::max(static_cast<double>(mag(U[w][i])), up));
+                    v = io::v2412Dialect() ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
+                                           : div(up, std::max(static_cast<double>(mag(U[w][i])), up));
                 }
                 out[w][i] = v;
             }

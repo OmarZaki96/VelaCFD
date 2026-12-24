@@ -131,7 +131,49 @@ struct PhaseChangeSettings {
     int carrierId[thermo::kMaxLiquids] = {};
     // The universal gas constant (OpenFOAM Foundation: its own NA).
     double RR = kThermoRR;
+    // liquidEvapFuchsKnudsen (model 3, OpenFOAM v2412): the solution's
+    // liquid (liqId[0], carrierId[0]) and solid (local solid index), mean
+    // gas free path, mass accommodation and the Hoff activity's ic.
+    int solId = -1;
+    double gamma = 0, alpham = 1, ic = 0;
 };
+
+// LiquidEvapFuchsKnudsen::calculate (OpenFOAM v2412): evaporation and
+// condensation (negative) of the liquid of a (liquid solid) solution, with a
+// Hoff activity coefficient, the Kelvin effect and a Fuchs-Knudsen
+// correction. rhog is the carrier density of the cell, rho the parcel's.
+VELA_HD inline void phaseChangeFuchsKnudsen(const PhaseChangeSettings& pc, const thermo::LiquidProperties& l,
+                                            double Wsol, const CarrierCell& gas, double rhog, double dt, double Re,
+                                            double nu, double rho, double d, double T, double Ts, double p,
+                                            double liqMass, double solMass, double* dMass) {
+    const double pi = 3.14159265358979323846;
+    const int lid = pc.liqId[0];
+    const double W = l.W;
+    const double YeInf = gas.Yi(pc.carrierId[0]);
+    const double sigma = l.sigma(Ts);
+    const double Ke = std::exp(4 * sigma * W / (pc.RR * rho * d * T));
+    const double Dab = l.D(p, Ts);
+    const double pSat = l.pv(T);
+    // calcXcSolution
+    const double Yliq = liqMass / (liqMass + solMass);
+    const double Ysol = 1 - Yliq;
+    double Xliq = Yliq / W;
+    double Xsol = Ysol / Wsol;
+    Xliq /= (Xliq + Xsol);
+    Xsol = 1 - Xliq;
+    const double gamma = 1.0 / (1 + pc.ic * Xsol / (Xliq + kThermoRootVSmall));
+    const double Rliq = pc.RR / W;
+    double YeSurf = gamma * Ke * pSat / (Rliq * T * rhog);
+    if (YeSurf < 0) YeSurf = 0;
+    const double Kn = 2 * pc.gamma / d;
+    const double Cm = (1 + Kn) / (1 + (4 / (3 * pc.alpham) + 0.377) * Kn + (Kn * Kn) * 4 / (3 * pc.alpham));
+    const double Sc = nu / (Dab + kThermoRootVSmall);
+    const double ReP = std::pow(Re, 0.077);
+    const double Sherwood = std::cbrt(1 + Sc * Re) * (ReP > 1 ? ReP : 1.0);
+    const double Ni = (rhog * Sherwood * Dab * Cm / d) * std::log((1 - YeInf) / (1 - YeSurf));
+    const double As = pi * d * d;
+    dMass[lid] += Ni * As * dt;
+}
 
 // PhaseChangeModel::calculate: adds the mass transferred in dt to dMass
 // (per liquid).

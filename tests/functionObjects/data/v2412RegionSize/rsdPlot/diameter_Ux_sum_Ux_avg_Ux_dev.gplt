@@ -1,0 +1,29 @@
+set term pngcairo
+set output "diameter_Ux_sum_Ux_avg_Ux_dev.png"
+plot \
+  '-' title "Ux_sum" with lines, \
+  '-' title "Ux_avg" with lines, \
+  '-' title "Ux_dev" with lines
+
+0.05 	0
+0.15 	0
+0.25 	0.1
+0.35 	0
+0.45 	-0.25
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0.1
+0.35 	0
+0.45 	-0.25
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0
+0.35 	0
+0.45 	0
+end_data
+
+# end plot

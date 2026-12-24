@@ -1,0 +1,1 @@
+- OpenFOAM 13 `compressibleVoF` regions in `foamMultiRun` cases (beside solids, coupled through `coupledTemperature`), run by the module's stages with `nEnergyCorrectors`; the multiRegion/CHT/VoFcoolingCylinder2D tutorial matches OpenFOAM 13 to 1e-8. `vela setFields -region <name>`.

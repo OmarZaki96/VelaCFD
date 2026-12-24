@@ -830,11 +830,11 @@ std::string applicationOf(const std::string& caseDir) {
         bool anyFilm = false, anyFluid = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid, multicomponentFluid, solid and film regions run as "
-                                                    "chtMultiRegionFoam)");
+                                                    " (fluid, multicomponentFluid, compressibleVoF, solid and film "
+                                                    "regions run as chtMultiRegionFoam)");
             anyFilm = anyFilm || m == "film";
             anyFluid = anyFluid || m == "fluid";
         }
