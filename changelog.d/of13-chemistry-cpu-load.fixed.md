@@ -1,0 +1,1 @@
+- OpenFOAM 13 chemistry with `cpuLoad true` no longer stops `-strict` runs (aachenBomb): OpenFOAM 13 only times the cells for its load balancer and writes nothing.
