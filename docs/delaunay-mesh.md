@@ -25,14 +25,19 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
    own triangles allow, where a moved triangle turns more than 70
    degrees, where the prism under a triangle would twist (columns
    crossing at concave junctions), where moved triangles cross each
-   other or other surfaces, and to a slope of 0.5 between neighbours. The
+   other or other surfaces (also triangles that share a corner, as around
+   a thin rod), and to a slope of 0.5 between neighbours. Where it would
+   fall below 20% of the full thickness the layers end at that point: its
+   column collapses to the wall point, and the prisms next to it become
+   pyramids or tetrahedra. Layers also end where a layered patch meets
+   one with other layers or none, and at points whose column would lean
+   more than 75 degrees off one of their triangles (sharp edges, where
+   the prisms would lie flat). The
    moved surface takes the wall's place for the steps below; at the end
    each of its triangles gets a column of prisms down to the wall, the
    top prism sharing its face with the tetrahedron above. Points added to
    the moved surface while conforming get columns between their parents'
-   columns, so prisms and tetrahedra always meet face to face. A layered
-   surface must have layers on all its patches (the same ones), since
-   layers cannot yet end at a patch edge.
+   columns, so prisms and tetrahedra always meet face to face.
 2. **Interior points.** Layers of points off every surface point, on
    both sides along its normal: the first at 0.8 of the local edge
    length, each next one spaced `grading` (default 1.3) times wider, up
@@ -155,8 +160,14 @@ With more than one file, patches are named `<file stem>_<region>`.
 
 Refinement regions are boxes and spheres only (no sizes per surface
 yet); surfaces finer than `cellSize` are kept as they are,
-so very fine surfaces give small cells near them. Prism layers do not
-yet end at patch edges or collapse at sharp edges (they thin instead).
+so very fine surfaces give small cells near them. Prism layers end
+(collapse to the wall) at sharp edges rather than wrapping round them.
+The wedge cells where they end lie almost flat on the wall (80-86
+degrees non-orthogonal at the wall face), and a steady solver can run
+away there: on the wrapped motorBike with 3 layers, simpleFoam held a
+drag coefficient near 0.45 for about 230 iterations and then diverged at
+such cells. For drag on detailed bodies, use poly-hexcore (within 0.7% of
+snappyHexMesh on the motorBike) until layers can wrap round sharp edges.
 Surfaces that come closer than about a cell to each other (or to
 themselves) need cells that small, and the mesher refuses rather than
 refine that far. It keeps splitting while it makes progress: it stops

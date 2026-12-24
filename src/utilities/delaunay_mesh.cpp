@@ -710,6 +710,9 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
         double minLayerFraction = 1;
         if (anyLayers) {
             std::vector<int> spec(nBase, -2);  // -2 unused, -1 no layers, else region
+            // Points where patches with different layers (or none) meet:
+            // the layers end there, their columns collapse to the point.
+            std::vector<char> pinned(nBase, 0);
             for (std::size_t t = 0; t < st.size(); ++t) {
                 const int r = layerOf[static_cast<std::size_t>(sr[t])].n > 0 ? sr[t] : -1;
                 for (int v : st[t]) {
@@ -719,11 +722,10 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                     } else if (x != r) {
                         const LayerSpec& A = x >= 0 ? layerOf[static_cast<std::size_t>(x)] : LayerSpec{};
                         const LayerSpec& B = r >= 0 ? layerOf[static_cast<std::size_t>(r)] : LayerSpec{};
-                        if (x < 0 || r < 0 || A.n != B.n || A.first != B.first || A.ratio != B.ratio)
-                            io::refuse(kTool, "layers that end at a patch edge (patches " +
-                                                  patchNames_[static_cast<std::size_t>(sr[t])] +
-                                                  " and its neighbour differ); give whole closed surfaces the "
-                                                  "same layers");
+                        if (x < 0 || r < 0 || A.n != B.n || A.first != B.first || A.ratio != B.ratio) {
+                            pinned[static_cast<std::size_t>(v)] = 1;
+                            if (x < 0) x = r;
+                        }
                     }
                 }
             }
@@ -841,14 +843,21 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
             }
             std::vector<double> thick(nBase, 0);
             for (std::size_t v = 0; v < nBase; ++v)
-                if (spec[v] >= 0) thick[v] = layerOf[static_cast<std::size_t>(spec[v])].total;
+                // A column leaning more than 75 degrees off one of its
+                // triangles (the point's triangles span a sharp edge) would
+                // give flat prisms: the layers end there.
+                if (spec[v] >= 0 && !pinned[v] && cosMin[v] >= 0.26)
+                    thick[v] = layerOf[static_cast<std::size_t>(spec[v])].total;
             const TriangleBins baseBins(sp, st, 0.5 * hMin);
             auto moved = [&](std::size_t v) { return add(sp[v], mul(thick[v], nrm[v])); };
-            // Cut back by 0.7 at a time, to no less than 5% of the full
-            // thickness (where even that has no room, layers that thin are
-            // kept: they cannot end there yet).
-            auto floorOf = [&](std::size_t v) { return 0.05 * layerOf[static_cast<std::size_t>(spec[v])].total; };
-            auto cut = [&](std::size_t v) { thick[v] = std::max(floorOf(v), 0.7 * thick[v]); };
+            // Cut back by 0.7 at a time; below 20% of the full thickness the
+            // layers end there (the column collapses to the point): thinner
+            // layers add little and make flat cells where they end.
+            auto floorOf = [&](std::size_t v) { return 0.2 * layerOf[static_cast<std::size_t>(spec[v])].total; };
+            auto cut = [&](std::size_t v) {
+                const double t = 0.7 * thick[v];
+                thick[v] = t < floorOf(v) ? 0 : t;
+            };
             for (int it = 0; it < 40; ++it) {
                 bool changed = false;
                 for (std::size_t v = 0; v < nBase; ++v) {
@@ -931,9 +940,13 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                     pb.forNear(cs[t], 2 * rMax, [&](int u) {
                         if (static_cast<std::size_t>(u) == t || rad[static_cast<std::size_t>(u)] > rMax) return;
                         const auto& B = st[static_cast<std::size_t>(u)];
+                        // Neighbours across an edge are left to the turn
+                        // test; triangles sharing only a point can still
+                        // cross away from it (columns around a thin rod).
+                        int shared = 0;
                         for (int x : A)
-                            for (int y : B)
-                                if (x == y) return;
+                            for (int y : B) shared += x == y ? 1 : 0;
+                        if (shared >= 2) return;
                         for (int e = 0; e < 3; ++e)
                             if (segmentCrossesTriangle(
                                     Q[static_cast<std::size_t>(A[static_cast<std::size_t>(e)])],
@@ -1008,17 +1021,30 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                           << ' ' << nrm[v][1] << ' ' << nrm[v][2] << '\n';
             }
             layerSpecOf = spec;
-            std::size_t nLayerPoints = 0, nFloor = 0;
+            std::size_t nLayerPoints = 0, nFloor = 0, nEnd = 0;
             for (std::size_t v = 0; v < nBase; ++v) {
                 if (spec[v] < 0) continue;
+                if (thick[v] <= 0) {
+                    ++nEnd;
+                    continue;
+                }
                 const double full = layerOf[static_cast<std::size_t>(spec[v])].total;
                 minLayerFraction = std::min(minLayerFraction, thick[v] / full);
-                if (thick[v] <= 0.05 * full * (1 + 1e-9)) ++nFloor;
+                if (thick[v] <= 0.2 * full * (1 + 1e-9)) ++nFloor;
                 sp[v] = moved(v);
                 ++nLayerPoints;
             }
+            if (const char* dump = std::getenv("VELA_DM_MOVED_OBJ")) {
+                std::ofstream f(dump);
+                f.precision(17);
+                for (std::size_t v = 0; v < sp.size(); ++v)
+                    f << "v " << sp[v][0] << ' ' << sp[v][1] << ' ' << sp[v][2] << '\n';
+                for (std::size_t t = 0; t < st.size(); ++t)
+                    f << "f " << st[t][0] + 1 << ' ' << st[t][1] + 1 << ' ' << st[t][2] + 1 << ' ' << sr[t] << '\n';
+            }
             std::cout << "Layers: " << nLayerPoints << " surface points moved out; thinnest " << minLayerFraction * 100
-                      << "% of the full thickness (" << nFloor << " points at 5%)\n";
+                      << "% of the full thickness (" << nFloor << " points at 20%); layers end at " << nEnd
+                      << " points\n";
         }
         parent.assign(sp.size(), {-1, -1, -1});
         const std::size_t nRefined = st.size();
@@ -1695,28 +1721,36 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
             return static_cast<int>(m.points.size()) - 1;
         };
         std::vector<std::vector<D3>> columnPos(sp.size());
+        // A collapsed column (the layers end at the point): every level is
+        // the point itself.
+        std::vector<char> collapsed(sp.size(), 0);
         columnOf = [&](int v) -> const std::vector<int>& {
             auto& c = column[static_cast<std::size_t>(v)];
             if (!c.empty()) return c;
             auto& cp = columnPos[static_cast<std::size_t>(v)];
             const auto& par = parent[static_cast<std::size_t>(v)];
+            bool flat = false;
             if (par[0] < 0) {
                 const auto vs = static_cast<std::size_t>(v);
                 if (vs >= nBase || layerSpecOf[vs] < 0)
                     throw std::runtime_error("delaunayMesh: a layered surface point without a column");
                 const LayerSpec& L = layerOf[static_cast<std::size_t>(layerSpecOf[vs])];
+                flat = layerThick[vs] <= 0;
                 double cum = 0, f = L.first;
                 cp.push_back(basePos[vs]);
                 for (int k = 1; k < L.n; ++k, f *= L.ratio) {
                     cum += f;
-                    cp.push_back(add(basePos[vs], mul(layerThick[vs] * cum / L.total, layerNormal[vs])));
+                    cp.push_back(flat ? basePos[vs]
+                                      : add(basePos[vs], mul(layerThick[vs] * cum / L.total, layerNormal[vs])));
                 }
             } else {
                 const int np = par[2] < 0 ? 2 : 3;
                 std::size_t nl = 0;
+                flat = true;
                 for (int i = 0; i < np; ++i) {
                     columnOf(par[static_cast<std::size_t>(i)]);
                     nl = columnPos[static_cast<std::size_t>(par[static_cast<std::size_t>(i)])].size();
+                    flat = flat && collapsed[static_cast<std::size_t>(par[static_cast<std::size_t>(i)])];
                 }
                 for (std::size_t k = 0; k < nl; ++k) {
                     D3 x{0, 0, 0};
@@ -1725,10 +1759,18 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                     cp.push_back(mul(1.0 / np, x));
                 }
             }
-            for (const D3& x : cp) c.push_back(addPoint(x));
-            c.push_back(pid(v + 4));
+            collapsed[static_cast<std::size_t>(v)] = flat ? 1 : 0;
+            if (flat)
+                c.assign(cp.size() + 1, pid(v + 4));
+            else {
+                for (const D3& x : cp) c.push_back(addPoint(x));
+                c.push_back(pid(v + 4));
+            }
             return c;
         };
+        // Layered triangles whose three columns all collapsed: no prisms,
+        // the tetrahedra meet the wall there.
+        std::unordered_set<std::array<int, 3>, Key3Hash> bareLayered;
         std::vector<std::vector<label>> ownByPatch(patchNames_.size());
         if (anyLayers)
             for (std::size_t t = 0; t < st.size(); ++t) {
@@ -1740,6 +1782,10 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                 const int nl = static_cast<int>(c0.size()) - 1;
                 if (static_cast<int>(c1.size()) - 1 != nl || static_cast<int>(c2.size()) - 1 != nl)
                     throw std::runtime_error("delaunayMesh: layer columns differ in length");
+                if (c0.front() == c0.back() && c1.front() == c1.back() && c2.front() == c2.back()) {
+                    bareLayered.insert(sorted3(st[t][0] + 4, st[t][1] + 4, st[t][2] + 4));
+                    continue;
+                }
                 for (int k = 0; k < nl; ++k) {
                     prisms.push_back({c0[static_cast<std::size_t>(k)], c1[static_cast<std::size_t>(k)],
                                       c2[static_cast<std::size_t>(k)], c0[static_cast<std::size_t>(k + 1)],
@@ -1750,6 +1796,25 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                 prismAbove[sorted3(st[t][0] + 4, st[t][1] + 4, st[t][2] + 4)] =
                     nCells + static_cast<label>(prisms.size()) - 1;
             }
+        // A column with a collapsed corner (next to where the layers end)
+        // is one cell: its layers there are pyramids or tetrahedra too flat
+        // to keep apart.
+        std::vector<label> prismCell(prisms.size());
+        std::vector<char> mergedUp(prisms.size(), 0);  // prism i and i + 1 are one cell
+        label nPrismCells = 0;
+        for (std::size_t i = 0; i < prisms.size();) {
+            std::size_t j = i + 1;
+            while (j < prisms.size() && prismLayer[j] != 0) ++j;
+            bool flat = false;
+            for (int e = 0; e < 3; ++e)
+                flat = flat || prisms[i][static_cast<std::size_t>(e)] == prisms[i][static_cast<std::size_t>(e + 3)];
+            for (std::size_t k = i; k < j; ++k) {
+                prismCell[k] = nCells + nPrismCells + (flat ? 0 : static_cast<label>(k - i));
+                if (flat && k + 1 < j) mergedUp[k] = 1;
+            }
+            nPrismCells += flat ? 1 : static_cast<label>(j - i);
+            i = j;
+        }
         double dMin = 180;
         std::size_t nBelow[3] = {0, 0, 0};
         const double limits[3] = {5, minDihedralLimit, 20};
@@ -1787,10 +1852,11 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                 }
                 const int r = boundaryRegion(a, b, cc);
                 if (r < 0) throw std::runtime_error("delaunayMesh: a boundary face off the surfaces");
-                if (layerOf[static_cast<std::size_t>(r)].n > 0) {
+                if (layerOf[static_cast<std::size_t>(r)].n > 0 && !bareLayered.count(sorted3(a, b, cc))) {
                     const auto it = prismAbove.find(sorted3(a, b, cc));
                     if (it == prismAbove.end()) throw std::runtime_error("delaunayMesh: a layered face without prisms");
-                    internal.push_back({c, it->second, {fv[0], fv[1], fv[2], -1}, 3});
+                    internal.push_back(
+                        {c, prismCell[static_cast<std::size_t>(it->second - nCells)], {fv[0], fv[1], fv[2], -1}, 3});
                     continue;
                 }
                 byPatch[static_cast<std::size_t>(r)].push_back(fv);
@@ -1824,10 +1890,10 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                 if (dot(areaVec(v.data(), n), sub(faceCentre(v.data(), n), cc)) < 0)
                     std::reverse(v.begin(), v.begin() + n);
             };
-            std::unordered_map<std::uint64_t, label> sideFace;  // (edge, layer) -> first prism
+            std::unordered_map<std::uint64_t, label> sideFace;  // (edge, layer) -> first prism's index
             for (std::size_t i = 0; i < prisms.size(); ++i) {
                 const auto& pr = prisms[i];
-                const label c = nCells + static_cast<label>(i);
+                const label c = prismCell[i];
                 const D3 cc = centreOf(pr);
                 const int k = prismLayer[i];
                 if (k == 0) {
@@ -1837,36 +1903,107 @@ int runDelaunayMesh(const std::vector<std::string>& args) {
                     prismBottomOwner[static_cast<std::size_t>(prismRegion[i])].push_back(c);
                 }
                 // The next layer up is the next prism of this column.
-                if (i + 1 < prisms.size() && prismLayer[i + 1] == k + 1) {
+                if (i + 1 < prisms.size() && prismLayer[i + 1] == k + 1 && !mergedUp[i]) {
                     std::array<int, 4> v{pr[3], pr[4], pr[5], -1};
                     orientOut(v, 3, cc);
-                    internal.push_back({c, c + 1, v, 3});
+                    internal.push_back({c, prismCell[i + 1], v, 3});
                 }
                 for (int e = 0; e < 3; ++e) {
                     const int a0 = pr[static_cast<std::size_t>(e)], b0 = pr[static_cast<std::size_t>((e + 1) % 3)];
                     const int a1 = pr[static_cast<std::size_t>(e + 3)],
                               b1 = pr[static_cast<std::size_t>((e + 1) % 3 + 3)];
+                    // Both ends collapsed: no side; one: a triangle.
+                    if (a0 == a1 && b0 == b1) continue;
                     const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a0, b0)) << 32) |
                                               static_cast<std::uint32_t>(std::max(a0, b0));
-                    const auto [it, isNew] = sideFace.emplace(key, c);
+                    const auto [it, isNew] = sideFace.emplace(key, static_cast<label>(i));
                     if (isNew) continue;
-                    const label o = it->second;
+                    const auto oi = static_cast<std::size_t>(it->second);
+                    const label o = prismCell[oi];
                     std::array<int, 4> v{a0, b0, b1, a1};
-                    orientOut(v, 4, centreOf(prisms[static_cast<std::size_t>(o - nCells)]));
-                    internal.push_back({o, c, v, 4});
+                    int nv = 4;
+                    if (a0 == a1) {
+                        v = {a0, b0, b1, -1};
+                        nv = 3;
+                    } else if (b0 == b1) {
+                        v = {a0, b0, a1, -1};
+                        nv = 3;
+                    }
+                    orientOut(v, nv, centreOf(prisms[oi]));
+                    internal.push_back({o, c, v, nv});
                     sideFace.erase(it);
                 }
             }
             if (!sideFace.empty())
                 throw std::runtime_error("delaunayMesh: " + std::to_string(sideFace.size()) +
                                          " prism sides without a neighbour");
-            m.nCells = nCells + static_cast<label>(prisms.size());
+            m.nCells = nCells + nPrismCells;
         }
-        std::sort(internal.begin(), internal.end(),
-                  [](const Face& a, const Face& b) { return a.own != b.own ? a.own < b.own : a.nei < b.nei; });
+        // Merged columns side by side share one side face per layer: those
+        // are joined into one polygon (the edges they share cancel).
+        struct OutFace {
+            label own, nei;
+            std::vector<int> v;
+        };
+        std::vector<OutFace> outFaces;
+        outFaces.reserve(internal.size());
+        {
+            std::unordered_map<std::uint64_t, std::vector<std::size_t>> pairFaces;
+            for (std::size_t i = 0; i < internal.size(); ++i)
+                if (internal[i].own >= nCells && internal[i].nei >= nCells)
+                    pairFaces[(static_cast<std::uint64_t>(internal[i].own) << 32) |
+                              static_cast<std::uint32_t>(internal[i].nei)]
+                        .push_back(i);
+            std::vector<char> joined(internal.size(), 0);
+            std::size_t nJoined = 0;
+            for (const auto& [key, idx] : pairFaces) {
+                if (idx.size() < 2) continue;
+                std::map<std::pair<int, int>, int> edges;
+                for (std::size_t i : idx) {
+                    const Face& f = internal[i];
+                    for (int k = 0; k < f.n; ++k)
+                        ++edges[{f.v[static_cast<std::size_t>(k)], f.v[static_cast<std::size_t>((k + 1) % f.n)]}];
+                }
+                std::map<int, int> next;
+                bool ok = true;
+                for (const auto& [e, c] : edges) {
+                    const auto tw = edges.find({e.second, e.first});
+                    const int left = c - (tw == edges.end() ? 0 : tw->second);
+                    if (left <= 0) continue;
+                    if (left > 1 || next.count(e.first)) ok = false;
+                    next[e.first] = e.second;
+                }
+                std::vector<int> loop;
+                if (ok && next.size() >= 3) {
+                    const int start = next.begin()->first;
+                    int q = start;
+                    do {
+                        loop.push_back(q);
+                        const auto it = next.find(q);
+                        if (it == next.end()) break;
+                        q = it->second;
+                    } while (q != start && loop.size() <= next.size());
+                    ok = loop.size() == next.size() && q == start;
+                } else {
+                    ok = false;
+                }
+                if (!ok) continue;
+                outFaces.push_back({internal[idx[0]].own, internal[idx[0]].nei, loop});
+                for (std::size_t i : idx) joined[i] = 1;
+                ++nJoined;
+            }
+            for (std::size_t i = 0; i < internal.size(); ++i)
+                if (!joined[i])
+                    outFaces.push_back(
+                        {internal[i].own, internal[i].nei,
+                         std::vector<int>(internal[i].v.begin(), internal[i].v.begin() + internal[i].n)});
+            if (nJoined > 0) std::cout << "Side faces between merged layer columns joined: " << nJoined << "\n";
+        }
+        std::sort(outFaces.begin(), outFaces.end(),
+                  [](const OutFace& a, const OutFace& b) { return a.own != b.own ? a.own < b.own : a.nei < b.nei; });
         m.faceOffsets.push_back(0);
-        for (const Face& f : internal) {
-            for (int i = 0; i < f.n; ++i) m.faceVertices.push_back(f.v[static_cast<std::size_t>(i)]);
+        for (const OutFace& f : outFaces) {
+            for (int v : f.v) m.faceVertices.push_back(v);
             m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
             m.owner.push_back(f.own);
             m.neighbour.push_back(f.nei);
