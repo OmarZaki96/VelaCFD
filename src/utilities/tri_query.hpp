@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -48,6 +49,24 @@ inline D3 closestOnTriangle(const D3& p, const D3& a, const D3& b, const D3& c) 
 }
 
 // Spatial bins of the input triangles for closest-point queries.
+// Whether segment pq crosses triangle (a, b, c) strictly inside both.
+inline bool segmentCrossesTriangle(const D3& p, const D3& q, const D3& a, const D3& b, const D3& c) {
+    const D3 d = sub(q, p), e1 = sub(b, a), e2 = sub(c, a);
+    const D3 h = cross(d, e2);
+    const double det = dot(e1, h);
+    const double scale = mag(d) * mag(e1) * mag(e2);
+    if (std::abs(det) <= 1e-12 * scale) return false;  // parallel or coplanar: not counted
+    const double f = 1 / det;
+    const D3 s = sub(p, a);
+    const double u = f * dot(s, h);
+    if (u <= 1e-9 || u >= 1 - 1e-9) return false;
+    const D3 qq = cross(s, e1);
+    const double v = f * dot(d, qq);
+    if (v <= 1e-9 || u + v >= 1 - 1e-9) return false;
+    const double t = f * dot(e2, qq);
+    return t > 1e-9 && t < 1 - 1e-9;
+}
+
 class TriangleBins {
 public:
     TriangleBins(const std::vector<D3>& pts, const std::vector<std::array<int, 3>>& tris, double bin)
@@ -126,6 +145,30 @@ private:
 };
 
 // Bins of points for nearest-point queries.
+// TriangleBins at bin sizes b, 2b, 4b, ... up to `largest`: a search of
+// radius r uses the level whose bins are about r / 2, so both small and
+// large searches scan a few bins.
+class LeveledTriangleBins {
+public:
+    LeveledTriangleBins(const std::vector<D3>& pts, const std::vector<std::array<int, 3>>& tris, double b,
+                        double largest) {
+        for (double s = b;; s *= 2) {
+            levels_.push_back(std::make_unique<TriangleBins>(pts, tris, s));
+            sizes_.push_back(s);
+            if (s >= largest) break;
+        }
+    }
+    int closest(const D3& p, double r, D3& at) const {
+        std::size_t l = 0;
+        while (l + 1 < sizes_.size() && sizes_[l + 1] <= 0.5 * r) ++l;
+        return levels_[l]->closest(p, r, at);
+    }
+
+private:
+    std::vector<std::unique_ptr<TriangleBins>> levels_;
+    std::vector<double> sizes_;
+};
+
 class PointBins {
 public:
     PointBins(const std::vector<D3>& pts, double bin) : pts_(pts), bin_(bin) {

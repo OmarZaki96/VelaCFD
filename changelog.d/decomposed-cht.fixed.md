@@ -1,0 +1,2 @@
+- Decomposed multi-region runs no longer hang when a region has no processor patch on one of the processors.
+- CUDA builds: device lambdas moved out of private member functions and constructor lambdas (sequential DILU fallback, momentumError, compressibleInterFoam's coupled wall conductivity).

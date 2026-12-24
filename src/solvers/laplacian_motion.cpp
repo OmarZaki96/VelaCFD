@@ -322,6 +322,19 @@ struct Diffusivity {
 // edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
                                           const std::vector<Vec3>* points, double maxDist) {
+    std::vector<label> seeds;
+    for (const Patch& p : mesh.patches) {
+        if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k) seeds.push_back(v[k]);
+        }
+    }
+    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat);
+}
+
+std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached) {
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -366,22 +379,15 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
         }
     };
-    const std::vector<Vec3>& X = points ? *points : mesh.points;
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
     std::vector<char> pChanged(static_cast<std::size_t>(nP), 0), eChanged(edges.size(), 0);
     std::vector<label> changedPoints, changedEdges;
-    for (const Patch& p : mesh.patches) {
-        if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* v = mesh.face(f);
-            for (label k = 0; k < mesh.faceSize(f); ++k) {
-                if (pChanged[v[k]]) continue;
-                pInfo[v[k]].origin = X[v[k]];
-                pInfo[v[k]].distSqr = 0;
-                pChanged[v[k]] = 1;
-                changedPoints.push_back(v[k]);
-            }
-        }
+    for (label q : seeds) {
+        if (pChanged[q]) continue;
+        pInfo[q].origin = X[q];
+        pInfo[q].distSqr = 0;
+        pChanged[q] = 1;
+        changedPoints.push_back(q);
     }
     for (label iter = 0; iter <= nP && !changedPoints.empty(); ++iter) {
         for (label p : changedPoints) {
@@ -410,7 +416,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         changedEdges.clear();
     }
     std::vector<scalar> d(static_cast<std::size_t>(nP));
-    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : kGreat;
+    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
     return d;
 }
 
@@ -2762,7 +2768,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
-    if (s != "engine") {
+    if (s != "engine" && s != "multiValveEngine") {
         const bool velocity = s == "velocityLaplacian" || s == "velocityComponentLaplacian";
         const bool component = s == "displacementComponentLaplacian" || s == "velocityComponentLaplacian";
         std::string pointName = velocity ? "pointMotionU" : "pointDisplacement";
@@ -2793,6 +2799,7 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
                                                     const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
+    if (s == "multiValveEngine") return newMultiValveEngineMotion(mesh, motion, c.meshExtras(), c.userTimeScale());
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";

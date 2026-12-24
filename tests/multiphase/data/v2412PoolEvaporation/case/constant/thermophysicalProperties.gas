@@ -1,0 +1,45 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      thermophysicalProperties.gas;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+thermoType
+{
+    type            heRhoThermo;
+    mixture         multiComponentMixture;
+    transport       const;
+    thermo          hConst;
+    equationOfState incompressiblePerfectGas;
+    specie          specie;
+    energy          sensibleEnthalpy;
+}
+species (air vapour);
+inertSpecie air;
+vapour
+{
+    specie { molWeight 18.0; }
+    equationOfState { pRef 1e5; }
+    thermodynamics { Hf 0; Cp 2000; }
+    transport { mu 1.0e-05; Pr 0.9; }
+}
+air
+{
+    specie { molWeight 28.9; }
+    equationOfState { pRef 1e5; }
+    thermodynamics { Hf 0; Cp 1000; }
+    transport { mu 1.8e-05; Pr 0.7; }
+}
+
+// ************************************************************************* //

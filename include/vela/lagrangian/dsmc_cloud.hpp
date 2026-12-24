@@ -16,6 +16,7 @@
 // Every random number comes from one OpenFOAM Random stream (seed 0) in
 // OpenFOAM's order, so the cloud runs on the host, one parcel at a time.
 
+#include <limits>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/lagrangian/random.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
 namespace vela::lagrangian {
@@ -122,6 +124,14 @@ private:
     std::vector<DsmcConstProps> constProps_;
     double nParticle_ = 0;
     CloudRandom rnd_;
+    // OpenFOAM 13 (Foundation) runs: its generator (seeded 149382906, or
+    // 971501 for dsmcInitialise) and the standard normal distribution's own
+    // generator, the first draw of the cloud's.
+    bool of13_ = false;
+    Random13 rnd13_, normal13_;
+    double u01() { return of13_ ? rnd13_.scalar01() : rnd_.sample01(); }
+    // VSMALL: v1912 1e-300, OpenFOAM 13 vSmall the smallest normal double.
+    double vSmall() const { return of13_ ? std::numeric_limits<double>::min() : 1e-300; }
     bool hasGauss_ = false;
     double gauss_ = 0;
     std::vector<DsmcParcel> parcels_;

@@ -6,6 +6,7 @@
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
 
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -112,6 +114,13 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
         dtFunctionIndex_ = index_;
         dt_ = dtFunction_(t_);
     }
+    if (dtAdjuster_ && adjustToWrite) {
+        const double newDt = dtAdjuster_(dt_);
+        if (index_ != dtAdjusterIndex_ && newDt < dt_) {
+            dtAdjusterIndex_ = index_;
+            dt_ = newDt;
+        }
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -134,6 +143,7 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
+    if (stepStartDt_ && index_ > startIndex_) setDeltaT(stepStartDt_(t_));
     // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
     // increment (in the first step, the start's time step). A run from
     // index 0 has no use for it in its first step (backward is Euler
@@ -262,6 +272,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    bool runsCloudsModel() const override { return s().runsCloudsModel(); }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {
@@ -302,9 +313,15 @@ public:
     const fv::surfaceScalarField* findSurfaceField(const std::string& name) const override {
         return s().findExtraSurfaceField(name);
     }
+    bool registersScalarField(const std::string& name) const override {
+        if (s().hasPressure() && name == s().p_->name()) return true;
+        if (s().findExtraScalarField(name)) return true;
+        return s().turbulence_->registersField(name);
+    }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
@@ -314,7 +331,12 @@ public:
     functionObjects::Host* regionHost(const std::string& region) override {
         return s().regionFunctionObjectHost(*this, region);
     }
+    std::string filmRegionName() const override { return s().filmRegionName(); }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    void setDeltaTAdjuster(std::function<double(double)> f) override { s().time_->setDeltaTAdjuster(std::move(f)); }
+    void setStepStartDeltaTFunction(std::function<double(double)> f) override {
+        s().time_->setStepStartDeltaTFunction(std::move(f));
+    }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;
@@ -367,6 +389,27 @@ private:
     IncompressibleSolver& s() const { return *sp_; }
 };
 
+double foundationUserTimeScale(const io::ControlDict& control) {
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (!userTime) return 1;
+    const std::string type = userTime->get<std::string>("type");
+    if (type == "engine") {
+        const bool omega = userTime->found("omega"), rpm = userTime->found("rpm");
+        if (omega == rpm)
+            throw std::runtime_error(
+                "system/controlDict/userTime: give one of the rotational speeds omega "
+                "and rpm");
+        constexpr double pi = 3.14159265358979323846;
+        const double w = omega ? userTime->get<double>("omega") : userTime->get<double>("rpm") * (2 * pi / 60);
+        const double userScale = w * 180.0 / pi;  // OpenFOAM radToDeg
+        io::setUserTimeUnit("CAD", 1 / userScale);
+        return userScale;
+    }
+    if (type != "real")
+        throw std::runtime_error("system/controlDict/userTime: unknown type " + type + " (engine, real)");
+    return 1;
+}
+
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
     : IncompressibleSolver(caseDir, log, algorithm, Setup{}) {}
 
@@ -384,10 +427,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
       schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
+    allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
                          setup.meshToMesh);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
+    if (functionsModule_ && control.dict.found("subSolverTime") &&
+        std::abs(control.dict.get<double>("subSolverTime") - t0.value) > 1e-12 * std::max(1.0, std::abs(t0.value)))
+        io::refuse("functionsModule", "system/controlDict: subSolverTime other than the start time (" + t0.name +
+                                          ") is not supported yet");
+    if (functionsModule_)  // read by the sub-solver, which solves nothing here
+        if (const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE"))
+            for (const io::Entry* e : pd->entries()) e->markUsed();
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
     double restartDt = 0, restartDt0 = 0;
@@ -404,11 +456,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
-    if (setup.engineMesh) {
-        const std::string eg = case_.constantDir() + "/engineGeometry";
-        io::ParseOptions po;
-        po.caseDir = caseDir;
-        userScale = engineUserTimeScale(io::readDictionary(eg, po));
+    // OpenFOAM 13: controlDict `userTime { type engine; omega <rad/s>; }`
+    // (or rpm) runs in crank-angle degrees too.
+    const io::Dictionary* userTime = io::foundationDialect() ? control.dict.findDict("userTime") : nullptr;
+    if (userTime) userScale = foundationUserTimeScale(control);
+    if (setup.engineMesh || (userTime && userScale != 1)) {
+        if (setup.engineMesh) {
+            const std::string eg = case_.constantDir() + "/engineGeometry";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            userScale = engineUserTimeScale(io::readDictionary(eg, po));
+        }
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
         // (timeStart/timeEnd and runTime intervals are converted by the
@@ -420,14 +478,21 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum")
+                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded and momentum are supported");
+                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
             }
         }
     }
+    // OpenFOAM 13 writes uniform/time's deltaT and deltaT0 in user time.
+    if (userTime && userScale != 1 && !setup.engineMesh) {
+        restartDt /= userScale;
+        restartDt0 /= userScale;
+        restartDeltaT0_ = restartDt0;
+    }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
+    schemes_.setTimeSource([this] { return time_->value(); });
     // With adjustTimeStep, OpenFOAM continues from the written time step
     // (a fixed time step comes from controlDict, as edited).
     if (control.adjustTimeStep && restartDt > 0) {
@@ -437,7 +502,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
-    polyMesh_ = &case_.readMesh();
+    {
+        struct StitchScope {
+            explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
+            ~StitchScope() { allowMovingNonConformalStitch(false); }
+        } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        polyMesh_ = &case_.readMesh();
+    }
     // A static mesh whose start time holds its own points (written by a
     // shape optimisation's cycles): OpenFOAM reads the points from their
     // own instance, the start time.
@@ -463,7 +534,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
     label haloOffset = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo;
-    if (procPatches.empty()) {
+    // (decomposed: every process takes the coupled path, whose set-up has
+    // collectives, also for a mesh, e.g. a region, with no processor patch)
+    if (procPatches.empty() && !parallel::active()) {
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
         // cyclicAMI pairs split between processors: weights from both
@@ -502,7 +575,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                haloOffset);
     }
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
-    ctx_->registry().setTime(t0.value);
+    ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
     // fvSolution cache { grad(U); ... }: gradients reused while their field
@@ -560,8 +633,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         // OpenFOAM Foundation's pressureReference asks for a level only
         // when the fluid is incompressible: a transient compressible closed
-        // domain runs without one.
-        const bool foundationNoRef = io::foundationDialect() && compressible_ && algorithm_ != "SIMPLE" &&
+        // domain runs without one (OpenFOAM 13: a steady one too, its level
+        // set by the initial mass; an incompressible thermo without pRefCell
+        // fails in OpenFOAM 13 itself).
+        const bool foundationNoRef = io::foundationDialect() && compressible_ &&
+                                     (algorithm_ != "SIMPLE" || io::foundationCompressibleForms()) &&
                                      !ad->found("pRefCell") && !ad->found("pRefPoint");
         if (foundationNoRef) {
         } else if (ad->found("pRefCell")) {
@@ -826,7 +902,8 @@ bool IncompressibleSolver::outerCorrectorConverged(const io::Dictionary* control
     }
     for (const auto& [name, solves] : solverPerf_) solveIndex[name] = solves.size();
     const bool converged = checked && achieved;
-    if (converged) log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
+    if (converged)
+        log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
     return converged;
 }
 
@@ -1428,6 +1505,12 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         }
     }
     if (cnCorrSteps_ == 1) return;
+    // OpenFOAM 13 assigns ddt0 with its time index, so advances it once per
+    // step (v1912: at every pressure corrector).
+    if (io::foundationDialect()) {
+        if (cnCorrEvaluated_ == U.timeIndex()) return;
+        cnCorrEvaluated_ = U.timeIndex();
+    }
     if (cnCorrFirstAdvance_ < 0) cnCorrFirstAdvance_ = U.timeIndex();
     const scalar c = dt0 > 0 ? (cnCorrSteps_ == 2 ? scalar(1) : 1 + psi) / dt0 : scalar(0);
     const scalar keep = -psi;
@@ -1541,8 +1624,23 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     const fv::volVectorField& U = *U_;
     const scalar* ph = phiHbyA.values().data();
     double massIn = 0, fixedOut = 0, adjOut = 0;
+    // OpenFOAM 13 counts the flux of coupled patches other than processor
+    // patches (cyclic, ...) as inflow and adjustable outflow (each side's
+    // own face flux), but scales only uncoupled patches.
+    const bool of13 = io::foundationDialect();
+    const FvMesh& fm = ctx_->mesh();
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (of13 && pf.coupled() && pf.size() > 0 && fm.coupledPatch(i)) {
+            const std::string& t = fm.patches()[static_cast<std::size_t>(i)].type;
+            if (t == "processor" || t == "processorCyclic") continue;
+            const label c0 = fm.coupledFace(i, 0);
+            massIn += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[c0 + k] < 0 ? -ph[c0 + k] : scalar(0); });
+            adjOut += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[c0 + k] > 0 ? ph[c0 + k] : scalar(0); });
+            continue;
+        }
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
         const label s0 = pf.start();
         const scalar in =
@@ -1557,9 +1655,13 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     massIn = sums[0];
     fixedOut = sums[1];
     adjOut = sums[2];
+    // OpenFOAM: sum(mag(phi)) over the internal faces (OpenFOAM 13 checks
+    // against small = DBL_EPSILON, v1912 against 1e-15).
+    const label nTotalFaces = of13 ? fm.nPolyInternalFaces() : v.m.nInternalFaces;
     const double totalFlux =
-        kVSmall + parallel::sum(parallel_sum<scalar>(v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
-    if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
+        kVSmall + parallel::sum(parallel_sum<scalar>(nTotalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
+    const double smallCorr = of13 ? DBL_EPSILON : 1e-15;
+    if (adjOut > kVSmall && adjOut / totalFlux > smallCorr) {
         const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
         scalar* pw = phiHbyA.values().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -1610,7 +1712,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
         // Euler weights on the first time step only (see fvm::ddt): after a
         // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
+        // OpenFOAM 13: backward once U's first ddt of the step has run (the
+        // momentum equation; see VolField::markBackwardDdt).
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
+                              (time_->timeIndex() >= 2 || (io::foundationDialect() && U.backwardDdtSeen()));
+        if (ddtU.kind == fv::DdtScheme::Kind::backward) U.markBackwardDdt();
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1688,6 +1794,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                                             : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
+        // localEuler: the face reciprocal time step interpolate(rDeltaT).
+        const fv::volScalarField* lts =
+            ddtU.kind == fv::DdtScheme::Kind::localEuler ? ctx.registry().scalarField("rDeltaT") : nullptr;
+        const scalar* lri = lts ? lts->internal().data() : nullptr;
+        const scalar* lrb = lts ? lts->boundary().data() : nullptr;
         // Faces of patches where U fixes the value, and cyclicAMI faces,
         // get no correction.
         const Array<scalar> fixMask = ddtCorrBoundaryMask();
@@ -1699,7 +1810,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf)
+            ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         // interpolationSchemes default skewCorrected linear: the skewness
         // corrections of interpolate(rAU), dotInterpolate(Sf, U.oldTime())
@@ -1764,7 +1876,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 }
                 scalar rf = faceValue(v.m, ri, rb, f);
                 if (skr) rf += skr[f];
-                ph[f] += rf * coeff * rDt * phiCorr;
+                const scalar rDtf = lri ? faceValue(v.m, lri, lrb, f) : rDt;
+                ph[f] += rf * coeff * rDtf * phiCorr;
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);
@@ -1868,7 +1981,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             const scalar* h1 = H1.data();
             const scalar* r = rAU.internal().data();
             scalar* rt = rAtUField->internal().data();
-            const bool limit = o.transient;
+            // OpenFOAM 13 incompressibleFluid clips it in steady runs too.
+            const bool limit = o.transient || (io::foundationDialect() && !o.porous);
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     scalar d = scalar(1) / r[c] - h1[c];
@@ -2124,7 +2238,8 @@ void IncompressibleSolver::writeFields() {
     mem::synchronize();
     case_.setTimePrecision(time_->control().timePrecision);
     const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<io::FieldData> data = collectFieldData(false);
+    // OpenFOAM 13 functions module: the solver's fields are NO_WRITE.
+    const std::vector<io::FieldData> data = functionsModule_ ? std::vector<io::FieldData>() : collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());

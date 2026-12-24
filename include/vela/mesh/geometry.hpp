@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -9,12 +12,20 @@
 
 namespace vela {
 
+namespace ncc {
+struct StitchResult;
+}
+
 // Primitive geometric quantities of a polyhedral mesh.
 struct MeshGeometry {
     std::vector<Vec3> faceCentres;    // Cf
     std::vector<Vec3> faceAreas;      // Sf (area-weighted normal)
     std::vector<Vec3> cellCentres;    // C
     std::vector<scalar> cellVolumes;  // V
+    // OpenFOAM 13 non-conformal couples (nonConformalCyclic patches): the
+    // stitched faces of the couples; the face geometry above is already
+    // the stitched one. Null without such patches.
+    std::shared_ptr<const ncc::StitchResult> stitch;
 };
 
 // Computes face and cell geometry with the same decomposition OpenFOAM uses
@@ -24,7 +35,20 @@ struct MeshGeometry {
 // cyclicACMI patches: their faces share the area with the faces of their
 // nonOverlapPatch (same geometry) by the overlap fraction (mask) of each
 // face, as in OpenFOAM's cyclicACMIPolyPatch.
+// Meshes with OpenFOAM 13 nonConformalCyclic patches are stitched as
+// OpenFOAM 13 does (vela/mesh/ncc) once the cells are built: the original
+// patches' faces and the faces at their edges get the stitched geometry,
+// the cells keep theirs.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
+// The stitch of computeGeometry (no-op without nonConformalCyclic or
+// nonConformalMappedWall patches).
+void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);
+// OpenFOAM 13 couples between regions (nonConformalMappedWall) are
+// stitched with the meshes of the regions they reach: multi-region solvers
+// give the reader of a region's polyMesh (as stored in the case) before
+// they build the regions' meshes.
+using RegionMeshReader = std::function<std::shared_ptr<const PolyMesh>(const std::string& region)>;
+void setNonConformalRegionMeshReader(RegionMeshReader reader);
 
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);
@@ -47,6 +71,16 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
 // from the unscaled face geometry; empty without cyclicACMI patches.
 // Implemented with the AMI weights (coupling.cpp).
 std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const MeshGeometry& faceGeometry);
+// A cyclicACMI `scale` (OpenFOAM v2412: the overlap scaled in time) is
+// refused unless the solver rescales the faces at every time step
+// (fv::AcmiScaling); set before the mesh is built.
+void allowAcmiScale(bool on);
+bool acmiScaleAllowed();
+// The overlap mask of each face of cyclicACMI patch `patchIndex` (the AMI
+// coverage clamped to [tolerance, 1 - tolerance]), from the unscaled face
+// geometry `faceGeometry`; and the tolerance.
+std::vector<scalar> acmiOverlapMask(const PolyMesh& mesh, const MeshGeometry& faceGeometry, label patchIndex);
+scalar acmiMaskTolerance();
 
 // Basic quality metrics, a subset of OpenFOAM's checkMesh.
 struct MeshQuality {

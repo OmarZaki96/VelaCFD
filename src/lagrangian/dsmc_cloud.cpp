@@ -10,12 +10,15 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
@@ -29,7 +32,6 @@ namespace {
 constexpr double kBoltzmann = 1.38065e-23;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kSmall = 1e-15;
-constexpr double kVSmall = 1e-300;
 constexpr double kRootVSmall = 1e-150;
 
 // Double-precision vector with OpenFOAM's component-wise operations.
@@ -84,6 +86,11 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       log_(log),
       startTime_(startTime),
       initialiseOnly_(initialise) {
+    of13_ = io::foundationDialect();
+    if (of13_) {
+        rnd13_ = Random13(initialise ? 971501 : 149382906);
+        normal13_ = rnd13_.generator();
+    }
     const PolyMesh& pm = mesh_.mesh();
     V_.assign(mesh_.geometry().cellVolumes.begin(), mesh_.geometry().cellVolumes.end());
     faceAreas_ = mesh_.geometry().faceAreas;
@@ -231,7 +238,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
     // The parcels' positions come first (Cloud), then the remainder draws,
     // then the parcels' fields.
     readParcels(case_.dataDir() + "/" + startTime);
-    for (std::size_t c2 = 0; c2 < nc; ++c2) remainder_[c2] = rnd_.sample01();
+    for (std::size_t c2 = 0; c2 < nc; ++c2) remainder_[c2] = u01();
 }
 
 // ------------------------------------------------------------------ fields
@@ -356,14 +363,16 @@ std::vector<io::FieldData> DsmcCloud::fieldData() const {
 // Foam::Random::GaussNormal<scalar>: Marsaglia's polar method, the second
 // value cached for the next call.
 double DsmcCloud::gaussNormal() {
+    // OpenFOAM 13: distributions::standardNormal on its own generator.
+    if (of13_) return standardNormal13(normal13_);
     if (hasGauss_) {
         hasGauss_ = false;
         return gauss_;
     }
     double rsq, v1, v2;
     do {
-        v1 = 2 * rnd_.sample01() - 1;
-        v2 = 2 * rnd_.sample01() - 1;
+        v1 = 2 * u01() - 1;
+        v2 = 2 * u01() - 1;
         rsq = v1 * v1 + v2 * v2;
     } while (rsq >= 1 || rsq == 0);
     const double fac = std::sqrt(-2 * std::log(rsq) / rsq);
@@ -374,7 +383,9 @@ double DsmcCloud::gaussNormal() {
 
 // Random::position<label>(start, end)
 label DsmcCloud::randomIndex(label start, label end) {
-    const label v = start + static_cast<label>(rnd_.sample01() * double(end - start + 1));
+    // OpenFOAM 13: randomGenerator::sampleAB<label>(start, end + 1).
+    if (of13_) return start + static_cast<label>(rnd13_.sample() % static_cast<std::uint64_t>(end - start + 1));
+    const label v = start + static_cast<label>(u01() * double(end - start + 1));
     return std::min(v, end);
 }
 
@@ -389,13 +400,13 @@ Vec3 DsmcCloud::equipartitionLinearVelocity(double T, double mass) {
 
 double DsmcCloud::equipartitionInternalEnergy(double T, int iDof) {
     if (iDof == 0) return 0;
-    if (iDof == 2) return -std::log(rnd_.sample01()) * kBoltzmann * T;
+    if (iDof == 2) return -std::log(u01()) * kBoltzmann * T;
     const double a = 0.5 * iDof - 1;
     double energyRatio = 0, P = -1;
     do {
-        energyRatio = 10 * rnd_.sample01();
+        energyRatio = 10 * u01();
         P = std::pow(energyRatio / a, a) * std::exp(a - energyRatio);
-    } while (P < rnd_.sample01());
+    } while (P < u01());
     return energyRatio * kBoltzmann * T;
 }
 
@@ -405,6 +416,12 @@ Vec3 DsmcCloud::position(const TrackState& s) const { return lagrangian::positio
 
 TrackState DsmcCloud::locate(const Vec3& pos, label cell) const {
     try {
+        if (of13_) {
+            // OpenFOAM 13's tracking::locate (a boundary hit is only counted
+            // and reported there).
+            bool onBoundary = false;
+            return locate13(mesh_, view_, pos, cell, onBoundary);
+        }
         return locateFromCellCentre(mesh_, view_, pos, cell);
     } catch (const std::runtime_error&) {
         throw std::runtime_error("cloud " + name_ + ": a parcel could not be located (broken mesh topology)");
@@ -464,19 +481,19 @@ void DsmcCloud::initialise(const io::Dictionary& dict) {
                     const DsmcConstProps& cP = constProps_[static_cast<std::size_t>(typeId)];
                     const double particlesRequired = numberDensities[i] * tetVolume;
                     label nInsert = static_cast<label>(particlesRequired);
-                    if (particlesRequired - double(nInsert) > rnd_.sample01()) ++nInsert;
+                    if (particlesRequired - double(nInsert) > u01()) ++nInsert;
                     for (label pI = 0; pI < nInsert; ++pI) {
                         // barycentric01(s, t, u): v1912 draws the arguments
-                        // right to left (GCC); v2412 draws s, t, u in order.
+                        // right to left (GCC); v2412 and OpenFOAM 13 draw s, t, u in order.
                         double s = 0, t = 0, u = 0;
-                        if (v2412_) {
-                            s = rnd_.sample01();
-                            t = rnd_.sample01();
-                            u = rnd_.sample01();
+                        if (v2412_ || of13_) {
+                            s = u01();
+                            t = u01();
+                            u = u01();
                         } else {
-                            u = rnd_.sample01();
-                            t = rnd_.sample01();
-                            s = rnd_.sample01();
+                            u = u01();
+                            t = u01();
+                            s = u01();
                         }
                         if (s + t > 1) {
                             s = 1 - s;
@@ -532,12 +549,12 @@ void DsmcCloud::resetFields() {
     };
     reset(q_, 0);
     reset(fD_, 0);
-    reset(rhoN_, kVSmall);
-    reset(rhoM_, kVSmall);
+    reset(rhoN_, vSmall());
+    reset(rhoM_, vSmall());
     reset(dsmcRhoN_, 0);
     reset(linearKE_, 0);
     reset(internalE_, 0);
-    reset(iDof_, kVSmall);
+    reset(iDof_, vSmall());
     reset(momentum_, 0);
 }
 
@@ -612,26 +629,26 @@ void DsmcCloud::inflow(double deltaT) {
             for (std::size_t i = 0; i < inflow_.typeIds.size(); ++i) {
                 double& acc = inflow_.accumulators[pp][i][ks];
                 label nI = std::max(static_cast<label>(acc), label(0));
-                if (acc - double(nI) > rnd_.sample01()) ++nI;
+                if (acc - double(nI) > u01()) ++nI;
                 acc -= double(nI);
                 const label typeId = inflow_.typeIds[i];
                 const DsmcConstProps& cP = constProps_[static_cast<std::size_t>(typeId)];
                 for (label q = 0; q < nI; ++q) {
-                    const double triSelection = rnd_.sample01();
+                    const double triSelection = u01();
                     std::size_t sel = 0;
                     for (std::size_t tr = 0; tr < cTri.size(); ++tr) {
                         sel = tr;
                         if (cTri[tr] >= triSelection) break;
                     }
                     // triangle::randomPoint: barycentric2D01(s, t), drawn
-                    // right to left in v1912, s then t in v2412.
+                    // right to left in v1912, s then t in v2412 and OpenFOAM 13.
                     double s = 0, t = 0;
-                    if (v2412_) {
-                        s = rnd_.sample01();
-                        t = rnd_.sample01();
+                    if (v2412_ || of13_) {
+                        s = u01();
+                        t = u01();
                     } else {
-                        t = rnd_.sample01();
-                        s = rnd_.sample01();
+                        t = u01();
+                        s = u01();
                     }
                     if (s + t > 1) {
                         s = 1 - s;
@@ -647,13 +664,13 @@ void DsmcCloud::inflow(double deltaT) {
                     if (sCosTheta < -3) randomScaling = std::abs(sCosTheta) + 1;
                     double P = -1, uNormal = 0, uNormalThermal = 0;
                     do {
-                        uNormalThermal = randomScaling * (2.0 * rnd_.sample01() - 1);
+                        uNormalThermal = randomScaling * (2.0 * u01() - 1);
                         uNormal = uNormalThermal + sCosTheta;
                         if (uNormal < 0.0)
                             P = -1;
                         else
                             P = 2.0 * uNormal / coeffA * std::exp(coeffB - uNormalThermal * uNormalThermal);
-                    } while (P < rnd_.sample01());
+                    } while (P < u01());
                     // sqrt(kT/m)*(G1*t1 + G2*t2) + ...: GCC evaluates the
                     // second Gaussian draw first.
                     const double g2 = gaussNormal();
@@ -760,7 +777,7 @@ void DsmcCloud::hitWallPatch(DsmcParcel& p, double deltaT) {
         const D3 U = d3(p.U);
         const double Un = dot(U, nw);
         const D3 Ut = U - Un * nw;
-        const double inv = 1 / std::max(std::abs(Un) * fA, kVSmall);
+        const double inv = 1 / std::max(std::abs(Un) * fA, vSmall());
         rhoN_.patches[patchi][lf] += inv;
         rhoM_.patches[patchi][lf] += m * inv;
         linearKE_.patches[patchi][lf] += 0.5 * m * dot(U, U) * inv;
@@ -792,7 +809,7 @@ void DsmcCloud::wallInteraction(DsmcParcel& p, label patch, label patchFace) {
     const D3 nw = d3(faceTriUnitNormal(view_, p.s));
     double Un = dot(U, nw);
     bool diffuse = wallModel_ == 1;
-    if (wallModel_ == 2) diffuse = diffuseFraction_ > rnd_.sample01();
+    if (wallModel_ == 2) diffuse = diffuseFraction_ > u01();
     if (!diffuse) {
         if (Un > 0.0) U = U - (2.0 * Un) * nw;
         p.U = v3(U);
@@ -801,9 +818,9 @@ void DsmcCloud::wallInteraction(DsmcParcel& p, label patch, label patchFace) {
     D3 Ut = U - Un * nw;
     while (mag(Ut) < kSmall) {
         // vector(x*(..), y*(..), z*(..)): drawn right to left.
-        const double rz = rnd_.sample01();
-        const double ry = rnd_.sample01();
-        const double rx = rnd_.sample01();
+        const double rz = u01();
+        const double ry = u01();
+        const double rx = u01();
         U = D3{U.x * (0.8 + 0.2 * rx), U.y * (0.8 + 0.2 * ry), U.z * (0.8 + 0.2 * rz)};
         Un = dot(U, nw);
         Ut = U - Un * nw;
@@ -816,11 +833,11 @@ void DsmcCloud::wallInteraction(DsmcParcel& p, label patch, label patchFace) {
     const DsmcConstProps& cP = constProps_[static_cast<std::size_t>(p.typeId)];
     // sqrt(kT/m)*(G1*tw1 + G2*tw2 - sqrt(-2 log(max(1 - r, VSMALL)))*nw):
     // GCC evaluates the operands right to left.
-    const double r = rnd_.sample01();
+    const double r = u01();
     const double g2 = gaussNormal();
     const double g1 = gaussNormal();
     U = std::sqrt(kBoltzmann * T / cP.mass) *
-        ((g1 * tw1 + g2 * tw2) - std::sqrt(-2.0 * std::log(std::max(1 - r, kVSmall))) * nw);
+        ((g1 * tw1 + g2 * tw2) - std::sqrt(-2.0 * std::log(std::max(1 - r, vSmall()))) * nw);
     const auto& bU = boundaryU_.patches[ps];
     U = U + D3{bU[3 * fs], bU[3 * fs + 1], bU[3 * fs + 2]};
     p.U = v3(U);
@@ -835,7 +852,7 @@ double DsmcCloud::sigmaTcR(const DsmcParcel& P, const DsmcParcel& Q) const {
     const double dPQ = 0.5 * (cp.d + cq.d);
     const double omegaPQ = 0.5 * (cp.omega + cq.omega);
     const double cR = mag(d3(P.U) - d3(Q.U));
-    if (cR < kVSmall) return 0;
+    if (cR < vSmall()) return 0;
     const double mP = cp.mass, mQ = cq.mass;
     const double mR = mP * mQ / (mP + mQ);
     const double sigmaTPQ = kPi * dPQ * dPQ * std::pow(2.0 * kBoltzmann * Tref_ / (mR * cR * cR), omegaPQ - 0.5) /
@@ -845,11 +862,11 @@ double DsmcCloud::sigmaTcR(const DsmcParcel& P, const DsmcParcel& Q) const {
 
 double DsmcCloud::energyRatio(double ChiA, double ChiB) {
     const double ChiAm1 = ChiA - 1, ChiBm1 = ChiB - 1;
-    if (ChiAm1 < kSmall && ChiBm1 < kSmall) return rnd_.sample01();
+    if (ChiAm1 < kSmall && ChiBm1 < kSmall) return u01();
     double ratio, P;
     do {
         P = 0;
-        ratio = rnd_.sample01();
+        ratio = u01();
         if (ChiAm1 < kSmall)
             P = 1.0 - std::pow(ratio, ChiB);
         else if (ChiBm1 < kSmall)
@@ -857,7 +874,7 @@ double DsmcCloud::energyRatio(double ChiA, double ChiB) {
         else
             P = std::pow((ChiAm1 + ChiBm1) * ratio / ChiAm1, ChiAm1) *
                 std::pow((ChiAm1 + ChiBm1) * (1 - ratio) / ChiBm1, ChiBm1);
-    } while (P < rnd_.sample01());
+    } while (P < u01());
     return ratio;
 }
 
@@ -883,18 +900,18 @@ void DsmcCloud::collide(DsmcParcel& P, DsmcParcel& Q) {
         const double cRsqr = dot(dU, dU);
         double availableEnergy = 0.5 * mR * cRsqr;
         const double ChiB = 2.5 - omegaPQ;
-        if (cp.iDof > 0 && inverseCollisionNumber > rnd_.sample01()) {
+        if (cp.iDof > 0 && inverseCollisionNumber > u01()) {
             availableEnergy += preEiP;
             if (cp.iDof == 2)
-                EiP = (1.0 - std::pow(rnd_.sample01(), 1.0 / ChiB)) * availableEnergy;
+                EiP = (1.0 - std::pow(u01(), 1.0 / ChiB)) * availableEnergy;
             else
                 EiP = energyRatio(0.5 * cp.iDof, ChiB) * availableEnergy;
             availableEnergy -= EiP;
         }
-        if (cq.iDof > 0 && inverseCollisionNumber > rnd_.sample01()) {
+        if (cq.iDof > 0 && inverseCollisionNumber > u01()) {
             availableEnergy += preEiQ;
             if (cq.iDof == 2)
-                EiQ = (1.0 - std::pow(rnd_.sample01(), 1.0 / ChiB)) * availableEnergy;
+                EiQ = (1.0 - std::pow(u01(), 1.0 / ChiB)) * availableEnergy;
             else
                 EiQ = energyRatio(0.5 * cq.iDof, ChiB) * availableEnergy;
             availableEnergy -= EiQ;
@@ -903,9 +920,9 @@ void DsmcCloud::collide(DsmcParcel& P, DsmcParcel& Q) {
         Q.Ei = static_cast<scalar>(EiQ);
         cR = std::sqrt(2.0 * availableEnergy / mR);
     }
-    const double cosTheta = 2.0 * rnd_.sample01() - 1.0;
+    const double cosTheta = 2.0 * u01() - 1.0;
     const double sinTheta = std::sqrt(1.0 - cosTheta * cosTheta);
-    const double phi = 2.0 * kPi * rnd_.sample01();
+    const double phi = 2.0 * kPi * u01();
     const D3 rel = cR * D3{cosTheta, sinTheta * std::cos(phi), sinTheta * std::sin(phi)};
     UP = Ucm + rel * mQ / (mP + mQ);
     UQ = Ucm - rel * mP / (mP + mQ);
@@ -961,7 +978,7 @@ void DsmcCloud::collisions(double deltaT) {
             DsmcParcel& Q = parcels_[cellParcels[static_cast<std::size_t>(candidateQ)]];
             const double s = sigmaTcR(P, Q);
             if (s > sigmaTcRMax_.cells[cs]) sigmaTcRMax_.cells[cs] = s;
-            if (s / sigmaTcRMax > rnd_.sample01()) {
+            if (s / sigmaTcRMax > u01()) {
                 collide(P, Q);
                 ++collisions;
             }
@@ -1049,15 +1066,19 @@ void DsmcCloud::readParcels(const std::string& timeDir) {
     const std::string dir = timeDir + "/lagrangian/" + name_;
     parcels_.clear();
     nextOrigId_ = 0;
-    if (!std::filesystem::exists(dir + "/coordinates")) {
-        if (std::filesystem::exists(dir + "/positions"))
+    // OpenFOAM 13 writes the barycentric coordinates as positions (class
+    // IOPosition) and no coordinates file.
+    std::string coordFile = dir + "/coordinates";
+    if (!std::filesystem::exists(coordFile)) {
+        if (!std::filesystem::exists(dir + "/positions")) return;
+        if (!positionsAreBarycentric(dir + "/positions"))
             io::refuse("lagrangianPositions",
                        dir + ": a cloud in the pre-v1706 positions format (no coordinates file)");
-        return;
+        coordFile = dir + "/positions";
     }
-    const auto tok = cloudListTokens(dir + "/coordinates");
+    const auto tok = cloudListTokens(coordFile);
     const auto n = static_cast<std::size_t>(std::stoll(tok.at(0)));
-    const auto co = readCloudNumbers(dir + "/coordinates", n, 7);
+    const auto co = readCloudNumbers(coordFile, n, 7);
     const auto U = readCloudNumbers(dir + "/U", n, 3);
     const auto Ei = readCloudNumbers(dir + "/Ei", n, 1);
     const auto tid = readCloudNumbers(dir + "/typeId", n, 1);
@@ -1108,8 +1129,13 @@ void DsmcCloud::write(const std::string& timeDir, int prec) const {
         oid.push_back(std::to_string(p.origId));
         opid.push_back(std::to_string(p.origProc));
     }
-    writeCloudList(out + "/positions", cls, loc, "positions", pos);
-    writeCloudList(out + "/coordinates", cls, loc, "coordinates", co);
+    if (of13_) {
+        // OpenFOAM 13: the barycentric coordinates are the positions.
+        writeCloudList(out + "/positions", "IOPosition", loc, "positions", co);
+    } else {
+        writeCloudList(out + "/positions", cls, loc, "positions", pos);
+        writeCloudList(out + "/coordinates", cls, loc, "coordinates", co);
+    }
     writeCloudList(out + "/U", "vectorField", loc, "U", U);
     writeCloudList(out + "/Ei", "scalarField", loc, "Ei", Ei);
     writeCloudList(out + "/typeId", "labelField", loc, "typeId", tid);

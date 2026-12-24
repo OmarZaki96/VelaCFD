@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_matrix.hpp"
 
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -9,6 +11,7 @@
 #include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/io/notices.hpp"
@@ -711,6 +714,46 @@ void FvMatrix<T>::setValues(const Array<scalar>& maskA, const Array<T>& valueA) 
 }
 
 template <class T>
+void FvMatrix<T>::setValuesFraction(const Array<scalar>& fractionA, const Array<T>& valueA, scalar alpha,
+                                    const scalar* ddtDiag) {
+    const FvView v = context().view();
+    const label nc = v.m.nCells;
+    const scalar rootSmall = std::sqrt(std::numeric_limits<double>::epsilon());
+    const scalar* fr = fractionA.data();
+    const T* val = valueA.data();
+    const scalar* dd = ddtDiag;
+    T* psi = psi_->internal().data();
+    T* src = source_.data();
+    scalar* D = A_.diag().data();
+    const scalar* lo = A_.asymmetric() ? A_.lower().data() : A_.upper().data();
+    Array<scalar> fullA(nc);
+    scalar* full = fullA.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar f = fr[c];
+            full[c] = (1 - rootSmall < f && f < 1 + rootSmall) ? scalar(1) : scalar(0);
+            if (full[c] != 0 || (-rootSmall < f && f < rootSmall)) return;
+            // Coupled faces of the cell: their diagonal share is minus the
+            // face's lower coefficient (see LduMatrix::negSumDiag).
+            scalar Dc = D[c];
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces) Dc += lo[fc];
+            }
+            scalar ddt = 0;
+            if (alpha > 0) ddt += (1 - alpha) * Dc;
+            if (dd) ddt += dd[c];
+            psi[c] = (1 - f) * psi[c] + f * val[c];
+            const scalar coeff = f / (1 - f) * (Dc - ddt);
+            D[c] += coeff;
+            src[c] += coeff * val[c];
+        });
+    Array<T> psiCopy(nc);
+    mem::copyBackendToBackend(psiCopy.data(), psi, sizeof(T) * static_cast<std::size_t>(nc));
+    setValues(fullA, psiCopy);
+}
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverControls& controls) {
     auto solver = linalg::makeSolver(controls);
     return solve(*solver);
@@ -750,6 +793,10 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
+    // solution altogether (the field, its boundary values included, stays
+    // as it is, and nothing is logged).
+    if (solver.controls().maxIter == 0) return {};
     const FvContext& ctx = context();
     if (const Overset* ov = ctx.overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {

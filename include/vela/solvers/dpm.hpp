@@ -45,6 +45,12 @@ public:
     void cloudSources();
     std::unique_ptr<fv::fvVectorMatrix> assembleUcEqn(bool finalOuter);
     void correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner);
+    // OpenFOAM 13 incompressibleDenseParticleFluid: the cloud drag as an
+    // implicit coefficient Dc and an explicit force Fd, with the face form
+    // phid = flux(Fd)/(Dcf + small).
+    void dragFields13();
+    void momentumPredictor13(fv::fvVectorMatrix& UcEqn, bool finalOuter);
+    void correctPressure13(fv::fvVectorMatrix& UcEqn, bool finalInner);
     void continuityErrorsDPM();
     // mesh.update() and the cloud's tracking geometry, point interpolation
     // and wall velocities on the moved mesh.
@@ -56,6 +62,12 @@ public:
 protected:
     void correctPhiContinuityErrors() override { continuityErrorsDPM(); }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override;
+    // OpenFOAM 13 cloud-function fields (<cloud>:alpha, <cloud>:massFlux,
+    // ...) as registered fields, refreshed after every evolve.
+    void updateCloudFunctionFields();
+    std::vector<std::unique_ptr<fv::volScalarField>> cloudFnCells_;
+    std::vector<std::unique_ptr<fv::surfaceScalarField>> cloudFnFaces_;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};
         return {};
@@ -95,6 +107,10 @@ private:
     std::unique_ptr<fv::surfaceScalarField> phicForces_;
     std::unique_ptr<fv::volScalarField> rAUc_;
     std::unique_ptr<fv::surfaceScalarField> rAUcf_;
+    bool of13_ = false;
+    std::unique_ptr<fv::volVectorField> Fd13_;
+    std::unique_ptr<fv::volScalarField> Dc13_;
+    std::unique_ptr<fv::surfaceScalarField> Dcf13_, phid13_;
     Array<scalar> V_;
 
     MeshGeometry polyGeometry_;

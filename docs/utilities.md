@@ -10,7 +10,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict without patch maps, clouds) |
-| `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
+| `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight; OpenFOAM 13 clouds) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
@@ -48,7 +48,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
-| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw) |
+| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw; OpenFOAM 13 `streamlines` from a line of seeds, vtk) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
@@ -625,8 +625,23 @@ relative to the working directory.
 Values equal only up to round-off are written as lists where OpenFOAM may
 write `uniform` (or the other way round); the numbers agree to round-off.
 
-Not supported yet (stop with `unsupported`): mapping without `-consistent`
-(system/mapFieldsDict `patchMap` and `cuttingPatches`), the `direct`,
+Without `-consistent`, only an empty `patchMap` and `cuttingPatches`
+(system/mapFieldsDict) with no volume field of the source in the target
+time are supported (OpenFOAM 13's hopperEmptying tutorial maps only its
+cloud this way).
+
+Clouds in OpenFOAM 13's format (barycentric `positions` of class
+IOPosition, no `coordinates` file) are mapped as OpenFOAM 13's
+mapFieldsPar does: each parcel goes to the first target cell that overlaps
+its source cell and holds it in one of its tets, is located from that
+cell's centre (tracking::locate) and keeps every lagrangian field
+(collision records included), written at the target's precision; an
+integer token in a scalar field is read as a label (`-0` becomes `0`). A
+parcel no overlapping target cell holds is refused (OpenFOAM drops it but
+still writes all its field values). Gate: `foundationHopper`.
+
+Not supported yet (stop with `unsupported`): a non-empty `patchMap` or
+`cuttingPatches` without `-consistent`, the `direct`,
 `mapNearest` and `correctedCellVolumeWeight` methods, other patch methods,
 regions, decomposed or coupled (cyclic, processor, mapped) patches, patch
 types other than calculated, fixedValue, zeroGradient, fixedGradient,
@@ -634,8 +649,8 @@ mixed, inletOutlet, outletInlet, noSlip, slip, movingWallVelocity, the
 wall functions (kqR, epsilon, omega, nutk, nutU, nutLowRe, nutUSpalding,
 v2, f) and constraint types, a target patch type that differs from the
 source's, patches that do not cover each other (OpenFOAM aborts or maps
-garbage), sphericalTensor fields, compressed field files and clouds
-(pass `-noLagrangian`). `-subtract` on a case with empty patches fails as
+garbage), sphericalTensor fields, compressed field files and clouds in the v1912
+format (pass `-noLagrangian`). `-subtract` on a case with empty patches fails as
 in v1912 (it maps the empty patch's missing values).
 
 The `mapFieldsPar` section of `tests/utilities/mesh_conversion_validation.sh`

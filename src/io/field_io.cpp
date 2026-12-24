@@ -364,7 +364,10 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                     for (std::size_t j = 0; j < p.value.size(); ++j)
                         p.value[j] += refLevel[j % static_cast<std::size_t>(f.nComponents)];
                 // Fields on empty patches have no values ("nonuniform 0()").
+                // (OpenFOAM 13's nonConformalCyclic patches have no poly
+                // faces: their values are those of the stitched faces.)
                 if (patchSizes && i < patchSizes->size() && !p.valueUniform && p.type != "empty" &&
+                    pi.type != "nonConformalCyclic" && pi.type != "nonConformalError" &&
                     p.value.size() !=
                         static_cast<std::size_t>((*patchSizes)[i]) * static_cast<std::size_t>(f.nComponents)) {
                     throw ParseError(ctx + ": boundaryField/" + pi.name + "/value has " +

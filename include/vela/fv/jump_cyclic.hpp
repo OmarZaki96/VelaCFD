@@ -33,7 +33,23 @@ public:
     // fanPressureJump: OpenFOAM Foundation's fan, the jump a function of the
     // total volumetric flow rate (fanCurve) or, as `fan`, of the face
     // velocity (jumpTable); negative jumps clip to zero.
-    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump, fanPressureJump };
+    //
+    // prghCyclicPressure (OpenFOAM 13): the p_rgh jump of a periodic pipe
+    // with buoyancy. Each side has its own jump, computed from the pressure
+    // solution: seen from patch P the neighbour value is psi_nbr + jump_P,
+    //   jump_P = (rho_P - rhoInf)(ghf_N - ghf_P)
+    //          + (phiHbyA_P/rAUf_P/|Sf_P| + phiHbyA_N/rAUf_N/|Sf_N|) w_P/deltaCoeffs_P
+    // with rho, rhoInf of the owner patch and the p_rgh snGrad scheme's
+    // delta coefficients. The owner object handles both sides.
+    enum class Kind {
+        fixedJump,
+        uniformJump,
+        fan,
+        porousBafflePressure,
+        energyJump,
+        fanPressureJump,
+        prghCyclicPressure
+    };
     // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
     // uniformJump kinds): the neighbour side's jump is the owner's jump
     // interpolated with the AMI weights.
@@ -64,8 +80,14 @@ public:
     // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
     void refreshNeighbourJump() { updateNeighbourJump(); }
     bool ami() const { return ami_; }
+    // prghCyclicPressure: the owner takes over the neighbour side's jump
+    // read from its file (`jump`), once both conditions exist.
+    void adoptNeighbourJump(const JumpCyclicPatchField& nbr);
 
 private:
+    // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
+    bool perSide() const { return ami_ || kind_ == Kind::prghCyclicPressure; }
+    void updatePrghJump();
     // Per-face host values of the flux, divided by the face area (and the
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
@@ -77,6 +99,9 @@ private:
     bool ami_ = false;
     bool owner_ = false;
     label nbrSize_ = 0;
+    // Coupled faces of this side: the patch size, or the stitched faces of
+    // an OpenFOAM 13 nonConformalCyclic patch.
+    label nFaces_ = 0;
     // AMI: per neighbour face, CSR over the owner faces it interpolates.
     std::vector<label> nbrOffsets_, nbrFaces_;
     std::vector<scalar> nbrWeights_;
@@ -84,9 +109,16 @@ private:
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
     Array<scalar> jump_;
+    // Owner: the pair's coupled faces grouped by their cell (CSR, faces in
+    // patch order), so that a cell with several faces sums its jump terms
+    // in order and without write races. A: this side, B: the neighbour's.
+    Array<label> cellsA_, offA_, idxA_, cellsB_, offB_, idxB_;
     std::unique_ptr<Function1<scalar>> table_;  // jumpTable (uniformJump, fan)
     std::unique_ptr<Function1<scalar>> D_, I_;  // porousBafflePressure
     double length_ = 0;
+    double rhoInf_ = 0;             // prghCyclicPressure (owner)
+    std::vector<scalar> fileJump_;  // prghCyclicPressure: the file's `jump` (neighbour side)
+    std::string fieldName_;
     std::string phiName_ = "phi", rhoName_ = "rho";
     bool uniformJump_ = false, nonDimensional_ = false;
     bool fanCurve_ = false, reverse_ = false;  // fanPressureJump
@@ -122,9 +154,11 @@ private:
     bool owner_ = false;
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
+    // Owner only: the pair's faces grouped by cell (see JumpCyclicPatchField).
+    Array<label> cellsA_, offA_, idxA_, cellsB_, offB_, idxB_;
     Array<Vec3> jump_;
-    std::unique_ptr<Function1<Vec3>> table_;   // uniformJump
-    std::unique_ptr<Function1<scalar>> rpm_;   // swirlFanVelocity
+    std::unique_ptr<Function1<Vec3>> table_;  // uniformJump
+    std::unique_ptr<Function1<scalar>> rpm_;  // swirlFanVelocity
     std::string phiName_ = "phi", pName_ = "p", rhoName_ = "rho";
     Vec3 origin_{};
     double rEff_ = 0, fanEff_ = 1, rInner_ = 0, rOuter_ = 0;

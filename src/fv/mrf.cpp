@@ -120,6 +120,7 @@ const MRFZoneList*& activeMrfStore() {
 const MRFZoneList* activeMrfZones() { return activeMrfStore(); }
 
 MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
+    subtractOnWalls_ = io::foundationDialect();
     if (!read) return;
     const fs::path file = fs::path(host.dir("constant")) / "MRFProperties";
     if (!fs::exists(file)) {
@@ -333,7 +334,7 @@ void MRFZoneList::makeRelative(surfaceScalarField& phi) const {
     for (const auto& z : zones_) {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
-        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
     }
 }
@@ -352,7 +353,7 @@ void MRFZoneList::makeRelative(const surfaceScalarField& rhof, surfaceScalarFiel
     for (const auto& z : zones_) {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false, r);
-        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true, r);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_, r);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false, r);
     }
 }
@@ -363,7 +364,7 @@ void MRFZoneList::makeRelativeBoundary(Array<scalar>& phiB) const {
     scalar* p = phiB.data();
     for (const auto& z : zones_) {
         const Vec3 Om = z->Omega(t);
-        relativeKernel(m, p, m.nInternalFaces, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, m.nInternalFaces, z->includedFaces, Om, z->origin, !subtractOnWalls_);
         relativeKernel(m, p, m.nInternalFaces, z->excludedFaces, Om, z->origin, false);
     }
 }
@@ -385,7 +386,7 @@ void MRFZoneList::makeRelative(Array<scalar>& phi) const {
     for (const auto& z : zones_) {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
-        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
     }
 }

@@ -20,6 +20,58 @@
 
 namespace vela::fv {
 
+namespace {
+
+// A sampleDatabase coupling: what this side keeps to send and what the
+// last exchange brought from the neighbour (empty: nothing yet).
+struct DatabaseLink {
+    int peer = -1, tag = 0;
+    std::vector<double> pending, received;
+};
+
+std::vector<DatabaseLink*>& databaseLinks() {
+    static std::vector<DatabaseLink*> links;
+    return links;
+}
+
+}  // namespace
+
+// One message per neighbour world (in rank order): every link's tag, size
+// and kept values. A link takes what the neighbour kept under its own tag
+// (the coupling of the same two patches and field); a tag the neighbour
+// does not have (v2412: a field it does not store, such as T.water beside a
+// solid's T) leaves the link without values, as before.
+void syncMappedDatabases() {
+    constexpr int kDatabaseTag = 20990;
+    std::vector<int> peers;
+    for (const DatabaseLink* l : databaseLinks()) peers.push_back(l->peer);
+    std::sort(peers.begin(), peers.end());
+    peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
+    for (const int peer : peers) {
+        std::vector<double> send;
+        for (const DatabaseLink* l : databaseLinks()) {
+            if (l->peer != peer) continue;
+            send.push_back(double(l->tag));
+            send.push_back(double(l->pending.size()));
+            send.insert(send.end(), l->pending.begin(), l->pending.end());
+        }
+        const std::vector<double> recv = parallel::interWorldSwap(peer, kDatabaseTag, send);
+        for (DatabaseLink* l : databaseLinks()) {
+            if (l->peer != peer) continue;
+            for (std::size_t at = 0; at + 1 < recv.size();) {
+                const auto n = static_cast<std::size_t>(recv[at + 1]);
+                if (at + 2 + n > recv.size()) throw std::runtime_error("syncObjects: truncated database message");
+                if (static_cast<int>(recv[at]) == l->tag) {
+                    l->received.assign(recv.begin() + static_cast<std::ptrdiff_t>(at + 2),
+                                       recv.begin() + static_cast<std::ptrdiff_t>(at + 2 + n));
+                    break;
+                }
+                at += 2 + n;
+            }
+        }
+    }
+}
+
 template <class T>
 struct MappedMixedFieldPatchField<T>::State {
     std::string where, fieldName, sampleWorld, samplePatch;
@@ -32,6 +84,12 @@ struct MappedMixedFieldPatchField<T>::State {
     std::vector<scalar> myDelta;  // this patch's deltaCoeffs (static mesh)
     Array<T> nbrValue;            // interpolated neighbour values (device)
     Array<scalar> fraction;       // valueFraction (device)
+    std::unique_ptr<DatabaseLink> link;  // sampleDatabase true
+    ~State() {
+        if (!link) return;
+        auto& l = databaseLinks();
+        l.erase(std::remove(l.begin(), l.end(), link.get()), l.end());
+    }
 };
 
 namespace {
@@ -84,35 +142,6 @@ std::vector<std::vector<Vec3>> unpackPatch(const std::vector<double>& in, const 
         faces.push_back(std::move(pts));
     }
     return faces;
-}
-
-Vec3 polygonCentre(const std::vector<Vec3>& p) {
-    Vec3 c{0, 0, 0};
-    for (const Vec3& x : p) c += x;
-    return c / scalar(p.size());
-}
-
-Vec3 polygonArea(const std::vector<Vec3>& p) {
-    Vec3 s{0, 0, 0};
-    const Vec3 c = polygonCentre(p);
-    for (std::size_t k = 0; k < p.size(); ++k) s += 0.5 * cross(p[k] - c, p[(k + 1) % p.size()] - c);
-    return s;
-}
-
-scalar boxGap(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
-    Vec3 alo = a[0], ahi = a[0], blo = b[0], bhi = b[0];
-    for (const Vec3& x : a) {
-        alo = Vec3{std::min(alo.x, x.x), std::min(alo.y, x.y), std::min(alo.z, x.z)};
-        ahi = Vec3{std::max(ahi.x, x.x), std::max(ahi.y, x.y), std::max(ahi.z, x.z)};
-    }
-    for (const Vec3& x : b) {
-        blo = Vec3{std::min(blo.x, x.x), std::min(blo.y, x.y), std::min(blo.z, x.z)};
-        bhi = Vec3{std::max(bhi.x, x.x), std::max(bhi.y, x.y), std::max(bhi.z, x.z)};
-    }
-    const scalar gx = std::max(blo.x - ahi.x, alo.x - bhi.x);
-    const scalar gy = std::max(blo.y - ahi.y, alo.y - bhi.y);
-    const scalar gz = std::max(blo.z - ahi.z, alo.z - bhi.z);
-    return std::max(gx, std::max(gy, gz));
 }
 
 // The spec with value and the mixed entries, all required (as v2412).
@@ -189,14 +218,17 @@ MappedMixedFieldPatchField<T>::MappedMixedFieldPatchField(const FvContext& ctx, 
     if (offsetMode != "uniform" || offset.x != 0 || offset.y != 0 || offset.z != 0) {
         io::refuse("mappedMixedField", s.where + ": a non-zero offset is not supported");
     }
-    if (database) {
-        io::refuse("mappedMixedField", s.where + ": sampleDatabase (exchange through syncObjects) is not supported");
-    }
     s.peer = parallel::worldLeader(s.sampleWorld);
     if (s.peer < 0) {
         throw std::runtime_error(s.where + ": no process of world " + s.sampleWorld + " was started");
     }
     s.tag = couplingTag(parallel::worldName() + ":" + patch, s.sampleWorld + ":" + s.samplePatch, s.fieldName);
+    if (database) {
+        s.link = std::make_unique<DatabaseLink>();
+        s.link->peer = s.peer;
+        s.link->tag = s.tag;  // after connect()'s swap, in order
+        databaseLinks().push_back(s.link.get());
+    }
     s.nbrValue = Array<T>(static_cast<std::size_t>(this->size_));
     s.fraction = Array<scalar>(static_cast<std::size_t>(this->size_));
 }
@@ -217,32 +249,23 @@ void MappedMixedFieldPatchField<T>::connect() {
     std::vector<double> mine = packPatch(*mesh, p);
     const std::vector<double> theirs = parallel::interWorldSwap(s.peer, s.tag, mine);
     const std::vector<std::vector<Vec3>> nbr = unpackPatch(theirs, s.where);
-    s.offsets.assign(1, 0);
+    std::vector<std::vector<Vec3>> mineFaces;
     for (label i = 0; i < p.size; ++i) {
         const label f = p.start + i;
         std::vector<Vec3> poly;
         for (label k = 0; k < mesh->faceSize(f); ++k) poly.push_back(mesh->points[mesh->face(f)[k]]);
-        const Vec3 o = polygonCentre(poly);
-        const Vec3 a = polygonArea(poly);
-        const Vec3 n = a / mag(a);
-        const scalar tol = 1e-6 * std::sqrt(mag(a));
-        double sum = 0;
-        const std::size_t first = s.weights.size();
-        for (std::size_t j = 0; j < nbr.size(); ++j) {
-            if (boxGap(poly, nbr[j]) > tol) continue;
-            const double w = polygonOverlapArea(poly, nbr[j], o, n);
-            if (w <= 0) continue;
-            s.faces.push_back(static_cast<label>(j));
-            s.weights.push_back(w);
-            sum += w;
-        }
-        if (sum <= 0) {
+        mineFaces.push_back(std::move(poly));
+    }
+    FaceAreaWeights w = faceAreaWeights(mineFaces, nbr);
+    for (label i = 0; i < p.size; ++i) {
+        if (w.offsets[static_cast<std::size_t>(i)] == w.offsets[static_cast<std::size_t>(i) + 1]) {
             throw std::runtime_error(s.where + ": face " + std::to_string(i) + " does not overlap patch " +
                                      s.samplePatch + " of world " + s.sampleWorld);
         }
-        for (std::size_t k = first; k < s.weights.size(); ++k) s.weights[k] /= sum;
-        s.offsets.push_back(static_cast<label>(s.faces.size()));
     }
+    s.offsets = std::move(w.offsets);
+    s.faces = std::move(w.faces);
+    s.weights = std::move(w.weights);
     s.myDelta.resize(static_cast<std::size_t>(this->size_));
     if (this->size_ > 0) {
         mem::copyBackendToHost(s.myDelta.data(), this->ctx_.mesh().view().deltaCoeffs + this->start_,
@@ -276,11 +299,25 @@ void MappedMixedFieldPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         for (int k = 0; k < NC; ++k) send.push_back(double(c[k]));
         send.push_back(double(s.myDelta[static_cast<std::size_t>(i)]));
     }
-    const std::vector<double> recv = parallel::interWorldSwap(s.peer, s.tag, send);
+    std::vector<double> recv;
+    if (s.link) {
+        // The database: keep these values for the next exchange; without a
+        // neighbour's values yet the own ones stand in (v2412 leaves the
+        // sent field as it is), valueFraction 0.5.
+        s.link->pending = send;
+        recv = s.link->received;
+    } else {
+        recv = parallel::interWorldSwap(s.peer, s.tag, send);
+    }
     const std::size_t nn = recv.size() / (NC + 1);
     std::vector<T> value(static_cast<std::size_t>(n));
     std::vector<scalar> fraction(static_cast<std::size_t>(n));
     for (label i = 0; i < n; ++i) {
+        if (recv.empty()) {
+            value[static_cast<std::size_t>(i)] = mine[static_cast<std::size_t>(i)];
+            fraction[static_cast<std::size_t>(i)] = scalar(0.5);
+            continue;
+        }
         double v[NC] = {};
         double nbrDelta = 0;
         for (label k = s.offsets[i]; k < s.offsets[i + 1]; ++k) {
@@ -299,6 +336,183 @@ void MappedMixedFieldPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         mem::copyHostToBackend(s.nbrValue.data(), value.data(), value.size() * sizeof(T));
         mem::copyHostToBackend(s.fraction.data(), fraction.data(), fraction.size() * sizeof(scalar));
         setMixedCoeffs(n, static_cast<const T*>(s.nbrValue.data()), static_cast<const scalar*>(s.fraction.data()),
+                       this->refValue().data(), this->refGrad().data(), this->valueFraction().data());
+    }
+}
+
+// ----------------------------------------- WorldCoupledTemperaturePatchField
+
+bool mapsToOtherWorld(const FvContext& ctx, label patchi) {
+    const PatchMapping& mp = ctx.patches()[static_cast<std::size_t>(patchi)].mapping;
+    return !mp.sampleWorld.empty() && mp.sampleWorld != parallel::worldName();
+}
+
+struct WorldCoupledTemperaturePatchField::State {
+    std::string where;
+    int peer = -1, tag = 0;
+    std::vector<Vec3> Cf;              // face centres (static mesh)
+    std::vector<label> nearest;        // neighbour face of each face
+    std::vector<scalar> myDelta;       // deltaCoeffs (static mesh)
+    std::size_t nbrSize = 0;           // neighbour faces of `nearest`
+    Array<scalar> refValue, fraction;  // device staging
+    std::unique_ptr<DatabaseLink> link;
+    ~State() {
+        if (!link) return;
+        auto& l = databaseLinks();
+        l.erase(std::remove(l.begin(), l.end(), link.get()), l.end());
+    }
+};
+
+namespace {
+
+PatchFieldSpec<scalar> worldCoupledSpec(PatchFieldSpec<scalar> spec) {
+    // As OpenFOAM's constructor without refValue: the value, zero gradient,
+    // value fraction 1 until the first update.
+    if (spec.refValue.empty()) {
+        spec.refValue = spec.value.empty() ? std::vector<scalar>(1, scalar(0)) : spec.value;
+        spec.refGradient = {scalar(0)};
+        spec.valueFraction = {scalar(1)};
+    }
+    return spec;
+}
+
+}  // namespace
+
+WorldCoupledTemperaturePatchField::WorldCoupledTemperaturePatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec,
+                                                                     const std::string& type)
+    : MixedPatchField<scalar>(ctx, patchi, MixedPatchField<scalar>::Kind::mixed, worldCoupledSpec(spec), type),
+      s_(std::make_unique<State>()) {
+    State& s = *s_;
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    const PatchMapping& mp = p.mapping;
+    s.where = "patch " + p.name + " (" + type + " to world " + mp.sampleWorld + ")";
+    if (!spec.dict) throw std::runtime_error(s.where + ": needs its boundaryField entry");
+    const io::Dictionary& d = *spec.dict;
+    (void)d.findEntry("Tnbr");  // the neighbour sends its own temperature
+    const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+    if (km != "fluidThermo" && km != "solidThermo")
+        io::refuse("coupledTemperature", s.where + ": kappaMethod " + km + " (fluidThermo, solidThermo supported)");
+    for (const char* key : {"qr", "qrNbr"}) {
+        const std::string q = d.getOrDefault<std::string>(key, "none");
+        if (q != "none") io::refuse("coupledTemperature", s.where + ": " + key + " " + q + " (none is supported)");
+    }
+    for (const char* key : {"thicknessLayers", "kappaLayers", "thicknessLayer", "kappaLayer"})
+        if (d.found(key)) io::refuse("coupledTemperature", s.where + ": contact layers between worlds");
+    if (d.getOrDefault<bool>("thermalInertia", false))
+        throw std::runtime_error(s.where + ": thermalInertia is not supported with multi-world (as OpenFOAM)");
+    if (d.getOrDefault<bool>("useImplicit", false))
+        io::refuse("coupledTemperature", s.where + ": useImplicit between worlds");
+    if (d.getOrDefault<bool>("verbose", false)) io::refuse("coupledTemperature", s.where + ": verbose true");
+    for (const char* key : {"value", "kappa", "alphaAni", "alpha"}) (void)d.findEntry(key);
+    if (!parallel::multiWorld()) {
+        io::refuse("coupledTemperature", s.where +
+                                             ": needs a multi-world run (mpirun -app, each case with "
+                                             "-world <name>)");
+    }
+    if (parallel::active()) io::refuse("coupledTemperature", s.where + ": decomposed worlds (-world with -parallel)");
+    if (mp.sampleMode != "nearestPatchFace")
+        io::refuse("coupledTemperature",
+                   s.where + ": sampleMode " + mp.sampleMode + " (nearestPatchFace is supported)");
+    if (mp.offsetMode == "nonuniform" || mag(mp.offset) > 0 || mp.distance != 0)
+        io::refuse("mappedOffset", s.where + ": offsets between worlds are not supported");
+    if (!mp.sampleRegion.empty() && mp.sampleRegion != "region0")
+        io::refuse("coupledTemperature", s.where + ": sampleRegion " + mp.sampleRegion + " (region0 only)");
+    if (mp.samplePatch.empty()) throw std::runtime_error(s.where + ": samplePatch is needed");
+    s.peer = parallel::worldLeader(mp.sampleWorld);
+    if (s.peer < 0) throw std::runtime_error(s.where + ": no process of world " + mp.sampleWorld + " was started");
+    s.tag = couplingTag(parallel::worldName() + ":" + p.name, mp.sampleWorld + ":" + mp.samplePatch, spec.fieldName);
+    // This side's face centres go with its values; the neighbour's face
+    // nearest to each face centre is found from the first values received.
+    const label n = size_;
+    s.Cf.resize(static_cast<std::size_t>(n));
+    s.myDelta.resize(static_cast<std::size_t>(n));
+    if (n > 0) {
+        mem::copyBackendToHost(s.Cf.data(), ctx.mesh().view().Cf + start_, s.Cf.size() * sizeof(Vec3));
+        mem::copyBackendToHost(s.myDelta.data(), ctx.mesh().view().deltaCoeffs + start_,
+                               s.myDelta.size() * sizeof(scalar));
+    }
+    if (!mp.sampleDatabase)
+        io::refuse("coupledTemperature", s.where +
+                                             ": sampleDatabase false between worlds (sampleDatabase true "
+                                             "with a syncObjects function object is supported)");
+    s.link = std::make_unique<DatabaseLink>();
+    s.link->peer = s.peer;
+    s.link->tag = s.tag;
+    databaseLinks().push_back(s.link.get());
+    s.refValue = Array<scalar>(static_cast<std::size_t>(n));
+    s.fraction = Array<scalar>(static_cast<std::size_t>(n));
+}
+
+WorldCoupledTemperaturePatchField::~WorldCoupledTemperaturePatchField() = default;
+
+void WorldCoupledTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    State& s = *s_;
+    if (!args.internal || !args.boundary) {
+        this->clearUpdated();
+        return;
+    }
+    const auto& fn = ctx_.registry().boundaryKappaEff();
+    if (!fn) throw std::runtime_error(s.where + ": this solver does not provide the wall conductivity");
+    const label n = size_;
+    std::vector<scalar> Tc(static_cast<std::size_t>(n)), Tp(static_cast<std::size_t>(n)),
+        kappa(static_cast<std::size_t>(n));
+    if (n > 0) {
+        Array<scalar> tc(static_cast<std::size_t>(n));
+        gatherPatchInternal(ctx_.mesh().view(), start_, n, static_cast<const scalar*>(args.internal), tc.data());
+        Tc = tc.toHost();
+        mem::copyBackendToHost(Tp.data(), static_cast<const scalar*>(args.boundary) + bstart_,
+                               Tp.size() * sizeof(scalar));
+        const Array<scalar> ke = fn();
+        mem::copyBackendToHost(kappa.data(), ke.data() + bstart_, kappa.size() * sizeof(scalar));
+    }
+    // Per face: Tc, Tp, kappa*deltaCoeffs and the face centre.
+    constexpr std::size_t W = 6;
+    std::vector<double> send;
+    send.reserve(static_cast<std::size_t>(n) * W);
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        const Vec3& c = s.Cf[k];
+        send.insert(send.end(), {double(Tc[k]), double(Tp[k]), double(kappa[k] * s.myDelta[k]), double(c.x),
+                                 double(c.y), double(c.z)});
+    }
+    s.link->pending = send;
+    const std::vector<double>& recv = s.link->received;
+    if (!recv.empty() && recv.size() / W != s.nbrSize) {
+        s.nbrSize = recv.size() / W;
+        s.nearest.assign(static_cast<std::size_t>(n), 0);
+        for (label i = 0; i < n; ++i) {
+            const Vec3& c = s.Cf[static_cast<std::size_t>(i)];
+            double best = -1;
+            for (std::size_t j = 0; j < s.nbrSize; ++j) {
+                const double dx = recv[W * j + 3] - c.x, dy = recv[W * j + 4] - c.y, dz = recv[W * j + 5] - c.z;
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (best < 0 || d2 < best) {
+                    best = d2;
+                    s.nearest[static_cast<std::size_t>(i)] = static_cast<label>(j);
+                }
+            }
+        }
+    }
+    // OpenFOAM's GREAT of the build's scalar.
+    const scalar great = sizeof(scalar) == sizeof(double) ? scalar(1e15) : scalar(1e6);
+    std::vector<scalar> rv(static_cast<std::size_t>(n)), vf(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        scalar TcNbr = Tc[k], KDeltaNbr = kappa[k] * s.myDelta[k];  // nothing received: own values
+        if (!recv.empty()) {
+            const auto j = static_cast<std::size_t>(s.nearest[k]);
+            TcNbr = scalar(recv[W * j]);
+            KDeltaNbr = scalar(recv[W * j + 2]);
+        }
+        const scalar alpha = kappa[k] * (1 + KDeltaNbr / great) * s.myDelta[k];
+        vf[k] = KDeltaNbr / (KDeltaNbr + alpha);
+        rv[k] = TcNbr;
+    }
+    if (n > 0) {
+        mem::copyHostToBackend(s.refValue.data(), rv.data(), rv.size() * sizeof(scalar));
+        mem::copyHostToBackend(s.fraction.data(), vf.data(), vf.size() * sizeof(scalar));
+        setMixedCoeffs(n, static_cast<const scalar*>(s.refValue.data()), static_cast<const scalar*>(s.fraction.data()),
                        this->refValue().data(), this->refGrad().data(), this->valueFraction().data());
     }
 }

@@ -8,12 +8,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/schemes.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -79,8 +81,11 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
             io::refuse("combustionModel", "combustionModel " + chem.combustionModel +
                                               (chem.combustionModel == "EDC" ? " v2016" : "") +
                                               " with the chemistry off");
-        // OpenFOAM names it by the model's template type name.
-        const std::string tn = chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
+        // OpenFOAM names it by the model's template type name (OpenFOAM 13:
+        // the model's name).
+        const std::string tn = chem.of13
+                                   ? chem.combustionModel
+                                   : chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
         kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
     } else if (!chem.inactiveCombustionModel.empty()) {
         // Inactive model: v1912 still writes its kappa (zero everywhere).
@@ -104,7 +109,11 @@ void CompressibleSolver::setupQdot() {
 
 void CompressibleSolver::addSpeciesWriteData(std::vector<io::FieldData>& data) const {
     if (!Qdot_) return;
-    data.push_back(QdotFromFile_ ? toFieldData(*Qdot_, QdotData_) : toFieldData(*Qdot_, dimensions(1, -1, -3)));
+    // OpenFOAM 13 keeps Qdot a temporary (written only when read).
+    if (QdotFromFile_)
+        data.push_back(toFieldData(*Qdot_, QdotData_));
+    else if (!chem_.of13)
+        data.push_back(toFieldData(*Qdot_, dimensions(1, -1, -3)));
     if (kappa_) data.push_back(toFieldData(*kappa_, dimensions(0, 0, 0)));
 }
 
@@ -155,12 +164,13 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     const scalar* cb = thermoCpBoundary_.data();
     const scalar* ac = thermo_->alpha().internal().data();
     const scalar* ab = thermo_->alpha().boundary().data();
-    const scalar* tc = alphat_->internal().data();
-    const scalar* tb = alphat_->boundary().data();
+    // Laminar (Fourier): kappa = Cp alpha.
+    const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+    const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
     scalar* oc = kEff.internal().data();
     scalar* ob = kEff.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + tb[b]); });
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + (tc ? tc[c] : scalar(0))); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
     kEff.updateGhosts();
     const fv::volScalarField lapT =
         fv::fvc::laplacian(kEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), schemes_.grad("grad(T)"));
@@ -178,7 +188,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
     // laplacian, implicit, less itself applied to the current he.
     {
-        const fv::volScalarField alphaEff = thermo_->alphaEff(*alphat_);
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         fv::LaplacianScheme unc;
         unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
         const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
@@ -188,7 +198,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     }
     // - fvc::div(interpolate(DEff) hGradY magSf).
     const label n = thermo_->nSpecies();
-    if (n == 0) return;
+    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
     const FvMeshView& mv = v.m;
     Array<scalar> hGradY(nf);
     {
@@ -332,7 +342,12 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     }
     for (label i = 0; i < n; ++i) {
         // (v1912: composition.active(i), false for TDAC's inactive species)
-        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) {
+            // OpenFOAM 13 evaluates the conditions of the species it does
+            // not solve (Yi.correctBoundaryConditions(), in specie order).
+            if (io::foundationDialect()) thermo_->Y(i).correctBoundaryConditions();
+            continue;
+        }
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
@@ -353,7 +368,9 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
         fvOptions_->constrain(eqn);
-        logSolve(eqn.solve(linearSolver("Yi")));
+        // OpenFOAM 13: YiEqn.solve("Yi") takes YiFinal in the final outer
+        // corrector; v1912 always "Yi".
+        logSolve(eqn.solve(linearSolver(finalIter && io::foundationDialect() ? "YiFinal" : "Yi")));
         fvOptions_->correct(Yi);
         // Yi.max(0); Yt += Yi
         scalar* yc = Yi.internal().data();
@@ -432,6 +449,10 @@ void CompressibleSolver::correctReaction() {
                 }
             });
         if (chemistry_) chemistry_->solve(tauStar.data());
+    } else if (chem_.of13) {
+        correctReaction13();
+        profileMark("chemistry");
+        return;
     } else {
         if (lts_) {
             // laminar::correct with localEuler: the cell's 1/rDeltaT, capped
@@ -477,6 +498,70 @@ void CompressibleSolver::correctReaction() {
     chemistry_->Qdot(q);
     if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
     profileMark("chemistry");
+}
+
+void CompressibleSolver::correctReaction13() {
+    // OpenFOAM 13's laminar::correct integrates the chemistry once per time
+    // step (the first call), from the old-time state, over
+    // min(deltaT, maxIntegrationTime); PaSR::correct then sets kappa from
+    // tc and nuEff = nut + mu/rho (the thermo's density).
+    const label nc = ctx_->nCells();
+    const scalar small = std::numeric_limits<scalar>::epsilon();  // OpenFOAM 13 small
+    const bool solveNow = chemistryTimeIndex_ != time_->timeIndex();
+    if (chemistry_ && solveNow) {
+        chemistryTimeIndex_ = time_->timeIndex();
+        rho0_.ensure0(rho_->internal(), rho_->boundary());
+        const fv::volScalarField& pf = buoyant_ ? *pt_ : *p_;
+        TimeLevels<scalar>& pl = ptLevels();
+        pl.ensure0(pf.internal(), pf.boundary());
+        const scalar mt = chem_.maxIntegrationTime >= 0 ? static_cast<scalar>(chem_.maxIntegrationTime)
+                                                        : std::numeric_limits<scalar>::max() / 10;
+        if (lts_) {
+            Array<scalar> dtc(nc);
+            scalar* o = dtc.data();
+            const scalar* rd = rDeltaT_.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label i) {
+                    const scalar t = scalar(1) / rd[i];
+                    o[i] = t < mt ? t : mt;
+                });
+            chemistry_->solveFoundation(0, dtc.data(), rho0_.c0.data(), pl.c0.data());
+        } else {
+            const scalar dt = static_cast<scalar>(time_->deltaT());
+            chemistry_->solveFoundation(dt < mt ? dt : mt, nullptr, rho0_.c0.data(), pl.c0.data());
+        }
+    }
+    scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
+    if (kap && chem_.combustionModel == "PaSR") {
+        const scalar* eps = turbulence_->findField("epsilon")->internal().data();
+        const fv::volScalarField* nut = turbulence_->findField("nut");
+        const scalar* tn = nut ? nut->internal().data() : nullptr;
+        const fv::volScalarField* nuLam = laminarViscosityField();
+        fv::volScalarField nuRho(*ctx_, "nu", scalar(0), "calculated");
+        if (!nuLam) {
+            const scalar* mu = thermo_->mu().internal().data();
+            const scalar* rhoS = rho_->internal().data();
+            scalar* o = nuRho.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label i) { o[i] = mu[i] / rhoS[i]; });
+            nuLam = &nuRho;
+        }
+        const scalar* nl = nuLam->internal().data();
+        Array<scalar> tc(nc);
+        chemistry_->tc(tc.data());
+        const scalar* ptc = tc.data();
+        const scalar Cmix = chem_.Cmix;
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar nuEff = tn ? tn[i] + nl[i] : nl[i];
+                scalar a = nuEff / (eps[i] + small);
+                a = a > 0 ? a : scalar(0);
+                const scalar tk = Cmix * std::sqrt(a);
+                kap[i] = tk > small ? ptc[i] / (ptc[i] + tk) : scalar(1);
+            });
+    }
+    scalar* q = Qdot_->internal().data();
+    chemistry_->Qdot(q);
+    if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
 }
 
 void CompressibleSolver::correctDiffusionMulticomponent() {

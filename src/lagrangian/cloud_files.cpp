@@ -5,8 +5,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -54,10 +56,10 @@ void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string
 }
 
 void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
-                    const std::vector<std::string>& items) {
+                    const std::vector<std::string>& items, bool allowUniform) {
     std::ofstream os(path);
     writeFoamHeader(os, cls, loc, obj);
-    bool uniform = items.size() > 1;
+    bool uniform = allowUniform && items.size() > 1;
     for (std::size_t k = 1; uniform && k < items.size(); ++k) uniform = items[k] == items[0];
     if (uniform) {
         os << items.size() << "{" << items[0] << "}\n";
@@ -141,6 +143,14 @@ double readOfScalar(const std::string& t) {
         t.size() < 10)
         return static_cast<double>(std::stoll(t));
     std::size_t used = 0;
+    // OpenFOAM 13 reads with strtod (v1912: strtold, then rounded to
+    // double, which can differ in the last bit).
+    if (io::foundationDialect()) {
+        char* end = nullptr;
+        const double d = std::strtod(t.c_str(), &end);
+        if (t.empty() || end != t.c_str() + t.size()) throw std::runtime_error("bad number '" + t + "'");
+        return d;
+    }
     const long double v = std::stold(t, &used);
     if (used != t.size()) throw std::runtime_error("bad number '" + t + "'");
     return static_cast<double>(v);
@@ -174,6 +184,60 @@ std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int
     }
     if (out.size() != want) throw std::runtime_error(path + ": cannot read the list");
     return out;
+}
+
+TrackState locate13(const TrackMesh& mesh, const TrackMeshView& movingView, const Vec3& pos, label cell,
+                    bool& onBoundary, bool* inCell) {
+    // tracking::locate tracks at stepFraction 1: in the current mesh.
+    TrackMeshView view = movingView;
+    view.moving = false;
+    const auto& co = mesh.cellOffsets();
+    const auto& cf = mesh.cellFaces();
+    const PolyMesh& pm = mesh.mesh();
+    const Vec3 disp = pos - mesh.geometry().cellCentres[static_cast<std::size_t>(cell)];
+    auto start = [&](label face, label tetPt) {
+        TrackState s;
+        s.cell = cell;
+        s.y = Bary{1, 0, 0, 0};
+        s.tetFace = face;
+        s.tetPt = tetPt;
+        s.face = -1;
+        s.stepFraction = 0;
+        return s;
+    };
+    scalar minF = std::numeric_limits<scalar>::max();
+    label minFace = -1, minTet = -1;
+    for (label k = co[static_cast<std::size_t>(cell)]; k < co[static_cast<std::size_t>(cell) + 1]; ++k) {
+        const label face = cf[static_cast<std::size_t>(k)];
+        for (label tp = 1; tp < pm.faceSize(face) - 1; ++tp) {
+            TrackState s = start(face, tp);
+            int tetTri = -1;
+            bool ok = true;
+            const scalar f = trackToTri(view, s, disp, 0, tetTri, ok);
+            if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+            if (tetTri == -1) {
+                onBoundary = false;
+                if (inCell) *inCell = true;
+                s.stepFraction = 0;
+                return s;
+            }
+            if (f < minF) {
+                minF = f;
+                minFace = face;
+                minTet = tp;
+            }
+        }
+    }
+    // Slightly outside the cell: on from the tet that got furthest.
+    if (inCell) *inCell = false;
+    TrackState s = start(minFace, minTet);
+    bool ok = true;
+    track(view, s, disp, 0, ok);
+    if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+    onBoundary = onFace(s);
+    s.stepFraction = 0;
+    s.face = -1;
+    return s;
 }
 
 TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& pos, label cell) {
@@ -258,6 +322,21 @@ void writeCloudProperties(const std::string& timeDir, const std::string& cloud, 
     writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
     os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << particleCount
        << ";\n}\n\n\n// ************************************************************************* //\n";
+}
+
+bool positionsAreBarycentric(const std::string& path) {
+    std::ifstream in(path);
+    std::string head(2048, '\0');
+    in.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    const auto f = head.find("FoamFile");
+    const auto e = head.find('}', f == std::string::npos ? 0 : f);
+    if (f == std::string::npos || e == std::string::npos) return false;
+    std::istringstream hs(head.substr(f, e - f));
+    std::string w;
+    while (hs >> w)
+        if (w == "class") return (hs >> w) && w == "IOPosition;";
+    return false;
 }
 
 }  // namespace vela::lagrangian

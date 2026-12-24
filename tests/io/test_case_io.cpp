@@ -274,9 +274,23 @@ static void testTimeNames() {
     CHECK(timeName(2000, "general", 6) == "2000");
 }
 
+// OpenFOAM 13 reads Prt from thermophysicalTransport only (default 1 when
+// the file is absent): a Prt left in the model coefficients is not used.
+static void testFoundationPrt() {
+    TempDir tmp("case_io_prt");
+    const std::string mt = tmp / "constant/momentumTransport";
+    writeText(mt, "simulationType RAS;\nRAS { model kEpsilon; kEpsilonCoeffs { Prt 0.85; } turbulence on; }\n");
+    setFoundationDialect(true);
+    CHECK(readTurbulencePropertiesFile(mt, tmp.str()).coeffs.get<double>("Prt") == 1.0);
+    writeText(tmp / "constant/thermophysicalTransport", "RAS { model eddyDiffusivity; Prt 0.9; }\n");
+    CHECK(readTurbulencePropertiesFile(mt, tmp.str()).coeffs.get<double>("Prt") == 0.9);
+    setFoundationDialect(false);
+}
+
 static void run() {
     testTimeNames();
     testCase();
+    testFoundationPrt();
 }
 
 VELA_TEST_MAIN(run)

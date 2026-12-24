@@ -35,8 +35,11 @@ ScalarTransportSolver::ScalarTransportSolver(const std::string& caseDir, std::os
     T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
     ctx_->registry().add(*T_);
 
-    log_ << "Reading transportProperties\n\n";
-    const std::string file = case_.constantDir() + "/transportProperties";
+    // OpenFOAM 13's legacy applications read DT from physicalProperties.
+    std::string file = case_.constantDir() + "/transportProperties";
+    if (!io::fileExists(file) && io::fileExists(case_.constantDir() + "/physicalProperties"))
+        file = case_.constantDir() + "/physicalProperties";
+    log_ << "Reading " << file.substr(file.find_last_of('/') + 1) << "\n\n";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
@@ -379,7 +382,8 @@ int PotentialSolver::run() {
 
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(U, Udata_));
-    if (opt.writephi || overset_) data.push_back(toFieldData(phi, dimensions(0, 3, -1)));
+    // OpenFOAM 13 always writes phi (v1912 only with -writephi).
+    if (opt.writephi || overset_ || io::foundationDialect()) data.push_back(toFieldData(phi, dimensions(0, 3, -1)));
     if (opt.writePhi) data.push_back(toFieldData(Phi, PhiData_));
 
     // Approximate pressure from the Euler equation.

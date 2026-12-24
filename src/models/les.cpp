@@ -18,6 +18,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -48,11 +49,40 @@ std::array<bool, 3> emptyDirections(const PolyMesh& mesh, const MeshGeometry& ge
     }
     const scalar m = mag(sum);
     std::array<bool, 3> e{false, false, false};
-    if (m == 0) return e;
-    const Vec3 n = sum / m;
-    e[0] = n.x > scalar(1e-3);
-    e[1] = n.y > scalar(1e-3);
-    e[2] = n.z > scalar(1e-3);
+    if (m > 0) {
+        const Vec3 n = sum / m;
+        e[0] = n.x > scalar(1e-3);
+        e[1] = n.y > scalar(1e-3);
+        e[2] = n.z > scalar(1e-3);
+    }
+    // OpenFOAM's polyMesh::geometricD: wedge patches (with faces) replace
+    // the directions by those of their normals (|normal| summed), so an
+    // axisymmetric case is geometrically 2-D, its thickness the span of
+    // the mesh along the wedge normals.
+    Vec3 wedgeSum{0, 0, 0};
+    bool anyWedge = false;
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "wedge" || p.size == 0) continue;
+        // wedgePolyPatch::centreNormal: the coordinate axis nearest the
+        // patch normal (its first face's).
+        const Vec3 a = geom.faceAreas[p.start];
+        const scalar ma = mag(a);
+        if (ma == 0) continue;
+        const Vec3 n = a / ma;
+        const auto c = [](scalar x) { return std::max(std::abs(x), scalar(0.5)) - scalar(0.5); };
+        Vec3 cn{c(n.x), c(n.y), c(n.z)};
+        const scalar mc = mag(cn);
+        if (mc == 0) continue;
+        cn = cn / mc;
+        wedgeSum = wedgeSum + cn;
+        anyWedge = true;
+    }
+    if (anyWedge) {
+        const Vec3 n = wedgeSum / mag(wedgeSum);
+        e[0] = n.x > scalar(1e-6);
+        e[1] = n.y > scalar(1e-6);
+        e[2] = n.z > scalar(1e-6);
+    }
     return e;
 }
 
@@ -150,7 +180,12 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
     const int nEmpty = int(e[0]) + int(e[1]) + int(e[2]);
     std::vector<scalar> d(geom.cellVolumes.size());
     if (nEmpty == 0) {
-        for (std::size_t c = 0; c < d.size(); ++c) d[c] = deltaCoeff * std::cbrt(geom.cellVolumes[c]);
+        // v1912 takes cbrt(V), OpenFOAM 13 pow(V, 1.0/3.0) (they differ in
+        // the last bit).
+        const bool of13 = io::foundationDialect();
+        for (std::size_t c = 0; c < d.size(); ++c)
+            d[c] =
+                deltaCoeff * (of13 ? std::pow(geom.cellVolumes[c], scalar(1.0 / 3.0)) : std::cbrt(geom.cellVolumes[c]));
     } else if (nEmpty == 1) {
         // 2-D: sqrt(V/thickness), with the thickness the span of the mesh
         // in the empty direction.

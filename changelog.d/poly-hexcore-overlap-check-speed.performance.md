@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: the check for surface inside other closed parts skips triangles outside every other closed part's bounding box (windAroundBuildings, 400k triangles in many parts: 51 s -> 14 s to mesh, same mesh).

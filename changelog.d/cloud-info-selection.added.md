@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `selection` in the `cloudInfo` function object: totals over the chosen parcels.

@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: `domain { background true; }` meshes inside the mesh in `constant/polyMesh` (blockMesh's, of any shape) instead of a box. The patches keep their names and types, and cyclic patches are refused.
