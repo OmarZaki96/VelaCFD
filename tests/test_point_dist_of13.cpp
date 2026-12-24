@@ -216,8 +216,9 @@ const Row kOpenFoam13[] = {
 };
 
 Vec3 jitter(const Vec3& p) {
-    return p + Vec3{0.06 * std::sin(13 * p.x + 7 * p.y + 3 * p.z), 0.04 * std::cos(5 * p.x - 11 * p.y + 2 * p.z),
-                    0.01 * std::sin(3 * p.x + p.y - 17 * p.z)};
+    return p + Vec3{scalar(0.06) * std::sin(13 * p.x + 7 * p.y + 3 * p.z),
+                    scalar(0.04) * std::cos(5 * p.x - 11 * p.y + 2 * p.z),
+                    scalar(0.01) * std::sin(3 * p.x + p.y - 17 * p.z)};
 }
 }  // namespace
 
