@@ -696,7 +696,7 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
     readNutWallFunctions(model);
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
-                         std::vector<bool>(mc.U.context().patches().size(), false));
+                         std::vector<bool>(mc.U.context().patches().size(), false), {}, foundation_);
     boundNormalStress();
     updateK();
 }

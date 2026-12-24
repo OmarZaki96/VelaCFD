@@ -1,0 +1,29 @@
+set term pngcairo
+set output "diameter_Uy_sum_Uy_avg_Uy_dev.png"
+plot \
+  '-' title "Uy_sum" with lines, \
+  '-' title "Uy_avg" with lines, \
+  '-' title "Uy_dev" with lines
+
+0.05 	0
+0.15 	0
+0.25 	0.2
+0.35 	0
+0.45 	2
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0.2
+0.35 	0
+0.45 	2
+end_data
+
+0.05 	0
+0.15 	0
+0.25 	0
+0.35 	0
+0.45 	0
+end_data
+
+# end plot

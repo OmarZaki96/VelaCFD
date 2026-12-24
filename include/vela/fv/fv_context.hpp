@@ -238,6 +238,7 @@ public:
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const VolField<Tensor>& f);
+    void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
 
     // Null if no field of that name and type is registered.
@@ -245,6 +246,7 @@ public:
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    const VolField<SymmTensor>* symmTensorField(const std::string& name) const;
     // Every registered field, by registered name (aliases included).
     const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
     const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
@@ -358,6 +360,7 @@ private:
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
+    std::map<std::string, const VolField<SymmTensor>*> symmTensors_;
 };
 
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,
@@ -436,6 +439,10 @@ public:
     // mesh flux allow fvm::ddt backward on a moving mesh.
     void setBackwardOnMovingMesh(bool b) { backwardMoving_ = b; }
     bool backwardOnMovingMesh() const { return backwardMoving_; }
+    // interpolationSchemes default skewCorrected linear: fvc::flux and
+    // fvc::interpolateDefault add OpenFOAM's skewness correction.
+    void setSkewCorrectedInterpolation(bool b) { skewInterp_ = b; }
+    bool skewCorrectedInterpolation() const { return skewInterp_; }
     // Overset meshes (vela/fv/overset.hpp): set by the overset solvers.
     void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
     const Overset* overset() const { return overset_.get(); }
@@ -444,6 +451,7 @@ private:
     const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     bool backwardMoving_ = false;
+    bool skewInterp_ = false;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();
     const FvMesh& mesh_;

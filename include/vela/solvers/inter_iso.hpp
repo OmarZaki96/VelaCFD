@@ -44,20 +44,45 @@ public:
     // cells and patches (with OpenFOAM's assignment semantics), and the
     // same for phi.
     void blendFlow(bool average);
+    // v2412 porosity (constant/porosityProperties, JensenEtAl2014): the
+    // Darcy-Forchheimer and added-mass terms, then the equation over the
+    // pore volume (UEqnAddPorosity.H).
+    void finishMomentumEquation(fv::fvVectorMatrix& UEqn) override;
+    // rhoPhi /= interpolate(porosity), as alphaEqn.H after the advection.
+    void porousRhoPhi();
+    // porousCourantNo.H: the pore volume (alpha Courant in InterSolver).
+    void courantNumber(scalar& mean, scalar& max) const override;
+    // alpha from the mapped plicRDF planes after a refinement. Public for
+    // nvcc device lambdas.
+    void mapPlicAlpha();
 
 protected:
     void readAlphaControls() override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    // v2412 interIsoFoam on a dynamicRefineFvMesh: the interface is
+    // reconstructed before every mesh update, and its plicRDF planes are
+    // mapped through a refinement (alpha rebuilt from them).
+    void beforeMeshRefinement() override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
 
 private:
     fv::IsoAdvection::Controls isoControls_;
     std::unique_ptr<fv::IsoAdvection> iso_;
     // Outer-corrector start values (prevIter).
     Array<scalar> alphaPrev_, alphaPrevB_, phiPrev_;
+    // v2412 with sub-cycles: alpha at the step start (written as <alpha>_0).
+    std::vector<scalar> alphaStart_, alphaStartB_;
     Array<Vec3> UPrev_, UPrevB_;
     // Cell volumes at the start of the time step (moving mesh: V0).
     std::vector<scalar> isoV0_;
     bool writeIsoFields_ = false;  // v2412 writeFields
+    bool plicMapPending_ = false;  // rebuilt after a refinement with mapped planes
+    // v2412 porosity: the porosity field (0/porosity, written with the
+    // results) and the JensenEtAl2014 coefficients.
+    void readPorosity();
+    std::unique_ptr<fv::volScalarField> porosity_;
+    io::FieldData porosityData_;
+    scalar porAlpha_ = 0, porBeta_ = 0, porD50_ = 0, porKC_ = 0, porGammaP_ = 0;
 };
 
 // v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>

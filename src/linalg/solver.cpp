@@ -120,6 +120,9 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
     if (p == "none") return std::make_unique<NoPreconditioner>();
     if (p == "diagonal" || p == "Jacobi") return std::make_unique<DiagonalPreconditioner>();
     if (p == "DIC" || p == "DILU" || p == "FDIC") {
+#if !defined(VELA_ENABLE_CUDA)
+        if (naturalDICRequested()) return std::make_unique<NaturalDILUPreconditioner>();
+#endif
         return std::make_unique<MulticolorDILUPreconditioner>();
     }
     if (p == "GAMG") return std::make_unique<GAMGPreconditioner>(c);

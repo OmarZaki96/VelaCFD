@@ -19,10 +19,28 @@
 #   rdfDisc     40 x 40 cells, frozen uniform flow (-0.3 -0.2 0) carrying a
 #               disc of radius 0.25 at (0.12 0.2) out through the walls,
 #               plicRDF, 40 steps (RDF values on the boundary faces)
+#   porousSlosh isoSlosh with interIsoFoam's porosity
+#               (constant/porosityProperties, JensenEtAl2014 coefficients)
+#               and a porosity field falling from 1 at x = 0 to 0.4 at x = 1
+#               (1 - 0.6 x per cell column), 20 steps
+#   rdfCyclic   32 x 32 cells, cyclic left and right sides, frozen flow
+#               (1 0.25 0) carrying a disc of radius 0.2 at (0.75 0.5)
+#               across the cyclic pair, plicRDF, 50 steps of 5 ms
+#   rdfMoving   rdfSlosh on a mesh rocking about (0.5 0.5 0)
+#               (solidBody oscillatingRotatingMotion, 10 degrees, omega
+#               20/s), plicRDF, 20 steps of 1 ms
+#   rdfRefine   3-D 12 x 12 x 12 box (gravity -z) with a water sphere of
+#               radius 0.25 at (0.45 0.5 0.6) on a dynamicRefineFvMesh
+#               (one level around 0.001 < alpha < 0.999, every step),
+#               plicRDF, 20 steps of 1 ms: interIsoFoam reconstructs before
+#               each mesh update and rebuilds alpha from the mapped planes
 # alpha.water, U, p_rgh, interfaceNormal/interfaceCentre and RDF must agree
 # within 1e-8 of their largest reference value; they agree to ~1e-12.
-# Must-fail controls: rdfSlosh with the water viscosity changed by 1%, and
-# rdfDisc with plicRDF limited to 1 iteration, must FAIL against the
+# Must-fail controls: rdfCyclic with the flow speed changed by 1%,
+# rdfMoving with omega changed by 1%, rdfRefine with g changed by 1%,
+# rdfSlosh with the water viscosity changed by 1%,
+# rdfDisc with plicRDF limited to 1 iteration, and porousSlosh with the
+# added-mass coefficient gamma_p changed by 1%, must FAIL against the
 # references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -46,7 +64,7 @@ header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-# makeCase dir kind(slosh|disc) reconstructionScheme writeFields endTime
+# makeCase dir kind(slosh|disc) reconstructionScheme writeFields endTime [porous]
 makeCase() {
     local c=$1 kind=$2 scheme=$3 wf=$4 tEnd=$5
     mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -154,11 +172,127 @@ EOF
     { header dictionary turbulenceProperties
       echo "simulationType laminar;"
     } > "$c/constant/turbulenceProperties"
+    if [ "${6:-}" = porous ]; then
+        { header dictionary porosityProperties
+          echo "porosityEnabled true;"
+          echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+        } > "$c/constant/porosityProperties"
+        { header volScalarField porosity
+          echo "dimensions [0 0 0 0 0 0 0];"
+          echo "internalField nonuniform List<scalar> $((n * n)) ("
+          awk -v n="$n" 'BEGIN { for (j = 0; j < n; ++j) for (i = 0; i < n; ++i) printf "%.17g\n", 1 - 0.6 * (i + 0.5) / n }'
+          echo ");"
+          echo "boundaryField { walls { type zeroGradient; } frontAndBack { type empty; } }"
+        } > "$c/0/porosity"
+    fi
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         "$BUILD/vela" setAlphaField > log.setAlphaField 2>&1 &&
         { [ "$kind" = disc ] || { mv system/setAlphaFieldDict system/setAlphaFieldDict.layer &&
             mv system/setAlphaFieldDict.drop system/setAlphaFieldDict &&
             "$BUILD/vela" setAlphaField > log.setAlphaField.drop 2>&1; }; }) ||
+        { echo "$c: case generation failed"; exit 1; }
+}
+
+# makeExtra dir kind(cyclic|moving|refine): the cyclic, moving and
+# refining cases (plicRDF).
+makeExtra() {
+    local c=$1 kind=$2
+    if [ "$kind" = moving ]; then
+        makeCase "$c" slosh plicRDF false 0.02
+        sed -i 's/deltaT 0.0002;/deltaT 0.001;/' "$c/system/controlDict"
+        { header dictionary dynamicMeshDict
+          cat <<'EOF'
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction oscillatingRotatingMotion;
+origin (0.5 0.5 0);
+amplitude (0 0 10);
+omega 20;
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        sed -i 's/type noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$c/0/U"
+        return
+    fi
+    local n=32 nz=1 lz=0.02 U0="(1 0.25 0)" frozen=yes dt=0.005 tEnd=0.25 g="(0 -9.81 0)"
+    local sides="left { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }
+    right { type cyclic; neighbourPatch left; faces ((2 6 5 1)); }
+    walls { type wall; faces ((3 7 6 2) (1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }"
+    if [ "$kind" = refine ]; then
+        n=12 nz=12 lz=1 U0="(0 0 0)" frozen=no dt=0.001 tEnd=0.02 g="(0 0 -9.81)"
+        sides="walls { type wall; faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7)); }"
+    fi
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<EOF
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 $lz) (1 0 $lz) (1 1 $lz) (0 1 $lz));
+blocks (hex (0 1 2 3 4 5 6 7) ($n $n $nz) simpleGrading (1 1 1));
+boundary (
+    $sides
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+application interIsoFoam;
+startFrom latestTime; startTime 0; stopAt endTime; endTime $tEnd; deltaT $dt;
+writeControl timeStep; writeInterval 10; writeFormat ascii; writePrecision 17;
+timeFormat general; timePrecision 8; adjustTimeStep no; maxCo 1; maxAlphaCo 1;
+EOF
+    } > "$c/system/controlDict"
+    cp "$WORK/rdfSlosh/system/fvSchemes" "$c/system/"
+    sed -e "s/frozenFlow no;/frozenFlow $frozen;/" "$WORK/rdfSlosh/system/fvSolution" > "$c/system/fvSolution"
+    sed -i 's/writeFields true;/writeFields false;/' "$c/system/fvSolution"
+    cp "$WORK/rdfSlosh/constant/transportProperties" "$WORK/rdfSlosh/constant/turbulenceProperties" "$c/constant/"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value $g;"
+    } > "$c/constant/g"
+    local Ubc="walls { type zeroGradient; }" pbc="walls { type fixedFluxPressure; value uniform 0; }"
+    local abc="walls { type zeroGradient; }" cbc="walls { type calculated; value uniform 0; }" emp=""
+    if [ "$kind" = cyclic ]; then
+        emp=" left { type cyclic; } right { type cyclic; } frontAndBack { type empty; }"
+        { header dictionary setAlphaFieldDict
+          echo "field alpha.water; type cylinder; radius 0.2; direction (0 0 1); origin (0.75 0.5 0);"
+        } > "$c/system/setAlphaFieldDict"
+    else
+        Ubc="walls { type noSlip; }"
+        { header dictionary setAlphaFieldDict
+          echo "field alpha.water; type sphere; radius 0.25; origin (0.45 0.5 0.6);"
+        } > "$c/system/setAlphaFieldDict"
+        { header dictionary dynamicMeshDict
+          cat <<'EOF'
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1;
+field alpha.water;
+lowerRefineLevel 0.001;
+upperRefineLevel 0.999;
+unrefineLevel 10;
+nBufferLayers 1;
+maxRefinement 1;
+maxCells 1000000;
+correctFluxes ((phi none) (nHatf none) (rhoPhi none) (alphaPhi_ none) (ghf none) (phi0 none) (dVf_ none));
+dumpLevel true;
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        sed -i 's/pRefCell 0;/pRefCell 0; correctPhi yes;/' "$c/system/fvSolution"
+    fi
+    { header volVectorField U
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform $U0;"
+      echo "boundaryField { $Ubc$emp }"
+    } > "$c/0/U"
+    { header volScalarField alpha.water
+      echo "dimensions [0 0 0 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { $abc$emp }"
+    } > "$c/0/alpha.water"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { $pbc$emp }"
+    } > "$c/0/p_rgh"
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { $cbc$emp }"
+    } > "$c/0/p"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setAlphaField > log.setAlphaField 2>&1) ||
         { echo "$c: case generation failed"; exit 1; }
 }
 
@@ -168,11 +302,24 @@ cases=(
     "gradSlosh slosh gradAlpha false 0.004"
     "rdfSlosh slosh plicRDF true 0.004"
     "rdfDisc disc plicRDF false 0.008"
+    "porousSlosh slosh isoAlpha false 0.004 porous"
+)
+# name kind endTime (plicRDF, made after the cases above)
+extras=(
+    "rdfCyclic cyclic 0.25"
+    "rdfMoving moving 0.02"
+    "rdfRefine refine 0.02"
 )
 for entry in "${cases[@]}"; do
-    read -r name kind scheme wf tEnd <<<"$entry"
+    read -r name kind scheme wf tEnd porous <<<"$entry"
     rm -rf "${WORK:?}/$name"
-    makeCase "$WORK/$name" "$kind" "$scheme" "$wf" "$tEnd"
+    makeCase "$WORK/$name" "$kind" "$scheme" "$wf" "$tEnd" "$porous"
+done
+for entry in "${extras[@]}"; do
+    read -r name kind tEnd <<<"$entry"
+    rm -rf "${WORK:?}/$name"
+    makeExtra "$WORK/$name" "$kind"
+    cases+=("$name $kind plicRDF false $tEnd")
 done
 
 fieldsOf() {  # scheme writeFields
@@ -186,7 +333,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v interIsoFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
     rm -rf "${REF:?}"
     for entry in "${cases[@]}"; do
-        read -r name kind scheme wf tEnd <<<"$entry"
+        read -r name kind scheme wf tEnd _ <<<"$entry"
         of="$WORK/${name}_v2412"
         rm -rf "${of:?}"; cp -r "$WORK/$name" "$of"
         (cd "$of" && interIsoFoam > log.interIsoFoam 2>&1)
@@ -214,7 +361,7 @@ compare() {  # label time-dir ref-dir fields...
 }
 
 for entry in "${cases[@]}"; do
-    read -r name kind scheme wf tEnd <<<"$entry"
+    read -r name kind scheme wf tEnd _ <<<"$entry"
     vela "$WORK/$name" || { fail=1; continue; }
     # shellcheck disable=SC2046
     compare "$name" "$WORK/$name/$tEnd" "$REF/$name" $(fieldsOf "$scheme" "$wf") || fail=1
@@ -240,8 +387,13 @@ control() {
         echo "must-fail control ($label): FAIL as required"
     fi
 }
+control rdfCyclic 's/(1 0.25 0)/(1.01 0.2525 0)/' 0/U "flow speed x 1.01" 0.25 plicRDF false
+control rdfMoving 's/omega 20;/omega 20.2;/' constant/dynamicMeshDict "omega x 1.01" 0.02 plicRDF false
+control rdfRefine 's/(0 0 -9.81)/(0 0 -9.9081)/' constant/g "g x 1.01" 0.02 plicRDF false
 control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transportProperties "water nu x 1.01" \
     0.004 plicRDF true
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
+control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
+    0.004 isoAlpha false
 
 [ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }

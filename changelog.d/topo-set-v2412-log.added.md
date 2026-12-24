@@ -1,0 +1,1 @@
+- `vela topoSet` prints OpenFOAM v2412's wording for every source message in v2412 cases (set and zone lists, "Using zone", cylinder messages, regionToCell's region report, "Removing zone"), and supports `patchToCell`.

@@ -1,0 +1,1 @@
+- OpenFOAM v2412 combined-wall near-wall distance now honours `OptimisationSwitches { useCombinedWallPatch 0; }` in the case controlDict.

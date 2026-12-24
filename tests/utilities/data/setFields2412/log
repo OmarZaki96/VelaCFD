@@ -1,0 +1,38 @@
+Create time
+
+Create mesh for time = 0
+
+Reading setFieldsDict
+
+Setting volume field default values
+    - set internal values of volScalarField: alpha.water = 0
+AMI: Creating AMI for source:amiA and target:amiB
+AMI: Patch source faces: 7
+AMI: Patch target faces: 4
+AMI: Patch source sum(weights) min:1 max:1 average:1
+AMI: Patch target sum(weights) min:1 max:1 average:1
+    - set internal values of volVectorField: U = (0 0 0)
+    - set internal values of volScalarField: T = 300
+
+Setting field region values
+
+    Adding cells with centre within boxes 1((0.3 0 -1) (1.7 0.55 1))
+    Selected 22/62 cells
+    - set internal values of volScalarField: alpha.water = 1
+    - set internal values of volVectorField: U = (0.25 -0.5 0)
+    Adding cells within sphere, origin = (1.1 0.5 0.05), radius = 0.35
+    Selected 8/62 cells
+    - set internal values of volScalarField: T = 351.25
+    - set internal values of volScalarField: p_rgh = 1000
+    Adding faces with centre within boxes 1((-1 -1 -1) (0.6 0.4 1))
+    Selected 52 faces
+    - set boundary values of volScalarField: p_rgh = 2500
+--> FOAM Warning : 
+    From bool setFaceFieldType(const fieldDescription&, const Foam::fvMesh&, const Foam::labelList&, Foam::Istream&) [with Type = double; Foam::labelList = Foam::List<int>]
+    in file setFields.C at line 386
+    Ignoring internal face 0. Suppressing further warnings.
+    On patch walls set 7 values
+    On patch frontAndBack set 24 values
+
+End
+

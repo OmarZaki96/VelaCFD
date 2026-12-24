@@ -624,6 +624,10 @@ private:
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
+    // No rho0 on a reactingMultiphase cloud (v2412): compositionRho.
+    bool rho0FromComposition_ = false;
+    std::vector<thermo::ThermoProperties> carrierPropsHost_;
+    double compositionRho(double p, double T) const;
     label parcelTypeId_ = -1;
     // forces
     int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,

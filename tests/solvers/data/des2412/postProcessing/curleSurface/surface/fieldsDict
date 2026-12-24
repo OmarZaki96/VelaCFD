@@ -1,0 +1,16 @@
+// State file for writer output
+
+times           3 ( 0.005 0.01 0.015 );
+
+geometry        3 ( 0 1 2 );
+
+fields
+{
+    p(Curle)
+    {
+        type            "scalar";
+        name            pCurle;
+    }
+}
+
+// End

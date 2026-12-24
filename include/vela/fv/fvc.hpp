@@ -24,8 +24,25 @@ template <class T>
 SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& scheme,
                             const GradScheme& gradScheme = {});
 
-// Face flux interpolate(U) & Sf (zero on empty faces).
+// Face flux interpolate(U) & Sf (zero on empty faces); with
+// skew-corrected default interpolation (FvContext) the skewness correction
+// is added to interpolate(U).
 surfaceScalarField flux(const volVectorField& U);
+
+// OpenFOAM skewCorrected: adds skewCorrectionVectors & linear(Gauss linear
+// grad of each component) to the internal face values. Returns false (and
+// adds nothing) on a mesh that is not skew (max |scv| deltaCoeffs < 1e-5).
+// Scalar and vector fields.
+template <class T>
+bool addSkewCorrection(const VolField<T>& vf, T* faceValues);
+// The same for a field given by its cell (nCells) and boundary values.
+template <class T>
+bool addSkewCorrection(const FvContext& ctx, const std::string& name, const T* internal, const T* boundary,
+                       T* faceValues);
+// interpolate(vf) with the case's default interpolation scheme: linear,
+// or skewCorrected linear (FvContext::skewCorrectedInterpolation).
+template <class T>
+SurfaceField<T> interpolateDefault(const VolField<T>& vf);
 
 // Gradient (Gauss linear or least squares, optionally cellLimited).
 // Boundary values: patch-internal gradient with its normal component

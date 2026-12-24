@@ -37,9 +37,11 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 
 #include "field_files.hpp"
+#include "topo_change.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/lexer.hpp"
@@ -228,8 +230,11 @@ void mergeZones(const std::vector<io::Zone>& z0, const std::vector<io::Zone>& z1
 
 // polyMeshAdder::add for faces that match one to one: m1 is added to m0;
 // masterFaces (of m0) and slaveFaces (of m1) are the faces to couple.
+// paired (OpenFOAM 13 faceCoupleInfo): masterFaces[i] couples with
+// slaveFaces[i], the slave face's points running backwards from the same
+// first point; no geometry is compared.
 AddMaps addMesh(Mesh& m0, const Mesh& m1, const std::vector<label>& masterFaces, const std::vector<label>& slaveFaces,
-                double tol) {
+                double tol, bool paired = false) {
     if (masterFaces.size() != slaveFaces.size())
         throw std::runtime_error("processor faces do not match: " + std::to_string(masterFaces.size()) + " against " +
                                  std::to_string(slaveFaces.size()) + " faces");
@@ -238,7 +243,9 @@ AddMaps addMesh(Mesh& m0, const Mesh& m1, const std::vector<label>& masterFaces,
     const LocalPatch sp = localPatch(m1, slaveFaces);
     const std::size_t nCut = masterFaces.size();
     std::vector<label> cutToSlave;
-    {
+    if (paired) {
+        for (std::size_t i = 0; i < nCut; ++i) cutToSlave.push_back(static_cast<label>(i));
+    } else {
         std::vector<P3> cc, sc;
         for (const auto& f : mp.localFaces) cc.push_back(faceCentre(f, mp.localPoints));
         for (const auto& f : sp.localFaces) sc.push_back(faceCentre(f, sp.localPoints));
@@ -270,7 +277,7 @@ AddMaps addMesh(Mesh& m0, const Mesh& m1, const std::vector<label>& masterFaces,
             const std::vector<label>& cf = *cutOfSlave[j];
             const std::size_t n = pf.size();
             if (cf.size() != n) throw std::runtime_error("Different sizes for supposedly matching faces");
-            long start = -1;
+            long start = paired ? 0 : -1;
             for (std::size_t s = 0; s < n && start < 0; ++s) {
                 bool ok = true;
                 std::size_t a = s, b = 0;
@@ -550,6 +557,33 @@ void processorFaces(const Mesh& m0, int masterStart, int masterEnd, const Mesh& 
     }
 }
 
+// OpenFOAM 13 domainDecomposition::determineCoupledFaces: for each master
+// processor, each added processor: the faces of master patch
+// procBoundary<m>to<a> and of added patch procBoundary<a>to<m>.
+void processorFaces13(const Mesh& m0, int masterStart, int masterEnd, const Mesh& m1, int addStart, int addEnd,
+                      std::vector<label>& masterFaces, std::vector<label>& addFaces) {
+    auto find = [](const Mesh& m, const std::string& name) -> const MPatch* {
+        for (const MPatch& pp : m.patches)
+            if (pp.name == name) return &pp;
+        return nullptr;
+    };
+    for (int mp = masterStart; mp < masterEnd; ++mp)
+        for (int ap = addStart; ap < addEnd; ++ap) {
+            const std::string mName = "procBoundary" + std::to_string(mp) + "to" + std::to_string(ap);
+            const std::string aName = "procBoundary" + std::to_string(ap) + "to" + std::to_string(mp);
+            const MPatch* m = find(m0, mName);
+            const MPatch* a = find(m1, aName);
+            if (m && a) {
+                for (label f = m->start; f < m->start + m->size; ++f) masterFaces.push_back(f);
+                for (label f = a->start; f < a->start + a->size; ++f) addFaces.push_back(f);
+            } else if (m || a) {
+                throw std::runtime_error("Patch " + (m ? mName : aName) + " found on processor " +
+                                         std::to_string(m ? mp : ap) + " but corresponding patch " +
+                                         (m ? aName : mName) + " missing on processor " + std::to_string(m ? ap : mp));
+            }
+        }
+}
+
 // -fullMatch: every boundary face of m1 whose centre matches a boundary face
 // centre of m0 (m0's faces in the order of m1's).
 void fullMatchFaces(const Mesh& m0, const Mesh& m1, double tol, std::vector<label>& masterFaces,
@@ -608,11 +642,487 @@ void writeLabels(const fs::path& path, const std::string& object, const std::str
     io::writeFileContents(path.string(), s, opts.compress);
 }
 
+// OpenFOAM v2412's default reconstructParMesh (no -fullMatch/-procMatch):
+// every processor patch is taken as matched face for face with its
+// neighbour's (vertex 0 to vertex 0, the neighbour walked backwards) and all
+// meshes are added at once (polyMeshAdder in place on processor0):
+//  - points: each shared point keeps its lowest global number (processor
+//    offset + local), spread through matched faces until nothing changes;
+//    the points that keep their own number are the merged mesh's, processor
+//    by processor in local order;
+//  - cells processor by processor; faces added per processor: internal
+//    faces, its owner-side processor faces (lower processor), then the faces
+//    of its non-processor patches; then polyTopoChange's upper-triangular
+//    order;
+//  - zones: processor0's, members by the processor that adds them, sorted;
+//    all three zone files are written.
+// Refused: processorCyclic, elements in more than one zone, -region.
+void reconstruct2412(const fs::path& root, const io::ControlDict& control, int nProcs,
+                     const std::vector<std::string>& times) {
+    const io::WriteOptions wo0 = control.writeOptions();
+    const std::string caseName = fs::weakly_canonical(fs::absolute(root)).filename().string();
+    std::error_code ec;
+    for (const std::string& t : times) {
+        std::cout << "Time = " << t << "\n";
+        auto procDir = [&](int p) { return root / ("processor" + std::to_string(p)) / t / "polyMesh"; };
+        if (!io::fileExists((procDir(0) / "faces").string())) {
+            std::cout << "No meshes\n\n";
+            continue;
+        }
+        std::cout << "\n";
+        const std::size_t np = static_cast<std::size_t>(nProcs);
+        std::vector<Mesh> procs(np);
+        std::vector<label> nNonProc(np, 0);
+        for (std::size_t p = 0; p < np; ++p) {
+            procs[p] = readMesh(procDir(static_cast<int>(p)));
+            const Mesh& m = procs[p];
+            std::size_t k = 0;
+            while (k < m.patches.size() && !isProcessorType(m.patches[k].type)) ++k;
+            nNonProc[p] = static_cast<label>(k);
+            for (std::size_t q = k; q < m.patches.size(); ++q) {
+                if (m.patches[q].type != "processor")
+                    io::refuse(kTool, "processor patch " + m.patches[q].name + " of type " + m.patches[q].type);
+            }
+        }
+        for (std::size_t p = 1; p < np; ++p) {
+            bool same = nNonProc[p] == nNonProc[0];
+            for (label k = 0; same && k < nNonProc[0]; ++k)
+                same = procs[p].patches[static_cast<std::size_t>(k)].name ==
+                       procs[0].patches[static_cast<std::size_t>(k)].name;
+            if (!same) throw std::runtime_error("Patch names should be identical on all processors.");
+            auto names = [](const std::vector<io::Zone>& zs) {
+                std::vector<std::string> v;
+                for (const io::Zone& z : zs) v.push_back(z.name);
+                return v;
+            };
+            if (names(procs[p].cellZones) != names(procs[0].cellZones) ||
+                names(procs[p].faceZones) != names(procs[0].faceZones) ||
+                names(procs[p].pointZones) != names(procs[0].pointZones))
+                io::refuse(kTool, "processor meshes with different zones");
+        }
+        const label nGlobal = nNonProc[0];
+        auto procNo = [&](const MPatch& pp, const char* key) {
+            if (!pp.dict.found(key)) throw std::runtime_error("processor patch " + pp.name + " without " + key);
+            return pp.dict.get<label>(key);
+        };
+        // procPatchPairs.
+        std::vector<std::vector<std::array<label, 3>>> pairs(np);  // local patch, remote proc, remote patch
+        for (std::size_t p = 0; p < np; ++p) {
+            const Mesh& m = procs[p];
+            std::vector<label> nNbr(np, 0);
+            for (std::size_t q = static_cast<std::size_t>(nNonProc[p]); q < m.patches.size(); ++q) {
+                const MPatch& pp = m.patches[q];
+                const label nbr = procNo(pp, "neighbProcNo");
+                if (nbr < 0 || nbr >= static_cast<label>(np)) throw std::runtime_error("bad neighbProcNo");
+                if (static_cast<label>(p) >= nbr) continue;  // not the owner side
+                const Mesh& nm = procs[static_cast<std::size_t>(nbr)];
+                label index = nNbr[static_cast<std::size_t>(nbr)], nbrPatch = -1;
+                for (std::size_t r = static_cast<std::size_t>(nNonProc[static_cast<std::size_t>(nbr)]);
+                     r < nm.patches.size(); ++r)
+                    if (procNo(nm.patches[r], "neighbProcNo") == static_cast<label>(p)) {
+                        if (index == 0) {
+                            nbrPatch = static_cast<label>(r);
+                            break;
+                        }
+                        --index;
+                    }
+                if (nbrPatch < 0) throw std::runtime_error("no patch found to processor " + std::to_string(p));
+                if (nm.patches[static_cast<std::size_t>(nbrPatch)].size != pp.size)
+                    throw std::runtime_error("processor patch " + pp.name + " is not same size as its coupled patch");
+                pairs[p].push_back({static_cast<label>(q), nbr, nbrPatch});
+                pairs[static_cast<std::size_t>(nbr)].push_back(
+                    {nbrPatch, static_cast<label>(p), static_cast<label>(q)});
+                ++nNbr[static_cast<std::size_t>(nbr)];
+            }
+        }
+        // patchFacePairs: (local face, remote proc, remote face) in mesh face labels.
+        std::vector<std::vector<std::array<label, 3>>> fpairs(np);
+        for (std::size_t p = 0; p < np; ++p)
+            for (const auto& [lp, rp, rpatch] : pairs[p]) {
+                const MPatch& a = procs[p].patches[static_cast<std::size_t>(lp)];
+                const MPatch& b = procs[static_cast<std::size_t>(rp)].patches[static_cast<std::size_t>(rpatch)];
+                for (label i = 0; i < a.size; ++i) fpairs[p].push_back({a.start + i, rp, b.start + i});
+            }
+        // compactPoints.
+        std::vector<label> offset(np + 1, 0);
+        for (std::size_t p = 0; p < np; ++p) offset[p + 1] = offset[p] + static_cast<label>(procs[p].pts.size());
+        std::vector<std::vector<label>> pointAddr(np);
+        for (std::size_t p = 0; p < np; ++p) {
+            pointAddr[p].resize(procs[p].pts.size());
+            for (std::size_t i = 0; i < pointAddr[p].size(); ++i) pointAddr[p][i] = offset[p] + static_cast<label>(i);
+        }
+        for (;;) {
+            std::size_t nChanged = 0;
+            for (std::size_t p = 0; p < np; ++p)
+                for (const auto& [lf, rp, rf] : fpairs[p]) {
+                    const std::vector<label>& f = procs[p].faces[static_cast<std::size_t>(lf)];
+                    const std::vector<label>& nf =
+                        procs[static_cast<std::size_t>(rp)].faces[static_cast<std::size_t>(rf)];
+                    if (nf.size() != f.size()) throw std::runtime_error("matched processor faces differ in size");
+                    std::size_t nfp = 0;
+                    for (std::size_t fp = 0; fp < f.size(); ++fp) {
+                        label& a = pointAddr[p][static_cast<std::size_t>(f[fp])];
+                        label& b = pointAddr[static_cast<std::size_t>(rp)][static_cast<std::size_t>(nf[nfp])];
+                        if (a < b) {
+                            b = a;
+                            ++nChanged;
+                        } else if (b < a) {
+                            a = b;
+                            ++nChanged;
+                        }
+                        nfp = nfp == 0 ? nf.size() - 1 : nfp - 1;
+                    }
+                }
+            if (nChanged == 0) break;
+        }
+        std::vector<label> globalToCompact(static_cast<std::size_t>(offset[np]), -1);
+        std::vector<std::vector<label>> unique(np);
+        label nPoints = 0;
+        for (std::size_t p = 0; p < np; ++p)
+            for (std::size_t i = 0; i < pointAddr[p].size(); ++i)
+                if (pointAddr[p][i] == offset[p] + static_cast<label>(i)) {
+                    globalToCompact[static_cast<std::size_t>(pointAddr[p][i])] = nPoints++;
+                    unique[p].push_back(static_cast<label>(i));
+                }
+        for (std::size_t p = 0; p < np; ++p)
+            for (label& x : pointAddr[p]) x = globalToCompact[static_cast<std::size_t>(x)];
+        // Cells.
+        std::vector<label> cellOffset(np + 1, 0);
+        for (std::size_t p = 0; p < np; ++p) cellOffset[p + 1] = cellOffset[p] + procs[p].nCells;
+        // The adder's mesh: points and patches (processor0's, its processor
+        // patches stay empty and are removed afterwards).
+        PolyMesh base;
+        base.nCells = cellOffset[np];
+        std::vector<P3> pts(static_cast<std::size_t>(nPoints));
+        for (std::size_t p = 0; p < np; ++p)
+            for (label i : unique[p])
+                pts[static_cast<std::size_t>(pointAddr[p][static_cast<std::size_t>(i)])] =
+                    procs[p].pts[static_cast<std::size_t>(i)];
+        for (const P3& x : pts)
+            base.points.emplace_back(static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2]));
+        for (label k = 0; k < nGlobal; ++k) {
+            Patch q;
+            q.name = procs[0].patches[static_cast<std::size_t>(k)].name;
+            q.type = procs[0].patches[static_cast<std::size_t>(k)].type;
+            base.patches.push_back(q);
+        }
+        // Faces in adding order.
+        std::vector<TopoFace> faces;
+        std::vector<std::vector<label>> faceAdded(np);   // proc face -> added face
+        std::vector<std::pair<label, label>> addedFrom;  // added face -> (proc, face)
+        for (std::size_t p = 0; p < np; ++p) faceAdded[p].assign(procs[p].faces.size(), -1);
+        auto mapFace = [&](std::size_t p, label f) {
+            std::vector<label> v;
+            for (label x : procs[p].faces[static_cast<std::size_t>(f)])
+                v.push_back(pointAddr[p][static_cast<std::size_t>(x)]);
+            return v;
+        };
+        for (std::size_t p = 0; p < np; ++p) {
+            const Mesh& m = procs[p];
+            for (label f = 0; f < m.nInternal(); ++f) {
+                TopoFace tf;
+                tf.v = mapFace(p, f);
+                tf.own = cellOffset[p] + m.own[static_cast<std::size_t>(f)];
+                tf.nei = cellOffset[p] + m.nei[static_cast<std::size_t>(f)];
+                tf.master = static_cast<label>(faces.size());
+                faceAdded[p][static_cast<std::size_t>(f)] = static_cast<label>(faces.size());
+                addedFrom.emplace_back(static_cast<label>(p), f);
+                faces.push_back(std::move(tf));
+            }
+            for (const auto& [lf, rp, rf] : fpairs[p]) {
+                if (static_cast<label>(p) >= rp) continue;
+                TopoFace tf;
+                tf.v = mapFace(p, lf);
+                tf.own = cellOffset[p] + m.own[static_cast<std::size_t>(lf)];
+                tf.nei = cellOffset[static_cast<std::size_t>(rp)] +
+                         procs[static_cast<std::size_t>(rp)].own[static_cast<std::size_t>(rf)];
+                tf.master = static_cast<label>(faces.size());
+                faceAdded[p][static_cast<std::size_t>(lf)] = static_cast<label>(faces.size());
+                faceAdded[static_cast<std::size_t>(rp)][static_cast<std::size_t>(rf)] =
+                    static_cast<label>(faces.size());
+                addedFrom.emplace_back(static_cast<label>(p), lf);
+                faces.push_back(std::move(tf));
+            }
+            for (label k = 0; k < nGlobal; ++k) {
+                const MPatch& pp = m.patches[static_cast<std::size_t>(k)];
+                for (label i = 0; i < pp.size; ++i) {
+                    const label f = pp.start + i;
+                    if (faceAdded[p][static_cast<std::size_t>(f)] >= 0) continue;
+                    TopoFace tf;
+                    tf.v = mapFace(p, f);
+                    tf.own = cellOffset[p] + m.own[static_cast<std::size_t>(f)];
+                    tf.patch = k;
+                    tf.master = static_cast<label>(faces.size());
+                    faceAdded[p][static_cast<std::size_t>(f)] = static_cast<label>(faces.size());
+                    addedFrom.emplace_back(static_cast<label>(p), f);
+                    faces.push_back(std::move(tf));
+                }
+            }
+        }
+        const TopoResult R = changeMesh(base, faces, std::vector<char>(static_cast<std::size_t>(base.nCells), 0),
+                                        std::vector<char>(base.points.size(), 0));
+        const PolyMesh& out = R.mesh;
+        // Zones.
+        io::MeshExtras ox;
+        ox.cellZones = procs[0].cellZones;
+        ox.faceZones = procs[0].faceZones;
+        ox.pointZones = procs[0].pointZones;
+        for (io::Zone& z : ox.cellZones) z.labels.clear();
+        for (io::Zone& z : ox.faceZones) {
+            z.labels.clear();
+            z.flipMap.clear();
+        }
+        for (io::Zone& z : ox.pointZones) z.labels.clear();
+        {
+            std::vector<char> seen(static_cast<std::size_t>(out.nCells), 0);
+            for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t z = 0; z < procs[p].cellZones.size(); ++z)
+                    for (label c : procs[p].cellZones[z].labels) {
+                        const label nc = cellOffset[p] + c;
+                        if (seen[static_cast<std::size_t>(nc)]++) io::refuse(kTool, "a cell in more than one cellZone");
+                        ox.cellZones[z].labels.push_back(nc);
+                    }
+            for (io::Zone& z : ox.cellZones) std::sort(z.labels.begin(), z.labels.end());
+        }
+        {
+            std::vector<std::vector<std::pair<label, bool>>> zf(ox.faceZones.size());
+            std::vector<char> seen(faces.size(), 0);
+            for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t z = 0; z < procs[p].faceZones.size(); ++z) {
+                    const io::Zone& fz = procs[p].faceZones[z];
+                    for (std::size_t i = 0; i < fz.labels.size(); ++i) {
+                        const label a = faceAdded[p][static_cast<std::size_t>(fz.labels[i])];
+                        if (a < 0) continue;
+                        if (addedFrom[static_cast<std::size_t>(a)] !=
+                            std::make_pair(static_cast<label>(p), fz.labels[i]))
+                            continue;  // the other side added it
+                        if (seen[static_cast<std::size_t>(a)]++) io::refuse(kTool, "a face in more than one faceZone");
+                        zf[z].emplace_back(R.reverseFaceMap[static_cast<std::size_t>(a)],
+                                           i < fz.flipMap.size() && fz.flipMap[i]);
+                    }
+                }
+            for (std::size_t z = 0; z < zf.size(); ++z) {
+                std::stable_sort(zf[z].begin(), zf[z].end(),
+                                 [](const auto& x, const auto& y) { return x.first < y.first; });
+                for (const auto& [f, flip] : zf[z]) {
+                    ox.faceZones[z].labels.push_back(f);
+                    ox.faceZones[z].flipMap.push_back(flip);
+                }
+            }
+        }
+        {
+            std::vector<char> seen(static_cast<std::size_t>(nPoints), 0);
+            for (std::size_t p = 0; p < np; ++p) {
+                std::vector<char> isUnique(procs[p].pts.size(), 0);
+                for (label i : unique[p]) isUnique[static_cast<std::size_t>(i)] = 1;
+                for (std::size_t z = 0; z < procs[p].pointZones.size(); ++z)
+                    for (label i : procs[p].pointZones[z].labels) {
+                        if (!isUnique[static_cast<std::size_t>(i)]) continue;
+                        const label n = pointAddr[p][static_cast<std::size_t>(i)];
+                        if (seen[static_cast<std::size_t>(n)]++)
+                            io::refuse(kTool, "a point in more than one pointZone");
+                        ox.pointZones[z].labels.push_back(n);
+                    }
+            }
+            for (io::Zone& z : ox.pointZones) std::sort(z.labels.begin(), z.labels.end());
+        }
+        for (label k = 0; k < nGlobal; ++k) {
+            const MPatch& pp = procs[0].patches[static_cast<std::size_t>(k)];
+            io::Dictionary d = pp.dict;
+            d.setText("type", pp.type);
+            ox.patches.push_back(patchEntry(pp.name, d, kTool));
+        }
+        // Write the mesh.
+        io::WriteOptions wo = wo0;
+        wo.pointsMinPrecision = 0;
+        const fs::path meshDir = root / t / "polyMesh";
+        const std::string location = (fs::path(t) / "polyMesh").string();
+        std::cout << "\nWriting merged mesh to \"" << location << "\"\n\n";
+        fs::create_directories(meshDir, ec);
+        fs::remove_all(meshDir / "sets", ec);
+        io::writePolyMesh(out, meshDir.string(), wo, &ox, location);
+        for (const auto& [zs, file, key] : {std::tuple{&ox.cellZones, "cellZones", "cellLabels"},
+                                            std::tuple{&ox.faceZones, "faceZones", "faceLabels"},
+                                            std::tuple{&ox.pointZones, "pointZones", "pointLabels"}})
+            if (zs->empty()) io::writeZones({}, (meshDir / file).string(), "regIOobject", key, wo, location);
+
+        // Addressing.
+        std::cout << "Reconstructing addressing from processor meshes to the newly reconstructed mesh\n\n";
+        const label masterInternal = out.nInternalFaces();
+        for (std::size_t p = 0; p < np; ++p) {
+            const Mesh& pm1 = procs[p];
+            const std::string rel = caseName + "/processor" + std::to_string(p);
+            std::cout << "Processor " << p << "\nRead processor mesh: \"" << rel << "\"\n";
+            std::cout << "Writing addressing : \"" << rel << "/" << t << "/polyMesh\"\n";
+            std::vector<label> ca(static_cast<std::size_t>(pm1.nCells)), fa(pm1.faces.size());
+            for (label c = 0; c < pm1.nCells; ++c) ca[static_cast<std::size_t>(c)] = cellOffset[p] + c;
+            for (std::size_t f = 0; f < fa.size(); ++f) {
+                const label a = faceAdded[p][f];
+                const label mf = a < 0 ? -1 : R.reverseFaceMap[static_cast<std::size_t>(a)];
+                if (mf < 0) throw std::runtime_error("internal: processor face not added");
+                if (static_cast<label>(f) >= pm1.nInternal() && mf < masterInternal)
+                    fa[f] = ca[static_cast<std::size_t>(pm1.own[f])] == out.owner[static_cast<std::size_t>(mf)]
+                                ? mf + 1
+                                : -1 - mf;
+                else
+                    fa[f] = mf + 1;
+            }
+            std::vector<label> ba(pm1.patches.size(), -1);
+            for (label k = 0; k < nGlobal; ++k) ba[static_cast<std::size_t>(k)] = k;
+            const fs::path d = procDir(static_cast<int>(p));
+            const std::string loc = (fs::path(t) / "polyMesh").string();
+            auto put = [&](const char* name, const std::vector<label>& v) {
+                std::cout << "    " << name << "\n";
+                std::string s = io::fileHeader("labelList", loc, name, wo0);
+                io::appendLabelIOList(s, v.data(), v.size(), wo0);
+                s += io::fileFooter();
+                io::writeFileContents((d / name).string(), s, wo0.compress);
+            };
+            put("pointProcAddressing", pointAddr[p]);
+            put("faceProcAddressing", fa);
+            put("cellProcAddressing", ca);
+            put("boundaryProcAddressing", ba);
+            std::cout << "\n";
+        }
+    }
+}
+
 }  // namespace
+
+ReconstructedMesh reconstructProcessorMeshes13(const std::vector<std::string>& procMeshDirs, std::ostream& log,
+                                               const std::string& indent) {
+    const int nProcs = static_cast<int>(procMeshDirs.size());
+    std::vector<Mesh> procs(procMeshDirs.size());
+    for (int p = 0; p < nProcs; ++p) {
+        procs[static_cast<std::size_t>(p)] = readMesh(procMeshDirs[static_cast<std::size_t>(p)]);
+        for (const MPatch& pp : procs[static_cast<std::size_t>(p)].patches)
+            if (pp.type == "processorCyclic")
+                io::refuse("reconstructPar", "reconstructing a mesh with processorCyclic patch " + pp.name);
+    }
+    std::vector<std::vector<label>> cellAddr(procs.size()), faceAddr(procs.size()), pointAddr(procs.size());
+    auto renumber = [](const std::vector<label>& map, std::vector<label>& v) {
+        for (label& x : v)
+            if (x >= 0) x = map[static_cast<std::size_t>(x)];
+    };
+    auto identity = [](std::size_t n) {
+        std::vector<label> v(n);
+        for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<label>(i);
+        return v;
+    };
+    std::vector<Mesh> master(procs.size());
+    for (int p = 0; p < nProcs; ++p) {
+        const std::size_t up = static_cast<std::size_t>(p);
+        const Mesh& add = procs[up];
+        cellAddr[up] = identity(static_cast<std::size_t>(add.nCells));
+        faceAddr[up] = identity(add.faces.size());
+        pointAddr[up] = identity(add.pts.size());
+        const AddMaps M = addMesh(master[up], add, {}, {}, 0.0, true);
+        std::vector<label> cm(static_cast<std::size_t>(add.nCells));
+        for (std::size_t c = 0; c < cm.size(); ++c) cm[c] = static_cast<label>(c) + M.cellOffset;
+        renumber(cm, cellAddr[up]);
+        renumber(M.from1Faces, faceAddr[up]);
+        renumber(M.from1Points, pointAddr[up]);
+    }
+    for (int step = 2; step < nProcs * 2; step *= 2)
+        for (int p = 0; p < nProcs; p += step) {
+            const int next = p + step / 2;
+            if (next >= nProcs) continue;
+            log << indent << "Merging mesh " << p << " with " << next << "\n";
+            Mesh& m0 = master[static_cast<std::size_t>(p)];
+            const Mesh& m1 = master[static_cast<std::size_t>(next)];
+            std::vector<label> mf, af;
+            processorFaces13(m0, p, next, m1, next, p + step, mf, af);
+            const AddMaps M = addMesh(m0, m1, mf, af, 0.0, true);
+            std::vector<label> cm1(static_cast<std::size_t>(m1.nCells));
+            for (std::size_t c = 0; c < cm1.size(); ++c) cm1[c] = static_cast<label>(c) + M.cellOffset;
+            for (int q = p; q < next; ++q) {
+                const std::size_t uq = static_cast<std::size_t>(q);
+                renumber(M.from0Faces, faceAddr[uq]);
+                renumber(M.from0Points, pointAddr[uq]);
+            }
+            for (int q = next; q < std::min(p + step, nProcs); ++q) {
+                const std::size_t uq = static_cast<std::size_t>(q);
+                renumber(cm1, cellAddr[uq]);
+                renumber(M.from1Faces, faceAddr[uq]);
+                renumber(M.from1Points, pointAddr[uq]);
+            }
+            master[static_cast<std::size_t>(next)] = Mesh();
+        }
+    Mesh& out = master[0];
+    // Processor patches go (they must be empty by now).
+    {
+        std::vector<MPatch> kept;
+        for (const MPatch& pp : out.patches) {
+            if (isProcessorType(pp.type)) {
+                if (pp.size != 0)
+                    throw std::runtime_error("Non-empty processor patch \"" + pp.name +
+                                             "\" found in reconstructed mesh");
+                continue;
+            }
+            kept.push_back(pp);
+        }
+        out.patches = kept;
+    }
+    // writeCompletePoints: each processor's points mapped in turn.
+    for (int p = 0; p < nProcs; ++p) {
+        const std::size_t up = static_cast<std::size_t>(p);
+        for (std::size_t i = 0; i < pointAddr[up].size(); ++i)
+            out.pts[static_cast<std::size_t>(pointAddr[up][i])] = procs[up].pts[i];
+    }
+    ReconstructedMesh R;
+    PolyMesh& pm = R.mesh;
+    pm.nCells = out.nCells;
+    for (const P3& x : out.pts)
+        pm.points.emplace_back(static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2]));
+    pm.faceOffsets.push_back(0);
+    for (const auto& f : out.faces) {
+        pm.faceVertices.insert(pm.faceVertices.end(), f.begin(), f.end());
+        pm.faceOffsets.push_back(static_cast<label>(pm.faceVertices.size()));
+    }
+    pm.owner = out.own;
+    pm.neighbour = out.nei;
+    for (const MPatch& pp : out.patches) {
+        Patch np;
+        np.name = pp.name;
+        np.type = pp.type;
+        np.start = pp.start;
+        np.size = pp.size;
+        pm.patches.push_back(np);
+        io::Dictionary d = pp.dict;
+        d.setText("type", pp.type);
+        R.extras.patches.push_back(patchEntry(pp.name, d, "reconstructPar"));
+    }
+    R.extras.cellZones = out.cellZones;
+    R.extras.faceZones = out.faceZones;
+    R.extras.pointZones = out.pointZones;
+    // Face addressing: +1, negated for a processor boundary face that
+    // became internal with the other cell as owner.
+    for (int p = 0; p < nProcs; ++p) {
+        const std::size_t up = static_cast<std::size_t>(p);
+        const Mesh& pm1 = procs[up];
+        std::vector<label>& fa = faceAddr[up];
+        for (std::size_t f = 0; f < fa.size(); ++f) {
+            const label mf = fa[f];
+            if (static_cast<label>(f) >= pm1.nInternal() && mf < out.nInternal()) {
+                const label procOwn = pm1.own[f];
+                fa[f] = cellAddr[up][static_cast<std::size_t>(procOwn)] == out.own[static_cast<std::size_t>(mf)]
+                            ? mf + 1
+                            : -1 - mf;
+            } else {
+                fa[f] = mf + 1;
+            }
+        }
+    }
+    R.cellAddr = std::move(cellAddr);
+    R.faceAddr = std::move(faceAddr);
+    R.pointAddr = std::move(pointAddr);
+    return R;
+}
 
 int runReconstructParMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, timeRanges;
-    bool useConstant = false, latest = false, withZero = false, noZero = false, fullMatch = false, cellDist = false;
+    bool useConstant = false, latest = false, withZero = false, noZero = false, fullMatch = false, cellDist = false,
+         procMatch = false;
     double mergeTol = 1e-7;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -637,6 +1147,8 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 noZero = true;
             else if (s == "-fullMatch")
                 fullMatch = true;
+            else if (s == "-procMatch" && !io::foundationDialect() && io::esiVersion() >= 2412)
+                procMatch = true;
             else if (s == "-cellDist")
                 cellDist = true;
             else if (s == "-mergeTol")
@@ -661,20 +1173,48 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo0 = control.writeOptions();
         const double writeTol = std::pow(10.0, -static_cast<double>(wo0.precision));
-        std::cout << "Merge tolerance : " << mergeTol << "\nWrite tolerance : " << writeTol << "\n";
-        if (!wo0.binary && mergeTol < writeTol)
-            throw std::runtime_error("Your current settings specify ASCII writing with " +
-                                     std::to_string(wo0.precision) + " digits precision.\nYour merging tolerance (" +
-                                     std::to_string(mergeTol) +
-                                     ") is finer than this.\nPlease change your writeFormat to binary or increase "
-                                     "the writePrecision\nor adjust the merge tolerance (-mergeTol).");
-        std::cout << (fullMatch ? "Doing geometric matching on all boundary faces.\n\n"
-                                : "Doing geometric matching on correct procBoundaries only.\nThis assumes a correct "
-                                  "decomposition.\n");
+        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (esi2412) {
+            if (fullMatch || procMatch || cellDist || !region.empty())
+                io::refuse(kTool, "-fullMatch, -procMatch, -cellDist and -region with an OpenFOAM v2412 case");
+            std::cout << "Create time\n\n";
+            printOptimisationSwitches(control, kTool);
+            std::cout << "Merge individual processor meshes back into one master mesh.\n"
+                         "Use if the original master mesh has been deleted or the processor meshes\n"
+                         "have been modified (topology change).\n"
+                         "This tool will write the resulting mesh to a new time step and construct\n"
+                         "xxxxProcAddressing files in the processor meshes so reconstructPar can be\n"
+                         "used to regenerate the fields on the master mesh.\n\n"
+                         "Not well tested & use at your own risk!\n\n"
+                         "Merge assuming correct, fully matched procBoundaries.\n\n";
+        } else {
+            std::cout << "Merge tolerance : " << mergeTol << "\nWrite tolerance : " << writeTol << "\n";
+            if (!wo0.binary && mergeTol < writeTol)
+                throw std::runtime_error("Your current settings specify ASCII writing with " +
+                                         std::to_string(wo0.precision) +
+                                         " digits precision.\nYour merging tolerance (" + std::to_string(mergeTol) +
+                                         ") is finer than this.\nPlease change your writeFormat to binary or increase "
+                                         "the writePrecision\nor adjust the merge tolerance (-mergeTol).");
+            std::cout << (fullMatch
+                              ? "Doing geometric matching on all boundary faces.\n\n"
+                              : "Doing geometric matching on correct procBoundaries only.\nThis assumes a correct "
+                                "decomposition.\n");
+        }
         std::error_code ec;
         int nProcs = 0;
         while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
-        std::cout << "Found " << nProcs << " processor directories\n\n";
+        if (esi2412) {
+            if (nProcs == 0) throw std::runtime_error("No processor* directories found");
+            const std::string cn = fs::weakly_canonical(fs::absolute(root)).filename().string();
+            std::cout << "Found " << nProcs << " processor directories\n";
+            for (int p = 0; p < nProcs; ++p) {
+                std::cout << "    Reading database \"" << cn << "/processor" << p << "\"\n";
+                printOptimisationSwitches(control, kTool);  // (each processor Time reads the controlDict)
+            }
+            std::cout << "\n";
+        } else {
+            std::cout << "Found " << nProcs << " processor directories\n\n";
+        }
         if (nProcs == 0) throw std::runtime_error("No processor directories in " + caseDir);
         const fs::path regionDir = region.empty() ? fs::path() : fs::path(region);
 
@@ -718,6 +1258,11 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 if (sel[k]) times.push_back(names[k]);
         }
 
+        if (esi2412) {
+            reconstruct2412(root, control, nProcs, times);
+            std::cout << "End\n\n";
+            return 0;
+        }
         for (const std::string& t : times) {
             std::cout << "Time = " << t << "\n\n";
             auto procDir = [&](int p) { return root / ("processor" + std::to_string(p)) / t / regionDir / "polyMesh"; };

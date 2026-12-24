@@ -1,0 +1,21 @@
+Create time
+
+Rotating points by
+    yaw   10
+    pitch 20
+    roll  30
+Rotating points by (0.92541658 0.018028311 0.37852231 0.16317591 0.88256412 -0.44096961 -0.34202014 0.46984631 0.81379768)
+Create mesh for time = 0
+
+Reading volScalarField: p
+Transforming p
+Reading volVectorField: U
+Transforming U
+Reading volSymmTensorField: R
+Transforming R
+Scaling points uniformly by 3
+Writing points into directory "constant/polyMesh"
+
+
+End
+
