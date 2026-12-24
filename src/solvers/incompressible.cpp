@@ -113,6 +113,13 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
         dtFunctionIndex_ = index_;
         dt_ = dtFunction_(t_);
     }
+    if (dtAdjuster_ && adjustToWrite) {
+        const double newDt = dtAdjuster_(dt_);
+        if (index_ != dtAdjusterIndex_ && newDt < dt_) {
+            dtAdjusterIndex_ = index_;
+            dt_ = newDt;
+        }
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -318,6 +325,7 @@ public:
     }
     std::string filmRegionName() const override { return s().filmRegionName(); }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    void setDeltaTAdjuster(std::function<double(double)> f) override { s().time_->setDeltaTAdjuster(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;

@@ -43,7 +43,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::timeStep;
     } else if (control == "writeTime" || control == "outputTime") {
         kind_ = Kind::writeTime;
-    } else if (control == "runTime" || control == "adjustableRunTime") {
+    } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
@@ -54,8 +54,9 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
     } else if (control == "none") {
         kind_ = Kind::none;
     } else {
-        throw std::runtime_error(dict.path() + ": unknown " + prefix + "Control " + control +
-                                 " (timeStep, writeTime, runTime, adjustableRunTime, clockTime, cpuTime, onEnd, none)");
+        throw std::runtime_error(
+            dict.path() + ": unknown " + prefix + "Control " + control +
+            " (timeStep, writeTime, runTime, adjustableRunTime, adjustable, clockTime, cpuTime, onEnd, none)");
     }
 }
 
@@ -754,6 +755,7 @@ std::vector<std::string> availableTypes() {
                                   "graphFunctionObject",
                                   "setFlow",
                                   "setTimeStep",
+                                  "setTimeStepFaRegion",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "solverInfo",
@@ -810,6 +812,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "setTimeStepFaRegion") return std::make_unique<SetTimeStepFaRegion>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);

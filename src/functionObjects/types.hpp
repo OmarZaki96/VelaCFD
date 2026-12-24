@@ -1804,6 +1804,15 @@ public:
     void execute() override {}
 };
 
+// setTimeStepFaRegion (v2412): shortens the step so that the finite-area
+// films' Courant number stays below regionFaMaxCo (controlDict).
+class SetTimeStepFaRegion : public FunctionObject {
+public:
+    SetTimeStepFaRegion(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setTimeStepFaRegion"; }
+    void execute() override {}
+};
+
 // fieldCoordinateSystemTransform: vector fields in the axes of
 // `coordinateSystem` (scalars copied), as <field>:Transformed.
 class FieldCoordinateSystemTransform : public FunctionObject {
@@ -2351,13 +2360,15 @@ public:
     // True if a filter applies; selected() then flags the parcels.
     bool calculate(const lagrangian::KinematicCloud::Objects& o, std::ostream& log, bool doLog);
     const std::vector<char>& selected() const { return selected_; }
+    bool active() const { return dict_ && !dict_->empty(); }
 
 private:
     const io::Dictionary* dict_ = nullptr;
     std::vector<char> selected_;
 };
 
-// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write.
+// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write
+// (of the parcels a v2412 `selection` chooses, when it has one).
 class CloudInfo : public FunctionObject {
 public:
     CloudInfo(Host& host, std::string name, const io::Dictionary& dict);
@@ -2367,6 +2378,7 @@ public:
 
 private:
     std::vector<std::string> clouds_;
+    ParcelSelection selection_;  // v2412 `selection`: totals over chosen parcels
 };
 
 // dataCloud: "x y z value" of one parcel field per cloud and write.
