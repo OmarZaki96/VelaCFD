@@ -57,12 +57,12 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     for f in $FIELDS; do
         gzip -9nc "$WORK/of/$END/Lagrangian/cloud/$f" > "$REF/$f.gz"
     done
-    rm -rf "${REF:?}/postProcessing"
+    rm -rf "${REF:?}/distributions"
     for d in "$WORK/of/postProcessing"/*/; do
         fo=$(basename "$d")
-        mkdir -p "$REF/postProcessing/$fo"
+        mkdir -p "$REF/distributions/$fo"
         for f in "$d/$END"/*.xy; do
-            gzip -9nc "$f" > "$REF/postProcessing/$fo/$(basename "$f").gz"
+            gzip -9nc "$f" > "$REF/distributions/$fo/$(basename "$f").gz"
         done
     done
     echo "reference rewritten in $REF"
@@ -81,7 +81,7 @@ echo "== cloud at $END s"
 python3 "$CMP" "$REF" "$WORK/vela/$END/Lagrangian/cloud" "$TOL" $FIELDS
 echo "== distributions at $END s"
 n=0
-for g in "$REF/postProcessing"/*/*.xy.gz; do
+for g in "$REF/distributions"/*/*.xy.gz; do
     fo=$(basename "$(dirname "$g")")
     f=$(basename "$g" .gz)
     out="$WORK/vela/postProcessing/$fo/$END/$f"

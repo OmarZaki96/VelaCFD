@@ -4,8 +4,25 @@ VelaCFD reproduces OpenFOAM **v1912** (OpenCFD/ESI). It also reads case
 files written for newer OpenFOAM releases: the ESI line up to **v2412**
 and the OpenFOAM Foundation line (**v11–v13**, the `foamRun` solver
 modules). This page lists what is translated, and where newer releases
-compute something different from v1912 (VelaCFD keeps v1912's results
-there).
+compute something different from v1912.
+
+## Which release's formulas a run follows
+
+Where v2412 computes something differently from v1912, a solver run follows
+the release named in the banner of the case's `system/controlDict`
+(`| Version:  v2412 |`). With v2412 or later, the log starts with
+`OpenFOAM v2412 forms (controlDict header)` and v2412's formulas apply.
+With any other banner, or none, the run keeps v1912's, which is the default
+and prints nothing. Set `VELA_OPENFOAM_DIALECT=v1912` or `v2412` to choose
+the release yourself. Foundation cases (`foamRun`) keep their own forms.
+Some v2412-only keywords (interIsoFoam's `reconstructionScheme`, the v2412
+adjoint dictionaries) also select v2412's forms.
+
+v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
+log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
+the volumetric B-spline product order of adjoint shape optimisation; and
+the wall-distance and wall-function details listed with the adjoint and
+interIsoFoam sections below.
 
 ## OpenFOAM v2412 (ESI) syntax
 

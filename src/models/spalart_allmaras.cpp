@@ -64,7 +64,7 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
             throw std::runtime_error("SpalartAllmaras: nuTilda boundary condition " + t + " is not implemented");
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
-                         std::vector<bool>(patches.size(), false));
+                         std::vector<bool>(patches.size(), false), {}, foundation_);
     WallDistance wd = caseWallDistance(mc, "SpalartAllmaras");
     y_.assign(wd.cells);
     yBoundary_ = std::move(wd.boundary);

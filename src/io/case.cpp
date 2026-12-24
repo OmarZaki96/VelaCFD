@@ -311,9 +311,11 @@ int esiBannerVersion(const std::string& caseDir) {
     if (v == std::string::npos || (end != std::string::npos && v > end)) return 0;
     std::size_t i = v + 8;
     while (i < text.size() && text[i] == ' ') ++i;
-    if (i >= text.size() || text[i] != 'v') return 0;
+    // "v2412" in the tutorials, "2412" in files that v2412's own utilities
+    // (foamDictionary, ...) rewrote.
+    if (i < text.size() && text[i] == 'v') ++i;
     int n = 0, digits = 0;
-    for (++i; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
@@ -324,7 +326,7 @@ bool& v2412Flag() {
 }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
-bool v2412Dialect() { return v2412Flag(); }
+bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
