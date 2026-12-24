@@ -120,15 +120,15 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = setup_.engineMesh ? fv::MeshMotion::Engine(case_.dir())
                                 : fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras(), setup_.region);
     if (!motion_) return;
-    // foamMultiRun regions: one mover, no topology changer (a mesh swap
-    // rebuilds a solver, which the multi-region driver cannot do for one
-    // region yet).
+    // foamMultiRun regions: one mover; of the topology changers only
+    // meshToMesh (the multi-region solver is rebuilt at a swap).
     if (!setup_.region.empty() && (motion_->multi() || motion_->list()))
         io::refuse("dynamicMesh",
                    "region " + setup_.region + ": moving region meshes with more than one mover are not supported yet");
-    if (!setup_.region.empty() && (motion_->topoChanger() || motion_->meshToMesh()))
+    if (!setup_.region.empty() && motion_->topoChanger())
         io::refuse("dynamicMesh", "region " + setup_.region +
-                                      ": a topoChanger (meshToMesh) in a foamMultiRun region is not supported yet");
+                                      ": a topoChanger other than meshToMesh in a foamMultiRun region is not "
+                                      "supported yet");
     if (motion_->overset() != setup_.overset) {
         io::refuse("dynamicMesh", motion_->overset()
                                       ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
