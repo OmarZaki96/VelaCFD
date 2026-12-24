@@ -1305,6 +1305,13 @@ script = "tests/io/foundation_ou_force_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLegacyApps"
+title = "OpenFOAM 13 legacy applications (laplacianFoam on warped faces, rhoPorousSimpleFoam with fvConstraints, adjointShapeOptimisationFoam) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_legacy_apps_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRAS"
 title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"

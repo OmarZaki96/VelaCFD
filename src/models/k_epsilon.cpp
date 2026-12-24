@@ -1384,7 +1384,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     bool correctWalls = true;
     // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
-    const bool of13 = io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms());
+    const bool of13 = (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
+                      io::foundationLegacy();
     label nCorrectors13 = of13 ? 2 : -1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
