@@ -63,6 +63,14 @@
 #                  no div(phi,e)); the thermo is corrected with the energy as
 #                  read; waveSurfacePressure sets p_rgh = -rho_b (g & zeta)
 #                  (v1912's kinematic form has no rho).
+#   movingBox      isothermalFluid potentialFreeSurfaceMovingOscillatingBox
+#                  (displacementLaplacian mover, oscillating floating object,
+#                  correctPhi), 10 steps: the single-region OpenFOAM 13 module
+#                  moves its mesh on the first PIMPLE iteration, then
+#                  buoyancy::moveMesh (gh, ghf); correctBuoyantPressure makes
+#                  phiHbyA relative after the fixedFluxPressure gradients and
+#                  ends with correctRhoUf; zeta.oldTime() is zeta at the start
+#                  of the step (also in the first step).
 #   planarPoiseuille incompressibleFluid Maxwell laminar model between a wall
 #                  and a symmetryPlane, translational cyclics left and right,
 #                  1 step, U, sigma and the graphCell line (cellPoint): OpenFOAM
@@ -72,8 +80,8 @@
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
 # 1000 -> 1001, launderSharma nu x1.01, motorBikeSA nu x1.01,
-# elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001,
-# planarPoiseuille nu x1.01.
+# elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001, movingBox
+# amplitude 0.05 -> 0.051, planarPoiseuille nu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -88,7 +96,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox planarPoiseuille}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox movingBox planarPoiseuille}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -116,6 +124,7 @@ control() {  # case dir: the must-fail change
         motorBikeSA) sed -i 's/ 1.5e-05;/ 1.515e-05;/' "$2/constant/physicalProperties" ;;
         planarPoiseuille) sed -i 's/ 0\.1; / 0.101; /' "$2/constant/physicalProperties" ;;
         oscillatingBox) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
+        movingBox) sed -i 's/(0 -0\.05 0)/(0 -0.051 0)/' "$2/0/pointDisplacement" ;;
         elipsekkLOmega) sed -i 's/ 1\.86e-05;/ 1.8786e-05;/' "$2/constant/physicalProperties" ;;
     esac
 }
