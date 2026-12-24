@@ -40,9 +40,9 @@ public:
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
-    // The model's mass rates per cell from the start-of-step temperature:
-    // mDot (condensation c, evaporation v, with the limited phase fractions)
-    // or mDotAlphal (without them; v negative).
+    // The model's mass rates per cell from the start-of-step temperature
+    // (v2412: the current one): mDot (condensation c, evaporation v, with
+    // the limited phase fractions) or mDotAlphal (without them; v negative).
     void mDot(Array<scalar>& c, Array<scalar>& v) const;
     void mDotAlphal(Array<scalar>& c, Array<scalar>& v) const;
     // solve(fvm::ddt(rho) + fvc::div(rhoPhi)).
@@ -51,6 +51,8 @@ public:
     void continuityError();
     // TEqn.H.
     void solveT(bool finalIter);
+    // v2412's mDotC and mDotE (written at write times), cells and boundary.
+    void mDotFields(fv::volScalarField& c, fv::volScalarField& e) const;
 
     // rhoCp from rho and the limited fraction (constructor; a member
     // function because nvcc's device lambdas cannot live in constructors).
@@ -64,6 +66,11 @@ private:
     void readThermo();
 
     bool mixtureEnabled_ = true;
+    // OpenFOAM v2412's form of the solver (io::v2412Dialect()): the phase
+    // change from the current temperature, an implicit latent-heat source,
+    // rhoCpPhi = rhoPhi (Cp1 - Cp2) + phi rho2 Cp2, no rho equation and the
+    // interface corrected after the phase fraction.
+    bool v2412_ = false;
     scalar TSat_ = 0, coeffC_ = 0, coeffE_ = 0, Prt_ = 1;
     scalar Cp1_ = 0, Cp2_ = 0, kappa1_ = 0, kappa2_ = 0, hc_ = 0;
     io::FieldData Tdata_, rhoData_;

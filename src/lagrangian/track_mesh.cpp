@@ -436,7 +436,7 @@ TrackMeshView TrackMesh::view() const {
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412Hits = io::v2412Dialect();
+    v.v2412 = io::v2412Dialect();
     return v;
 }
 
@@ -464,7 +464,7 @@ TrackMeshView TrackMesh::hostView() const {
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412Hits = io::v2412Dialect();
+    v.v2412 = io::v2412Dialect();
     return v;
 }
 

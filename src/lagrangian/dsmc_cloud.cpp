@@ -82,6 +82,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       case_(c),
       mesh_(mesh),
       view_(mesh.hostView()),
+      v2412_(io::v2412Dialect()),
       log_(log),
       startTime_(startTime),
       initialiseOnly_(initialise) {
@@ -482,10 +483,10 @@ void DsmcCloud::initialise(const io::Dictionary& dict) {
                     label nInsert = static_cast<label>(particlesRequired);
                     if (particlesRequired - double(nInsert) > u01()) ++nInsert;
                     for (label pI = 0; pI < nInsert; ++pI) {
-                        // barycentric01(s, t, u): the arguments are drawn
-                        // right to left (GCC; OpenFOAM 13: s, t, u in turn).
+                        // barycentric01(s, t, u): v1912 draws the arguments
+                        // right to left (GCC); v2412 and OpenFOAM 13 draw s, t, u in order.
                         double s = 0, t = 0, u = 0;
-                        if (of13_) {
+                        if (v2412_ || of13_) {
                             s = u01();
                             t = u01();
                             u = u01();
@@ -640,9 +641,9 @@ void DsmcCloud::inflow(double deltaT) {
                         if (cTri[tr] >= triSelection) break;
                     }
                     // triangle::randomPoint: barycentric2D01(s, t), drawn
-                    // right to left (OpenFOAM 13: s first).
-                    double t = 0, s = 0;
-                    if (of13_) {
+                    // right to left in v1912, s then t in v2412 and OpenFOAM 13.
+                    double s = 0, t = 0;
+                    if (v2412_ || of13_) {
                         s = u01();
                         t = u01();
                     } else {

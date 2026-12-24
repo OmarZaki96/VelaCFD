@@ -1,0 +1,1 @@
+- OpenFOAM 13 chemistry for Foundation cases: `chemistryModel` with `EulerImplicit` on the mass fractions from the old-time state (fast or exact jacobian), OpenFOAM 13's chemical time scale for PaSR and the `PaSR:kappa` field. The gate `foundationReverseBurner` now burns.

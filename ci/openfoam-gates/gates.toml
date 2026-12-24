@@ -314,6 +314,69 @@ script = "tests/lagrangian/kinematic_parcel_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "v2412Tracking"
+title = "OpenFOAM v2412 particle tracking (DPMFoam Goldschmidt, parcels on faces) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/v2412_tracking_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "v2412MPPIC"
+title = "OpenFOAM v2412 MPPIC (MPPICFoam column and injectionChannel) against stored v2412 references"
+shard = "compressible-2"
+script = "tests/lagrangian/v2412_mppic_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "v2412Forms"
+title = "OpenFOAM v2412 hConst Tref default (sonicFoam prism) and 2-D fvDOM solid angle (fireFoam smallPoolFire2D) against stored v2412 references"
+shard = "compressible-2"
+script = "tests/compressible/v2412_forms_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "v2412Condensating"
+title = "OpenFOAM v2412 interCondensatingEvaporatingFoam forms (current-T phase change, implicit latent heat) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/multiphase/v2412_condensating_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Motion"
+title = "OpenFOAM v2412 oscillatingLinearMotion (Function1 omega/amplitude, phaseShift, verticalShift) on a moving interFoam damBreak against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_motion_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412RefineMotion"
+title = "OpenFOAM v2412 dynamicRefineFvMesh with a solvers motion list (refine, then move; points0 mapped through refinement) in interFoam against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_refine_motion_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ScalarTransport"
+title = "OpenFOAM v2412 scalarTransport with a phase in interFoam (alphaPhiUn flux, written by the object, tolerance) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_scalar_transport_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Euler"
+title = "OpenFOAM v2412 reactingEulerFoam forms (alpha clamp, e pressure work, persistent K), twoPhaseEulerFoam phase-2 pressure work and multiphaseEulerFoam pair order against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/multiphase/v2412_euler_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Dsmc"
+title = "OpenFOAM v2412 dsmcFoam (freeSpaceStream random draw order) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/v2412_dsmc_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "movingInjectorV2412"
 title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
 shard = "compressible-2"
