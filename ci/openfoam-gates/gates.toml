@@ -1459,6 +1459,13 @@ script = "tests/multiphase/compressible_inter_iso_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "fuchsKnudsenV2412"
+title = "liquidEvapFuchsKnudsen condensation and updateRhoAndVol (reactingParcelFoam, OpenFOAM v2412)"
+shard = "heat-b"
+script = "tests/lagrangian/fuchs_knudsen_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "hPolynomialV2412"
 title = "hPolynomial enthalpy reference through liquid evaporation (reactingParcelFoam, OpenFOAM v2412)"
 shard = "heat-b"
