@@ -5,8 +5,6 @@
 // chtMultiRegionFoam cases with solid regions.
 #include "vela/solvers/cht_multi_region.hpp"
 
-#include "vela/fv/derived_patch_fields.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -22,6 +20,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -32,6 +31,7 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/linalg/solver.hpp"
 #include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -39,8 +39,8 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/external_coupled.hpp"
-#include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -150,6 +150,13 @@ struct ChtMultiRegionSolver::Region {
     int coupledPhase = 0;
     // An OpenFOAM 13 film region (foamMultiRun `film` module).
     std::unique_ptr<IsothermalFilmSolver> film13;
+    // An OpenFOAM 13 compressibleVoF region (foamMultiRun): the two-phase
+    // solver owns the mesh, the mixture temperature and the phases' thermo.
+    std::unique_ptr<CompressibleInterSolver> vof;
+    // The temperature the coupled walls act on (the mixture's in a VoF
+    // region) and its file data.
+    fv::volScalarField& temperature() const { return vof ? vof->temperature() : thermo->T(); }
+    const io::FieldData& temperatureData() const { return vof ? vof->temperatureData() : thermo->Tdata(); }
     // The region's mesh context, thermophysical model and (thermodynamic)
     // pressure: owned below for solid regions, the fluid solver's otherwise.
     fv::FvContext* ctx = nullptr;
@@ -391,7 +398,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
             e->markUsed();
             std::string type = rs->get<std::string>(e->keyword());
             // multicomponentFluid: a fluid region with species.
-            if (type == "multicomponentFluid") type = "fluid";
+            // compressibleVoF: a two-phase fluid region.
+            if (type == "multicomponentFluid" || type == "compressibleVoF") type = "fluid";
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == type; });
             if (it == out.end()) {
                 out.push_back({type, {}});
@@ -779,10 +787,10 @@ JouleHeatingSource::JouleHeatingSource(ChtMultiRegionSolver::Region& r, const st
 
 void JouleHeatingSource::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
     if (sigmaVsT_) {
-        std::vector<scalar> T = r_.thermo->T().internalToHost();
+        std::vector<scalar> T = r_.temperature().internalToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->setInternal(T);
-        T = r_.thermo->T().boundaryToHost();
+        T = r_.temperature().boundaryToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->boundary().assign(T);
     }
@@ -1249,9 +1257,9 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
         const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
         htc_.assign(std::vector<scalar>(h.begin(), h.end()));
     }
-    const fv::volScalarField& T = r_.thermo->T();
+    const fv::volScalarField& T = r_.temperature();
     interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
-                          nbr_->thermo->T().internal().data(), semiImplicit_, r_.thermo->properties(),
+                          nbr_->temperature().internal().data(), semiImplicit_, r_.thermo->properties(),
                           r_.p->internal().data(), foundation_);
 }
 
@@ -1600,6 +1608,26 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             rs && io::foundationDialect())
             rs->readIfPresent(r.name, module);
         const bool multicomponent = module == "multicomponentFluid";
+        if (module == "compressibleVoF") {
+            // OpenFOAM 13 compressibleVoF region: run by its stages in the
+            // foamMultiRun loop.
+            if (!transient_) io::refuse("foundationDialect", "region " + r.name + ": steady compressibleVoF regions");
+            if (parallel::active())
+                io::refuse("foundationDialect",
+                           "region " + r.name + ": compressibleVoF regions in decomposed runs are not supported yet");
+            r.vof = std::make_unique<CompressibleInterSolver>(caseDir, log_, false, false, r.name);
+            r.vof->refuseInMultiRun(r.name);
+            r.ctx = const_cast<fv::FvContext*>(&r.vof->context());
+            r.thermo = const_cast<thermo::FluidThermo*>(&r.vof->thermoOf(1));
+            r.p = &r.vof->pStatic();
+            vofRegions_ = true;
+            for (const Patch& p : r.ctx->patches()) {
+                if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
+                    io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
+                                                         " patches in multi-region cases are not supported yet");
+            }
+            continue;
+        }
         // The clouds fvModel (the translation leaves it to the solver): the
         // region's cloud, in foamMultiRun cases with film regions.
         bool clouds = false;
@@ -1749,7 +1777,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // region.
     for (auto& rp : regions_) {
         Region& r = *rp;
-        const fv::volScalarField& T = r.thermo->T();
+        const fv::volScalarField& T = r.temperature();
         for (label i = 0; i < T.nPatches(); ++i) {
             const fv::PatchField<scalar>& pf = T.patchField(i);
             if (fv::isExternalWallTemperatureType(pf.type())) {
@@ -1770,7 +1798,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 io::refuse("mappedSampleMode", "region " + r.name + ", patch " + p.name + ": sampleMode " +
                                                    mp.sampleMode + " between regions (nearestPatchFace is supported)");
             // Settings of the condition: the plain solid-solid form.
-            const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(i)].dict;
+            const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(i)].dict;
             const std::string where = "region " + r.name + ", patch " + p.name + ": ";
             const bool twoPhase = pf.type() == fv::twoPhaseCoupledTemperatureType();
             bool wantQr = false, wantQrNbr = false, inertia = false;
@@ -1809,7 +1837,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     io::refuse("coupledTemperature", where + pf.type() +
                                                          " couples a solid with a two-phase Euler region "
                                                          "(chtMultiRegionTwoPhaseEulerFoam)");
-                const std::string liquidT = r.solid ? Tnbr : r.thermo->T().name();
+                const std::string liquidT = r.solid ? Tnbr : r.temperature().name();
                 if (liquidT.rfind("T.", 0) != 0)
                     throw std::runtime_error(where + "the liquid's temperature should be T.<phase> (" + liquidT + ")");
                 if (!r.solid && Tnbr != "T")
@@ -1982,7 +2010,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // assembled.
     for (auto& rp : regions_) {
         if (rp->fluid) continue;
-        const fv::volScalarField& T = rp->thermo->T();
+        const fv::volScalarField& T = rp->temperature();
         for (label i = 0; i < T.nPatches(); ++i)
             if (ThermalBaffles1D::isBaffleType(T.patchField(i).type()))
                 io::refuse("thermalBaffle1D", "region " + rp->name + ", patch " + rp->ctx->patches()[i].name +
@@ -2011,6 +2039,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
+        if (r->vof) r->vof->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
         if (r->film13) {
             r->film13->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
             r->film13->setAfterThermo([this, r] { refreshFilmKappa(*r); });
@@ -2030,7 +2059,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // corrector (the first wall-boiling update sees them).
         if (rp->euler) continue;
         updateCoupledTemperature(*rp, false);
-        rp->thermo->T().correctBoundaryConditions();
+        rp->temperature().correctBoundaryConditions();
     }
     setUpFilmSurfaces();
     createFunctionObjects();
@@ -2102,7 +2131,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             a.owner = rp.get();
             a.field = [](void* owner, const std::string& n) -> fv::volScalarField* {
                 Region& r = *static_cast<Region*>(owner);
-                if (n == r.thermo->T().name()) return &r.thermo->T();
+                if (n == r.temperature().name()) return &r.temperature();
                 return const_cast<fv::volScalarField*>(r.ctx->registry().scalarField(n));
             };
             access.push_back(std::move(a));
@@ -2115,7 +2144,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
 ChtMultiRegionSolver::~ChtMultiRegionSolver() { fv::setRegionCouplingActive(false); }
 
 const fv::volScalarField& ChtMultiRegionSolver::T(int i) const {
-    return regions_[static_cast<std::size_t>(i)]->thermo->T();
+    return regions_[static_cast<std::size_t>(i)]->temperature();
 }
 
 std::string ChtMultiRegionSolver::num(double x) const {
@@ -2134,6 +2163,10 @@ void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
     // OpenFOAM 13 film: kappa is the thermo's stored field, set when the
     // thermo is corrected (refreshFilmKappa), not at the current wall T.
     if (r.film13) return;
+    if (r.vof) {
+        r.vof->kappaEffBoundary(r.kappaB);
+        return;
+    }
     const fv::volScalarField* at = r.fluid ? r.fluid->alphat() : nullptr;
     if (r.fluid && r.fluid->keepsThermoCp()) {
         // OpenFOAM 13: kappaEff = kappa + Cp alphat of the thermo's stored
@@ -2143,7 +2176,7 @@ void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
         return;
     }
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
-                        r.thermo->T().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
+                        r.temperature().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
 }
 
 struct ChtMultiRegionSolver::FilmSurfaceLink {
@@ -2366,7 +2399,7 @@ std::vector<Vec3> ChtMultiRegionSolver::mappingCentres(Region& r, label patchi) 
 
 void ChtMultiRegionSolver::refreshFilmKappa(Region& r) {
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
-                        r.thermo->T().boundary().data(), nullptr, r.kappaB.data());
+                        r.temperature().boundary().data(), nullptr, r.kappaB.data());
 }
 
 // Density on the boundary faces (thermalInertia): the solid's rho, the
@@ -2441,7 +2474,7 @@ std::shared_ptr<cht_detail::HumidityWall> ChtMultiRegionSolver::parseHumidityWal
     if (pd.found("thickness")) {
         // Initial water film: mass = thickness rho_l(1e5 Pa, T) |Sf|.
         const std::vector<double> th = io::readPatchEntry(pd, "thickness", 1, m);
-        const std::vector<scalar> Tb = r.thermo->T().boundary().toHost();
+        const std::vector<scalar> Tb = r.temperature().boundary().toHost();
         const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
         const label b0 = p.start - r.ctx->nInternalFaces();
         const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
@@ -2454,7 +2487,7 @@ std::shared_ptr<cht_detail::HumidityWall> ChtMultiRegionSolver::parseHumidityWal
 
 cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, label patchi) {
     const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
-    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(patchi)].dict;
     const std::string where = "region " + r.name + ", patch " + p.name + ": ";
     const std::size_t n = static_cast<std::size_t>(p.size);
     cht_detail::ExternalWall w;
@@ -2560,7 +2593,7 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseFoundationExternalWall(Regio
 
 cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
     const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
-    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    const io::Dictionary& pd = r.temperatureData().patches[static_cast<std::size_t>(patchi)].dict;
     const std::string where = "region " + r.name + ", patch " + p.name + ": ";
     const std::string own = r.solid ? "solidThermo" : "fluidThermo";
     const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
@@ -2577,7 +2610,7 @@ cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, 
 }
 
 void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWalls) {
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     if (r.couplings.empty() && r.externalWalls.empty() && r.lumpedWalls.empty()) return;
     updateBoundaryKappa(r);
     for (cht_detail::LumpedMassWall& w : r.lumpedWalls) {
@@ -2636,8 +2669,8 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             updateBoundaryKappa(s);
             const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
             Array<scalar> Tq(q.size), Kq(q.size);
-            sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.thermo->T().internal().data(),
-                              s.thermo->T().boundary().data(), c.contactRes > 0, Tq.data(), Kq.data());
+            sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.temperature().internal().data(),
+                              s.temperature().boundary().data(), c.contactRes > 0, Tq.data(), Kq.data());
             const std::vector<scalar> Tall = parallel::allGathervOf(Tq.toHost());
             const std::vector<scalar> Kall = parallel::allGathervOf(Kq.toHost());
             std::vector<scalar> Qall;
@@ -2664,7 +2697,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
         }
         if (mp.size() == 0) continue;
         updateBoundaryKappa(s);
-        const fv::volScalarField& Tn = s.thermo->T();
+        const fv::volScalarField& Tn = s.temperature();
         coupledTemperatureKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), r.kappaB.data(),
                                  s.kappaB.data(), c.contactRes, Tn.internal().data(), Tn.boundary().data(),
                                  c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
@@ -2690,7 +2723,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
 
 void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     cht_detail::HumidityWall& h = *c.humidity;
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
     const label n = mp.size();
     if (n == 0) return;
@@ -2710,7 +2743,7 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     const std::vector<scalar> K = a.toHost();
     patchDeltaCoeffsKernel(n, start, me, dcA.data());
     const std::vector<scalar> dc = dcA.toHost();
-    neighbourFacesKernel(n, s.ctx->mesh().view(), c.nbrFace.data(), s.kappaB.data(), s.thermo->T().internal().data(),
+    neighbourFacesKernel(n, s.ctx->mesh().view(), c.nbrFace.data(), s.kappaB.data(), s.temperature().internal().data(),
                          KnA.data(), dcnA.data(), TnA.data());
     const std::vector<scalar> nbrK = KnA.toHost(), nbrDc = dcnA.toHost(), nbrIntFld = TnA.toHost();
     // The wall temperature of the previous time step (T.oldTime()).
@@ -2888,7 +2921,7 @@ void twoPhaseFluidSideKernel(label n, label s0, const FvMeshView me, const FvMes
 }  // namespace
 
 void ChtMultiRegionSolver::updateTwoPhaseCoupling(Region& r, Coupling& c) {
-    fv::volScalarField& T = r.thermo->T();
+    fv::volScalarField& T = r.temperature();
     auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
     Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
     if (c.gathered)
@@ -2908,7 +2941,7 @@ void ChtMultiRegionSolver::updateTwoPhaseCoupling(Region& r, Coupling& c) {
         r.euler->wallPhaseData(c.liquid, c.patch, aL, kL, TL);
         r.euler->wallPhaseData(c.vapour, c.patch, aV, kV, TV);
         twoPhaseFluidSideKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), c.nbrFace.data(),
-                                s.kappaB.data(), s.thermo->T().internal().data(), aL.data(), kL.data(), aV.data(),
+                                s.kappaB.data(), s.temperature().internal().data(), aL.data(), kL.data(), aV.data(),
                                 kV.data(), TV.data(), mp.refValue().data(), mp.refGrad().data(),
                                 mp.valueFraction().data());
     }
@@ -3067,6 +3100,10 @@ void ChtMultiRegionSolver::write() {
             r.film13->writeRegionFields();
             continue;
         }
+        if (r.vof) {
+            r.vof->writeRegionFields();
+            continue;
+        }
         const io::FieldData Td = r.thermo->TwriteData();
         const io::FieldData pd = r.noPressureFile ? io::FieldData() : toFieldData(*r.p, r.pdata);
         const std::vector<io::FieldData> od = r.options->writeData();
@@ -3084,7 +3121,7 @@ void ChtMultiRegionSolver::write() {
 }
 
 int ChtMultiRegionSolver::run() {
-    if (!filmRegionNames_.empty()) return runFoamMultiRun();
+    if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
     // OpenFOAM 13 foamMultiRun cases of fluid and solid regions: its step
     // order (every region's predictors, then the pressure correctors), its
     // alphat timing and its solid energy placement.
@@ -3236,20 +3273,22 @@ int ChtMultiRegionSolver::run() {
     return 0;
 }
 
-// OpenFOAM 13 foamMultiRun with film regions (film and solid modules):
-// every outer corrector runs each stage over all regions in the
-// regionSolvers order: prePredictor, momentumPredictor,
-// thermophysicalPredictor, pressureCorrector. The time step is the
-// smallest of the regions' maxDeltaT, grown by at most 1.2 per step.
+// OpenFOAM 13 foamMultiRun with film or compressibleVoF regions: every
+// outer corrector runs each stage over all regions in the regionSolvers
+// order: prePredictor, momentumPredictor, thermophysicalPredictor (PIMPLE
+// nEnergyCorrectors times), pressureCorrector, the transport correctors.
+// The time step is the smallest of the regions' maxDeltaT, grown by at most
+// 1.2 per step.
 int ChtMultiRegionSolver::runFoamMultiRun() {
     std::vector<Region*> order;
     if (const io::Dictionary* rs = case_->control().dict.findDict("regionSolvers"))
         for (const io::Entry* e : rs->entries())
             for (auto& rp : regions_)
                 if (rp->name == e->keyword()) order.push_back(rp.get());
-    if (order.size() != regions_.size()) io::refuse("film", "film regions outside a foamMultiRun regionSolvers case");
+    if (order.size() != regions_.size())
+        io::refuse("film", "film and compressibleVoF regions outside a foamMultiRun regionSolvers case");
     for (Region* r : order)
-        if (!r->solid && !r->film13 && !r->pimple && !(r->simple && filmRegionNames_.empty()))
+        if (!r->solid && !r->film13 && !r->pimple && !r->vof && !(r->simple && filmRegionNames_.empty()))
             io::refuse("film", "region " + r->name + ": film regions next to this kind of region are not supported yet");
     // The fluid regions' stages (transient: an outer corrector; steady: an
     // iteration).
@@ -3261,14 +3300,23 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
     const label nOuter =
         pimple && transient_ ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    const label nEnergy = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nEnergyCorrectors", 1)) : 1;
     const io::ControlDict& control = case_->control();
     const bool adjust = control.adjustTimeStep && transient_;
     const double maxDeltaT = control.dict.found("maxDeltaT") ? control.maxDeltaT : 1e300;
     const double maxCo = control.dict.getOrDefault<double>("maxCo", 1e300);
-    std::vector<scalar> co(order.size(), 0);
+    std::vector<scalar> co(order.size(), 0), alphaCo(order.size(), 0);
     const auto courant = [&] {
         for (std::size_t i = 0; i < order.size(); ++i) {
             scalar mean = 0;
+            if (order[i]->vof) {
+                scalar am = 0;
+                order[i]->vof->courantNumbers(mean, co[i], am, alphaCo[i]);
+                log_ << order[i]->name << " Courant Number mean: " << num(mean) << " max: " << num(co[i]) << "\n";
+                log_ << order[i]->name << " Interface Courant Number mean: " << num(am) << " max: " << num(alphaCo[i])
+                     << "\n";
+                continue;
+            }
             if (order[i]->film13)
                 order[i]->film13->courantNumber(mean, co[i]);
             else if (order[i]->fluid)
@@ -3281,7 +3329,19 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     const auto limit = [&](bool initial) {
         double dt = 1e300;
         for (std::size_t i = 0; i < order.size(); ++i) {
-            if (order[i]->film13) {
+            if (order[i]->vof) {
+                // OpenFOAM 13 VoFSolver::maxDeltaT, with the Courant numbers
+                // of the solver's construction before the first step.
+                if (initial) {
+                    scalar m = 0, am = 0;
+                    order[i]->vof->courantNumbers(m, co[i], am, alphaCo[i]);
+                }
+                double d = maxDeltaT;
+                if (co[i] > std::numeric_limits<scalar>::epsilon()) d = std::min(d, maxCo / co[i] * time_->deltaT());
+                if (alphaCo[i] > std::numeric_limits<scalar>::epsilon())
+                    d = std::min(d, control.dict.get<double>("maxAlphaCo") / alphaCo[i] * time_->deltaT());
+                dt = std::min(dt, d);
+            } else if (order[i]->film13) {
                 dt = std::min(dt, order[i]->film13->maxDeltaT(initial ? scalar(0) : co[i]));
             } else if (order[i]->fluid) {
                 // OpenFOAM 13 fluidSolver::maxDeltaT (its Courant number is
@@ -3313,6 +3373,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         for (Region* r : order) {
             if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
             if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
+            if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
         }
         log_ << "Time = " << time_->timeName() << "s\n\n";
         mem::orderFreeBlocks();
@@ -3320,6 +3381,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             if (r->solid && transient_) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
             if (r->pimple) r->pimple->beginStep();
+            if (r->vof) r->vof->beginStepStage();
             if (r->simple) r->simple->clearSolverRecords();
             r->firstResiduals.clear();
         }
@@ -3333,20 +3395,26 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order) {
                 if (r->film13) r->film13->prePredictor();
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
+                if (r->vof) r->vof->prePredictorStage(outer + 1, finalIter);
             }
             for (Region* r : order)
                 if (BuoyantSolver* f = stages(r)) f->foundationTransportPredict(outer == 0);
             for (Region* r : order) {
                 if (r->film13) r->film13->momentumPredictor(finalIter);
                 if (BuoyantSolver* f = stages(r)) f->foundationMomentum(finalIter && transient_);
+                if (r->vof) r->vof->momentumPredictorStage(finalIter);
             }
-            for (Region* r : order) {
-                if (r->film13)
-                    r->film13->thermophysicalPredictor(finalIter);
-                else if (BuoyantSolver* f = stages(r))
-                    f->foundationEnergy(finalIter && transient_);
-                else
-                    solveSolid(*r, finalIter && transient_);
+            for (label energy = 0; energy < nEnergy; ++energy) {
+                for (Region* r : order) {
+                    if (r->film13)
+                        r->film13->thermophysicalPredictor(finalIter);
+                    else if (BuoyantSolver* f = stages(r))
+                        f->foundationEnergy(finalIter && transient_);
+                    else if (r->vof)
+                        r->vof->thermophysicalPredictorStage(finalIter);
+                    else
+                        solveSolid(*r, finalIter && transient_);
+                }
             }
             for (Region* r : order) {
                 if (r->film13) r->film13->pressureCorrector(finalIter);
@@ -3355,7 +3423,10 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                     f->foundationPressure(finalIter && transient_, finalIter);
                     if (finalIter && r->pimple) f->rhoFromThermo();
                 }
+                if (r->vof) r->vof->pressureCorrectorStage(finalIter);
             }
+            for (Region* r : order)
+                if (r->vof) r->vof->transportCorrectorStage(finalIter);
         }
         if (time_->writeTime()) write();
         char buf[128];

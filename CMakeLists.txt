@@ -156,6 +156,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/iso_advection.cpp
+  src/fv/mplic.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
@@ -236,6 +237,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/inter_vof_cavitation.cpp
+  src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
