@@ -1149,6 +1149,10 @@ private:
     bool lts_ = false;
     long long ltsStartIndex_ = 0;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
+
+public:
+    // Public only because nvcc refuses extended __device__ lambdas in
+    // private member functions.
     void setRDeltaT();
 };
 
