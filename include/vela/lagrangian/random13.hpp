@@ -61,7 +61,7 @@ private:
 // draw, inverted with the approximate inverse error function (a = 0.147):
 // sqrt(2) erfInv(2 s - 1).
 inline double standardNormal13(Random13& rnd) {
-    constexpr double a = 0.147, pi = 3.14159265358979323846, small = 1e-15;
+    constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.2204460492503131e-16;  // OpenFOAM 13 small
     const double y = 2 * rnd.scalar01() - 1;
     const double l = std::log(std::max(1 - y * y, small / 2));
     const double b = 2 / (pi * a) + l / 2;
@@ -81,12 +81,13 @@ inline double integerPow13(double x, int e) {
 
 // A size distribution with its own generator.
 struct Distribution13 {
-    enum Type { fixedValue, tabulatedDensity, RosinRammler };
+    enum Type { fixedValue, tabulatedDensity, RosinRammler, normal };
     Type type = fixedValue;
     Random13 rnd;
     double value = 0;                                           // fixedValue
     std::vector<double> x, PDF, CDF;                            // tabulatedDensity (for q)
     double min = 0, max = 0, d = 0, n = 0, Phi0 = 0, Phi1 = 0;  // RosinRammler (q = 0)
+    double mu = 0, sigma = 0;                                   // normal (q = 0)
 
     double sample() {
         switch (type) {
@@ -103,6 +104,11 @@ struct Distribution13 {
                 const double s = rnd.scalar01();
                 const double PhiS = (1 - s) * Phi0 + s * Phi1;
                 return d * std::pow(-std::log(-PhiS), 1 / n);
+            }
+            case normal: {
+                const double s = rnd.scalar01();
+                const double PhiS = (1 - s) * Phi0 + s * Phi1;
+                return approxErfInv(2 * PhiS - 1) * sigma * std::sqrt(2.0) + mu;
             }
         }
         return value;
@@ -132,7 +138,32 @@ struct Distribution13 {
         Phi1 = -std::exp(-std::pow(hi / d, n));
     }
 
+    // normal for q = 0 (distributions::normal): Phi(x) = (1 + erf((x -
+    // mu)/(sigma sqrt(2))))/2 with standardNormal's approximate erf.
+    void setNormal(double lo, double hi, double m, double sd) {
+        type = normal;
+        min = lo;
+        max = hi;
+        mu = m;
+        sigma = sd;
+        const double sqrt2 = std::sqrt(2.0);
+        Phi0 = (1 + approxErf((lo - mu) / (sigma * sqrt2))) / 2;
+        Phi1 = (1 + approxErf((hi - mu) / (sigma * sqrt2))) / 2;
+    }
+
 private:
+    // standardNormal::approxErf and approxErfInv (a = 0.147; OpenFOAM 13's
+    // small is DBL_EPSILON; sign(0) is 1).
+    static double approxErf(double x) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846;
+        const double x2 = x * x;
+        return (x >= 0 ? 1.0 : -1.0) * std::sqrt(1 - std::exp(-x2 * (4 / pi + a * x2) / (1 + a * x2)));
+    }
+    static double approxErfInv(double y) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.2204460492503131e-16;
+        const double l = std::log(std::max(1 - y * y, small / 2)), b = 2 / (pi * a) + l / 2;
+        return (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
+    }
     // unintegrable::sampleInterval: the root in (0, 1) of the quadratic of
     // a linear density, else the linear guess.
     static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1, double s) {

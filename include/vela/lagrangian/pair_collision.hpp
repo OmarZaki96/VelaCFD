@@ -49,6 +49,8 @@ public:
     // poissonsRatio; `file`: for messages.
     PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh, scalar youngsModulus, scalar poissonsRatio,
                   const std::string& file);
+    // OpenFOAM 13 (Foundation) clouds: its flat-wall tolerances.
+    void setFoundation(bool on) { foundation_ = on; }
 
     // Number of move-collide sub-cycles for a step of deltaT
     // (PairCollision::nSubCycles: the larger of the pair and wall models').
@@ -81,6 +83,7 @@ public:
     bool decomposed() const { return par_; }
 
 private:
+    bool foundation_ = false;
     void buildInteractionLists();
     void buildReferredLists();
     // Referred parcels of this (sub-)step and the referred walls' velocity
