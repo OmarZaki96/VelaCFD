@@ -522,13 +522,33 @@ meshes always recompute (v1912 deletes the cached field while the mesh
 changes); `active false` turns caching off. Multi-region solvers still
 recompute every gradient.
 
+### Natural-order DIC/DILU on CPU (opt-in)
+
+`VELA_NATURAL_DIC=1` makes the `DIC` and `DILU` preconditioners of CPU
+builds use OpenFOAM's own factorisation, in the mesh's face order, instead
+of the multicolour one (item 1 below). The iteration counts then follow
+OpenFOAM's. It helps where the multicolour order converges poorly and the
+serial sweeps cost little: a single core, small meshes, and structured or
+stretched meshes, where the multicolour order is red-black. On the v2412
+adjoint sbend tutorial (24k cells) a p solve takes about 150 PCG iterations
+instead of 570, and the topology tutorial R_05x (13k cells) runs as fast as
+OpenFOAM v2412 on one core (21 s for two optimisation cycles, against 29 s).
+On large meshes with several threads the parallel multicolour sweeps win
+(cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
+not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
+ignore the switch. Results differ from the default within the solver
+tolerances.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
 
 1. **Multicolour ordering for DIC/DILU and Gauss-Seidel.** OpenFOAM's sweeps
    are sequential in cell order. VelaCFD colours the matrix graph (2 colours on
-   hex meshes) and sweeps one colour at a time in parallel.
+   hex meshes) and sweeps one colour at a time in parallel. As a DIC/DILU
+   preconditioner this red-black order can take several times OpenFOAM's
+   PCG iterations on structured or stretched meshes; CPU builds can use
+   OpenFOAM's order instead (`VELA_NATURAL_DIC=1`, above).
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
    levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)
