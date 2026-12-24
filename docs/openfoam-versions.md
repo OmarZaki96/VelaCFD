@@ -970,6 +970,13 @@ OpenFOAM 13 after one step). Also read for these cases:
   z or distance; `symmetric`) function objects. A function object's result
   hides a model field OpenFOAM does not register (Smagorinsky's and WALE's
   `k`), as in OpenFOAM.
+- OpenFOAM 13's `cutLayerAverage` (`#includeFunc graphCutLayerAverage`):
+  volume averages of cell fields in `nPoints` slabs normal to `direction`,
+  the slab bounds moved by `nOptimiseIter` passes (default 2) so that each
+  slab holds about the same count of cells; a cell that spans slabs is cut
+  by the slab planes and shared by volume. `raw` graphs, axis default,
+  distance, x, y, z or xyz, serial and decomposed runs, `cellZone all`.
+  Refused: `distance` fields, `interpolate yes`, other cell zones.
 - OpenFOAM 13's `power` (incompressible single-phase solvers): the face
   powers `stressUSf`, `pUSf`, `tauUSf` of the face forces tauf =
   interpolate(nuEff) (nf & interpolate(dev2(T(grad(U)))) + snGrad(U)) |Sf|,

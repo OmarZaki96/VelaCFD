@@ -2706,4 +2706,337 @@ void LayerAverage13::write() {
     }
 }
 
+namespace {
+
+// Double-precision point arithmetic for the slab cuts (single-precision
+// builds keep the mesh in float).
+struct CutVec {
+    double x = 0, y = 0, z = 0;
+};
+inline CutVec cutVec(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+inline CutVec operator+(const CutVec& a, const CutVec& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline CutVec operator-(const CutVec& a, const CutVec& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline CutVec operator*(double s, const CutVec& a) { return {s * a.x, s * a.y, s * a.z}; }
+inline double cutDot(const CutVec& a, const CutVec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline CutVec cutCross(const CutVec& a, const CutVec& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+}  // namespace
+
+CutLayerAverage13::CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const auto refuse = [&](const std::string& what) {
+        io::refuse("functionObjects", dict.path() + ": cutLayerAverage " + what);
+    };
+    if (dict.found("cellZone")) {
+        std::string zone;
+        try {
+            zone = dict.get<std::string>("cellZone");
+        } catch (const std::exception&) {
+            refuse("cellZone generators (cellZone all is supported)");
+        }
+        if (zone != "all") refuse("cellZone " + zone + " (cellZone all is supported)");
+    }
+    if (dict.found("distance")) refuse("along a distance field (direction is supported)");
+    if (!dict.found("direction")) refuse("needs a direction");
+    if (dict.getOrDefault<bool>("interpolate", false)) refuse("interpolate yes (the slab averages are supported)");
+    const Vec3 d = dict.get<Vec3>("direction");
+    const double m = std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z);
+    if (!(m > 0)) refuse("direction of zero length");
+    direction_ = Vec3{scalar(d.x / m), scalar(d.y / m), scalar(d.z / m)};
+    nLayers_ = dict.get<label>("nPoints");
+    if (nLayers_ < 1) refuse("nPoints below 1");
+    nOptimiseIter_ = dict.getOrDefault<int>("nOptimiseIter", 2);
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    axis_ = dict.getOrDefault<std::string>("axis", "default");
+    if (axis_ != "default" && axis_ != "distance" && axis_ != "x" && axis_ != "y" && axis_ != "z" && axis_ != "xyz")
+        refuse("axis " + axis_ + " (default, distance, x, y, z or xyz)");
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") refuse("setFormat " + format + " (raw is supported)");
+}
+
+double CutLayerAverage13::cutVolume(label c, double iso, bool below) const {
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const std::vector<label>& faces = cellFaces_[sz(c)];
+    // Pyramids from the face-centre average, as the cell volume itself.
+    CutVec cP;
+    for (label f : faces) cP = cP + cutVec(faceCentre_[sz(f)]);
+    cP = (1.0 / double(faces.size())) * cP;
+    const CutVec dir = cutVec(direction_);
+    CutVec sumArea;  // outward area of the face parts on this side
+    double vol3 = 0;
+    bool cut = false;
+    std::vector<CutVec> poly;
+    for (label f : faces) {
+        const double s = mesh.owner[sz(f)] == c ? 1.0 : -1.0;
+        const label n = mesh.faceSize(f);
+        const label* fp = mesh.face(f);
+        label nIn = 0;
+        for (label k = 0; k < n; ++k) nIn += (pointX_[sz(fp[k])] < iso) == below;
+        if (nIn == 0) continue;
+        Vec3 fc, fa;
+        faceCentreAndArea(mesh, f, fc, fa);
+        CutVec area;
+        if (nIn == n) {
+            area = cutVec(fa);
+        } else {
+            cut = true;
+            // The part of the face on this side: its points there and the
+            // points where its edges cross the plane, in face order; the
+            // area from triangles to the whole face's point average.
+            poly.clear();
+            CutVec avg;
+            for (label k = 0; k < n; ++k) avg = avg + cutVec(mesh.points[sz(fp[k])]);
+            avg = (1.0 / double(n)) * avg;
+            for (label k = 0; k < n; ++k) {
+                const label a = fp[k], b = fp[(k + 1) % n];
+                const double xa = pointX_[sz(a)], xb = pointX_[sz(b)];
+                const bool ina = (xa < iso) == below, inb = (xb < iso) == below;
+                const CutVec pa = cutVec(mesh.points[sz(a)]);
+                if (ina) poly.push_back(pa);
+                if (ina != inb) {
+                    const double t = (iso - xa) / (xb - xa);
+                    poly.push_back(pa + t * (cutVec(mesh.points[sz(b)]) - pa));
+                }
+            }
+            for (std::size_t k = 0; k < poly.size(); ++k) {
+                const CutVec& p0 = poly[k];
+                const CutVec& p1 = poly[(k + 1) % poly.size()];
+                area = area + 0.5 * cutCross(p1 - p0, avg - p0);
+            }
+        }
+        // Each face part keeps the whole face's centre as its pyramid base.
+        vol3 += s * cutDot(area, cutVec(fc) - cP);
+        sumArea = sumArea + s * area;
+    }
+    if (!cut) {
+        // Not cut: the whole cell or none of it.
+        const label p0 = mesh.face(faces.front())[0];
+        return (pointX_[sz(p0)] < iso) == below ? cellVolume_[sz(c)] : 0.0;
+    }
+    // The cut surface closes the piece: its outward area is minus the sum
+    // of the face parts', and it lies in the plane x = iso, so its centre's
+    // component along the direction is iso.
+    const CutVec capArea = -1.0 * sumArea;
+    vol3 += iso * cutDot(capArea, dir) - cutDot(capArea, cP);
+    return vol3 / 3;
+}
+
+std::vector<CutLayerAverage13::Weight> CutLayerAverage13::layerWeights(const std::vector<double>& plot,
+                                                                       bool normalise) const {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<Weight> w;
+    const label nc = static_cast<label>(cellVolume_.size());
+    for (label c = 0; c < nc; ++c) {
+        const double lo = cellMinX_[sz(c)], hi = cellMaxX_[sz(c)];
+        // The first slab whose upper bound reaches the cell.
+        label l = static_cast<label>(std::lower_bound(plot.begin() + 1, plot.end(), lo) - (plot.begin() + 1));
+        for (; l < nLayers_ && hi > plot[sz(l)]; ++l) {
+            double v = cellVolume_[sz(c)];
+            if (lo < plot[sz(l)]) v -= cutVolume(c, plot[sz(l)], true);
+            if (hi > plot[sz(l + 1)]) v -= cutVolume(c, plot[sz(l + 1)], false);
+            w.push_back({c, l, v});
+        }
+    }
+    if (normalise) {
+        std::vector<scalar> sum(sz(nLayers_), 0);
+        for (const Weight& x : w) sum[sz(x.layer)] += scalar(x.value);
+        parallel::sum(sum.data(), static_cast<int>(nLayers_));
+        for (Weight& x : w) x.value /= double(sum[sz(x.layer)]) + std::numeric_limits<double>::min();
+    }
+    return w;
+}
+
+std::vector<double> CutLayerAverage13::apply(const std::vector<double>& cellValues) const {
+    std::vector<scalar> l(static_cast<std::size_t>(nLayers_), 0);
+    for (const Weight& x : weights_)
+        l[static_cast<std::size_t>(x.layer)] += scalar(x.value * cellValues[static_cast<std::size_t>(x.cell)]);
+    parallel::sum(l.data(), static_cast<int>(nLayers_));
+    return std::vector<double>(l.begin(), l.end());
+}
+
+void CutLayerAverage13::calcWeights() {
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const CutVec dir = cutVec(direction_);
+    pointX_.resize(mesh.points.size());
+    for (std::size_t p = 0; p < mesh.points.size(); ++p) pointX_[p] = cutDot(cutVec(mesh.points[p]), dir);
+    cellFaces_.assign(sz(mesh.nCells), {});
+    for (label f = 0; f < mesh.nFaces(); ++f) cellFaces_[sz(mesh.owner[sz(f)])].push_back(f);
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) cellFaces_[sz(mesh.neighbour[sz(f)])].push_back(f);
+    const MeshGeometry g = computeGeometry(mesh);
+    faceCentre_.resize(sz(mesh.nFaces()));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        Vec3 a;
+        faceCentreAndArea(mesh, f, faceCentre_[sz(f)], a);
+    }
+    cellVolume_.assign(g.cellVolumes.begin(), g.cellVolumes.end());
+    cellCentre_ = g.cellCentres;
+    cellMinX_.assign(sz(mesh.nCells), std::numeric_limits<double>::max());
+    cellMaxX_.assign(sz(mesh.nCells), std::numeric_limits<double>::lowest());
+    for (label c = 0; c < mesh.nCells; ++c)
+        for (label f : cellFaces_[sz(c)])
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const double x = pointX_[sz(mesh.face(f)[k])];
+                cellMinX_[sz(c)] = std::min(cellMinX_[sz(c)], x);
+                cellMaxX_[sz(c)] = std::max(cellMaxX_[sz(c)], x);
+            }
+    double xMin = std::numeric_limits<double>::max(), xMax = std::numeric_limits<double>::lowest();
+    for (double x : pointX_) {
+        xMin = std::min(xMin, x);
+        xMax = std::max(xMax, x);
+    }
+    xMin = double(parallel::min(scalar(xMin)));
+    xMax = double(parallel::max(scalar(xMax)));
+    const label nPlot = nLayers_ + 1;
+    std::vector<double> plot(sz(nPlot));
+    for (label i = 0; i < nPlot; ++i) plot[sz(i)] = xMin + double(i) / double(nPlot - 1) * (xMax - xMin);
+    // Move the slab bounds so that each slab holds about the same count of
+    // cells (each cell counted by its volume fraction in the slab).
+    for (int it = 0; it < nOptimiseIter_; ++it) {
+        const std::vector<Weight> w = layerWeights(plot, false);
+        std::vector<scalar> count(sz(nLayers_), 0);
+        for (const Weight& x : w) count[sz(x.layer)] += scalar(x.value / cellVolume_[sz(x.cell)]);
+        parallel::sum(count.data(), static_cast<int>(nLayers_));
+        std::vector<double> cum(sz(nPlot), 0.0);
+        for (label i = 0; i < nPlot - 1; ++i) cum[sz(i + 1)] = cum[sz(i)] + double(count[sz(i)]);
+        const double delta = cum.back() / double(nPlot - 1);
+        const std::vector<double> old = plot;
+        std::fill(plot.begin(), plot.end(), -1e300);
+        plot.front() = xMin;
+        label j = 1;
+        for (label i = 0; i < nPlot - 1; ++i) {
+            for (; j < nPlot && cum[sz(i + 1)] > double(j) * delta; ++j) {
+                const double f = (double(j) * delta - cum[sz(i)]) / (cum[sz(i + 1)] - cum[sz(i)]);
+                plot[sz(j)] = (1 - f) * old[sz(i)] + f * old[sz(i + 1)];
+            }
+        }
+        plot.back() = xMax;
+    }
+    weights_ = layerWeights(plot, true);
+    distance_.resize(sz(nLayers_));
+    thickness_.resize(sz(nLayers_));
+    for (label l = 0; l < nLayers_; ++l) {
+        distance_[sz(l)] = (plot[sz(l)] + plot[sz(l + 1)]) / 2;
+        thickness_[sz(l)] = plot[sz(l + 1)] - plot[sz(l)];
+    }
+    position_.assign(sz(nLayers_), Vec3{});
+    std::vector<double> comp(cellCentre_.size());
+    for (int k = 0; k < 3; ++k) {
+        for (std::size_t c = 0; c < comp.size(); ++c)
+            comp[c] = k == 0 ? cellCentre_[c].x : k == 1 ? cellCentre_[c].y : cellCentre_[c].z;
+        const std::vector<double> l = apply(comp);
+        for (label i = 0; i < nLayers_; ++i)
+            (k == 0 ? position_[sz(i)].x : k == 1 ? position_[sz(i)].y : position_[sz(i)].z) = scalar(l[sz(i)]);
+    }
+    calculated_ = true;
+}
+
+void CutLayerAverage13::write() {
+    if (!calculated_) calcWeights();
+    std::vector<std::string> names;
+    std::vector<std::vector<double>> cols;
+    const auto add = [&](const std::string& name, const std::vector<double>& cell) {
+        names.push_back(name);
+        cols.push_back(apply(cell));
+    };
+    for (const std::string& f : fields_) {
+        if (const fv::volScalarField* s = scalarField(f)) {
+            const std::vector<scalar> v = s->internal().toHost();
+            add(f, std::vector<double>(v.begin(), v.end()));
+        } else if (const fv::volVectorField* vf = vectorField(f)) {
+            const std::vector<Vec3> v = vf->internal().toHost();
+            const char* cn[] = {"_x", "_y", "_z"};
+            for (int k = 0; k < 3; ++k) {
+                std::vector<double> x(v.size());
+                for (std::size_t c = 0; c < v.size(); ++c) x[c] = k == 0 ? v[c].x : k == 1 ? v[c].y : v[c].z;
+                add(f + cn[k], x);
+            }
+        } else if (const auto it = host_.functionObjectDeviceSymmTensors.find(f);
+                   it != host_.functionObjectDeviceSymmTensors.end()) {
+            const std::vector<Vec3> d = it->second.diag->internal().toHost();
+            const std::vector<Vec3> o = it->second.off->internal().toHost();
+            const char* cn[] = {"_xx", "_xy", "_xz", "_yy", "_yz", "_zz"};
+            for (int k = 0; k < 6; ++k) {
+                std::vector<double> x(d.size());
+                for (std::size_t c = 0; c < d.size(); ++c) {
+                    switch (k) {
+                        case 0:
+                            x[c] = d[c].x;
+                            break;
+                        case 1:
+                            x[c] = o[c].x;
+                            break;
+                        case 2:
+                            x[c] = o[c].y;
+                            break;
+                        case 3:
+                            x[c] = d[c].y;
+                            break;
+                        case 4:
+                            x[c] = o[c].z;
+                            break;
+                        default:
+                            x[c] = d[c].z;
+                            break;
+                    }
+                }
+                add(f + cn[k], x);
+            }
+        } else if (log_) {
+            host_.log() << "    functionObjects::cutLayerAverage " << name_ << " cannot find required object " << f
+                        << "\n";
+        }
+    }
+    if (!parallel::master() || nLayers_ == 0) return;
+    // Columns of OpenFOAM 13's raw graph for each axis.
+    std::vector<std::string> head;
+    std::vector<const std::vector<double>*> data;
+    std::vector<double> px(static_cast<std::size_t>(nLayers_)), py(static_cast<std::size_t>(nLayers_)),
+        pz(static_cast<std::size_t>(nLayers_));
+    for (label i = 0; i < nLayers_; ++i) {
+        px[static_cast<std::size_t>(i)] = position_[static_cast<std::size_t>(i)].x;
+        py[static_cast<std::size_t>(i)] = position_[static_cast<std::size_t>(i)].y;
+        pz[static_cast<std::size_t>(i)] = position_[static_cast<std::size_t>(i)].z;
+    }
+    const bool positions = axis_ == "default" || axis_ == "xyz";
+    if (axis_ == "default" || axis_ == "distance") {
+        head.push_back("distance");
+        data.push_back(&distance_);
+    }
+    if (positions || axis_ == "x") head.push_back("x"), data.push_back(&px);
+    if (positions || axis_ == "y") head.push_back("y"), data.push_back(&py);
+    if (positions || axis_ == "z") head.push_back("z"), data.push_back(&pz);
+    if (axis_ == "default" || axis_ == "distance") {
+        head.push_back("thickness");
+        data.push_back(&thickness_);
+    }
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        head.push_back(names[i]);
+        data.push_back(&cols[i]);
+    }
+    const std::filesystem::path dir = std::filesystem::path(host_.postProcessingDir()) / name_ / host_.timeName();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream os(dir / "cutLayerAverage.xy");
+    const int prec = std::max(1, host_.caseRef().control().writePrecision);
+    const int w = prec + 7;
+    for (std::size_t k = 0; k < head.size(); ++k) {
+        if (k == 0)
+            os << '#' << std::setw(w - 1) << head[k];
+        else
+            os << ' ' << std::setw(w) << head[k];
+    }
+    os << '\n' << std::setprecision(prec);
+    for (label i = 0; i < nLayers_; ++i) {
+        for (std::size_t k = 0; k < data.size(); ++k) {
+            if (k) os << ' ';
+            os << std::setw(w) << (*data[k])[static_cast<std::size_t>(i)];
+        }
+        os << '\n';
+    }
+}
+
 }  // namespace vela::functionObjects

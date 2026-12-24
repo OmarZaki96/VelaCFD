@@ -2352,6 +2352,49 @@ private:
     bool symmetric_ = false;
 };
 
+// OpenFOAM 13 cutLayerAverage: volume averages of cell fields in slabs
+// normal to a direction, the slab bounds graded (nOptimiseIter passes) so
+// that each slab holds about the same number of cells; cells that span
+// several slabs are cut by the slab planes and shared by volume. Written as
+// a raw graph postProcessing/<name>/<time>/cutLayerAverage.xy.
+class CutLayerAverage13 : public FunctionObject {
+public:
+    CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "cutLayerAverage"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Weight {
+        label cell;
+        label layer;
+        double value;
+    };
+    void calcWeights();
+    // Volume of cell c on one side (below: x < iso) of the plane x = iso.
+    double cutVolume(label c, double iso, bool below) const;
+    std::vector<Weight> layerWeights(const std::vector<double>& plot, bool normalise) const;
+    std::vector<double> apply(const std::vector<double>& cellValues) const;
+
+    Vec3 direction_{};
+    label nLayers_ = 0;
+    int nOptimiseIter_ = 2;
+    std::vector<std::string> fields_;
+    std::string axis_ = "default";
+    bool calculated_ = false;
+    // Mesh data (PolyMesh numbering).
+    std::vector<double> pointX_;
+    std::vector<std::vector<label>> cellFaces_;
+    std::vector<double> cellMinX_, cellMaxX_;
+    std::vector<Vec3> faceCentre_;
+    std::vector<double> cellVolume_;
+    std::vector<Vec3> cellCentre_;
+    // Results.
+    std::vector<Weight> weights_;
+    std::vector<double> distance_, thickness_;
+    std::vector<Vec3> position_;
+};
+
 // OpenFOAM 13 uniform (a uniform volScalarField or volVectorField), tr (the
 // trace of a tensor field) and multiply (the product of fields), written as
 // calculated fields at write times and visible to the function objects after

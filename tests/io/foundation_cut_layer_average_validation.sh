@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's cutLayerAverage function object against
+# stored OpenFOAM 13 graphs: volume averages of cell fields in slabs normal
+# to a direction, the slab bounds graded by nOptimiseIter passes, cells that
+# span several slabs cut by the slab planes.
+# The case: a 9x7x6 block with skewed, warped faces and graded cells,
+# nonuniform T and U (stored), so every slab plane cuts cells.
+#  - post-processing (foamPostProcess -func graphCutLayerAverage(...)): the
+#    default columns, axis x, distance and xyz, another direction, and
+#    nOptimiseIter 5;
+#  - decomposed: a laminar incompressibleFluid run of 2 steps on 3
+#    processors, the graph of U and p at the end.
+# Must-fail control: direction (0.3 0.2 1.01) in the VelaCFD copy.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_cut_layer_average_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_cut_layer_average_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_cut_layer_average_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationCutLayerAverage"
+TOL=${VELA_CUT_LAYER_TOL:-1e-12}
+PAR_TOL=${VELA_CUT_LAYER_PAR_TOL:-1e-9}
+NP=3
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+# name|-func call (the default direction is the slanted one)
+SPECS=(
+    "default|graphCutLayerAverage(name=default, direction=(0.3 0.2 1), nPoints=12, T, U)"
+    "x5|graphCutLayerAverage(name=x5, direction=(1 0 0), nPoints=5, T)"
+    "axisX|graphCutLayerAverage(name=axisX, direction=(0.3 0.2 1), nPoints=4, axis=x, T, U)"
+    "axisDistance|graphCutLayerAverage(name=axisDistance, direction=(0.3 0.2 1), nPoints=4, axis=distance, T)"
+    "axisXyz|graphCutLayerAverage(name=axisXyz, direction=(0.3 0.2 1), nPoints=4, axis=xyz, T)"
+    "iter5|graphCutLayerAverage(name=iter5, direction=(0 1 0.2), nPoints=7, nOptimiseIter=5, U)"
+)
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+setUp() {  # dir
+    local c=$1
+    rm -rf "${c:?}"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 0.1;
+vertices
+(
+    (0 0 0) (1 0.05 0) (1.1 1 0.08) (0 0.9 0)
+    (0.02 0 0.7) (1 0 0.75) (1.05 1.1 0.8) (0 1 0.72)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 7 6) simpleGrading (2 1 0.5));
+boundary
+(
+    walls
+    {
+        type wall;
+        faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7));
+    }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<'EOF'
+solver incompressibleFluid;
+startFrom startTime;
+startTime 0;
+stopAt endTime;
+endTime 0.01;
+deltaT 0.005;
+writeControl timeStep;
+writeInterval 2;
+writeFormat ascii;
+writePrecision 15;
+timeFormat general;
+timePrecision 6;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linear; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 500; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 500; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); }\n' "$NP" "$NP"
+    } > "$c/system/decomposeParDict"
+    { header dictionary physicalProperties; printf 'viscosityModel constant;\nnu [0 2 -1 0 0 0 0] 0.01;\n'; } \
+        > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/momentumTransport"
+    { header volScalarField p
+      printf 'dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField { walls { type zeroGradient; } }\n'
+    } > "$c/0/p"
+    gunzip -c "$REF/T.gz" > "$c/0/T"
+    gunzip -c "$REF/U.gz" > "$c/0/U"
+}
+
+# The parallel run's function object.
+parallelFunctions() {  # dir direction
+    { header dictionary functions
+      printf '#includeFunc graphCutLayerAverage(name=par, direction=(%s), nPoints=12, U, p)\n' "$2"
+    } > "$1/system/functions"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    c="$WORK/ref"
+    [ -f "$REF/T.gz" ] || { echo "store T.gz and U.gz in $REF first"; exit 1; }
+    setUp "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+    for s in "${SPECS[@]}"; do
+        (cd "$c" && foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+            { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
+        cp "$c/postProcessing/${s%%|*}/0/cutLayerAverage.xy" "$REF/${s%%|*}.xy"
+    done
+    parallelFunctions "$c" "0.3 0.2 1"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np $NP foamRun -parallel > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed (parallel)"; exit 1; }
+    cp "$c/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy"
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+# The graph: the same header and rows, values within the tolerance.
+compareGraph() {  # file reference tol
+    python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+try:
+    a = open(sys.argv[1]).read().splitlines()
+except OSError as e:
+    sys.exit(f"  {e}")
+b = open(sys.argv[2]).read().splitlines()
+tol = float(sys.argv[3])
+if len(a) != len(b) or a[0] != b[0]:
+    sys.exit(f"  {sys.argv[1]}: {len(a)} lines, reference {len(b)}\n  {a[0] if a else ''}\n  {b[0]}")
+worst = 0.0
+for la, lb in zip(a[1:], b[1:]):
+    x, y = la.split(), lb.split()
+    if len(x) != len(y):
+        sys.exit(f"  row differs:\n  {la}\n  {lb}")
+    for u, v in zip(x, y):
+        u, v = float(u), float(v)
+        worst = max(worst, abs(u - v) / max(abs(v), 1e-12))
+print(f"  {sys.argv[1].split('/postProcessing/')[-1]}: max relative difference {worst:.3e} (tol {tol:g})")
+sys.exit(0 if worst <= tol else 1)
+EOF
+}
+
+fail=0
+c="$WORK/case"
+setUp "$c"
+(cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { tail -n 20 "$c/log.blockMesh"; exit 1; }
+for s in "${SPECS[@]}"; do
+    n=${s%%|*}
+    (cd "$c" && "$BUILD/vela" foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+        { tail -n 20 "$c/log.foamPostProcess"; exit 1; }
+    if compareGraph "$c/postProcessing/$n/0/cutLayerAverage.xy" "$REF/$n.xy" "$TOL"; then
+        echo "PASS cutLayerAverage $n"
+    else
+        echo "FAIL cutLayerAverage $n"; fail=1
+    fi
+done
+
+runParallel() {  # dir direction
+    parallelFunctions "$1" "$2"
+    (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np $NP "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+        { tail -n 20 "$1"/log.*; exit 1; }
+}
+p="$WORK/parallel"
+setUp "$p"
+(cd "$p" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
+runParallel "$p" "0.3 0.2 1"
+if compareGraph "$p/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy" "$PAR_TOL"; then
+    echo "PASS cutLayerAverage decomposed on $NP processors"
+else
+    echo "FAIL cutLayerAverage decomposed on $NP processors"; fail=1
+fi
+
+k="$WORK/control"
+setUp "$k"
+(cd "$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
+(cd "$k" && "$BUILD/vela" foamPostProcess -time 0 \
+    -func "graphCutLayerAverage(name=default, direction=(0.3 0.2 1.01), nPoints=12, T, U)" > log.foamPostProcess 2>&1)
+if compareGraph "$k/postProcessing/default/0/cutLayerAverage.xy" "$REF/default.xy" "$TOL" > "$k/compare.log" 2>&1; then
+    cat "$k/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the slab cuts"; fail=1
+else
+    echo "PASS must-fail control (direction (0.3 0.2 1.01))"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation cutLayerAverage validation: PASS" ||
+    { echo "== foundation cutLayerAverage validation: FAIL"; exit 1; }
