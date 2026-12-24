@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -109,9 +110,14 @@ public:
     // processor edges): the neighbour's value of the matching edge.
     std::vector<P3> neighbourEdgeValues(const std::vector<P3>& edgeValues) const;
     bool orthogonal() const { return corrVecs.empty(); }
+    // The solver's addressing of this mesh (built at the first solve, kept
+    // while owner/neighbour stay the same); see fa_operators.cpp.
+    struct SolveCache;
+    std::shared_ptr<SolveCache>& solveCache() const { return solveCache_; }
     bool skew() const { return !skewCorr.empty(); }
 
 private:
+    mutable std::shared_ptr<SolveCache> solveCache_;
     label nInternalEdges_ = 0;
     bool hasProc_ = false;
     std::vector<char> sharedPoint_;  // per local point (decomposed runs)
