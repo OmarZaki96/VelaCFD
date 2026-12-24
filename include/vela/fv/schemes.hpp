@@ -89,8 +89,8 @@ struct InterpScheme {
     std::shared_ptr<const LocalBlendedScheme> local;  // localBlended: its two schemes
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
-               kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped || kind == Interp::SuperBee ||
-               kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD;
+               kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped ||
+               kind == Interp::SuperBee || kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD;
     }
     bool needsGrad() const;
 };

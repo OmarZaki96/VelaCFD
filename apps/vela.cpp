@@ -363,8 +363,7 @@ const std::vector<Application> applications = {
      "adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities"},
     {"adjointShapeOptimizationFoam", Kind::adjointShape,
      "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
-    {"adjointShapeOptimisationFoam", Kind::adjointShape,
-     "OpenFOAM 13's legacy name of adjointShapeOptimizationFoam"},
+    {"adjointShapeOptimisationFoam", Kind::adjointShape, "OpenFOAM 13's legacy name of adjointShapeOptimizationFoam"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"overPimpleDyMFoam", Kind::overPimple, "transient incompressible on moving overset meshes (inverseDistance)"},
@@ -388,7 +387,8 @@ const std::vector<Application> applications = {
     {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
      "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
-     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects (-functionObjects), "
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects "
+     "(-functionObjects), "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},

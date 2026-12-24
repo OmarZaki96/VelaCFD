@@ -338,8 +338,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13 && !lean13)
         refuseModel("mixture", mixture + " with heheuPsiThermo",
                     of13Thermo() ? "homogeneousMixture, inhomogeneousMixture, "
-                                              "leanInhomogeneousMixture, inhomogeneousEGRMixture"
-                                            : "homogeneousMixture, inhomogeneousMixture");
+                                   "leanInhomogeneousMixture, inhomogeneousEGRMixture"
+                                 : "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
         refuseModel("mixture", mixture,
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
@@ -478,13 +478,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // internal energy: e = Cv (T - Tref) + esRef (Boussinesq adds no energy
     // and Cp = Cv), the same functions as the eConst thermo here.
     if (eos == "Boussinesq" || eos == "adiabaticPerfectFluid") {
-        const bool ok = eos == "Boussinesq"
-                            ? ((transport == "const" && thermo == "hConst") ||
-                               (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")) ||
-                               (of13Thermo() && transport == "const" && thermo == "eConst" &&
-                                energy == "sensibleInternalEnergy"))
-                            : (transport == "const" &&
-                               (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
+        const bool ok =
+            eos == "Boussinesq"
+                ? ((transport == "const" && thermo == "hConst") ||
+                   (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")) ||
+                   (of13Thermo() && transport == "const" && thermo == "eConst" && energy == "sensibleInternalEnergy"))
+                : (transport == "const" &&
+                   (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
         // icoReactingMultiphaseInterFoam's multi-component phases (icoForm)
         // take Boussinesq species too.
         if (!icoForm && (!ok || multi || s.type != "heRhoThermo"))
