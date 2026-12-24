@@ -1852,7 +1852,7 @@ estimate = 1
 
 [[gate]]
 name = "snappyHexMesh2412"
-title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, layer log, level fields) against stored v2412 output"
+title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, face splitting, layer log, level fields) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
 estimate = 1
