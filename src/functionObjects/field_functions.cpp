@@ -13,6 +13,7 @@
 #include <limits>
 #include <ostream>
 #include <regex>
+#include <iomanip>
 #include <sstream>
 #include <type_traits>
 
@@ -625,11 +626,15 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     locate(false);
     if (io::foundationDialect()) {
         // OpenFOAM 13 prints no construction lines; a probe outside the mesh
-        // gets a warning there that Vela does not reproduce.
+        // is a warning and keeps its column (the value -1e+300).
         for (std::size_t k = 0; k < points_.size(); ++k) {
-            if (!found_[k])
-                io::refuse("functionObjects", dict.path() + ": probe " + std::to_string(k) +
-                                                  " is not inside the mesh (OpenFOAM 13 form not supported)");
+            if (found_[k]) continue;
+            std::ostringstream at;
+            at << std::setprecision(6) << "(" << points_[k].x << " " << points_[k].y << " " << points_[k].z << ")";
+            host.log() << "--> FOAM Warning : \n    From function virtual void "
+                          "Foam::probes::findElements(const Foam::fvMesh&)\n"
+                          "    in file probes/probes.C at line 121\n    Did not find location "
+                       << at.str() << " in any cell. Skipping location.\n";
         }
         return;
     }
@@ -759,10 +764,11 @@ void Probes::write() {
             }
             if (mode == 2) continue;
             os << padRight(fmtG(host_.time(), P), w);
+            // A probe outside the mesh: -vGreat (OpenFOAM 13: DBL_MAX/10).
+            const double unset13 = -1.7976931348623157e+307;
             for (std::size_t k = 0; k < n; ++k) {
-                const std::string txt =
-                    s ? fmtG(vals[3 * k], P)
-                      : "(" + fmtG(vals[3 * k], P) + " " + fmtG(vals[3 * k + 1], P) + " " + fmtG(vals[3 * k + 2], P) + ")";
+                const auto at = [&](int c) { return fmtG(found_[k] ? double(vals[3 * k + c]) : unset13, P); };
+                const std::string txt = s ? at(0) : "(" + at(0) + " " + at(1) + " " + at(2) + ")";
                 os << " " << padRight(txt, w);
             }
             os << std::endl;
