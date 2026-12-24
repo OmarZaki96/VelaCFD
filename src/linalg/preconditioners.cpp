@@ -315,17 +315,23 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
         fallback_.update(A);
         return;
     }
+    const label n = A.nCells();
+    request_ = naturalDICBlocks(n);
+    const label request = request_;
+    nBlocks_ = request > 1 ? A.addressing().blockColoring(request, BlockMode::ranges).nBlocks : 1;
+    if (nBlocks_ == 1) {
+        serial_.update(A);
+        return;
+    }
     // Host loops: kernels still queued for an automatic graph (the matrix's
     // assembly) run first.
     detail::flushDeferredLaunches();
-    const label n = A.nCells();
     const auto& l = A.addressing().hostLower();
     const auto& u = A.addressing().hostUpper();
     const scalar* d = A.diag().data();
     const scalar* up = A.upper().data();
     const scalar* lo = A.lower().data();
-    const BlockColoring& bc = A.addressing().blockColoring(naturalDICBlocks(n), BlockMode::ranges);
-    nBlocks_ = bc.nBlocks;
+    const BlockColoring& bc = A.addressing().blockColoring(request, BlockMode::ranges);
     const label nb = nBlocks_;
     rD_.assign(d, d + n);
     scalar* rD = rD_.data();
@@ -357,7 +363,7 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
     const scalar* R = r.data();
     const scalar* rD = rD_.data();
     (void)n;
-    const BlockColoring& bc = A_->addressing().blockColoring(nBlocks_, BlockMode::ranges);
+    const BlockColoring& bc = A_->addressing().blockColoring(request_, BlockMode::ranges);
     const label nb = bc.nBlocks;
     const label* F = bc.hostBlockFaces.data();
     const label* fo = bc.hostBlockFaceStart.data();
@@ -380,11 +386,13 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
 
 void NaturalDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
     if (!natural_) return fallback_.precondition(w, r);
+    if (nBlocks_ == 1) return serial_.precondition(w, r);
     sweep(w, r, A_->lower().data(), A_->upper().data());
 }
 
 void NaturalDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const {
     if (!natural_) return fallback_.preconditionT(w, r);
+    if (nBlocks_ == 1) return serial_.preconditionT(w, r);
     sweep(w, r, A_->upper().data(), A_->lower().data());
 }
 

@@ -557,7 +557,10 @@ On large meshes with several threads the parallel multicolour sweeps win
 (cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 ignore the switch. Results differ from the default within the solver
-tolerances.
+tolerances. It runs the same code as the fvSolution name `sequentialDIC`,
+so the two give identical results on CPU builds; `sequentialDILU` sweeps
+forward in neighbour order, as OpenFOAM's DILU does, which rounds slightly
+differently.
 
 The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
 `smoothSolver` in natural cell order, one cell after another, as OpenFOAM

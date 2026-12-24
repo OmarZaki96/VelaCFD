@@ -85,7 +85,9 @@ private:
 // OpenFOAM's DIC/DILU in its natural (face) order, on the host: rD[u] -=
 // upper lower / rD[l] over the faces, then sequential forward and backward
 // substitutions over the faces, as OpenFOAM's DICPreconditioner and
-// DILUPreconditioner do. Opt-in for CPU builds (VELA_NATURAL_DIC=1, see
+// DILUPreconditioner do. One block runs SequentialDILUPreconditioner in
+// face order (fvSolution's sequentialDIC); several blocks
+// (VELA_NATURAL_DIC_BLOCKS) sweep index ranges in parallel. Opt-in for CPU builds (VELA_NATURAL_DIC=1, see
 // docs/numerics.md): it converges like OpenFOAM's (on structured meshes
 // the multicolour order is red-black, which takes up to ~4x the PCG
 // iterations), but every sweep is serial.
@@ -108,12 +110,16 @@ private:
     // Block mode (VELA_NATURAL_DIC_BLOCKS): LduAddressing::blockColoring's
     // index ranges, swept in parallel, natural order inside each.
     label nBlocks_ = 1;
+    label request_ = 1;  // the block count asked of blockColoring
     std::vector<label> rangeStart_;
     // A matrix whose faces are not in that order (checked once per
     // addressing) gets the multicolour factorisation instead.
     std::uint64_t checkedId_ = 0;
     bool natural_ = false;
     MulticolorDILUPreconditioner fallback_;
+    // One block: the fvSolution sequentialDIC implementation (face order
+    // for both sweeps, the same arithmetic for DIC and DILU).
+    SequentialDILUPreconditioner serial_{true};
 };
 
 // VELA_NATURAL_DIC set (and not 0): DIC/DILU use NaturalDILUPreconditioner
