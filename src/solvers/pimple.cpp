@@ -290,7 +290,8 @@ int PimpleSolver::run() {
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
             if (algorithm_ == "PIMPLE" && !functionsModule_) log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
+            if (refineMesh() || changeLayerTopology() || changeMeshToMesh() || changeAmiTopology())
+                return 0;  // rebuilt on the new mesh
         }
         if (lts_) setRDeltaT();
         profileMark("other (logging, time control)");

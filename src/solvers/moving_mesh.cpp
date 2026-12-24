@@ -137,6 +137,17 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
+    if (motion_->amiTopoChanger()) {
+        createAmiTopology();
+        if (io::caseOverlay() && amiTopo_) {
+            // Rebuilt after the split: the overlay mesh is at the current points.
+            polyMesh_ = movedMesh_.get();
+            if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
+            return;
+        }
+        if (amiTopo_ && t0 != 0)
+            io::refuse("dynamicMesh", "restarting a dynamicMotionSolverFvMeshAMI run is not supported yet");
+    }
     if (motion_->topoChanger()) {
         createLayerTopology();
         if (io::caseOverlay()) {
@@ -732,6 +743,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
+    if (amiTopo_) {
+        // dynamicMotionSolverFvMeshAMI::update: U.correctBoundaryConditions(),
+        // Uf = fvc::interpolate(U).
+        U.correctBoundaryConditions();
+        const auto Ui = fv::fvc::interpolateDefault(U);
+        const Vec3* ui = Ui.values().data();
+        Vec3* uf = Uf_.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+    }
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.

@@ -29,6 +29,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -1682,19 +1683,26 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
         }
         if constexpr (kVector) {
             // surfaceDisplacement: once per time step, each point moves
-            // towards its projection, each component clipped to
-            // deltaT velocity.
+            // towards its projection, clipped to deltaT velocity: each
+            // component in v1912, the length to |deltaT velocity| in v2412.
             if (pp.surfaceDisp && pp.surfaceDisp->lastTime != t) {
                 SurfaceDisplacement& sd = *pp.surfaceDisp;
                 sd.lastTime = t;
                 const Vec3 cap = sd.velocity * static_cast<scalar>(deltaT_);
+                const scalar magCap = mag(cap);
+                const bool v2412 = io::v2412Dialect();
                 for (std::size_t k = 0; k < pp.points.size(); ++k) {
                     const Vec3 x = mesh.points[static_cast<std::size_t>(pp.points[k])];
                     scalar d = 0;
                     if (!sd.surface->project(x, d)) continue;
                     const Vec3 r = sd.dir * d;
-                    pp.value[k] += Vec3{std::clamp(r.x, -cap.x, cap.x), std::clamp(r.y, -cap.y, cap.y),
-                                        std::clamp(r.z, -cap.z, cap.z)};
+                    if (v2412) {
+                        const scalar magR = mag(r);
+                        if (magR > scalar(1e-150)) pp.value[k] += (r / magR) * std::min(magR, magCap);
+                    } else {
+                        pp.value[k] += Vec3{std::clamp(r.x, -cap.x, cap.x), std::clamp(r.y, -cap.y, cap.y),
+                                            std::clamp(r.z, -cap.z, cap.z)};
+                    }
                 }
             }
         }
@@ -2275,16 +2283,20 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     if constexpr (kVector) {
         if (layeredMode_) return layeredPoints(mesh);
     }
-    // displacementSBRStress: the gradient of the cell displacement with the
-    // boundary values of the previous solve (v1912 takes it before the
-    // cellMotion conditions update).
-    if constexpr (kVector) {
-        if (sbrStress_) {
-            const fv::volTensorField G = fv::fvc::grad(*cellMotion_, schemes.grad("grad(" + cellName_ + ")"));
-            sbrGradCells_ = G.internal().toHost();
-            sbrGradBoundary_ = G.boundary().toHost();
+    // displacementSBRStress: the gradient of the cell displacement. v1912
+    // takes it with the boundary values of the previous solve (before the
+    // cellMotion conditions update), v2412 after updating them.
+    const bool sbrGradAfter = io::v2412Dialect();
+    auto sbrGradient = [&] {
+        if constexpr (kVector) {
+            if (sbrStress_) {
+                const fv::volTensorField G = fv::fvc::grad(*cellMotion_, schemes.grad("grad(" + cellName_ + ")"));
+                sbrGradCells_ = G.internal().toHost();
+                sbrGradBoundary_ = G.boundary().toHost();
+            }
         }
-    }
+    };
+    if (!sbrGradAfter) sbrGradient();
     // cellMotion conditions: the face's point values interpolated linearly
     // to the face centre, i.e. averaged over the face's triangles (two
     // points and the point average) with the triangle-area weights of the
@@ -2371,6 +2383,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
         }
         if (kept) cellMotion_->boundary().assign(after);
     }
+    if (sbrGradAfter) sbrGradient();
     fv::surfaceScalarField gamma(ctx_, "diffusivity", scalar(1));
     const MeshGeometry pg = computeGeometry(mesh);
     if (firstMotionSolve_) {

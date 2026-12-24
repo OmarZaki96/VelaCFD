@@ -18,6 +18,7 @@
 // Evaluation stays on the device; only the reduced numbers (forces, minima,
 // maxima) come back to the host.
 
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <iosfwd>
