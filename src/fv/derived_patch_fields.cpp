@@ -4698,9 +4698,22 @@ ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& 
     if (r != "cell" && r != "user")
         throw std::runtime_error("patch " + p.name + ": htcRefTemperature " + r + " (expected cell or user)");
     userRef_ = r == "user";
-    if (userRef_) Tref_ = static_cast<scalar>(d.get<double>("Tref"));
+    // v1912 reads Tref as a number; v2412 as a Function1 of the time
+    // (evaluated at the time output value when the data are written). A
+    // number reads the same in both.
+    if (userRef_) {
+        TrefFn_ = std::shared_ptr<Function1<scalar>>(Function1<scalar>::New("Tref", d));
+        if (TrefFn_->isConstant()) {
+            Tref_ = TrefFn_->value(0);
+            TrefFn_.reset();
+        }
+    }
     for (const char* k : {"refValue", "refGradient", "valueFraction", "Tref"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+}
+
+scalar ExternalCoupledMixedPatchField::Tref() const {
+    return TrefFn_ ? TrefFn_->value(ctx_.registry().time()) : Tref_;
 }
 
 std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {
@@ -4711,7 +4724,7 @@ std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField:
     if (temperature_) {
         out.emplace_back("outputTemperature", fluidOutput_ ? "fluid" : "wall");
         out.emplace_back("htcRefTemperature", userRef_ ? "user" : "cell");
-        if (userRef_) {
+        if (userRef_ && !TrefFn_) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(Tref_));
             out.emplace_back("Tref", buf);

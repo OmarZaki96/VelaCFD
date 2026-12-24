@@ -80,6 +80,8 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
     initByExternal_ = dict.get<bool>("initByExternal");
     calcFrequency_ = std::max<label>(1, dict.getOrDefault<label>("calcFrequency", 1));
     logOn_ = dict.getOrDefault<bool>("log", false);
+    // The lock file content written at the end (externalFileCoupler::statusDone).
+    statusDone_ = dict.getOrDefault<std::string>("statusDone", "done");
     // executeControl/executeInterval: the caller's time control when it has
     // one (single-region solvers' function object list).
     for (const char* k : {"executeControl", "executeInterval"}) {
@@ -582,8 +584,8 @@ void ExternalCoupled::performCoupling(label timeIndex) {
 void ExternalCoupled::end() {
     removeFiles(".out", "master");
     removeFiles(".in", "slave");
-    if (parallel::master()) std::ofstream(lockFile()) << "status=done\n";
-    if (logOn_) log_ << "externalCoupled: lock file status=done\n";
+    if (parallel::master()) std::ofstream(lockFile()) << "status=" << statusDone_ << "\n";
+    if (logOn_) log_ << "externalCoupled: lock file status=" << statusDone_ << "\n";
 }
 
 }  // namespace vela::solvers

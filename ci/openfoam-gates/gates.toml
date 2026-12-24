@@ -1634,6 +1634,13 @@ script = "tests/solvers/external_coupled_validation.sh"
 estimate = 4
 
 [[gate]]
+name = "v2412ExternalCoupled"
+title = "OpenFOAM v2412 externalCoupledTemperature with a time-varying Tref (Function1) and statusDone, against stored v2412 results"
+shard = "compressible-2"
+script = "tests/solvers/v2412_external_coupled_validation.sh"
+estimate = 6
+
+[[gate]]
 name = "energyJump"
 title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
 shard = "compressible-2"

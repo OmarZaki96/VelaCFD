@@ -318,7 +318,9 @@ belong to it:
   wall`, the default) or `... Tfluid ...` (`outputTemperature fluid`, the
   cell temperature), with qDot = alphaEff snGrad(he) and htc = |qDot| /
   |Twall - Tfluid| where that difference exceeds 1e-3 K (`htcRefTemperature
-  user` takes `Tref` as the fluid temperature); `.in` lines `refValue
+  user` takes `Tref` as the fluid temperature: a number, or, as OpenFOAM
+  v2412 reads it, any Function1 of the time, evaluated when the data are
+  written); `.in` lines `refValue
   refGradient valueFraction`. Without `refValue` it starts from `value`
   with valueFraction 1.
 

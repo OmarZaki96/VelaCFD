@@ -1526,11 +1526,13 @@ public:
     bool temperature() const { return temperature_; }
     bool fluidOutput() const { return fluidOutput_; }
     bool userReference() const { return userRef_; }
-    scalar Tref() const { return Tref_; }
+    // The user reference temperature at the current time.
+    scalar Tref() const;
 
 private:
     bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
     scalar Tref_ = 0;
+    std::shared_ptr<Function1<scalar>> TrefFn_;  // a time-varying Tref (v2412)
 };
 
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);

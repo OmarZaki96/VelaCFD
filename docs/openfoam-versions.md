@@ -34,6 +34,7 @@ interIsoFoam sections below.
 | Mesh in a time directory (`PDRMesh -overwrite` writes `0/polyMesh`) | the mesh is read from the latest time directory, at or before the start time, that has `polyMesh/faces`, else from `constant/polyMesh` (OpenFOAM's faces instance rule). `cellSet` selections of fvOptions are read next to it. |
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
 | `timeActivatedFileUpdate` `timeVsFile` names with `<system>/`, `<constant>/` | expanded. |
+| `externalCoupledTemperature` `Tref` as a dictionary (`type expression; ...`) or other Function1 | read as a Function1 of the time, evaluated at each exchange (v1912 reads a number only). |
 | `div(phi,Yi_h) Gauss multivariateSelection { Y scheme; ...; h scheme; }` (fireFoam, reactingFoam) | one limited scheme per field. |
 | `div(phi,Yi_h) Gauss multivariateIndependent { Y scheme; ".*" scheme; }` (also v1912) | each specie and the energy convected with its own scheme (keys may be regular expressions). |
 | Wall functions with `blending stepwise` | read; `stepwise` is v1912's behaviour. Other blendings are refused. |

@@ -1,0 +1,1 @@
+- `externalCoupledTemperature` reads `htcRefTemperature user`'s `Tref` as a Function1 of the time, as OpenFOAM v2412 does (the v2412 `externalCoupledSquareBendLiq` tutorial switches it with an expression); a plain number reads as before. The `externalCoupled` function object writes the case's `statusDone` to the lock file at the end.

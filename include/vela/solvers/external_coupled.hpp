@@ -100,6 +100,7 @@ private:
     bool logOn_ = false;
     int precision_ = 8;
     std::string commsDir_;
+    std::string statusDone_ = "done";
     double waitInterval_ = 1, timeOut_ = 100;
     bool initByExternal_ = false;
     label calcFrequency_ = 1;
