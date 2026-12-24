@@ -523,6 +523,9 @@ struct ReactingKernel {
     // after the heat transfer: for a solid phase 0, the carrier's FIRST
     // solid (properties()[0]). Negative: Cp kept (v1912).
     double thermoCp13 = -1;
+    // ... for a liquid phase 0: Cp = liq->Cp(p, T0, X(thermoLiqY)).
+    int thermoLiqN = 0;
+    double thermoLiqY[thermo::kMaxLiquids] = {};
     // OpenFOAM 13 ReactingMultiphaseParcel: Cp = CpEff(T0) before the heat
     // transfer.
     bool cpEffAtT0 = false;
@@ -1466,6 +1469,13 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
                                                K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
     T = scalar(ht.T);
     if (K.thermoCp13 >= 0) Cp = scalar(K.thermoCp13);
+    if (K.thermoLiqN > 0) {
+        double pc = K.pc[cell];
+        if (pc < K.pMin) pc = K.pMin;
+        double X[thermo::kMaxLiquids] = {};
+        K.liq->X(K.thermoLiqY, X);
+        Cp = scalar(K.liq->Cp(pc, T0, X));
+    }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass0), d, rhoP, rhoc, scalar(sv.mus), scalar(Re), dt,
                                            dragModel, ac, grav, g, integ);
     Up = Up + vu.deltaU;
@@ -3435,6 +3445,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.idL = r.idLiquid;
         RK.idS = r.idSolid;
         RK.thermoCp13 = r.thermoCp13;
+        RK.thermoLiqN = static_cast<int>(r.thermoLiquidY13.size());
+        for (std::size_t k = 0; k < r.thermoLiquidY13.size(); ++k) RK.thermoLiqY[k] = r.thermoLiquidY13[k];
         RK.cpEffAtT0 = foundation_ && r.kind == CloudKind::reactingMultiphase;
         const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
         if (multiLayout) {
