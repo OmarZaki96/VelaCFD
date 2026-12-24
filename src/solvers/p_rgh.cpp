@@ -366,7 +366,9 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
             if (backward && meshDynamic())
                 io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
             if (backward)
-                io::refuse("ddtSchemes", "ddt(U): backward with the face velocity Uf (compressibleInterIsoFoam) is not supported yet");
+                io::refuse(
+                    "ddtSchemes",
+                    "ddt(U): backward with the face velocity Uf (compressibleInterIsoFoam) is not supported yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
@@ -389,7 +391,8 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
             }
         }
         const scalar* po = meshDynamic() || staticUf_ || foundationMrf ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
+        const scalar* poo =
+            backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // cyclicAMI faces get no correction either (ddtCouplingCoeff).
@@ -516,8 +519,21 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
     }
     // The other conditions take their values for this step (updateCoeffs);
     // fixedFluxPressure keeps its previous (or, after a mesh refinement,
-    // mapped) value until the solve.
-    correctBoundaryKeepingFixedFluxValues(p);
+    // mapped) value until the solve. OpenFOAM 13's prghCyclicPressure looks
+    // up phiHbyA, rAUf and ghf while it updates.
+    {
+        fv::FieldRegistry& reg = ctx_->registry();
+        std::vector<std::string> added;
+        const std::pair<const char*, const fv::surfaceScalarField*> named[] = {
+            {"phiHbyA", &phiHbyA}, {"rAUf", &rAUf}, {"ghf", ghf_.get()}};
+        for (const auto& [name, f] : named) {
+            if (!f || reg.surfaceScalar(name)) continue;
+            reg.add(name, *f);
+            added.emplace_back(name);
+        }
+        correctBoundaryKeepingFixedFluxValues(p);
+        for (const std::string& n : added) reg.remove(n);
+    }
     return out;
 }
 

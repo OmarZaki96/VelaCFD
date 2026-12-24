@@ -5,12 +5,15 @@
 
 usage: compare_dsmc.py <reference cloud dir> <vela cloud dir> [rtol]
 
-The parcels are compared in file order (the order decides the collision
+The barycentric coordinates are read from `coordinates`, or from
+`positions` where there is no coordinates file (OpenFOAM 13). The parcels
+are compared in file order (the order decides the collision
 pairs, so it must match too): barycentric coordinates and cell, U, Ei,
 typeId and origId. Each field's largest difference, relative to its largest
 magnitude in the reference, must be at most rtol (default 0: bit-identical
 at the written precision). Exit code 0 when everything matches.
 """
+import os
 import re
 import sys
 
@@ -37,8 +40,10 @@ def main():
     rtol = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     ok = True
     for name in ("coordinates", "U", "Ei", "typeId", "origId"):
-        na, va = read_list(f"{a}/{name}")
-        nb, vb = read_list(f"{b}/{name}")
+        fa = name if name != "coordinates" or os.path.exists(f"{a}/coordinates") else "positions"
+        fb = name if name != "coordinates" or os.path.exists(f"{b}/coordinates") else "positions"
+        na, va = read_list(f"{a}/{fa}")
+        nb, vb = read_list(f"{b}/{fb}")
         if na != nb or len(va) != len(vb):
             print(f"  {name}: {na} vs {nb} parcels  FAILED")
             ok = False

@@ -659,10 +659,10 @@ private:
     std::string type_, resultName_;
     std::vector<std::string> fields_;
     std::vector<Result> results_;
-    double rhoRef_ = 1;  // derivedFields
+    double rhoRef_ = 1;              // derivedFields
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
-    bool done_ = false;  // results made and published
+    bool done_ = false;              // results made and published
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
@@ -925,9 +925,9 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
-        long long generation = 0;              // iso geometry version (ensight series)
-        std::vector<Vec3> geomPoints;          // vtk: the surface's points
-        std::vector<label> conn, offsets;      // vtk: its polygons
+        long long generation = 0;          // iso geometry version (ensight series)
+        std::vector<Vec3> geomPoints;      // vtk: the surface's points
+        std::vector<label> conn, offsets;  // vtk: its polygons
         // patchInternalField with interpolate: per face, the cellPoint
         // weights (cell, 3 points, 4 weights) at the sample point of the
         // last face sampled in the same cell; per surface point, the faces
@@ -2368,6 +2368,7 @@ public:
     ~CodedFunctionObject() override;
     std::string type() const override { return "coded"; }
     void execute() override;
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     void end() override;
 
@@ -2384,6 +2385,7 @@ private:
     static int storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary);
     int store(const char* name, int nc, const double* cells, double* boundary);
     static void setDeltaTCb(void* host, double dt);
+    static void writeAndEndCb(void* host);
     static double userTimeCb(void* host, double t, int toUser);
     static const char* dictEntryCb(void* host, const char* key);
     static int registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
