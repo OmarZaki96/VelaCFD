@@ -101,10 +101,41 @@ InterpScheme parseLocalBlended(const std::vector<std::string>& t, std::size_t i,
     return s;
 }
 
+// cellCoBlended <Co1> <scheme1> <Co2> <scheme2> (t[i] is cellCoBlended).
+InterpScheme parseCellCoBlended(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<LocalBlendedScheme>();
+    d->cellCo = true;
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    if (j >= t.size()) bad("interpolation (cellCoBlended needs Co1 scheme1 Co2 scheme2)", entry);
+    d->Co1 = toScalar(t[j++], entry);
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    if (j >= t.size()) bad("interpolation (cellCoBlended needs Co1 scheme1 Co2 scheme2)", entry);
+    d->Co2 = toScalar(t[j++], entry);
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    // OpenFOAM's checks.
+    if (d->Co1 < 0) throw std::runtime_error("scheme '" + entry + "': cellCoBlended Co1 must be >= 0");
+    if (d->Co2 < d->Co1) throw std::runtime_error("scheme '" + entry + "': cellCoBlended Co2 must be >= Co1");
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && g1 != g2)
+        bad("interpolation (cellCoBlended with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::localBlended;
+    s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.local = std::move(d);
+    return s;
+}
+
 InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry,
                          std::size_t* used) {
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
+    if (t[i] == "cellCoBlended") {
+        if (used) bad("interpolation (nested cellCoBlended)", entry);
+        return parseCellCoBlended(t, i, entry);
+    }
     if (t[i] == "DEShybrid" || t[i] == "localBlended") {
         if (used) bad("interpolation (nested " + t[i] + ")", entry);
         return t[i] == "DEShybrid" ? parseDesHybrid(t, i, entry) : parseLocalBlended(t, i, entry);

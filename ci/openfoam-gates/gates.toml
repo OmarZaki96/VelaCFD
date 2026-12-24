@@ -1424,6 +1424,13 @@ script = "tests/io/foundation_prism_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationCellCoBlended"
+title = "OpenFOAM 13 cellCoBlended interpolation scheme and patchSurface/isoSurface surfaces (incompressibleVoF dam break) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_cell_co_blended_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationTutorialForms"
 title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
 shard = "heat-b"

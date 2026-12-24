@@ -1036,6 +1036,8 @@ public:
     std::string type() const override { return "surfaces"; }
     void execute() override {}
     void write() override;
+    // OpenFOAM 13 sampledSurfaces writes at the start too (executeAtStart).
+    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     // A surface's writer: the function object's surfaceFormat, or the
@@ -1072,6 +1074,11 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
+        // OpenFOAM 13 isoSurface: cutPolyIsoSurface of the iso field's
+        // volPointInterpolation (as cutPlane), within isoZone if set.
+        bool iso13 = false;
+        std::vector<double> isoValues13;
+        std::string isoZone13;
         long long generation = 0;          // iso geometry version (ensight series)
         std::vector<Vec3> geomPoints;      // vtk: the surface's points
         std::vector<label> conn, offsets;  // vtk: its polygons
