@@ -40,6 +40,29 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// An OpenFOAM v2412 patch expression PatchFunction1 (`type expression;`,
+// PatchFunction1Types::PatchExprField): `expression` with its `variables`,
+// evaluated on one patch with the run's fields (the same language as
+// exprFixedValue, plus internalField(f), snGrad(f), deltaT() and arg()).
+// Its `functions<scalar>`/`functions<vector>` entries are accepted when the
+// expression does not call them, and refused otherwise.
+template <class T>
+class PatchExpression {
+public:
+    PatchExpression(const FvContext& ctx, label patchi, const io::Dictionary& d, std::string fieldName,
+                    std::string where);
+    ~PatchExpression();
+    // The values on the patch at argument x (the time), with `self` the
+    // condition that owns the expression (its field's own patch values and
+    // snGrad).
+    std::vector<T> evaluate(const PatchUpdateArgs& args, const PatchField<T>& self, double x) const;
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
 // OpenFOAM v2412 uniformMixed: refValue = uniformValue, refGradient =
 // uniformGradient, valueFraction = uniformValueFraction (both given), 1
 // (value only) or 0 (gradient only). Each is a PatchFunction1: a Function1

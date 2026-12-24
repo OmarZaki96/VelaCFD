@@ -44,6 +44,10 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         io::refuse("thermophysicalProperties",
                    std::string(app) + " uses heRhoThermo" + (buoyant ? std::string() : " (hePsiThermo: reactingFoam)"));
     setupSpecies(rhoThermo, fire);
+    // OpenFOAM 13 fluid: the thermophysical transport's predict() sets
+    // alphat at the start of the first PIMPLE iteration (from the nut of
+    // the previous turbulence correction).
+    alphatAtPredict_ = foundationStress_;
     if (fire) {
         // fireFoam: the combustion model, transport and pressure corrector
         // are FireSolver's.
@@ -61,7 +65,9 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         io::refuse(alg, std::string(app) + ": consistent is not supported yet");
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
     // (reactingParcelFoam: correctPressurePRgh).
-    legacyPressure_ = !rhoThermo && !buoyant;
+    // OpenFOAM Foundation's multicomponentFluid takes the fluid module's
+    // corrector (rhoPimpleFoam's form) whatever the thermo.
+    legacyPressure_ = !rhoThermo && !buoyant && !io::foundationDialect();
     if (!buoyant) setupRadiationOption();
 }
 
@@ -80,7 +86,8 @@ void ReactingSolver::setupRadiationOption() {
     if (!radiation_) return;
     radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
     radiation_->setHeatRelease(&Qdot());
-    radiationBeforeEnergy_ = true;
+    radiationInEnergy_ = io::foundationDialect();  // OpenFOAM 13 radiation fvModel order
+    radiationBeforeEnergy_ = !radiationInEnergy_;
 }
 
 void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) {
@@ -230,13 +237,15 @@ void ReactingSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
+            updateAlphat();
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies();
+        solveSpecies(true, io::foundationDialect() && final);  // OpenFOAM 13: YiFinal
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
         heConvectionScheme_ = nullptr;

@@ -3,8 +3,9 @@
 #
 # Surfaces for the delaunayMesh gate: a box (-1..1)^3 of 12 triangles and
 # an icosphere of radius 0.4 (320 triangles) inside it. Prints the volume
-# between them. Usage: shapes.py <dir> [open]  (open: drop a sphere
-# triangle, for the must-fail control).
+# between them. Usage: shapes.py <dir> [open|halves]  (open: drop a sphere
+# triangle, for the must-fail control; halves: the sphere as two solids,
+# top and bottom).
 import math
 import sys
 
@@ -57,8 +58,8 @@ def box(lo, hi):
     return T
 
 
-def write(fn, name, T):
-    with open(fn, "w") as f:
+def write(fn, name, T, mode="w"):
+    with open(fn, mode) as f:
         f.write("solid %s\n" % name)
         for t in T:
             f.write(" facet normal 0 0 0\n  outer loop\n")
@@ -78,8 +79,13 @@ def volume(T):
 d = sys.argv[1]
 S = ico(0.4, 2)
 B = box(-1.0, 1.0)
-if len(sys.argv) > 2:
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
+if mode == "open":
     S = S[1:]
 write(d + "/box.stl", "walls", B)
-write(d + "/sphere.stl", "wall", S)
+if mode == "halves":
+    write(d + "/sphere.stl", "top", [t for t in S if sum(p[2] for p in t) > 0])
+    write(d + "/sphere.stl", "bottom", [t for t in S if sum(p[2] for p in t) <= 0], "a")
+else:
+    write(d + "/sphere.stl", "wall", S)
 print("%.12g" % (volume(B) - abs(volume(S))))

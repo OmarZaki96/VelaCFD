@@ -1083,6 +1083,29 @@ private:
             ++p_;
             if (!t.quoted && t.text.compare(0, 3, "fn:") == 0) return functionCall(t.text.substr(3));
             if (!t.quoted) {
+                if (patchMode() && (t.text == "internalField" || t.text == "snGrad" || t.text == "neighbourField") &&
+                    isOp("(")) {
+                    // OpenFOAM's patchExpr: the patchInternalField or the
+                    // snGrad of a vol field on this patch.
+                    expectOp("(");
+                    const Token f = peek();
+                    if (f.type != Tok::ident && f.type != Tok::keyword)
+                        fatal("Syntax error: expected a field name near '" + f.text + "'");
+                    ++p_;
+                    expectOp(")");
+                    if (t.text == "neighbourField") io::refuse(tool(), "neighbourField() (coupled patches)");
+                    if (!d_.ctx_.patchField) io::refuse(tool(), t.text + "()");
+                    VolValue v;
+                    if (!d_.ctx_.patchField(f.text, t.text == "snGrad", v))
+                        fatal("No field '" + f.text + "' for " + t.text + "()");
+                    return v;
+                }
+                if (patchMode() && (t.text == "deltaT" || t.text == "arg") && isOp("(")) {
+                    expectOp("(");
+                    expectOp(")");
+                    if (!d_.ctx_.hasTimeStep) io::refuse(tool(), t.text + "()");
+                    return make(Kind::scalar, t.text == "deltaT" ? d_.ctx_.deltaT : d_.ctx_.arg);
+                }
                 if (patchMode() && inList(kPatchFuncIdents, t.text)) {
                     if (t.text == "floor" || t.text == "ceil" || t.text == "round" || t.text == "hypot" ||
                         t.text == "area" || t.text == "face")
@@ -1094,6 +1117,20 @@ private:
                         t.text == "vol")
                         return call(t.text);
                     io::refuse(tool(), t.text + "() (surface and point fields)");
+                }
+                if (t.text == "cellZone" && !patchMode() && d_.ctx_.cellZone && isOp("(")) {
+                    // cellZone(name): true in the zone's cells (OpenFOAM
+                    // v2412 volume expressions), false on the patches.
+                    expectOp("(");
+                    const Token z = peek();
+                    if (z.type != Tok::ident) fatal("Syntax error: expected a zone name near '" + z.text + "'");
+                    ++p_;
+                    expectOp(")");
+                    std::vector<label> cells;
+                    if (!d_.ctx_.cellZone(z.text, cells)) fatal("No cellZone " + z.text);
+                    VolValue r = make(Kind::logical, 0);
+                    for (label c : cells) r.cells[static_cast<std::size_t>(c)] = 1;
+                    return r;
                 }
                 if (inList(kLookBehind, t.text)) io::refuse(tool(), t.text + " selections");
             }

@@ -295,6 +295,7 @@ protected:
     // and start from the file's value (initialValueFromFile): from now on,
     // until the first evaluation, snGrad comes from the coefficients.
     void markCoeffsSet() { fluxSeen_ = true; }
+    bool fluxSeen() const { return fluxSeen_; }
     // inletOutlet/outletInlet kinds (derived ones too: they call this
     // class's updateCoeffs, which marks the first flux update). Other kinds
     // keep a value-based snGrad: their derived conditions may never pass
@@ -408,6 +409,10 @@ bool isConstraintPatchType(const std::string& patchType);
 // condition whose coefficients the multi-region solver sets; other solvers
 // refuse it. The multi-region solver turns this on before reading fields.
 void setRegionCouplingActive(bool active);
+// OpenFOAM 13's externalTemperature on a single-region fluid case: the
+// buoyant solver turns this on while it reads its fields and then sets the
+// coefficients itself (FoundationExternalTemperatures).
+void setSingleRegionExternalTemperatureActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }

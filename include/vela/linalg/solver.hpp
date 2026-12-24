@@ -92,6 +92,14 @@ struct SolverControls {
     bool autoKrylovSingleSweeps = false;
     // Where to report the switch (notices).
     std::string autoNoticeFile, autoNoticeKey;
+    // The fvSolution entry these controls come from (notices of the
+    // GAMG fallback below).
+    std::string noticeFile, noticeKey;
+    // PCG/PBiCGStab with DIC or DILU (OpenFOAM's sequential factorisations,
+    // multicolour in VelaCFD): a solve that stops at maxIter without
+    // converging is repeated from the same initial guess with OpenFOAM's
+    // sequential DIC/DILU (VELA_DIC_SEQUENTIAL_FALLBACK=0: never).
+    bool sequentialFallback = true;
 };
 
 // solverSelection when neither the fvSolution entry nor VELA_SOLVER_SELECTION
@@ -170,6 +178,11 @@ public:
                                                            const std::vector<Span<const scalar>>& bs);
 
     const SolverControls& controls() const { return controls_; }
+    // Changes the convergence targets of later solves.
+    void setTolerances(scalar tolerance, scalar relTol) {
+        controls_.tolerance = tolerance;
+        controls_.relTol = relTol;
+    }
 
 protected:
     SolverControls controls_;

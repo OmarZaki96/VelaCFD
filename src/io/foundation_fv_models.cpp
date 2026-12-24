@@ -8,6 +8,7 @@
 #include "foundation_fv_models.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -209,7 +210,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (c.found("phase")) return false;
         r.text += n + "\n{\ntype fixedTemperatureConstraint;\n" + selection(o) +
                   copyExcept(
-                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
+                      // OpenFOAM 13's fvConstraints have no time window: timeStart
+                      // and duration (v1912 fvOptions keywords) are never read.
+                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs",
+                          "timeStart", "duration"}) +
                   "}\n";
         return true;
     }
@@ -239,6 +243,13 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         // each cell (superficial flux and velocity).
         const Dictionary& c = coeffsOf(o, type);
         r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "isotropicDamping" || type == "verticalDamping" || type == "waveForcing") {
+        // OpenFOAM 13 wave-library damping (relaxation zones).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundation" + std::string(1, char(std::toupper(type[0]))) + type.substr(1) + ";\n" +
+                  copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
     if (type == "OUForce") {
@@ -275,7 +286,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         if (!fv) return false;
         const std::string sel = selection(o);
         const std::string rest = copyExcept(
-            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs"});
+            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs",
+                "timeStart", "duration"});  // no time window in OpenFOAM 13's fvConstraints
         for (const Entry* e : fv->entries()) {
             e->markUsed();
             if (!e->isStream() || e->stream().empty()) return false;

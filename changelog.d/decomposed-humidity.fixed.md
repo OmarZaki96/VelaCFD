@@ -1,0 +1,4 @@
+- Decomposed runs: the `scalarTransport` function object's diffusivity (and its energy form's Cp and kappaEff) on processor faces now takes the neighbour cells' values (they were stale).
+- Decomposed OpenFOAM v2412 cases: kOmegaSST uses the serial forms on processor faces, as v2412 does (v1912's processor-face F1 is kept for v1912 cases); windshieldDefrost now matches v2412 on 2 and 4 processors.
+- The solidificationMeltingSource field (`<name>:alpha1`) is written with constraint and processor patch types, so OpenFOAM's reconstructPar reads it.
+- Decomposed runs: `directionalPressureGradientExplicitSource` no longer stops on processors where its cell zone is empty (OpenFOAM v2412's windshieldCondensation on 4 processors).

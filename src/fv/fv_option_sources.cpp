@@ -1484,6 +1484,7 @@ public:
         const std::vector<scalar> a = A.toHost();
         rAU_.resize(sel_.size());
         for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[sel_.cells[i]];
+        constrained_ = true;
         for (label i = 0; i < sel_.size(); ++i) {
             gradP0_[i] += dGradP_[i];
             dGradP_[i] = Vec3{};
@@ -1491,7 +1492,8 @@ public:
         upload();
     }
     void correct(volVectorField& U) override {
-        if (rAU_.empty()) throw std::runtime_error(name_ + ": correct before the momentum equation was assembled");
+        // (an empty zone on this processor still takes part in the sums)
+        if (!constrained_) throw std::runtime_error(name_ + ": correct before the momentum equation was assembled");
         const label n = sel_.size();
         const std::vector<Vec3> Uh = U.internal().toHost();
         std::vector<scalar> magUn(n);
@@ -1702,6 +1704,7 @@ private:
     std::string bounds_ = "clamp", tableFile_;
     std::vector<Vec3> gradP0_, dGradP_, gradPporous_;
     std::vector<scalar> rAU_, cellV_;
+    bool constrained_ = false;
     std::vector<Link> links_;
     std::vector<label> flowFaces_;  // FvMesh faces whose flux is summed
     bool hasBoundaryLinks_ = false;

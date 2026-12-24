@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/schemes.hpp"
 
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -129,10 +130,41 @@ InterpScheme parseCoBlended(const std::vector<std::string>& t, std::size_t i, co
     return s;
 }
 
+// cellCoBlended <Co1> <scheme1> <Co2> <scheme2> (t[i] is cellCoBlended).
+InterpScheme parseCellCoBlended(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<LocalBlendedScheme>();
+    d->cellCo = true;
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    if (j >= t.size()) bad("interpolation (cellCoBlended needs Co1 scheme1 Co2 scheme2)", entry);
+    d->Co1 = toScalar(t[j++], entry);
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    if (j >= t.size()) bad("interpolation (cellCoBlended needs Co1 scheme1 Co2 scheme2)", entry);
+    d->Co2 = toScalar(t[j++], entry);
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    // OpenFOAM's checks.
+    if (d->Co1 < 0) throw std::runtime_error("scheme '" + entry + "': cellCoBlended Co1 must be >= 0");
+    if (d->Co2 < d->Co1) throw std::runtime_error("scheme '" + entry + "': cellCoBlended Co2 must be >= Co1");
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && g1 != g2)
+        bad("interpolation (cellCoBlended with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::localBlended;
+    s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.local = std::move(d);
+    return s;
+}
+
 InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry,
                          std::size_t* used) {
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
+    if (t[i] == "cellCoBlended") {
+        if (used) bad("interpolation (nested cellCoBlended)", entry);
+        return parseCellCoBlended(t, i, entry);
+    }
     if (t[i] == "DEShybrid" || t[i] == "localBlended" || t[i] == "CoBlended") {
         if (used) bad("interpolation (nested " + t[i] + ")", entry);
         if (t[i] == "CoBlended") return parseCoBlended(t, i, entry);
@@ -223,6 +255,10 @@ GradScheme parseGradScheme(const std::string& entry) {
         g.cellLimited = true;
         ++i;
         if (i < t.size() && t[i] == "minmod") ++i;  // limiter function (default)
+    } else if (i < t.size() && (t[i] == "faceLimited" || t[i] == "faceMDLimited")) {
+        g.multiDirectional = t[i] == "faceMDLimited";
+        g.faceLimited = true;
+        ++i;
     }
     if (i < t.size() && t[i] == "Gauss") {
         g.kind = GradScheme::Kind::gaussLinear;
@@ -233,17 +269,30 @@ GradScheme parseGradScheme(const std::string& entry) {
         } else if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
             g.pointLinear = t[i] == "pointLinear";
             ++i;
-        } else if (i < t.size() && !g.cellLimited)
+        } else if (i < t.size() && !g.cellLimited && !g.faceLimited)
             bad("grad", entry);
+    } else if (i < t.size() && t[i] == "iterativeGauss") {
+        // OpenFOAM v2412 reads the interpolation scheme but uses linear.
+        g.kind = GradScheme::Kind::gaussLinear;
+        ++i;
+        if (i + 1 >= t.size()) bad("grad (iterativeGauss needs a scheme and an iteration count)", entry);
+        ++i;
+        const scalar n = toScalar(t[i], entry);
+        if (n <= 0 || n != std::floor(n))
+            bad("grad (iterativeGauss iteration count must be a whole number > 0)", entry);
+        g.iterations = static_cast<int>(n);
+        ++i;
     } else if (i < t.size() && t[i] == "leastSquares") {
         g.kind = GradScheme::Kind::leastSquares;
         ++i;
     } else {
         bad("grad", entry);
     }
-    if (g.cellLimited) {
-        if (i >= t.size()) bad("grad (cellLimited needs a coefficient)", entry);
+    if (g.cellLimited || g.faceLimited) {
+        if (i >= t.size()) bad("grad (a limited gradient needs a coefficient)", entry);
         g.limitCoeff = toScalar(t[i], entry);
+        if (g.faceLimited && (g.limitCoeff < 0 || g.limitCoeff > 1))
+            bad("grad (the limiter coefficient must be in [0, 1])", entry);
     }
     return g;
 }
@@ -310,11 +359,11 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         d.kind = DdtScheme::Kind::localEuler;
     else if (t[0] == "CrankNicolson") {
         d.kind = DdtScheme::Kind::CrankNicolson;
-        if (t.size() > 1 && t[1] == "ocCoeff")
-            io::refuse("ddtSchemes",
-                       "CrankNicolson with a time-varying ocCoeff (Function1) is not supported; give "
-                       "the off-centring coefficient as a number (" +
-                           entry + ")");
+        if (t.size() > 1 && t[1] == "ocCoeff") {
+            // OpenFOAM 13: a Function1 of time (FvSchemes::ddt evaluates it).
+            d.ocCoeffDict = entry.substr(entry.find("ocCoeff"));
+            return d;
+        }
         if (t.size() > 1) d.psi = toScalar(t[1], entry);
         if (d.psi < 0 || d.psi > 1) bad("ddt (CrankNicolson coefficient must be in [0, 1])", entry);
     } else {

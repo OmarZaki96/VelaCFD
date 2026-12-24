@@ -2,11 +2,17 @@
 
 VelaCFD runs the coded boundary conditions `codedFixedValue` and
 `codedMixed`, the coded fvOptions `scalarCodedSource` and
-`vectorCodedSource`, and the `coded` function object of OpenFOAM cases: the
+`vectorCodedSource`, the `coded` function object, and coded `Function1` and
+`PatchFunction1` entries of OpenFOAM cases: the
 C++ in the case is compiled when the run starts and run whenever the
 condition, the source or the function object is used. `#codeStream` in
 dictionaries (e.g. blockMeshDict vertices or spline edges) uses the same
 compiler and interface; its code writes to `os` (see io.md).
+
+**Running a case that contains coded entries runs that case's code** on
+your machine, with your permissions, as OpenFOAM does. Only run cases from
+sources you trust, or set `VELA_ALLOW_SYSTEM_OPERATIONS=0`: VelaCFD then
+refuses every coded entry (`unsupported [coded]`) before compiling anything.
 
 ```
 inlet
@@ -23,6 +29,10 @@ inlet
     #};
 }
 ```
+
+A `coded` Function1 (for example `uniformValue coded;` in a
+`uniformFixedValue` condition, with `name` and `code` beside it) is the body
+of `value(x)`, returning a scalar or a vector of `x` (usually the time).
 
 `codedMixed` sets the parameters of a mixed condition instead:
 
@@ -106,10 +116,56 @@ It can also set the next time step, as in the kivaTest tutorial:
 `const_cast<Time&>(mesh().time()).setDeltaT(dt)`. As in OpenFOAM v1912, a
 `code` entry is not run (reported as ignored when it is not empty).
 
+## Coded Function1 and PatchFunction1
+
+A `Function1` entry of type `coded` (OpenFOAM 13 and v2412) is the body of
+`value(x)`: it gets the argument `x` (the time, where a condition or a
+source evaluates the function) and returns a `scalar` or a `vector`. The
+code may be next to the entry, as in OpenFOAM 13's pitzDailyPulse tutorial,
+or inside a dictionary:
+
+```
+inlet
+{
+    type            uniformFixedValue;
+    uniformValue    coded;
+    name            pulse;
+    codeInclude
+    #{
+        #include "mathematicalConstants.H"
+    #};
+    code
+    #{
+        return vector(0.5*(1 - cos(constant::mathematical::twoPi*min(x/0.3, 1))), 0, 0);
+    #};
+}
+```
+
+In OpenFOAM v1912 and v2412 cases the `uniformValue` of `uniformFixedValue`
+is a `PatchFunction1`: a coded one returns the patch's values
+(`tmp<scalarField>` or `tmp<vectorField>`) and sees, besides `x`,
+`this->patch()` (`size()`, `faceCentres()`, `faceAreas()`,
+`magFaceAreas()`, `index()`, `name()`), `this->time()`, its own dictionary
+(`this->dictionaryContent::dict()`: `get`, `getOrDefault`, `found` ...) and
+the `Function1` entries of that dictionary
+(`Function1<scalar>::New("timeFunction", dict, this->whichDb())`, as the
+v2412 twoPhasePachuka tutorial; VelaCFD evaluates them). `static` variables
+keep their values between calls, as in OpenFOAM. `autoPtr`, `InfoErr` and
+`tmp<T>::New(...)` are available too. The `h` of
+`externalWallHeatFluxTemperature` (`mode coefficient`) may be a coded
+`PatchFunction1` too, evaluated at every update; its code can look up the
+condition's own field on its own patch
+(`patch_.boundaryMesh().mesh().lookupObject<volScalarField>("T")
+.boundaryField()[patch_.index()]`, as the v2412 poolEvaporation tutorial),
+and any other lookup stops with a message. Coded `PatchFunction1`s
+elsewhere (other conditions, cyclicACMI `scale`) are refused.
+
 ## How it works
 
 - VelaCFD wraps `code` (with `codeInclude` and `localCode`) in a class and
-  writes it to `<case>/dynamicCode/<name>/code.C`, next to
+  writes it to `<case>/dynamicCode/_vela/<name>/code.C` (outside OpenFOAM's
+  `dynamicCode/<name>`, so that OpenFOAM compiling the same case never picks up
+  its headers), next to
   `vela_coded_api.H`, the interface the code compiles against.
 - The system C++ compiler compiles it (`VELA_CODED_CXX`, else `CXX`, else
   `c++`, with `-std=c++17 -O2`) into `lib<name>_<hash>.so`. The hash covers
@@ -130,9 +186,11 @@ It can also set the next time step, as in the kivaTest tutorial:
   is computed once (again when the points move). Fields it writes go to the
   current time directory with calculated patches (constraint patches keep
   their type).
-- Like OpenFOAM's `allowSystemOperations`, coded conditions are allowed by
+- Like OpenFOAM's `allowSystemOperations`, coded entries are allowed by
   default. Set `VELA_ALLOW_SYSTEM_OPERATIONS=0` to refuse cases that contain
-  them (`unsupported [coded]`).
+  them (`unsupported [coded]`); nothing is compiled then.
+- A coded `Function1` or `PatchFunction1` runs on the host at every
+  evaluation; a `PatchFunction1`'s values are copied to the device.
 
 ## The interface
 
@@ -160,6 +218,11 @@ the compiler's message and the path of the generated source.
 | Names | `wordRe` (quoted entries are regular expressions), `wordRes` (`match`), `mesh().cellZones().selection(wordRes or word)` (the cells of the matching zones, in order) |
 | New fields | `volScalarField::New(name, mesh(), dimensioned value or dimensions, patchType)` / `volVectorField::New(...)` (a `tmp`), `fvPatchField<T>::zeroGradientType()` / `calculatedType()`; `dimensioned<T>(dims, value)` and `dimensioned<T>(dims, Zero)`; `write()` of a zeroGradient field writes zeroGradient patches evaluated from the cells |
 | Function-object log | `Log << ...` (as `Info` while the object's `log` is on) |
+| Tensors | `tensor` (`xx()`...`zz()`, `T()`), `symmTensor` (`symm`, `twoSymm`), `sphericalTensor` and `I`; outer product `vector*vector`, `sqr(vector)`, `tensor & vector`, `vector & tensor`, `tr`, `mag`/`magSqr` (OpenFOAM's order of terms), as values, fields and volume fields |
+| Gradients | function objects: `fvc::grad(field)` of a `volScalarField` or `volVectorField` of the run (include `fvcGrad.H`): the run computes it from the field's values in the run with fvSchemes' `grad(<name>)` scheme, boundary values corrected by the patch normal gradient, as OpenFOAM; changes the code made to its copy are not seen. `volScalarField::New(name, field)->write()` writes a result (OpenFOAM 13's mixerSRF `strainRate`) |
+| Files and lists | `OFstream` (a file written as the code streams into it; scalars at controlDict's writePrecision, as OpenFOAM), `autoPtr`, `PtrList`, `wordList`, `scalarList`, `fileName` with `/`, `mkDir`, `isDir`, `isFile`; `mesh().time().globalPath()` (the case directory), `time().name()`; `Pstream::master()`, `reduce(x, sumOp<scalar>())` |
+| Faces | function objects: `mesh().faceZones()` (by name or index: the zone's face labels and `flipMap()`), `mesh().magSf()`, `fvc::interpolate(field)` of a `volScalarField` of the run (linear), `lookupObject<surfaceScalarField>` of a face flux of the run (`phi`, OpenFOAM 13's `alphaPhi.<phase>` in incompressibleVoF), `slicedSurfaceScalarField(..., field, false).splice()` (all faces in OpenFOAM's numbering), `lookupObject<uniformDimensionedVectorField>("g")`, `fvc::domainIntegrate`; OpenFOAM 13's parshallFlume `flumeMonitor` runs as written |
+| OpenFOAM 13 | `$name` of the function object's dictionary in the code (as OpenFOAM 13: the exact value in `codeRead`, read back from 6-digit text elsewhere); `#include "constants.H"` (and `physicoChemicalConstants.H`, `thermodynamicConstants.H`, `standardConstants.H`) with the values the run uses; `codeFields`; `codeOptions` made of `-I` flags only is accepted silently |
 | Errors | `FatalErrorInFunction << ... << exit(FatalError)` stops the run with the message; `WarningInFunction` |
 | Headers | `codeInclude` may name common OpenFOAM headers (`fvCFD.H`, `volFields.H`, `surfaceFields.H`, `pointField.H`, `fvMesh.H`, ...): they map to the interface above |
 
@@ -223,6 +286,17 @@ OpenFOAM runs get the same values another way:
   by `vela blockMesh`; OpenFOAM's blockMesh meshes them with the code's output
   written in (`expand_code_stream.py`, at writePrecision): identical points.
   A dictionary checks `$variables` in the code and keyword-level output.
+
+`tests/coded/function1_validation.sh` checks coded `Function1` and
+`PatchFunction1` entries against OpenFOAM 13 and v2412 (both compile them),
+with stored references: an OpenFOAM 13 channel with the pitzDailyPulse
+inlet and a coded scalar outlet pressure, and a v2412 pimpleFoam channel
+with a coded `volumetricFlowRate` and a coded moving wall built from the
+face centres and a table `Function1` of its dictionary, and a v2412
+rhoSimpleFoam heated box whose roof `h` is coded on its own wall
+temperature. Must-fail controls
+change one constant by 0.1%; with `VELA_ALLOW_SYSTEM_OPERATIONS=0` all
+cases are refused before anything is compiled.
 
 All agree to about 1e-12 relative. Each case has a must-fail control that
 changes one constant in the code by 0.1%, and a last check gives code that

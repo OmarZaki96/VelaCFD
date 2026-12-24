@@ -125,6 +125,8 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
+    c.hasScale = d.found("scale");
+    if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);
     d.readIfPresent("periodicPatch", c.periodicPatch);
     d.readIfPresent("matchTolerance", c.matchTolerance);
     label v = 0;
@@ -161,8 +163,17 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
         return;
     }
     d.readIfPresent("sampleMode", m.sampleMode);
+    if (m.sampleMode == "nearestPatchFaceAMI") {
+        d.readIfPresent("AMIMethod", m.amiMethod);
+        d.readIfPresent("requireMatch", m.amiRequireMatch);
+        d.readIfPresent("lowWeightCorrection", m.amiLowWeightCorrection);
+        if (!d.readIfPresent("reverseTarget", m.amiReverse)) d.readIfPresent("flipNormals", m.amiReverse);
+        d.readIfPresent("maxDistance2", m.amiMaxDistance2);
+        d.readIfPresent("minCosAngle", m.amiMinCosAngle);
+    }
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("sampleWorld", m.sampleWorld);
+    d.readIfPresent("sampleDatabase", m.sampleDatabase);
     d.readIfPresent("samplePatch", m.samplePatch);
     d.readIfPresent("offset", m.offset);
     d.readIfPresent("distance", m.distance);
@@ -353,6 +364,21 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" ||
                 info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped")
                 readMapping(d, p.size, p.mapping);
+            // OpenFOAM 13 mappedInternal: the cells containing the face
+            // centres moved by the offset (mappedInternalPatchBase).
+            if (info.type == "mappedInternal") {
+                if (d.found("neighbourRegion"))
+                    refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
+                                                   ": a mappedInternal patch sampling another region is not supported yet");
+                readMapping(d, p.size, p.mapping);
+                p.mapping.sampleMode = "nearestCell";
+                // offsetMode direction: face centre + offset.
+                if (p.mapping.offsetMode == "direction") p.mapping.offsetMode = "uniform";
+                if (p.mapping.offsetMode == "none") {
+                    p.mapping.offsetMode = "uniform";
+                    p.mapping.offset = Vec3{0, 0, 0};
+                }
+            }
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

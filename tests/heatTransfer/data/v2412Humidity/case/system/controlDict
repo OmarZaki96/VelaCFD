@@ -1,0 +1,79 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+FoamFile
+{
+    version         2;
+    format          ascii;
+    class           dictionary;
+    object          controlDict;
+}
+
+writeInterval   50;
+
+maxCo           12;
+
+maxDeltaT       1;
+
+application     chtMultiRegionFoam;
+
+startFrom       startTime;
+
+startTime       0;
+
+stopAt          endTime;
+
+endTime         0.5;
+
+deltaT          0.01;
+
+writeControl    timeStep;
+
+purgeWrite      0;
+
+writeFormat     ascii;
+
+writePrecision  17;
+
+writeCompression off;
+
+timeFormat      general;
+
+timePrecision   6;
+
+runTimeModifiable true;
+
+adjustTimeStep  no;
+
+maxDi           10000;
+
+functions
+{
+    H2O
+    {
+        type            scalarTransport;
+        libs            ( solverFunctionObjects );
+        resetOnStartUp  no;
+        region          cabin;
+        field           H2O;
+        fvOptions
+        {
+        }
+        writeControl    writeTime;
+    }
+
+    // Function objects of one region (probes, volFieldValue, fieldMinMax)
+    solidProbes { type probes; libs (sampling); writeControl timeStep; writeInterval 5; region windshield; fields (T); probeLocations ((0.05 0.005 0.005) (0.02 0.002 0.005)); }
+    solidAvg { type volFieldValue; libs (fieldFunctionObjects); writeControl timeStep; writeInterval 5; region windshield; regionType all; operation volAverage; writeFields false; fields (T); }
+    solidMinMax { type fieldMinMax; writeControl timeStep; writeInterval 5; libs (fieldFunctionObjects); region windshield; fields (T); }
+    fluidProbes { type probes; libs (sampling); writeControl timeStep; writeInterval 5; region cabin; fields (T U H2O); probeLocations ((0.05 0.05 0.005)); }
+    fluidAvg { type volFieldValue; libs (fieldFunctionObjects); writeControl timeStep; writeInterval 5; region cabin; regionType all; operation volAverage; writeFields false; fields (T H2O); }
+}
+
+
+// ************************************************************************* //

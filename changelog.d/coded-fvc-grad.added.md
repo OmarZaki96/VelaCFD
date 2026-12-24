@@ -1,0 +1,1 @@
+- Coded function objects: `fvc::grad` of a field of the run, `symmTensor` (`symm`, `twoSymm`, OpenFOAM's `mag`), `tensor` magnitudes and `volScalarField::New`; OpenFOAM 13's mixerSRF `strainRate` matches OpenFOAM 13 (relative 7e-12).

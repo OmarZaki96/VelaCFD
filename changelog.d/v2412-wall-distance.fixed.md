@@ -1,3 +1,4 @@
 - In OpenFOAM v2412 cases the meshWave wall distance on patches that are not walls is now the next cell's distance, as in v2412 (k-omega SST's blending near inlets and outlets that touch walls), and `epsilonWallFunction` and `omegaWallFunction` use their own `Cmu`, `kappa` and `E`.
 - Nut wall functions with non-default `Cmu`, `kappa` or `E` are accepted when every wall patch uses the same set (they were refused).
 - `vela -postProcess` on a case with `atmBoundaryLayer` conditions no longer stops for want of the mesh.
+- Cases written by OpenFOAM v2412 give non-wall patches (inlets, outlets) the wall distance of their cells, as v2412: kOmegaSST's `nut` on such patches now matches v2412 (it was 0.1% off on airRecirculationRoom's inlet).

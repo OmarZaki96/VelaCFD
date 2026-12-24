@@ -17,7 +17,7 @@ namespace vela {
 
 // ("mapped": OpenFOAM Foundation's name of mappedPatch.)
 bool isMappedPatchType(const std::string& type) {
-    return type == "mappedPatch" || type == "mappedWall" || type == "mapped";
+    return type == "mappedPatch" || type == "mappedWall" || type == "mapped" || type == "mappedInternal";
 }
 
 std::vector<Vec3> mappedSamplePoints(const Patch& p, const MeshGeometry& g) {
@@ -137,6 +137,12 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
     for (Patch& p : mesh.patches) {
         if (!isMappedPatchType(p.type)) continue;
         PatchMapping& m = p.mapping;
+        // Patches sampling another world (multi-world runs) are coupled by
+        // their boundary conditions.
+        if (!m.sampleWorld.empty() && m.sampleWorld != parallel::worldName()) {
+            m.sampleCells.clear();
+            continue;
+        }
         // Patches sampling another region (multi-region cases) are coupled
         // by the multi-region solver; they have no sample cells here.
         // (Likewise patches sampling another world, v2412 multiWorld.)

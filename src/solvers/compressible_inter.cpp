@@ -34,6 +34,32 @@ namespace {
 
 VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
 
+// Laminar mixture wall conductivity on every boundary face: sum over the
+// phases of alpha_i kappa_i(p, T_i) (v2412 kappaMethod fluidThermo). A free
+// function: nvcc refuses device lambdas inside a constructor's lambda.
+Array<scalar> phaseBoundaryKappa(const thermo::FluidThermo& th, label nb) {
+    Array<scalar> k(nb);
+    const thermo::FluidThermo::MixtureView mv = th.mixtureView();
+    const scalar* pb = th.p().boundary().data();
+    const scalar* Tb = th.T().boundary().data();
+    scalar* ko = k.data();
+    thermo::forThermoFaces(
+        mv, 0, nb, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { ko[b] = tp.kappa(pb[b], Tb[b]); });
+    return k;
+}
+
+Array<scalar> mixtureBoundaryKappa(const thermo::FluidThermo& t1, const thermo::FluidThermo& t2,
+                                   const fv::volScalarField& alpha1, const fv::volScalarField& alpha2, label nb) {
+    Array<scalar> out = phaseBoundaryKappa(t1, nb);
+    const Array<scalar> k2 = phaseBoundaryKappa(t2, nb);
+    scalar* o = out.data();
+    const scalar* kb = k2.data();
+    const scalar* a1 = alpha1.boundary().data();
+    const scalar* a2 = alpha2.boundary().data();
+    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a1[b] * o[b] + a2[b] * kb[b]; });
+    return out;
+}
+
 fv::volScalarField calculated(const fv::FvContext& ctx, const std::string& name) {
     return fv::volScalarField(ctx, name, scalar(0), "calculated");
 }
@@ -197,6 +223,16 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     trackAlphaPhiMean_ = true;
     initCompressibleFields();
     if (foundation_) storeFoundationThermoFields();
+    // Wall conductivity for temperature conditions coupled to another world
+    // (v2412 kappaMethod fluidThermo: the mixture turbulence's kappaEff,
+    // laminar sum over the phases of alpha_i kappa_i(p, T_i)).
+    ctx_->registry().setBoundaryKappaEff([this, phaseModels = twoPhaseTransport] {
+        if (turbulenceProps_->simulationType != "laminar" || phaseModels)
+            io::refuse("coupledTemperature",
+                       "kappaMethod fluidThermo of compressibleInterFoam with a turbulence "
+                       "model (laminar is supported)");
+        return mixtureBoundaryKappa(*thermo1_, *thermo2_, *alpha1_, *alpha2_, ctx_->nBoundaryFaces());
+    });
     momentumSp_ = &contErr_;
     // The model's laminar viscosity mu/rho needs the mixture mu.
     updateViscosity();
@@ -844,7 +880,9 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         scalar* S = M.source().data();
         const scalar* du = divUp.data();
         const bool moving = meshMoving();
-        const bool noContErrP = isoAdv_ != nullptr;
+        // v2412 compressibleInterFoam (and compressibleInterIsoFoam) drop
+        // - contErr/rho p from the pressure work.
+        const bool noContErrP = isoAdv_ != nullptr || io::v2412Dialect();
         const scalar* ce = contErr_.data();
         const scalar* r = rho_->internal().data();
         const scalar* r0 = rho0_.data();
@@ -861,7 +899,7 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])
                                                : rDt * (r[c] * k[c] - r0[c] * k0[c]);
-                    // v2412 (compressibleInterIsoFoam) drops - contErr/rho p.
+                    // v2412 drops - contErr/rho p.
                     const scalar x = noContErrP ? (du[c] + (ddtK + dk[c])) - ce[c] * k[c]
                                                 : ((du[c] - ce[c] / r[c] * p[c]) + (ddtK + dk[c])) - ce[c] * k[c];
                     S[c] -= v.m.V[c] * (x * (a1[c] / c1[c] + a2[c] / c2[c]));
@@ -1047,14 +1085,12 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const std::string pName = p.name();
 
     // OpenFOAM 13 builds the compressibility matrices (fvm::ddt(p_rgh))
-    // before it stores p_rgh_0, and that updates the conditions that set
-    // their value from U, phi or rho (prghTotalPressure): p_rgh_0 holds the
-    // updated values. In the first corrector of a run the conditions still
-    // count as updated from their construction.
-    if (foundation_) {
-        if (foundationPrghStarted_) p.correctBoundaryConditions();
-        foundationPrghStarted_ = true;
-    }
+    // before it stores p_rgh_0, and the fvMatrix constructor updates the
+    // conditions that set their value from U, phi or rho (prghTotalPressure):
+    // p_rgh_0 holds the updated values, in the first corrector of a run too
+    // (a condition read without a value entry starts from p0, so the
+    // phases' patch density would otherwise take that whole difference).
+    if (foundation_) p.correctBoundaryConditions();
     // p_rgh as it stands (OpenFOAM's p_rgh_0, taken before the solve; the
     // boundary values before the fixedFluxPressure gradients change).
     const Array<scalar> pRgh0 = p.internal().clone();

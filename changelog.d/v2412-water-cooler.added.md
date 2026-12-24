@@ -1,0 +1,1 @@
+- Temperature coupling between worlds (OpenFOAM v2412 waterCooler): `compressible::turbulentTemperatureRadCoupledMixed`/`CoupledBaffleMixed` on a `mappedWall` with `sampleWorld` and `sampleDatabase true`, exchanged by `syncObjects`, now also in solidFoam. The waterCooler tutorial (compressibleInterFoam and solidFoam worlds) matches v2412 to 2e-12; new gate `v2412WaterCooler`.

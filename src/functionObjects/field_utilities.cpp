@@ -422,6 +422,52 @@ void Flux::write() {
     writeField(d);
 }
 
+// ============================================================== filmFlux
+
+FilmFlux::FilmFlux(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (const std::string film = dict.getOrDefault<std::string>("film", "surfaceFilmProperties");
+        film != "surfaceFilmProperties")
+        io::refuse("functionObjects",
+                   dict.path() + ": filmFlux film " + film + " (the surfaceFilmProperties film only)");
+    resultName_ = dict.getOrDefault<std::string>("result", name_ + ":filmFlux");
+    if (parallel::active()) io::refuse("functionObjects", dict.path() + ": filmFlux in a decomposed run");
+}
+
+void FilmFlux::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const fv::surfaceScalarField* phi = ctx.registry().surfaceScalar("phi");
+    const fv::volScalarField* magSf = host_.findScalarField("magSf");
+    if (!phi || !magSf) throw std::runtime_error("function object " + name_ + ": no surface film here");
+    const label nInt = ctx.nInternalFaces();
+    if (!height_) {
+        height_ = std::make_unique<fv::volScalarField>(ctx, "height", scalar(0), "calculated");
+        result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
+        const_cast<fv::FieldRegistry&>(ctx.registry()).add(*result_);
+    }
+    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch.
+    const std::vector<scalar>& V = ctx.mesh().hostGeometry().cellVolumes;
+    const std::vector<scalar> a = magSf->internalToHost();
+    std::vector<scalar> h(V.size());
+    for (std::size_t c = 0; c < V.size(); ++c) h[c] = std::max(scalar(1e-150), V[c] / a[c]);
+    height_->internal().assign(h);
+    ownerCopy(ctx.mesh().view(), nInt, height_->boundary().size(), height_->internal().data(),
+              height_->boundary().data());
+    const fv::surfaceScalarField hf = fv::fvc::interpolate(*height_);
+    const std::vector<scalar> p = phi->toHost(), hv = hf.toHost();
+    std::vector<scalar> r(p.size());
+    for (std::size_t f = 0; f < p.size(); ++f) r[f] = p[f] / hv[f];
+    result_->values().assign(r);
+}
+
+void FilmFlux::write() {
+    if (!result_) execute();
+    io::DimensionSet dims;
+    dims.exponents[0] = 1;
+    dims.exponents[2] = -1;
+    writeField(solvers::toFieldData(*result_, dims));
+}
+
 // ============================================================== continuityError
 
 ContinuityError::ContinuityError(Host& host, std::string name, const io::Dictionary& dict)
@@ -476,8 +522,8 @@ void ContinuityError::write() {
 
 // ============================================================== timeInfo
 
-TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
+TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict, bool foundation)
+    : FunctionObject(host, std::move(name), dict), foundation_(foundation) {
     cpu0_ = cpuSeconds();
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     perTimeStep_ = dict.getOrDefault<bool>("perTimeStep", false);
@@ -486,6 +532,33 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
 void TimeInfo::execute() {}
 
 void TimeInfo::write() {
+    if (foundation_) {
+        DatFile& f = file("time");
+        if (!headerWritten_) {
+            f.header("time");
+            if (perTimeStep_)
+                f.columns({"cpu", "clock", "cpu/step", "clock/step"});
+            else
+                f.columns({"cpu", "clock"});
+            headerWritten_ = true;
+        }
+        const double wall =
+            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        f.time(host_.timeName());
+        // elapsedCpuTime (the process's, formatted) and elapsedClockTime
+        // (whole seconds, an integer).
+        const double cpu = cpuSeconds(), clock = std::floor(wall - wall0_);
+        f << cpu;
+        f.os() << '\t' << static_cast<long long>(clock);
+        if (perTimeStep_) {
+            f << cpu - cpuPrev_;
+            f.os() << '\t' << static_cast<long long>(clock - clockPrev_);
+            cpuPrev_ = cpu;
+            clockPrev_ = clock;
+        }
+        f.endRow();
+        return;
+    }
     DatFile& f = file("timeInfo");
     if (!headerWritten_) {
         if (perTimeStep_)
@@ -2016,6 +2089,240 @@ void MultiFieldValue::write() {
     }
     if (log_) host_.log() << (ne == 0 ? "    none\n" : "") << "\n";
     file.endRow();
+}
+
+// ============================================================== power (OpenFOAM 13)
+
+namespace {
+
+const char* const kPowerFields[12] = {"stressUSf", "divStressU", "divStressDotU", "stressDDotGradU",
+                                      "pUSf",      "divPU",      "gradPU",        "pDivU",
+                                      "tauUSf",    "divTauU",    "divTauDotU",    "tauDDotGradU"};
+
+// The face parts of OpenFOAM 13's power::execute on every face:
+// tauf = -devTau*magSf = interpolate(nuEff)*(nf & interpolate(dev2(T(grad(U))))
+// + snGrad(U))*magSf, pIf = interpolate(p)*Sf, stressf = tauf - pIf, and the
+// three face powers (& interpolate(U)). Boundary faces take the boundary
+// values; empty faces are zero.
+void powerFaces(const fv::FvContext& ctx, const fv::volVectorField& U, const fv::volTensorField& gradU,
+                const fv::volScalarField& nuEff, const fv::volScalarField& p, const fv::SurfaceField<Vec3>& snU,
+                scalar* stressUSf, scalar* pUSf, scalar* tauUSf, Vec3* stressf, Vec3* tauf) {
+    const fv::FvView v = ctx.view();
+    const label nInt = ctx.nInternalFaces();
+    const Vec3 *Ui = U.internal().data(), *Ub = U.boundary().data();
+    const Tensor *Gi = gradU.internal().data(), *Gb = gradU.boundary().data();
+    const scalar *ni = nuEff.internal().data(), *nb = nuEff.boundary().data();
+    const scalar *pi = p.internal().data(), *pb = p.boundary().data();
+    const Vec3* sn = snU.values().data();
+    auto dev2T = [] VELA_HD(const Tensor& g) {
+        Tensor t = transpose(g);
+        const scalar d = scalar(2) / scalar(3) * tr(t);
+        t.xx -= d;
+        t.yy -= d;
+        t.zz -= d;
+        return t;
+    };
+    parallel_for(
+        ctx.nFaces(), VELA_LAMBDA(label f) {
+            if (v.active(f) == 0) {
+                stressUSf[f] = pUSf[f] = tauUSf[f] = 0;
+                stressf[f] = tauf[f] = Vec3{};
+                return;
+            }
+            Vec3 Uf;
+            Tensor D;
+            scalar nuf, pf;
+            if (f < nInt) {
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                const scalar w = v.m.weights[f], w1 = scalar(1) - w;
+                Uf = w * Ui[o] + w1 * Ui[n];
+                D = w * dev2T(Gi[o]) + w1 * dev2T(Gi[n]);
+                nuf = w * ni[o] + w1 * ni[n];
+                pf = w * pi[o] + w1 * pi[n];
+            } else {
+                const label b = f - nInt;
+                Uf = Ub[b];
+                D = dev2T(Gb[b]);
+                nuf = nb[b];
+                pf = pb[b];
+            }
+            const Vec3 Sf = v.m.Sf[f];
+            const scalar magSf = v.m.magSf[f];
+            const Vec3 t = (nuf * (dot(Sf / magSf, D) + sn[f])) * magSf;
+            const Vec3 pI = pf * Sf;
+            const Vec3 st = t - pI;
+            stressf[f] = st;
+            tauf[f] = t;
+            stressUSf[f] = dot(st, Uf);
+            pUSf[f] = -dot(pI, Uf);
+            tauUSf[f] = dot(t, Uf);
+        });
+}
+
+// div = surfaceIntegrate(face)/V on the cells, the owner's value on the
+// boundary (OpenFOAM's surfaceIntegrateExtrapolate); dotU = div(faceVec)/V & U
+// on cells and boundary (the boundary div extrapolated); grad = -(gradp & U).
+void powerCells(const fv::FvContext& ctx, const Array<scalar>& sumS, const Array<Vec3>& sumV,
+                const fv::volVectorField& U, fv::volScalarField& div, fv::volScalarField& dotU,
+                fv::volScalarField& diff) {
+    const fv::FvView v = ctx.view();
+    const label nInt = ctx.nInternalFaces();
+    const scalar* s = sumS.data();
+    const Vec3* sv = sumV.data();
+    const Vec3 *Ui = U.internal().data(), *Ub = U.boundary().data();
+    scalar *di = div.internal().data(), *db = div.boundary().data();
+    scalar *ui = dotU.internal().data(), *ub = dotU.boundary().data();
+    scalar *xi = diff.internal().data(), *xb = diff.boundary().data();
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label c) {
+            di[c] = s[c] / v.m.V[c];
+            ui[c] = dot(sv[c] / v.m.V[c], Ui[c]);
+            xi[c] = di[c] - ui[c];
+        });
+    const label nb = static_cast<label>(div.boundary().size());
+    parallel_for(
+        nb, VELA_LAMBDA(label b) {
+            const label c = v.m.owner[nInt + b];
+            db[b] = s[c] / v.m.V[c];
+            ub[b] = dot(sv[c] / v.m.V[c], Ub[b]);
+            xb[b] = db[b] - ub[b];
+        });
+}
+
+}  // namespace
+
+Power13::Power13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (host.compressible())
+        io::refuse("functionObjects", dict.path() + ": power in a compressible solver (incompressible only)");
+    factor_ = dict.getOrDefault<double>("factor", 1e9);
+    if (dict.found("objects"))
+        io::refuse("functionObjects", dict.path() + ": power objects (all twelve fields are written)");
+}
+
+void Power13::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const fv::volVectorField& U = host_.U();
+    const fv::volScalarField& p = host_.p();
+    const fv::volScalarField& nuEff = host_.turbulence().nuEff();
+    U.updateGhosts();
+    p.updateGhosts();
+    nuEff.updateGhosts();
+    const fv::FvSchemes& sch = host_.schemes();
+    const fv::GradScheme gU = sch.grad("grad(" + U.name() + ")");
+    fv::volTensorField gradU = fv::fvc::grad(U, gU);
+    gradU.updateGhosts();
+    const fv::SurfaceField<Vec3> snU = fv::fvc::snGrad(U, sch.snGrad("snGrad(" + U.name() + ")"), gU);
+    const fv::volVectorField gradp = fv::fvc::grad(p, sch.grad("grad(" + p.name() + ")"));
+
+    if (vol_.empty()) {
+        for (int i = 0; i < 12; ++i) {
+            if (i % 4 == 0) {
+                surf_.push_back(std::make_unique<fv::surfaceScalarField>(ctx, kPowerFields[i], scalar(0)));
+                ctx.registry().add(*surf_.back());
+                vol_.push_back(nullptr);
+            } else {
+                vol_.push_back(std::make_unique<fv::volScalarField>(ctx, kPowerFields[i], scalar(0), "calculated"));
+                publish(*vol_.back());
+            }
+        }
+    }
+    fv::SurfaceField<Vec3> stressf(ctx, "stressf"), tauf(ctx, "tauf");
+    powerFaces(ctx, U, gradU, nuEff, p, snU, surf_[0]->values().data(), surf_[1]->values().data(),
+               surf_[2]->values().data(), stressf.values().data(), tauf.values().data());
+
+    // stress and tau: div(xUSf), div(xf) & U and their difference.
+    const Array<scalar> sStress = fv::fvc::surfaceIntegrate(*surf_[0]);
+    const Array<Vec3> vStress = fv::fvc::surfaceIntegrate(stressf);
+    powerCells(ctx, sStress, vStress, U, *vol_[1], *vol_[2], *vol_[3]);
+    const Array<scalar> sTau = fv::fvc::surfaceIntegrate(*surf_[2]);
+    const Array<Vec3> vTau = fv::fvc::surfaceIntegrate(tauf);
+    powerCells(ctx, sTau, vTau, U, *vol_[9], *vol_[10], *vol_[11]);
+
+    // p: div(pUSf), -(grad(p) & U) and their difference.
+    {
+        const fv::FvView v = ctx.view();
+        const label nInt = ctx.nInternalFaces();
+        const Array<scalar> sp = fv::fvc::surfaceIntegrate(*surf_[1]);
+        const scalar* s = sp.data();
+        const Vec3 *gi = gradp.internal().data(), *gb = gradp.boundary().data();
+        const Vec3 *Ui = U.internal().data(), *Ub = U.boundary().data();
+        scalar *di = vol_[5]->internal().data(), *db = vol_[5]->boundary().data();
+        scalar *ui = vol_[6]->internal().data(), *ub = vol_[6]->boundary().data();
+        scalar *xi = vol_[7]->internal().data(), *xb = vol_[7]->boundary().data();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                di[c] = s[c] / v.m.V[c];
+                ui[c] = -dot(gi[c], Ui[c]);
+                xi[c] = di[c] - ui[c];
+            });
+        parallel_for(
+            static_cast<label>(vol_[5]->boundary().size()), VELA_LAMBDA(label b) {
+                const label c = v.m.owner[nInt + b];
+                db[b] = s[c] / v.m.V[c];
+                ub[b] = -dot(gb[b], Ub[b]);
+                xb[b] = db[b] - ub[b];
+            });
+    }
+    for (auto& f : vol_)
+        if (f) f->updateGhosts();
+}
+
+void Power13::unregister() {
+    for (const auto& f : surf_)
+        if (f) host_.context().registry().remove(f->name());
+}
+
+void Power13::write() {
+    if (vol_.empty()) execute();
+    if (log_) host_.log() << type() << " " << name_ << " write:\n";
+    const io::DimensionSet surfDims{{1, 2, -3}}, volDims{{1, -1, -3}};
+    // Kinematic (incompressible): the dimensions divided by density.
+    io::DimensionSet sd = surfDims, vd = volDims;
+    sd.exponents[0] -= 1;
+    sd.exponents[1] += 3;
+    vd.exponents[0] -= 1;
+    vd.exponents[1] += 3;
+    for (int i = 0; i < 12; ++i) {
+        if (log_) host_.log() << "    writing object " << kPowerFields[i] << "\n";
+        io::FieldData d = i % 4 == 0 ? solvers::toFieldData(*surf_[static_cast<std::size_t>(i / 4)], sd)
+                                     : solvers::toFieldData(*vol_[static_cast<std::size_t>(i)], vd,
+                                                            i % 4 == 1 ? "extrapolatedCalculated" : "calculated");
+        d.name = kPowerFields[i];
+        writeField(d);
+    }
+    if (!file_) {
+        file_ = std::make_unique<DatFile>(host_, name_, "power");
+        char b[64];
+        std::snprintf(b, sizeof b, "%.*g", file_->precision(), 1.0 / factor_);
+        file_->header(std::string("Domain-integrated power [x ") + b + "]");
+        std::vector<std::string> cols;
+        for (int i = 0; i < 12; ++i)
+            if (i % 4 != 0) cols.push_back(kPowerFields[i]);
+        file_->columns(cols);
+    }
+    if (parallel::master()) file_->time(host_.timeName());
+    const label nCells = host_.context().nCells();
+    const fv::FvView v = host_.context().view();
+    for (int i = 0; i < 12; ++i) {
+        if (i % 4 == 0) continue;
+        const scalar* x = vol_[static_cast<std::size_t>(i)]->internal().data();
+        scalar sum = parallel_sum<scalar>(nCells, VELA_LAMBDA(label c) { return x[c] * v.m.V[c]; });
+        parallel::sum(&sum, 1);
+        const double integrated = factor_ * sum;
+        if (log_) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%.*g", std::max(1, host_.caseRef().control().writePrecision), integrated);
+            host_.log() << "    " << kPowerFields[i] << ": " << b << "\n";
+        }
+        if (parallel::master()) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%.*f", file_->precision(), integrated);
+            file_->os() << "\t" << b;
+        }
+    }
+    if (log_) host_.log() << "\n";
+    if (parallel::master()) file_->endRow();
 }
 
 }  // namespace vela::functionObjects

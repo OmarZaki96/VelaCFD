@@ -363,6 +363,7 @@ bool knownLibraries(const Entry& e) {
                                                     "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
+                                                    "specieTransfer",  // OpenFOAM 13 membrane conditions
                                                     "liquidPropertiesFvPatchFields",
                                                     "atmosphericModels",
                                                     "incompressibleTurbulenceModels",
@@ -409,6 +410,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
+        if (!fo.parcelClouds.empty() && control.getOrDefault<std::string>("solver", "") != "fluid")
+            refuse("fvModels", fo.source + ": " + fo.parcelClouds.front() +
+                                   " (parcelCloud) is supported only with the fluid solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "
@@ -444,7 +448,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
         // distributor alone only rebalances a decomposed run's processors
-        // (the mesh and the solution are the same).
+        // (the mesh and the solution are the same); a serial run has
+        // nothing to balance.
         // A refiner kept with a motion (readDynamicMeshDict) is read by
         // solvers that both move and refine meshes.
         // A solver that swaps meshes but does not refine them takes only the
@@ -456,8 +461,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();
-            notices().ignored("constant/dynamicMeshDict", "distributor",
-                              "load balancing between processors is not done (the mesh does not change)");
+            if (parallel::nRanks() > 1)
+                notices().ignored("constant/dynamicMeshDict", "distributor",
+                                  "load balancing between processors is not done (the mesh does not change)");
         }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";

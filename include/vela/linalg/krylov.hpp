@@ -42,6 +42,22 @@ private:
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
+// Preconditioned bi-conjugate gradients (asymmetric matrices), as
+// OpenFOAM PBiCG: the transposed system's residual and direction alongside
+// (A^T, the preconditioner's transpose). Matrices with cyclic or processor
+// interfaces (no transposed product here) run PBiCGStab.
+class PBiCG final : public LinearSolver {
+public:
+    explicit PBiCG(SolverControls c);
+    ~PBiCG() override;
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+
+private:
+    std::unique_ptr<Preconditioner> precon_;
+    std::unique_ptr<PBiCGStab> coupled_;
+    Array<scalar> rA_, rT_, wA_, wT_, pA_, pT_;
+};
+
 // OpenFOAM's coupled PBiCCCG (LduMatrix<vector, scalar, scalar>): the
 // components of a vector equation, which share one matrix, solved as one
 // system by preconditioned bi-conjugate gradients. The step lengths are
@@ -84,7 +100,19 @@ public:
 private:
     void gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool forceNatural = false,
+                   bool stopDiverging = false);
+    // Gauss-Seidel solves whose colour-order sweeps diverge are solved again
+    // with PBiCGStab and DILU, or in OpenFOAM's natural cell order (see
+    // gsSolve). mutableA: the matrix, if its diagonal may be set to a
+    // component's own (solveComponents), else null.
+    void gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                 const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                 const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+    enum class Replacement { none, krylov, natural };
+    Replacement replacement_ = Replacement::none;
+    std::unique_ptr<LinearSolver> krylov_;
+    std::vector<Array<scalar>> guesses_;
     Array<scalar> r_, tmp_;
     Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;

@@ -109,6 +109,8 @@ public:
     virtual std::string type() const = 0;
     // Effective viscosity nu + nut, with boundary values.
     virtual const fv::volScalarField& nuEff() const = 0;
+    // OpenFOAM 13 laminar generalisedNewtonian: nu from the strain rate.
+    void setViscosityModel(std::unique_ptr<ViscosityModel> model);
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
     // validate() for a model rebuilt on a refined mesh from mapped fields:
@@ -150,6 +152,10 @@ public:
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
+    // False for a findField field OpenFOAM computes on demand and does not
+    // keep in its object registry (Smagorinsky's and WALE's k), which a
+    // function object's result of the same name then hides.
+    virtual bool registersField(const std::string& /*name*/) const { return true; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();

@@ -67,6 +67,20 @@ struct VolContext {
     // OpenFOAM v2412's `functions<scalar>` of an expression dictionary:
     // fn:name(x) is the Function1 `name` of each value of x.
     std::map<std::string, std::function<double(double)>> functions = {};
+    // cellZone(name) selections (OpenFOAM v2412's function objects): fills
+    // `cells` with the zone's cells, false when there is no such zone.
+    // Without it they are refused (v1912).
+    std::function<bool(const std::string& name, std::vector<label>& cells)> cellZone = {};
+    // Patch expressions of a run (OpenFOAM's patchExpr driver): the values
+    // of field `name` in the cells next to the patch (internalField(name))
+    // or its patch snGrad (snGrad(name)); false when there is no such
+    // field. Without it both are refused.
+    std::function<bool(const std::string& name, bool snGrad, VolValue& out)> patchField = {};
+    // deltaT() and arg() (the PatchFunction1's argument, its time) of a
+    // run's patch expressions; refused unless hasTimeStep.
+    bool hasTimeStep = false;
+    double deltaT = 0;
+    double arg = 0;
 };
 
 class VolDriver {
