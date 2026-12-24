@@ -1,0 +1,13 @@
+set term pngcairo
+set output "diameter_count.png"
+plot \
+  '-' title "count" with lines
+
+0.05 	0
+0.15 	0
+0.25 	1
+0.35 	0
+0.45 	1
+end_data
+
+# end plot
