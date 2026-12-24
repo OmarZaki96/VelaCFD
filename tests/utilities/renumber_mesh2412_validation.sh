@@ -21,6 +21,8 @@
 #              processor fields and addressing in v2412 form)
 #   parallelNoValue  "cyclic" the same way, p's processor patches without a
 #              value (processorFvPatchField takes the patch internal field)
+#   random     "cyclic", -overwrite -renumber-method random (v2412's one
+#              Fisher-Yates pass with Random(0))
 #
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on (the timing values masked) must be identical.
@@ -43,7 +45,7 @@ REF="$HERE/data/renumberMesh2412"
 RENUMBER=("$BUILD/vela" renumberMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && RENUMBER=(renumberMesh)
 
-STEPS="overwrite newTime region noFields parallel parallelNoValue"
+STEPS="overwrite newTime region noFields parallel parallelNoValue random"
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -90,6 +92,7 @@ run() {  # generated cases dir, out dir
         case $s in
             overwrite) prepare "$g" cyclic "$c"; args=(-overwrite) ;;
             newTime) prepare "$g" cyclic "$c"; args=() ;;
+            random) prepare "$g" cyclic "$c"; args=(-overwrite -renumber-method random) ;;
             region) prepare "$g" region "$c"; args=(-region fluid -overwrite) ;;
             noFields) prepare "$g" zones "$c"; args=(-overwrite -no-fields) ;;
             parallel)

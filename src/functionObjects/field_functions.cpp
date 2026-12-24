@@ -2649,7 +2649,8 @@ void ReadFields::load(const std::string& t) {
     const io::Case& c = host_.caseRef();
     fv::FieldRegistry& reg = host_.context().registry();
     for (const std::string& f : fields_) {
-        if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
+        // (A field the run already holds, such as the solver's phi, stays as it is.)
+        if (reg.scalarField(f) || reg.vectorField(f) || reg.surfaceScalar(f) || !c.hasField(f, t)) continue;
         io::FieldData data = c.readField(f, t);
         data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {

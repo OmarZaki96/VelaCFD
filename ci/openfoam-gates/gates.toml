@@ -641,9 +641,16 @@ estimate = 1
 
 [[gate]]
 name = "renumberMesh2412"
-title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data, -parallel) against stored v2412 output"
+title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data, -parallel, -renumber-method random) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/renumber_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "redistributeParScotch2412"
+title = "redistributePar -decompose -parallel with method scotch on an OpenFOAM v2412 case (v2412 split, decomposePar's files, v2412 procAddressing) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/redistribute_par_scotch2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2373,6 +2380,13 @@ name = "mapFieldsPatchMap2412"
 title = "mapFields without -consistent with a mapFieldsDict patchMap (non-aligned meshes, zeroGradient source) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/map_fields_patch_map2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructParClouds2412"
+title = "reconstructPar of a v2412 cloud with collision records (compact field fields) and -lagrangianFields, and DimensionedFields, against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par_clouds2412_validation.sh"
 estimate = 1
 
 [[gate]]

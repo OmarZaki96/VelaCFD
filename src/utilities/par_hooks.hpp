@@ -38,10 +38,15 @@ struct ParHooks {
                        const io::WriteOptions& wo)>
         procPatch;
     // Decompose: called once the processor meshes are written.
-    std::function<void(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                       const std::vector<ProcMesh>& procs)>
-        meshesWritten;
+    using MeshesWritten = std::function<void(const PolyMesh& mesh, const io::MeshExtras& extras,
+                                             const std::vector<label>& cellProc, const std::vector<ProcMesh>& procs)>;
+    MeshesWritten meshesWritten;
 };
+
+// A plain decomposePar (no hooks) calls this once the processor meshes are
+// written (v2412 redistributePar -decompose: decomposePar's files, then its
+// procAddressing and zone files).
+void setPlainDecomposeMeshesWritten(ParHooks::MeshesWritten f);
 
 // decomposePar: volume patch field types a controlDict library defines,
 // in their written form (refused where it is not decoded).

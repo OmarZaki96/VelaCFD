@@ -489,6 +489,10 @@ std::map<std::string, std::string> internalFieldsIn(const fs::path& dir) {
     return out;
 }
 
+// reconstructPar -lagrangianFields: the cloud fields to reconstruct (empty:
+// all; positions and coordinates are always written).
+std::vector<std::string> gLagrangianFields;
+
 struct Args {
     std::string caseDir = ".";
     std::string dict;
@@ -573,7 +577,24 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;
-        else if (s == "-fields" && !decompose) {
+        else if (s == "-lagrangianFields" && !decompose && !io::foundationDialect() && io::esiVersion() >= 2412) {
+            std::string v = value();
+            for (char& ch : v)
+                if (ch == '(' || ch == ')' || ch == '\n' || ch == '\t') ch = ' ';
+            gLagrangianFields.clear();
+            std::size_t p = 0;
+            while (p < v.size()) {
+                while (p < v.size() && v[p] == ' ') ++p;
+                const std::size_t e = std::min(v.find(' ', p), v.size());
+                if (e > p) {
+                    std::string w = v.substr(p, e - p);
+                    if (w.find_first_of("\"'.*+?[]{}|^$\\") != std::string::npos)
+                        io::refuse(tool, "-lagrangianFields with a regular expression (" + w + ")");
+                    gLagrangianFields.push_back(w);
+                }
+                p = e;
+            }
+        } else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
                 if (ch == '(' || ch == ')') ch = ' ';
@@ -592,7 +613,8 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
                              "simple, hierarchical or manual).\n";
             else
                 std::cout << "Usage: vela reconstructPar [-case <dir>] [-time <ranges>] [-latestTime] [-noZero]\n"
-                             "                           [-withZero] [-newTimes] [-fields '(U p)']\n"
+                             "                           [-withZero] [-newTimes] [-fields '(U p)'] [-lagrangianFields "
+                             "'(d U)']\n"
                              "Join the processor<N>/ fields of every time except 0 (or the selected ones) into\n"
                              "the case.\n";
             return false;
@@ -1451,7 +1473,7 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
             const std::string cls = classOf(e.path());
             if (cls.empty() || cls.rfind("Cloud<", 0) == 0) continue;
             bool known = false;
-            for (const auto& fc : fieldClasses) known = known || fc.first == cls;
+            for (const auto& fc : fieldClasses) known = known || fc.first == cls || fc.first + "Field" == cls;
             if (!known) io::refuse(tool, e.path().string() + ": cloud field class " + cls);
             named[name] = cls;
         }
@@ -1459,6 +1481,65 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
         break;
     }
     if (!found) return false;
+    // A CompactIOField (collision records, class <type>FieldField) as
+    // written in ASCII: N ( <item> ... ), each item a list "n(...)" or a
+    // uniform "n{...}"; the items, verbatim.
+    const auto fieldFieldItems = [&](const fs::path& f) {
+        const std::string text = io::readFileContents(f.string());
+        std::size_t i = text.find("FoamFile");
+        if (i == std::string::npos) throw std::runtime_error(f.string() + ": no FoamFile header");
+        i = text.find('}', i);
+        auto skip = [&] {
+            for (;;) {
+                while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+                if (text.compare(i, 2, "//") == 0) {
+                    i = text.find('\n', i);
+                    if (i == std::string::npos) i = text.size();
+                } else {
+                    break;
+                }
+            }
+        };
+        ++i;
+        skip();
+        std::size_t j = i;
+        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
+        if (j == i) throw std::runtime_error(f.string() + ": no list size");
+        const std::size_t n = std::stoul(text.substr(i, j - i));
+        i = j;
+        skip();
+        std::vector<std::string> items;
+        if (i < text.size() && text[i] == '{') io::refuse(tool, f.string() + ": a uniform list of cloud field lists");
+        if (i >= text.size() || text[i] != '(') throw std::runtime_error(f.string() + ": expected '('");
+        ++i;
+        for (std::size_t k = 0; k < n; ++k) {
+            skip();
+            const std::size_t b = i;
+            while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+            if (i >= text.size() || (text[i] != '(' && text[i] != '{'))
+                throw std::runtime_error(f.string() + ": item " + std::to_string(k) + " is not a list");
+            const char open = text[i], close = open == '(' ? ')' : '}';
+            int depth = 0;
+            for (; i < text.size(); ++i) {
+                if (text[i] == open) ++depth;
+                if (text[i] == close && --depth == 0) break;
+            }
+            if (i >= text.size()) throw std::runtime_error(f.string() + ": unterminated item");
+            ++i;
+            // (OpenFOAM reads "-0" as the label 0 and writes it back as 0.)
+            std::string item = text.substr(b, i - b);
+            for (std::size_t q = 0; q + 1 < item.size(); ++q) {
+                const auto numChar = [](char ch) {
+                    return std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == '+';
+                };
+                if (item[q] == '-' && item[q + 1] == '0' && (q == 0 || !numChar(item[q - 1])) &&
+                    (q + 2 >= item.size() || !numChar(item[q + 2])))
+                    item.erase(q, 1);
+            }
+            items.push_back(std::move(item));
+        }
+        return items;
+    };
     const auto num = [&](double x) {
         std::string s;
         io::appendScalar(s, x, opts.precision);
@@ -1521,10 +1602,48 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                           io::fileHeader(cls, loc, "positions", opts) + std::to_string(total) + "\n(\n" + posBody +
                               ")\n" + io::fileFooter(),
                           false);
+    // The compact field fields (collision records) of a type, after its
+    // fields (as v2412).
+    const auto compactFields = [&](const std::pair<std::string, int>& fc) {
+        const std::string c = fc.first + "Field";
+        bool any = false;
+        for (const auto& [name, cls] : named) {
+            if (cls != c) continue;
+            if (!gLagrangianFields.empty() &&
+                std::find(gLagrangianFields.begin(), gLagrangianFields.end(), name) == gLagrangianFields.end())
+                continue;
+            if (!any) std::cout << "    Reconstructing lagrangian " << fc.first << "CompactFields\n\n";
+            any = true;
+            std::cout << "        " << name << "\n";
+            std::vector<std::string> items;
+            for (std::size_t p = 0; p < procCloudDirs.size(); ++p) {
+                const fs::path f = procCloudDirs[p] / name;
+                if (!fs::exists(f, ec)) continue;
+                if (classOf(f) != c) io::refuse(tool, f.string() + ": cloud field class differs between processors");
+                if (!asciiHeader(f)) io::refuse(tool, "binary cloud files (" + f.string() + ")");
+                for (std::string& x : fieldFieldItems(f)) items.push_back(std::move(x));
+            }
+            // (A list of lists is never written uniform; one item stays on one line.)
+            std::string body;
+            if (items.size() <= 1) {
+                body = std::to_string(items.size()) + "(" + (items.empty() ? "" : items[0]) + ")";
+            } else {
+                body = "\n" + std::to_string(items.size()) + "\n(\n";
+                for (const std::string& x : items) body += x + "\n";
+                body += ")\n";
+            }
+            io::writeFileContents((outDir / name).string(),
+                                  io::fileHeader(c, loc, name, opts) + body + io::fileFooter(), false);
+        }
+        if (any) std::cout << "\n";
+    };
     for (const auto& fc : fieldClasses) {
         bool any = false;
         for (const auto& [name, c] : named) {
             if (c != fc.first) continue;
+            if (!gLagrangianFields.empty() &&
+                std::find(gLagrangianFields.begin(), gLagrangianFields.end(), name) == gLagrangianFields.end())
+                continue;
             if (!any) std::cout << "    Reconstructing lagrangian " << fc.first << "s\n\n";
             any = true;
             std::cout << "        " << name << "\n";
@@ -1555,6 +1674,7 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                                   io::fileHeader(c, loc, name, opts) + cloudListText(items) + io::fileFooter(), false);
         }
         if (any) std::cout << "\n";
+        compactFields(fc);
     }
     return true;
 #endif
@@ -2327,10 +2447,18 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                 io::refuse("decomposePar", "-fileHandler collated with " + s);
         const fs::path root(caseDir);
         std::error_code ec;
+        const bool force = std::find(args.begin(), args.end(), "-force") != args.end();
+        std::vector<fs::path> old;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             const std::string n = e.path().filename().string();
-            if (n.rfind("processor", 0) == 0) io::refuse("decomposePar", "-fileHandler collated over existing " + n);
+            if (n.rfind("processor", 0) != 0) continue;
+            if (!force) io::refuse("decomposePar", "-fileHandler collated over existing " + n);
+            old.push_back(e.path());
         }
+        // -force: every processor directory goes, collated or not.
+        if (!old.empty()) std::cout << "Removing " << old.size() << " existing processor directories\n";
+        for (const fs::path& d : old) fs::remove_all(d, ec);
+        args.erase(std::remove(args.begin(), args.end(), std::string("-force")), args.end());
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela decomposePar):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
@@ -2433,6 +2561,12 @@ int decomposeDryRun2412(const Args& a, const io::Dictionary& dict, int nDomains)
     std::cout << "\nEnd\n\n";
     return 0;
 }
+
+namespace {
+ParHooks::MeshesWritten gPlainMeshesWritten;
+}
+
+void setPlainDecomposeMeshesWritten(ParHooks::MeshesWritten f) { gPlainMeshesWritten = std::move(f); }
 
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
@@ -2791,7 +2925,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (hooks) {
                 // Methods whose split VelaCFD reproduces exactly.
                 const std::string m = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");
-                if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
+                // (v2412 scotch: the exact single-threaded split, which
+                // v2412's redistributePar -decompose makes too.)
+                const bool exactScotch = !io::foundationDialect() && io::esiVersion() >= 2412 && m == "scotch";
+                if (m != "simple" && m != "hierarchical" && m != "manual" && !exactScotch)
+                    io::refuse(tool, "method " + m);
             }
             // (v2412: the method line, then its constraints' selection lines.)
             if (esi24)
@@ -2819,7 +2957,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             } else if (!esi24) {
                 std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
             }
-            if (method == "scotch" && !(esi24 && !hooks)) {
+            if (method == "scotch" && !(!io::foundationDialect() && io::esiVersion() >= 2412)) {
                 std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
                              "OpenFOAM's scotch would choose\n\n";
             }
@@ -3087,6 +3225,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                loc, cellProc, opts);
             }
             if (hooks && hooks->meshesWritten) hooks->meshesWritten(mesh, extras, cellProc, procs);
+            if (!hooks && gPlainMeshesWritten) gPlainMeshesWritten(mesh, extras, cellProc, procs);
 
             // Sets.
             const fs::path setsDir = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "sets";
@@ -3989,7 +4128,12 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
         if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+decomposedBlockData\s*;)"))) {
             // A global object (uniformDimensioned fields such as hexRef8's
             // level0Edge) is one plain file that every processor reads.
-            if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+uniformDimensioned\w*\s*;)")))
+            // So is what a time's uniform/ directory holds (time,
+            // cloud output properties), which the master writes.
+            bool inUniform = false;
+            for (const auto& part : rel) inUniform = inUniform || part == "uniform";
+            if (!inUniform &&
+                !std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+uniformDimensioned\w*\s*;)")))
                 io::refuse(tool, where + ": not a decomposedBlockData file");
             for (int p = 0; p < nProcs; ++p)
                 io::writeFileContents((root / ("processor" + std::to_string(p)) / rel).string(), text, false);
@@ -4000,11 +4144,18 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
         std::size_t at = text.find('\n', sep);
         std::string header0;
         for (int p = 0; p < nProcs; ++p) {
-            const std::string tag = "// processor" + std::to_string(p) + "\n";
-            const std::size_t k = text.find(tag, at);
+            // (v2412 "// processor<p>\n<n>"; v1912, and Vela's solvers,
+            // "// Processor<p>\n\n<n>".)
+            std::string tag = "// processor" + std::to_string(p) + "\n";
+            std::size_t k = text.find(tag, at);
+            if (k == std::string::npos) {
+                tag = "// Processor" + std::to_string(p) + "\n";
+                k = text.find(tag, at);
+            }
             if (k == std::string::npos)
                 throw std::runtime_error(where + ": no block for processor " + std::to_string(p));
             std::size_t q = k + tag.size();
+            while (q < text.size() && text[q] == '\n') ++q;
             const std::size_t nl = text.find('\n', q);
             if (nl == std::string::npos) throw std::runtime_error(where + ": truncated block");
             const auto n = static_cast<std::size_t>(std::stoull(text.substr(q, nl - q)));

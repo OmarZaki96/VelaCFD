@@ -496,7 +496,13 @@ written as primitiveEntry writes them. A cloud (one, ASCII, on an unmoved
 mesh) is reconstructed as lagrangianReconstructor does: processors in order,
 cell and tet face mapped, tet point mirrored where the face's owner side
 differs, coordinates plus positions computed in the complete mesh's tets,
-IOFields by type with sorted names. Area fields are put in place by each
+IOFields by type with sorted names, each type followed by its compact
+field fields (collision records, `<type>FieldField`), whose lists are
+joined as written (`-0` written back as `0`, as OpenFOAM reads it as a
+label). `-lagrangianFields '(a b)'` reconstructs only the named cloud
+fields (coordinates and positions always); regular expressions are
+refused. DimensionedFields (`vol<Type>Field::Internal`) are written with
+one blank line after the dimensions, as v2412. Area fields are put in place by each
 processor's face and edge addressing (patch types fixedValue, calculated,
 zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
 (`processors<N>/`, decomposedBlockData files) is read as v2412 reads it:
@@ -581,10 +587,22 @@ arrive from the old processors, each in its old order), so the pressure
 reference cell and the solution match a v1912 run; faces and points keep
 decomposePar's order. Under `mpirun ... -parallel` the master does the work.
 
+OpenFOAM v2412 cases: `-decompose` writes what v2412's decomposePar
+writes (its patch field forms and processorCyclic patches), plus empty
+zone files and `procAddressing` in v2412's layout (every sub-list on one
+line, the communicator after the flips); method scotch splits as v2412
+does on one Scotch thread. Existing processor directories, collated
+`processors<N>` included, are removed first, and `-fileHandler collated`
+writes v2412's collated form. Redistributing a decomposed v2412 case with
+scotch notes that the new split is serial scotch's on the whole mesh, not
+v2412's parallel PT-Scotch split: the flow is the same, but a pressure
+reference cell can move. Gate `redistributeParScotch2412`.
+
 Refused: no mode flag on an undecomposed case (v1912 then decomposes into a new time
 and writes empty meshes to the other processors), `-allRegions`,
-`-dry-run`, scotch and other graph methods, compressed files, Lagrangian
-clouds and patch types whose written form is not decoded.
+`-dry-run`, scotch (outside v2412 cases) and other graph methods,
+compressed files, Lagrangian clouds (on v1912 cases, and in -reconstruct)
+and patch types whose written form is not decoded.
 
 ### Validation
 
@@ -3831,7 +3849,7 @@ be refused.
 ```bash
 vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
                   [-noOverwrite] [-noFields]   (OpenFOAM 13 cases)
-                  [-no-fields] [-renumber-method CuthillMcKee]   (v2412 cases)
+                  [-no-fields] [-renumber-method CuthillMcKee|random]   (v2412 cases)
 ```
 
 Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
@@ -3895,8 +3913,10 @@ renumberMeshDict needs its `method`. The patch types v2412 constructs
 itself (`prghPermeableAlphaTotalPressure`,
 `permeableAlphaPressureInletOutletVelocity`, ...) are written in their v2412
 form and `cellLevel`, `pointLevel` and `level0Edge` are written back in
-v2412's form. Refused: methods other than `CuthillMcKee` and internal
-(`::Internal`) fields. Gate `renumberMesh2412`
+v2412's form. `-renumber-method random` (or `method random` in the
+dictionary) is v2412's: one Fisher-Yates pass from the last cell with
+`Random(0)` (v1912 makes ten sweeps of swaps). Refused: other methods and
+internal (`::Internal`) fields. Gate `renumberMesh2412`
 (`tests/utilities/renumber_mesh2412_validation.sh`): cases with cyclics, a
 cellZone, v2412 patch types and synthetic levels, renumbered with
 `-overwrite`, to the next time, with `-region` and with `-no-fields` on a

@@ -1,0 +1,1 @@
+- `vela reconstructPar` on v2412 cases reconstructs clouds with collision records (compact field fields) and takes `-lagrangianFields`, and writes DimensionedFields in v2412's layout: the hopper tutorial's reconstruction is now identical to v2412's.
