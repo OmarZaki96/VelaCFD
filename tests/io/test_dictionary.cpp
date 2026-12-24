@@ -409,6 +409,7 @@ static void testIncludeFuncConfigFiles() {
     ParseOptions po;
     po.caseDir = tmp / "case";
     po.etcDirs = {tmp / "etc"};
+    po.foundation = true;  // OpenFOAM 13 expansion (v2412 has its own)
     const Dictionary d = readDictionary(tmp / "case/system/functions", po);
     const Dictionary& a = d.subDict("patchAverage(patch=inlet,fields=(pU))");
     CHECK(a.get<std::string>("type") == "surfaceFieldValue" && a.get<std::string>("patch") == "inlet");
