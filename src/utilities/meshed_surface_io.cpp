@@ -16,6 +16,7 @@
 #include <stdexcept>
 
 #include "tri_surface_io.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::utilities::msurf {
@@ -69,6 +70,7 @@ std::string validWord(const std::string& s) {
 }  // namespace
 
 MeshedSurface readMeshedObj(const std::string& text, const std::string& file, const char* tool) {
+    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
     MeshedSurface s;
     std::map<std::string, int> lookup;
     int zoneId = -1;
@@ -105,7 +107,9 @@ MeshedSurface readMeshedObj(const std::string& text, const std::string& file, co
             for (int k = 0; k < 3; ++k) {
                 const char* b = t[static_cast<std::size_t>(k) + 1].c_str();
                 char* end = nullptr;
-                p[static_cast<std::size_t>(k)] = std::strtod(b, &end);
+                // v2412: readScalar (strtold, rounded to double); v1912: strtod.
+                p[static_cast<std::size_t>(k)] =
+                    esi2412 ? static_cast<double>(std::strtold(b, &end)) : std::strtod(b, &end);
                 if (end == b || *end != '\0') io::refuse(tool, file + ": cannot read vertex coordinate " + b);
             }
             s.points.push_back(p);
@@ -339,7 +343,56 @@ MeshedSurface readMeshedStl(const std::string& raw, const std::string& file, con
             pts[3 * f + m] = {st.tris[f][3 * m], st.tris[f][3 * m + 1], st.tris[f][3 * m + 2]};
     MeshedSurface s;
     std::vector<int> pointMap(n, -1);
-    if (n > 0) {
+    if (n > 0 && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // v2412's mergePoints: distances from the component-wise minimum
+        // point (float differences squared in double), sorted (stable); a
+        // point merges into the first earlier-sorted point within the
+        // tolerance; unique points numbered by their first occurrence.
+        std::array<float, 3> o = pts[0];
+        for (const auto& p : pts)
+            for (std::size_t k = 0; k < 3; ++k) o[k] = std::min(o[k], p[k]);
+        std::vector<double> d2(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double dx = static_cast<double>(pts[i][0] - o[0]), dy = static_cast<double>(pts[i][1] - o[1]),
+                         dz = static_cast<double>(pts[i][2] - o[2]);
+            d2[i] = dx * dx + dy * dy + dz * dz;
+        }
+        std::vector<std::size_t> order(n);
+        for (std::size_t i = 0; i < n; ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return d2[a] < d2[b]; });
+        const double tol = st.ascii ? 1e-13 : 1e-14;
+        const double tolSqr = tol * tol;
+        std::vector<std::size_t> group(n);  // sub-map: group id per point
+        std::size_t nGroups = 0;
+        for (std::size_t si = 0; si < n; ++si) {
+            const std::size_t pi = order[si];
+            const auto& p = pts[pi];
+            const double sortedTol =
+                2 * tol *
+                (std::abs(static_cast<double>(p[0] - o[0])) + std::abs(static_cast<double>(p[1] - o[1])) +
+                 std::abs(static_cast<double>(p[2] - o[2])));
+            bool matched = false;
+            for (std::size_t sj = si; sj-- > 0 && std::abs(d2[order[sj]] - d2[pi]) <= sortedTol;) {
+                const auto& q = pts[order[sj]];
+                const double dx = static_cast<double>(p[0] - q[0]), dy = static_cast<double>(p[1] - q[1]),
+                             dz = static_cast<double>(p[2] - q[2]);
+                if (dx * dx + dy * dy + dz * dz <= tolSqr) {
+                    group[pi] = group[order[sj]];
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) group[pi] = nGroups++;
+        }
+        int next = 0;
+        std::vector<int> groupId(nGroups, -1);
+        for (std::size_t i = 0; i < n; ++i)
+            if (groupId[group[i]] < 0) groupId[group[i]] = next++;
+        for (std::size_t i = 0; i < n; ++i) pointMap[i] = groupId[group[i]];
+        s.points.resize(static_cast<std::size_t>(next));
+        for (std::size_t i = 0; i < n; ++i)
+            s.points[static_cast<std::size_t>(pointMap[i])] = {pts[i][0], pts[i][1], pts[i][2]};
+    } else if (n > 0) {
         const std::array<float, 3> o{0, 0, 0};  // mergePoints compares about the origin
         std::vector<double> mag2(n);
         for (std::size_t i = 0; i < n; ++i) {

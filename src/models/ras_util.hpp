@@ -81,4 +81,19 @@ VELA_HD inline scalar ddot(const Tensor& a, const Tensor& b) {
     return s;
 }
 
+// OpenFOAM's `field = max(field, ...)` on the patch values: GeometricField's
+// operator= copies values (a full boundary-face array) into every patch
+// whose condition does not ignore it. fixedValue, mixed, directionMixed,
+// partialSlip and fixedNormalSlip and the conditions derived from them
+// ignore it (OpenFOAM 13: slip does not; inletOutlet blends).
+inline void assignBoundaryValues(fv::volScalarField& f, const scalar* values) {
+    scalar* b = f.boundary().data();
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = f.patchField(i);
+        if (pf.size() == 0 || pf.isEmpty() || pf.coupled()) continue;
+        if (!pf.assignable() && pf.type() != "slip") continue;
+        pf.assign(values, b);
+    }
+}
+
 }  // namespace vela::models::detail

@@ -28,6 +28,7 @@
 
 namespace vela::models {
 
+using detail::assignBoundaryValues;
 using detail::coeff;
 using detail::devTwoSymmDdot;
 using detail::maxS;
@@ -41,8 +42,10 @@ constexpr scalar kRootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-1
 constexpr scalar kGreatWf = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
 
 // nutUBlendedWallFunction::calcUTau on one face, from the wall nut nutw.
+// v2412 bounds the log-law argument below by logFloor (1 + 1e-4); v1912
+// has no bound (logFloor 0).
 VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, scalar nExp,
-                                  scalar kappa, scalar E) {
+                                  scalar kappa, scalar E, scalar logFloor) {
     scalar ut = std::sqrt((nutw + nu) * magGradU);
     if (std::abs(ut) > kRootVSmall) {
         scalar error = kGreatWf;
@@ -50,7 +53,8 @@ VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scala
         while (iter++ < 10 && error > scalar(0.001)) {
             const scalar yPlus = y * ut / nu;
             const scalar uTauVis = magUp / yPlus;
-            const scalar uTauLog = kappa * magUp / std::log(E * yPlus);
+            const scalar Ey = E * yPlus;
+            const scalar uTauLog = kappa * magUp / std::log(logFloor > 0 && Ey < logFloor ? logFloor : Ey);
             const scalar utNew = std::pow(std::pow(uTauVis, nExp) + std::pow(uTauLog, nExp), scalar(1.0) / nExp);
             error = std::abs(ut - utNew) / (ut + kRootVSmall);
             ut = scalar(0.5) * (ut + utNew);
@@ -62,10 +66,13 @@ VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scala
 // nutUSpaldingWallFunction::calcUTau on one face, from the wall nut nutw:
 // Spalding's law y+ = u+ + (exp(kappa u+) - 1 - kappa u+ - (kappa u+)^2/2
 // - (kappa u+)^3/6)/E solved for u_tau by Newton's method.
+// tol: the patch's tolerance (0.01 by default); err (if given) gets the
+// last relative change (0 when no iteration ran).
 VELA_HD inline scalar spaldingUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, label maxIter,
-                                   scalar kappa, scalar E) {
+                                   scalar kappa, scalar E, scalar tol = scalar(0.01), scalar* errOut = nullptr) {
     scalar ut = std::sqrt((nutw + nu) * magGradU);
     scalar uTau = 0;
+    if (errOut) *errOut = 0;
     if (kRootVSmall < ut) {
         label iter = 0;
         scalar err;
@@ -77,8 +84,9 @@ VELA_HD inline scalar spaldingUTau(scalar nutw, scalar nu, scalar magGradU, scal
             const scalar utNew = ut + fn / df;
             err = std::abs((ut - utNew) / ut);
             ut = utNew;
-        } while (ut > kRootVSmall && err > scalar(0.01) && ++iter < maxIter);
+        } while (ut > kRootVSmall && err > tol && ++iter < maxIter);
         uTau = maxS(scalar(0), ut);
+        if (errOut) *errOut = err;
     }
     return uTau;
 }
@@ -420,8 +428,32 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             }
             o[c] = maxS(r, psiMin);
         });
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 forces (==) every patch, fixed values included, to
+        // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
+        // values already clipped.
+        parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+        const label* fc = v.m.owner + v.m.nInternalFaces;
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar x = pb[b];
+                pb[b] = maxS(maxS(x, x <= 0 ? pi[fc[b]] : x), psiMin);
+            });
+        for (label i = 0; i < psi.nPatches(); ++i) fixPatchValues(psi, i);
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
-    parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    if (io::foundationDialect()) {
+        // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
+        const label* fc = v.m.owner + v.m.nInternalFaces;
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar f = pb[b];
+                pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
+            });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
     for (label i = 0; i < psi.nPatches(); ++i) {
@@ -541,6 +573,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
+    std::vector<scalar> spaldingTol(blendN.size(), scalar(0.01));
     std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
@@ -559,10 +592,11 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             label it = 10;
             d.readIfPresent("maxIter", it);
             double tol = 0.01;
-            if (d.readIfPresent("tolerance", tol) && tol != 0.01)
-                io::refuse("nutUSpaldingWallFunction",
-                           "tolerance other than 0.01 on patch " + patches[i].name + " is not implemented");
-            for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) maxIter[f - nIn] = it;
+            d.readIfPresent("tolerance", tol);
+            for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
+                maxIter[f - nIn] = it;
+                spaldingTol[f - nIn] = static_cast<scalar>(tol);
+            }
         } else if (nt == "nutLowReWallFunction") {
             nutLowRePatches_.push_back(pi);
         } else if (nt == "nutUWallFunction") {
@@ -594,6 +628,10 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutkAtmRoughPatches_.push_back(pi);
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+            // The tutorials #include the whole atmospheric boundary layer
+            // dictionary here (OpenFOAM reads z0 only, and ignores the rest).
+            for (const char* key : {"flowDir", "zDir", "Uref", "Zref", "zGround"})
+                if (const io::Entry* e = nutData_.patches[i].dict.findEntry(key)) e->markUsed();
             for (std::size_t j = 0; j < n; ++j)
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt == "nutkFilmWallFunction") {
@@ -624,6 +662,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     }
     nutBlendN_.assign(blendN);
     nutMaxIter_.assign(maxIter);
+    nutSpaldingTol_.assign(spaldingTol);
     if (!nutkRoughPatches_.empty()) {
         nutKs_.assign(ksH);
         nutCs_.assign(csH);
@@ -663,6 +702,7 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
     const scalar* y = wall_.y.data();
     const label* mi = nutMaxIter_.data();
+    const scalar* st = nutSpaldingTol_.data();
     const Vec3* Ui = U_.internal().data();
     const Vec3* Ub = U_.boundary().data();
     scalar* nb = nut_.boundary().data();
@@ -673,8 +713,17 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
             const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             const scalar magUp = mag(Ui[c] - Ub[b]);
             const scalar yb = y[b];
-            const scalar uTau = spaldingUTau(old[i], nu, magGradU, magUp, yb, mi[b], kappa, E);
-            nb[b] = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
+            const scalar tol = st[b];
+            const scalar uTau = spaldingUTau(old[i], nu, magGradU, magUp, yb, mi[b], kappa, E, tol);
+            scalar nw = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
+            if (tol != scalar(0.01)) {
+                // (v2412: a user tolerance keeps the current wall nut where
+                // one iteration from it already changes u_tau by less.)
+                scalar err1;
+                spaldingUTau(old[i], nu, magGradU, magUp, yb, 1, kappa, E, tol, &err1);
+                if (err1 < tol) nw = old[i];
+            }
+            nb[b] = nw;
         });
 }
 
@@ -880,6 +929,7 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     const scalar* y = wall_.y.data();
     const scalar* ks = nutKs_.data();
     const scalar* cs = nutCs_.data();
+    const bool foundation = io::foundationDialect();
     for (label pi : nutkRoughPatches_) {
         // The previous wall nut (OpenFOAM's fixedValue-derived patch keeps
         // it when nut is reassigned).
@@ -902,6 +952,14 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
                                                      std::sin(scalar(0.4258) * (std::log(KsPlus) - scalar(0.811))))
                                           : scalar(1) + cs[b] * KsPlus;
                     Edash /= fn;
+                }
+                if (foundation) {
+                    // OpenFOAM 13: yPlus >= e/E', the log-law value clipped
+                    // at zero, limited to [0.5 old, max(2 old, nu)].
+                    const scalar yp = maxS(yPlus, scalar(2.718281828459045235) / Edash);
+                    const scalar law = yp * kappa / std::log(Edash * yp) - 1;
+                    nb[b] = maxS(minS(nu * maxS(law, scalar(0)), maxS(2 * old[i], nu)), scalar(0.5) * old[i]);
+                    return;
                 }
                 const scalar limiting = maxS(old[i], nu);
                 nb[b] = maxS(minS(nu * (yPlus * kappa / std::log(maxS(Edash * yPlus, scalar(1) + scalar(1e-4))) - 1),
@@ -1017,10 +1075,12 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
     const label* mi = nutMaxIter_.data();
+    const scalar* st = nutSpaldingTol_.data();
     const scalar* ki = k ? k->internal().data() : nullptr;
     const scalar* nb = nut_.boundary().data();  // the current wall nut
     const Vec3* Ui = U_.internal().data();
@@ -1040,9 +1100,10 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                 const Vec3 n = m.Sf[f] / m.magSf[f];
                 Vec3 Up = Ui[c] - Ub[b];
                 Up = Up - n * dot(n, Up);
-                out[b] = y[b] * blendedUTau(nb[b], nu, magGradU, mag(Up), y[b], bn[b], kappa, E) / nu;
+                out[b] = y[b] * blendedUTau(nb[b], nu, magGradU, mag(Up), y[b], bn[b], kappa, E, logFloor) / nu;
             } else {
-                out[b] = y[b] * spaldingUTau(nb[b], nu, magGradU, mag(Ui[c] - Ub[b]), y[b], mi[b], kappa, E) / nu;
+                out[b] =
+                    y[b] * spaldingUTau(nb[b], nu, magGradU, mag(Ui[c] - Ub[b]), y[b], mi[b], kappa, E, st[b]) / nu;
             }
         });
     return true;
@@ -1228,6 +1289,38 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM v2412 meshWave ends with y.correctBoundaryConditions() (v1912
+// does not): the wave's face distances stay on wall patches (fixedValue),
+// coupled patches evaluate, and every other patch is zeroGradient, so it
+// takes the distance of its cell. The wall normals n likewise.
+void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
+    const fv::FvContext& ctx = mc.U.context();
+    fv::volScalarField yf(ctx, "y", scalar(0), "calculated");
+    yf.setInternal(out.cells);
+    yf.boundary().assign(out.boundary);
+    yf.evaluateCoupled();
+    const std::vector<scalar> b = yf.boundary().toHost();
+    const auto& ps = ctx.patches();
+    const label nIn = ctx.nInternalFaces();
+    const PolyMesh& pm = mc.polyMesh;
+    for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+        const auto& p = ps[static_cast<std::size_t>(pi)];
+        if (p.type == "empty" || isWallPatchType(p.type)) continue;
+        const bool coupled = ctx.coupledPatch(pi);
+        for (label f = 0; f < p.size; ++f) {
+            const std::size_t i = static_cast<std::size_t>(p.start - nIn + f);
+            const auto c = static_cast<std::size_t>(pm.owner[pm.patches[static_cast<std::size_t>(pi)].start + f]);
+            out.boundary[i] = coupled ? b[i] : out.cells[c];
+            if (!coupled && !out.boundaryNormals.empty() && !out.normals.empty())
+                out.boundaryNormals[i] = out.normals[c];
+        }
+    }
+}
+
+}  // namespace
+
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
                               const WallDistance* previous) {
     bool correctWalls = true;
@@ -1246,6 +1339,35 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             if (pm != "meshWave")
                 throw std::runtime_error(model + ": advectionDiffusion wall distance predictor " + pm +
                                          " is not implemented (use meshWave)");
+        } else if (method == "exactDistance") {
+#ifdef VELA_SINGLE_PRECISION
+            io::refuse(model, "wallDist method exactDistance in single-precision builds (VELA_SINGLE_PRECISION)");
+#else
+            if (parallel::active()) io::refuse(model, "wallDist method exactDistance in a decomposed run");
+            if (withNormals) io::refuse(model, "wallDist method exactDistance with wall normals (nRequired)");
+            if (io::foundationDialect()) io::refuse(model, "wallDist method exactDistance in OpenFOAM 13 cases");
+            const FvMesh& fvm = mc.U.context().mesh();
+            WallDistance out = exactWallDistance(mc.polyMesh, fvm.hostGeometry().cellCentres);
+            // Coupled patches evaluate (zeroGradient elsewhere): the field's
+            // coupled values.
+            fv::volScalarField yf(mc.U.context(), "y", scalar(0), "calculated");
+            yf.setInternal(out.cells);
+            yf.boundary().assign(out.boundary);
+            yf.evaluateCoupled();
+            const std::vector<scalar> b = yf.boundary().toHost();
+            const auto& ps = mc.U.context().patches();
+            const label nIn = mc.U.context().nInternalFaces();
+            for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+                if (!mc.U.context().coupledPatch(pi)) continue;
+                const auto& p = ps[static_cast<std::size_t>(pi)];
+                for (label f = 0; f < p.size; ++f) {
+                    const std::size_t i = static_cast<std::size_t>(p.start - nIn + f);
+                    out.boundary[i] = b[i];
+                }
+            }
+            (void)wd->getOrDefault<bool>("nRequired", false);
+            return out;
+#endif
         } else if (method != "meshWave") {
             throw std::runtime_error(model + ": wallDist method " + method +
                                      " is not implemented (use meshWave or advectionDiffusion)");
@@ -1278,6 +1400,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
     if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
+    else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     return out;
 }
 
@@ -1288,6 +1411,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     const Patch& p = nut_.context().patches()[patchi];
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
     const scalar* vf = nuFaces();
     // OpenFOAM ROOTVSMALL and GREAT.
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
@@ -1307,7 +1431,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
             Up = Up - n * dot(n, Up);
             const scalar magUp = mag(Up);
             const scalar nExp = bn[b];
-            const scalar ut = blendedUTau(old[i], nu, magGradU, magUp, y[b], nExp, kappa, E);
+            const scalar ut = blendedUTau(old[i], nu, magGradU, magUp, y[b], nExp, kappa, E, logFloor);
             const scalar r = ut * ut / (magGradU + rootVSmall) - nu;
             nb[b] = r > 0 ? r : scalar(0);
         });
@@ -1636,7 +1760,8 @@ Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
     const scalar* ki = k_.internal().data();
     const scalar* ei = epsilon_.internal().data();
     const Vec3* Ui = U_.internal().data();
-    const scalar cgCmu = Cg_ * Cmu_, epsMin = epsilonMin_, C1 = C1_;
+    // OpenFOAM 13 divides by epsilon alone (v1912 epsilon + epsilonMin).
+    const scalar cgCmu = Cg_ * Cmu_, epsMin = foundation_ ? scalar(0) : epsilonMin_, C1 = C1_;
     const scalar magG = std::sqrt(dot(g, g));
     const Vec3 gHat = (scalar(1) / magG) * g;
     parallel_for(
@@ -1687,7 +1812,7 @@ void KEpsilon::storeOldTimes() {
 }
 
 // OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
-// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu.
+// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu ...
 void KEpsilon::boundEpsilon13() {
     const label nc = k_.context().nCells();
     const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
@@ -1699,6 +1824,21 @@ void KEpsilon::boundEpsilon13() {
             const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
             if (ei[c] < b) ei[c] = b;
         });
+    // ... and on the patches that take an assignment.
+    const fv::FvView v = k_.context().view();
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* kb = k_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* eb = epsilon_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar b = (Cmu * (kb[f] * kb[f])) / (nutMax * (nub ? nub[f] : nu0));
+            o[f] = eb[f] < b ? b : eb[f];
+        });
+    assignBoundaryValues(epsilon_, o);
 }
 
 void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {

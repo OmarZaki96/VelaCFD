@@ -95,6 +95,7 @@ struct GhostView {
     const scalar* donorWeights{nullptr};
     const label* transform{nullptr};  // per ghost, -1 for none
     const Tensor* transforms{nullptr};
+    const label* donorTransform{nullptr};  // per donor, -1 for none; null if none
 };
 
 // Owns the device-resident finite-volume mesh. Built once from a PolyMesh:
@@ -151,10 +152,20 @@ public:
     // Changes whenever the face addressing (owners, neighbours, coupled
     // faces) is built again; a move that keeps the faces keeps it.
     std::uint64_t topologyVersion() const { return topologyVersion_; }
+    // The cell centres (hostGeometry().cellCentres), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<Vec3> cellCentresHost() const;
+    // Changes whenever the geometry is computed again (a build or a move).
+    std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
         if (geometryStale_) refreshHostGeometry();
         return geometry_;
     }
+    // Whether hostGeometry() is current without a copy from the device.
+    bool hostGeometryCurrent() const { return !geometryStale_; }
+    // The centres of the given cells, gathered on the device and copied to
+    // the host (when only a few are needed while hostGeometry() is stale).
+    std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
 
     // Moves the mesh to the points of `moved` (the same topology as the
     // mesh this FvMesh was built from): recomputes the geometry and the
@@ -208,6 +219,10 @@ public:
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
     // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
     void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
+    // Replaces the volumes and centres of the given cells, on the device and
+    // in the host geometry (static meshes; the ghost centres are kept), as
+    // OpenFOAM's cyclicACMIPolyPatch does after rescaling its faces.
+    void setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V, const std::vector<Vec3>& C);
     // Replaces the delta coefficients (deltaCoeffs and nonOrthDeltaCoeffs)
     // of faces start .. start+values.size()-1, on the device only (OpenFOAM
     // 13's filmFvPatch, whose deltaCoeffs follow the film thickness).
@@ -231,6 +246,7 @@ private:
     mutable MeshGeometry geometry_;
     mutable bool geometryStale_ = false;
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
+    std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
 
     Array<label> owner_, neighbour_;
@@ -254,7 +270,7 @@ private:
     bool moving_ = false;
     bool presetV0_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
-    Array<label> donorOffsets_, donorCells_, ghostTransform_;
+    Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
     Array<Tensor> transforms_;
 };

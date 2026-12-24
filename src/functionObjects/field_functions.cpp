@@ -5,6 +5,7 @@
 // fieldAverage, vorticity and Q. Behaviour and file layouts follow OpenFOAM
 // v1912 as observed from its output (tests/functionObjects).
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -12,17 +13,25 @@
 #include <limits>
 #include <ostream>
 #include <regex>
+#include <iomanip>
 #include <sstream>
 #include <type_traits>
 
+#include "../utilities/vol_expr.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/mapped_mixed_field_patch_field.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/utilities/create_zones.hpp"
+#include "zone_sub_mesh.hpp"
 
 namespace vela::functionObjects {
 
@@ -513,6 +522,8 @@ Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& 
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
     : FunctionObject(host, std::move(name), dict), patch_(patch) {
+    if (patch && io::foundationDialect())
+        io::refuse("functionObjects", dict.path() + ": patchProbes in the OpenFOAM 13 form is not supported");
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -613,6 +624,20 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         return;
     }
     locate(false);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 prints no construction lines; a probe outside the mesh
+        // is a warning and keeps its column (the value -1e+300).
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (found_[k]) continue;
+            std::ostringstream at;
+            at << std::setprecision(6) << "(" << points_[k].x << " " << points_[k].y << " " << points_[k].z << ")";
+            host.log() << "--> FOAM Warning : \n    From function virtual void "
+                          "Foam::probes::findElements(const Foam::fvMesh&)\n"
+                          "    in file probes/probes.C at line 121\n    Did not find location "
+                       << at.str() << " in any cell. Skipping location.\n";
+        }
+        return;
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -719,9 +744,36 @@ void Probes::write() {
         }
         if (parallel::nRanks() > 1) parallel::sum(vals.data(), static_cast<int>(vals.size()));
         const int mode = rowMode(f, vals);
-        DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
+        // v2412 opens every probe file under the start time; v1912 opens a
+        // field created after the first write under the time it appears.
+        const bool esiLeft = io::v2412Dialect();
+        DatFile& file = this->file(f, "", laterFields_.count(f) && !esiLeft ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13: every column left-aligned to writePrecision + 7.
+            if (!headerWritten_[f]) {
+                for (std::size_t k = 0; k < n; ++k) {
+                    os << "# Probe " << k << " (" << fmtG(points_[k].x, P) << " " << fmtG(points_[k].y, P) << " "
+                       << fmtG(points_[k].z, P) << ")\n";
+                }
+                os << padRight("# Time", w);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                os << "\n";
+                headerWritten_[f] = true;
+            }
+            if (mode == 2) continue;
+            os << padRight(fmtG(host_.time(), P), w);
+            // A probe outside the mesh: -vGreat (OpenFOAM 13: DBL_MAX/10).
+            const double unset13 = -1.7976931348623157e+307;
+            for (std::size_t k = 0; k < n; ++k) {
+                const auto at = [&](int c) { return fmtG(found_[k] ? double(vals[3 * k + c]) : unset13, P); };
+                const std::string txt = s ? at(0) : "(" + at(0) + " " + at(1) + " " + at(2) + ")";
+                os << " " << padRight(txt, w);
+            }
+            os << std::endl;
+            continue;
+        }
         if (!headerWritten_[f]) {
             // Locations at writePrecision as OpenFOAM, but with no more digits
             // than single precision holds (0.52 would print as 0.51999998).
@@ -732,12 +784,34 @@ void Probes::write() {
                 if (!found_[k]) os << "  # Not Found";
                 os << "\n";
             }
-            os << "#" << padLeft("Probe", w - 1);
-            for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
-            os << "\n#" << padLeft("Time", w - 1) << "\n";
+            if (esiLeft) {
+                // v2412 probes: one "# Time  0  1 ..." line, every column
+                // left-aligned in the file width.
+                os << padRight("# Time", w);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                os << "\n";
+            } else {
+                os << "#" << padLeft("Probe", w - 1);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+                os << "\n#" << padLeft("Time", w - 1) << "\n";
+            }
             headerWritten_[f] = true;
         }
         if (mode == 2) continue;
+        if (esiLeft) {
+            os << padRight(fmtG(host_.time(), P), w);
+            for (std::size_t k = 0; k < n; ++k) {
+                if (s) {
+                    os << " " << padRight(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
+                } else {
+                    std::string q = "(";
+                    for (int c = 0; c < 3; ++c) q += (c ? " " : "") + fmtG(found_[k] ? vals[3 * k + c] : -vGreat, P);
+                    os << " " << padRight(q + ")", w);
+                }
+            }
+            os << std::endl;
+            continue;
+        }
         os << padLeft(fmtG(host_.time(), P), w);  // the time value, as OpenFOAM
         for (std::size_t k = 0; k < n; ++k) {
             if (s) {
@@ -1036,6 +1110,16 @@ std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
 // ============================================================== surfaceFieldValue
 
 namespace {
+
+// The flux (where the host has one) or another registered surface field.
+const fv::surfaceScalarField* namedSurfaceField(const Host& host, const std::string& field) {
+    if (host.hasU() && field == host.phi().name()) return &host.phi();
+    return host.context().registry().surfaceScalar(field);
+}
+
+}  // namespace
+
+namespace {
 const std::vector<std::string>& surfaceOperations() {
     static const std::vector<std::string> ops = {"none",
                                                  "sum",
@@ -1069,7 +1153,21 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const char* k : {"patch", "faceZone"})
             if (dict.found(k) && io::foundationDialect()) {
                 regionType = k;
-                foundationRegion = dict.get<std::string>(k);
+                if (regionType == "faceZone" && dict.isDict(k)) {
+                    // OpenFOAM 13 generatedFaceZone: a zone generator
+                    // (box, patch, ...) in place of a zone name.
+                    const io::Dictionary& zd = dict.subDict(k);
+                    io::MeshExtras extras = host.caseRef().meshExtras();
+                    std::string type;
+                    std::vector<label> faces =
+                        utilities::generateFaceZone(host.polyMesh(), extras, zd, host.caseRef().dir(), type);
+                    const std::size_t n = faces.size();
+                    generatedZone_ = std::make_unique<io::Zone>(io::Zone{
+                        zd.getOrDefault<std::string>("name", k), "faceZone", std::move(faces), std::vector<bool>(n, false), true});
+                    foundationRegion = generatedZone_->name;
+                } else {
+                    foundationRegion = dict.get<std::string>(k);
+                }
             }
         if (regionType.empty()) regionType = dict.get<std::string>("regionType");
     }
@@ -1085,7 +1183,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const auto& ops = surfaceOperations();
+    std::vector<std::string> ops = surfaceOperations();
+    // OpenFOAM 13: the sum with the faceZone orientation (flipMap) signs.
+    if (io::foundationDialect()) ops.push_back("orientedSum");
     if (std::find(ops.begin(), ops.end(), operation_) == ops.end()) {
         std::string list;
         for (const auto& o : ops) list += (list.empty() ? "" : ", ") + o;
@@ -1129,12 +1229,31 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         patch_ = sel.front();
         region_ = "patch " +
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
+        of13_ = !foundationRegion.empty();
+        if (of13_) {
+            static const std::vector<std::string> ops13 = {"sum",           "sumMag", "orientedSum", "average",
+                                                           "areaAverage", "areaIntegrate", "min", "max"};
+            if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
+                io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
+                                                    " (sum, sumMag, orientedSum, average, areaAverage, "
+                                                    "areaIntegrate, min and max are supported)");
+            // (weightField/weightFields: the product, applied below)
+            if (dict.found("scaleFactor")) io::refuse("surfaceFieldValue", "OpenFOAM 13 scaleFactor");
+        }
     } else {
         region_ = regionType + " " + regionName;
     }
     // v1912 reads weightField for every operation; the weighted ones and
-    // uniformity use it.
-    if (operation_.rfind("weighted", 0) == 0) {
+    // uniformity use it. OpenFOAM 13 has no weighted operations: the
+    // product of weightFields (or the one weightField) weights sum, sumMag,
+    // orientedSum, average, areaAverage, areaIntegrate and the areaNormal
+    // operations.
+    if (io::foundationDialect() && (dict.found("weightFields") || dict.found("weightField"))) {
+        if (dict.found("weightFields"))
+            foundationWeights_ = dict.get<std::vector<std::string>>("weightFields");
+        else
+            foundationWeights_ = {dict.get<std::string>("weightField")};
+    } else if (operation_.rfind("weighted", 0) == 0) {
         weightField_ = dict.get<std::string>("weightField");
     } else if (const io::Entry* e = dict.findEntry("weightField")) {
         e->markUsed();
@@ -1157,10 +1276,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         // <function object>.<surface>; the cell value on each face.
         const auto it = host.functionObjectSurfaces.find(regionName);
         if (it == host.functionObjectSurfaces.end()) {
-            io::notices().ignored(file, scope + "/name",
-                                  "surfaceFieldValue: no stored surface " + regionName +
-                                      " (a surfaces function object before this one, with store true, keeps it; "
-                                      "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
+            io::notices().ignored(
+                file, scope + "/name",
+                "surfaceFieldValue: no stored surface " + regionName +
+                    " (a surfaces function object before this one, with store true, keeps it; "
+                    "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
             disabled_ = true;
             for (const io::Entry* e : dict.entries()) e->markUsed();
             return;
@@ -1241,9 +1361,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     if (patch_ < 0) {
         // faceZone: PolyMesh face labels, as FvMesh faces (boundary faces of
         // a processor shift by its coupled faces), flipped where flipMap.
-        const io::Zone* zone = nullptr;
+        const io::Zone* zone = generatedZone_.get();
         for (const auto& z : host.caseRef().meshExtras().faceZones) {
-            if (z.name == regionName) zone = &z;
+            if (!zone && z.name == regionName) zone = &z;
         }
         if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
         const ZoneFaces zf = zoneFvFaces(host, *zone, file, scope, "surfaceFieldValue");
@@ -1264,7 +1384,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name() && !host.findSurfaceField(f) && internalFace) {
+            if (!namedSurfaceField(host, f) && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
                                          " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +
@@ -1275,6 +1395,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         return;
     }
     setPatchFaces();
+    if (of13_) {
+        // OpenFOAM 13 reports the selection when it reads the dictionary.
+        host.log() << "surfaceFieldValue " << name_ << " read:\n    number of faces = " << nFaces_ << "\n";
+        if (nFaces_) host.log() << "    area = " << host.num(area_) << "\n";
+        host.log() << "    operation = " << operation_ << "\n\n";
+        return;
+    }
     if (log_) {
         host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
         if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
@@ -1336,8 +1463,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         // faceZone: the flux (or another registered surface field, such as
         // rhoPhi), signed by flipMap; volume fields on boundary faces
         // (checked at construction), unsigned.
-        const fv::surfaceScalarField* sfield =
-            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field);
+        const fv::surfaceScalarField* sfield = namedSurfaceField(host_, field);
         nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
             std::vector<label> bf;
@@ -1356,14 +1482,16 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
             }
             return out;
         }
+        // OpenFOAM 13 signs them only in orientedSum (and the face areas).
+        const bool sign = !io::foundationDialect();
         const std::vector<scalar> phi = sfield->values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
-            out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
+            const double x = phi[static_cast<std::size_t>(zoneFaces_[k])];
+            out.push_back(sign ? zoneSign_[k] * x : x);
         }
         return out;
     }
-    if (const fv::surfaceScalarField* sf =
-            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field)) {
+    if (const fv::surfaceScalarField* sf = namedSurfaceField(host_, field)) {
         nComponents = 1;
         // A surface field holds every face; boundary faces follow the
         // internal ones.
@@ -1387,6 +1515,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
+    if (of13_ && nFaces_ == 0) return;  // (OpenFOAM 13 writes nothing then)
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -1410,6 +1539,21 @@ void SurfaceFieldValue::write() {
             }
         }
     }
+    // OpenFOAM 13: the product of the weight fields' face values (scalar).
+    std::vector<double> w13;
+    if (!foundationWeights_.empty()) {
+        w13.assign(nf, 1.0);
+        for (const std::string& wn : foundationWeights_) {
+            int nc = 0;
+            const std::vector<double> wv = patchValues(wn, nc);
+            if (nc != 1)
+                throw std::runtime_error("function object " + name_ + ": weight field " + wn +
+                                         (nc == 0 ? " not found" : " is not a scalar field"));
+            for (std::size_t f = 0; f < nf; ++f) w13[f] *= wv[f];
+        }
+    }
+    // OpenFOAM's stabilise(x, vSmall).
+    const auto stabilise = [](double x) { return x >= 0 ? x + 1e-300 : x - 1e-300; };
     struct Out {
         std::string column, field;
         int nc;
@@ -1465,28 +1609,45 @@ void SurfaceFieldValue::write() {
             outs.push_back(o);  // independent of scaleFactor
             continue;
         } else if (normal) {
-            double num = 0;
+            double num = 0, den = 0;
             for (std::size_t f = 0; f < nf; ++f) {
-                num += at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2];
+                const double wf = w13.empty() ? 1.0 : w13[f];
+                num += wf * (at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2]);
+                den += std::abs(wf) * magSf_[f];
             }
             num = parallel::sum(static_cast<scalar>(num));
-            o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
+            if (w13.empty()) {
+                o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
+            } else {
+                // OpenFOAM 13: sum(w U . Sf) / sum(|w Sf|).
+                den = parallel::sum(static_cast<scalar>(den));
+                o.v[0] = operation_ == "areaNormalAverage" ? num / den : num;
+            }
         } else {
+            // orientedSum (OpenFOAM 13): the faceZone values times the
+            // flipMap signs.
+            const bool signVolume = operation_ == "orientedSum" && patch_ < 0;
             for (int c = 0; c < nc; ++c) {
                 double num = 0, den = 0;
+                // OpenFOAM 13 weights: sum(w x), sum(w |x|), sum(sign w x),
+                // sum(w x)/sum(w), sum(w A x)/sum(w A), sum(w A x).
+                const bool weighted13 = !w13.empty() && operation_ != "CoV";
                 for (std::size_t f = 0; f < nf; ++f) {
-                    const double xf = at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
+                    const double w13f = weighted13 ? w13[f] : 1.0;
+                    const double xf = w13f * at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
                     const double wAf = wA.empty() ? A : wA[f];
                     if (operation_ == "sum") {
                         num += xf;
+                    } else if (operation_ == "orientedSum") {
+                        num += signVolume && f < zoneSign_.size() ? zoneSign_[f] * xf : xf;
                     } else if (operation_ == "sumMag") {
-                        num += std::abs(xf);
+                        num += w13f * std::abs(at(f, c));
                     } else if (operation_ == "average") {
                         num += xf;
-                        den += 1;
+                        den += w13f;
                     } else if (operation_ == "areaAverage" || operation_ == "CoV") {
                         num += A * xf;
-                        den += A;
+                        den += w13f * A;
                     } else if (operation_ == "areaIntegrate") {
                         num += A * xf;
                     } else if (operation_ == "weightedSum") {
@@ -1504,6 +1665,7 @@ void SurfaceFieldValue::write() {
                 num = parallel::sum(static_cast<scalar>(num));
                 den = parallel::sum(static_cast<scalar>(den));
                 double r = den != 0 ? num / den : num;
+                if (weighted13 && (operation_ == "average" || operation_ == "areaAverage")) r = num / stabilise(den);
                 if (operation_ == "CoV") {
                     const double mean = r;
                     double s2 = 0;
@@ -1517,21 +1679,42 @@ void SurfaceFieldValue::write() {
         for (double& v : o.v) v *= scaleFactor_;
         outs.push_back(o);
     }
-    if (!headerWritten_) {
-        // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
-        // default 12), whatever the region type.
-        file.os() << "# Region type : " << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ')
-                  << region_ << "\n";
+    if (!headerWritten_ && of13_) {
+        file.headerValue("Selection", "patch(" + region_.substr(region_.find(' ') + 1) + ")");
         file.headerValue("Faces", std::to_string(nFaces_));
         file.headerValue("Area", file.fmt(area_));
-        file.headerValue("Scale factor", file.fmt(scaleFactor_));
-        if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
         std::vector<std::string> cols;
         for (const auto& o : outs) cols.push_back(o.column);
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
-    if (log_) {
+    if (!headerWritten_) {
+        // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
+        // default 12), whatever the region type.
+        if (io::foundationDialect() && region_.find(' ') != std::string::npos) {
+            // OpenFOAM 13: "Selection : faceZone(mid)", no scale factor or
+            // weight field lines.
+            const std::size_t sp = region_.find(' ');
+            file.headerValue("Selection", region_.substr(0, sp) + "(" + region_.substr(sp + 1) + ")");
+            file.headerValue("Faces", std::to_string(nFaces_));
+            file.headerValue("Area", file.fmt(area_));
+        } else {
+            file.os() << "# Region type : "
+                      << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ') << region_
+                      << "\n";
+            file.headerValue("Faces", std::to_string(nFaces_));
+            file.headerValue("Area", file.fmt(area_));
+            file.headerValue("Scale factor", file.fmt(scaleFactor_));
+            if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
+        }
+        std::vector<std::string> cols;
+        for (const auto& o : outs) cols.push_back(o.column);
+        file.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
+    if (of13_) {
+        log << "surfaceFieldValue " << name_ << " write:\n";
+    } else if (log_) {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
@@ -1563,6 +1746,39 @@ void SurfaceFieldValue::write() {
 
 // ============================================================== fieldAverage
 
+// The exact-window mean of one part (cells or boundary faces) of a field;
+// window holds (cells, boundary) of each stored field, oldest first.
+template <class T>
+void windowExactMean(bool timeBase, double windowLength, const std::deque<double>& windowTimes, const T* x, T* m,
+                     std::size_t size, const std::deque<std::pair<Array<T>, Array<T>>>& window, int part) {
+    const label n = static_cast<label>(size);
+    if (timeBase) {
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = scalar(0) * m[i]; });
+        const T* old = nullptr;
+        std::size_t k = 0;
+        for (const double t : windowTimes) {
+            const T* w = part == 0 ? window[k].first.data() : window[k].second.data();
+            const scalar ts = static_cast<scalar>(t);
+            parallel_for(n, VELA_LAMBDA(label i) { m[i] += ts * w[i]; });
+            if (old) parallel_for(n, VELA_LAMBDA(label i) { m[i] -= ts * old[i]; });
+            old = w;
+            ++k;
+        }
+        const scalar t0 = static_cast<scalar>(windowTimes.front());
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] /= t0; });
+        return;
+    }
+    const label nw = static_cast<label>(windowTimes.size());
+    const T* last = part == 0 ? window.front().first.data() : window.front().second.data();
+    if (nw <= static_cast<label>(std::round(windowLength))) {
+        const scalar beta = scalar(1) / static_cast<scalar>(nw);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = (scalar(1) - beta) * m[i] + beta * x[i]; });
+    } else {
+        const scalar d = static_cast<scalar>(nw - 1);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] += (x[i] - last[i]) / d; });
+    }
+}
+
 FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
@@ -1575,7 +1791,34 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     if (a == std::string::npos || b == std::string::npos || b < a) {
         throw std::runtime_error(dict.path() + ": fields ( <field> { ... } ... ) expected");
     }
-    const io::Dictionary fields = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/fields");
+    // OpenFOAM 13 also takes bare field names, which use the function
+    // object's own mean, prime2Mean and base: give each an empty dictionary.
+    std::string body = text.substr(a + 1, b - a - 1), items;
+    for (std::size_t i = 0; i < body.size();) {
+        if (std::isspace(static_cast<unsigned char>(body[i]))) {
+            ++i;
+            continue;
+        }
+        if (body[i] == '{') {
+            int depth = 0;
+            const std::size_t s0 = i;
+            for (; i < body.size(); ++i) {
+                if (body[i] == '{') ++depth;
+                if (body[i] == '}' && --depth == 0) break;
+            }
+            items.erase(items.size() - 4);  // the " {}" given to the name
+            items += " " + body.substr(s0, i + 1 - s0) + "\n";
+            ++i;
+            continue;
+        }
+        const std::size_t s0 = i;
+        while (i < body.size() && !std::isspace(static_cast<unsigned char>(body[i])) && body[i] != '{') ++i;
+        items += body.substr(s0, i - s0) + " {}\n";
+    }
+    const io::Dictionary fields = io::parseDictionary(items, dict.path() + "/fields");
+    const bool meanDefault = dict.getOrDefault<bool>("mean", true);
+    const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
+    const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
     io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
@@ -1590,23 +1833,65 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     // there too.
     dict.findEntry("resetOnStartUp");
     dict.findEntry("resetOnOutput");
+    // v2412: useNamePrefix puts "<name>:" before the mean field names.
+    const bool v2412 = io::v2412Dialect();
+    const bool usePrefix = v2412 && dict.getOrDefault<bool>("useNamePrefix", false);
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         Item it;
         it.field = e->keyword();
-        it.mean = d.getOrDefault<bool>("mean", true);
-        it.prime2Mean = d.getOrDefault<bool>("prime2Mean", false);
-        const std::string base = d.getOrDefault<std::string>("base", "time");
+        it.mean = d.getOrDefault<bool>("mean", meanDefault);
+        it.prime2Mean = d.getOrDefault<bool>("prime2Mean", prime2MeanDefault);
+        const std::string base = d.getOrDefault<std::string>("base", baseDefault);
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
-        if (d.found("window")) {
-            io::refuse("fieldAverageWindow",
-                       "functions/" + name_ + "/fields/" + it.field + ": windowed averages are not implemented yet");
-        }
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
+        it.meanName = it.field + "Mean";
+        it.prime2MeanName = it.field + "Prime2Mean";
+        if (d.found("window")) {
+            const std::string where = "functions/" + name_ + "/fields/" + it.field;
+            if (!v2412)
+                io::refuse("fieldAverageWindow",
+                           where + ": windowed averages are implemented in the OpenFOAM v2412 form");
+            it.window = d.get<double>("window");
+            if (it.window > 0) {
+                const std::string wt = d.get<std::string>("windowType");
+                if (wt == "approximate")
+                    it.windowType = Item::Window::approximate;
+                else if (wt == "exact")
+                    it.windowType = Item::Window::exact;
+                else if (wt != "none")
+                    throw std::runtime_error(d.path() + "/windowType: " + wt + " (none, approximate or exact)");
+                if (!it.timeBase && it.windowType != Item::Window::none && static_cast<long long>(it.window) < 1)
+                    throw std::runtime_error(d.path() + "/window: an iteration window must be at least 1");
+            }
+            if (it.window > 0 && it.windowType != Item::Window::none) {
+                const std::string wn = d.getOrDefault<std::string>("windowName", "");
+                if (it.windowType == Item::Window::exact) {
+                    if (d.get<bool>("allowRestart"))
+                        io::refuse("fieldAverageWindow",
+                                   where + ": allowRestart yes (the intermediate window fields are not written)");
+                    if (it.prime2Mean)
+                        io::refuse("fieldAverageWindow", where + ": prime2Mean with an exact window");
+                    if (!subRegion_.empty())
+                        io::refuse("fieldAverageWindow", where + ": an exact window on a subRegion surface");
+                }
+                if (!wn.empty()) {
+                    it.meanName += "_" + wn;
+                    it.prime2MeanName += "_" + wn;
+                }
+            } else {
+                it.window = -1;
+                it.windowType = Item::Window::none;
+            }
+        }
+        if (usePrefix) {
+            it.meanName = name_ + ":" + it.meanName;
+            it.prime2MeanName = name_ + ":" + it.prime2MeanName;
+        }
         if (it.prime2Mean && !subRegion_.empty())
             io::refuse("functionObjects", d.path() + ": fieldAverage prime2Mean on a subRegion surface");
         // Fields of function objects after this one appear at their first
@@ -1636,16 +1921,16 @@ bool FieldAverage::resolve(Item& it) {
     it.resolved = true;
     const fv::FvContext& ctx = host_.context();
     if (it.vector) {
-        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.meanName, Vec3{}, "calculated");
         if (it.prime2Mean) {
             it.vPrime2Diag =
-                std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
-            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+                std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Diag", Vec3{}, "calculated");
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Off", Vec3{}, "calculated");
         }
     } else {
-        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.meanName, scalar(0), "calculated");
         if (it.prime2Mean) {
-            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.prime2MeanName, scalar(0), "calculated");
         }
     }
     return true;
@@ -1711,7 +1996,7 @@ void FieldAverage::writeSurface() const {
         if (!it.resolved) continue;
         const std::size_t nc = it.vector ? 3 : 1, n = it.surfMean.size() / nc;
         std::string out = io::fileHeader(it.vector ? "polySurfaceVectorField" : "polySurfaceScalarField", loc,
-                                         it.field + "Mean", opts);
+                                         it.meanName, opts);
         out += "dimensions      " + dimensionsOf(it.field).toString() + ";\n\n\nvalue           ";
         bool uniform = n > 0;
         for (std::size_t i = nc; uniform && i < it.surfMean.size(); ++i)
@@ -1732,7 +2017,7 @@ void FieldAverage::writeSurface() const {
             out += ";\n";
         }
         out += "\n\n" + io::fileFooter();
-        io::writeFileContents(dir + "/" + it.field + "Mean", out, opts.compress);
+        io::writeFileContents(dir + "/" + it.meanName, out, opts.compress);
     }
 }
 
@@ -1761,6 +2046,11 @@ void FieldAverage::execute() {
             if (it.vMean) publish(*it.vMean, &d);
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
+            if (it.vPrime2Diag) {
+                host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                                                                                  it.vPrime2Off.get()};
+                host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+            }
             // ... and of the solver (fvOptions: URef UMean of
             // acousticDampingSource).
             fv::FieldRegistry& reg = host_.context().registry();
@@ -1770,8 +2060,16 @@ void FieldAverage::execute() {
         }
         ++it.count;
         it.totalTime += dt;
-        // Weights of the old average and the new value.
-        const double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::exact) {
+            executeWindowExact(it, dt);
+            continue;
+        }
+        // Weights of the old average and the new value (approximate
+        // window: dt/window once the averaging time exceeds the window).
+        const double dtb = it.timeBase ? dt : 1.0;
+        const double Dt = it.timeBase ? it.totalTime : static_cast<double>(it.count);
+        double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::approximate && Dt - dtb >= it.window) beta = dtb / it.window;
         const scalar a = static_cast<scalar>(1 - beta), b = static_cast<scalar>(beta);
         if (it.vector) {
             const fv::volVectorField& x = *vectorField(it.field);
@@ -1791,12 +2089,49 @@ void FieldAverage::execute() {
     }
 }
 
+// windowType exact (OpenFOAM v2412 fieldAverageItem): evolve (the times
+// since each stored field grow by dt; fields outside the window are
+// dropped), store the current field, then the mean: base time
+// sum_i t_i (w_i - w_(i-1)) / t_oldest; base iteration the running form
+// (n <= window: beta 1/n, else mean += (x - oldest)/(n - 1)).
+void FieldAverage::executeWindowExact(Item& it, double dt) {
+    for (double& t : it.windowTimes) t += dt;
+    const auto inWindow = [&](double t) {
+        return it.timeBase ? t <= it.window : std::round(t) <= std::round(it.window) + 1;
+    };
+    while (!it.windowTimes.empty() && !inWindow(it.windowTimes.front())) {
+        it.windowTimes.pop_front();
+        if (it.vector)
+            it.windowV.pop_front();
+        else
+            it.windowS.pop_front();
+    }
+    // addToWindow(deltaT), whatever the base (as OpenFOAM).
+    it.windowTimes.push_back(dt);
+    if (it.vector) {
+        const fv::volVectorField& x = *vectorField(it.field);
+        it.windowV.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.vMean->internal().data(),
+                        x.internal().size(), it.windowV, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.vMean->boundary().data(),
+                        x.boundary().size(), it.windowV, 1);
+    } else {
+        const fv::volScalarField& x = *scalarField(it.field);
+        it.windowS.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.sMean->internal().data(),
+                        x.internal().size(), it.windowS, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.sMean->boundary().data(),
+                        x.boundary().size(), it.windowS, 1);
+    }
+}
+
 void FieldAverage::unregister(const Item& it) const {
     if (it.count == 0) return;
     fv::FieldRegistry& reg = host_.context().registry();
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
     if (it.sPrime2) reg.remove(it.sPrime2->name());
+    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.field + "Prime2Mean");
 }
 
 FieldAverage::~FieldAverage() {
@@ -1846,14 +2181,14 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
     for (auto& it : items_) {
         if (!it.resolved) continue;
         if (it.vector) {
-            vectorOf(it.vMean, it.field + "Mean");
+            vectorOf(it.vMean, it.meanName);
             if (it.prime2Mean) {
-                vectorOf(it.vPrime2Diag, it.field + "Prime2MeanDiag");
-                vectorOf(it.vPrime2Off, it.field + "Prime2MeanOff");
+                vectorOf(it.vPrime2Diag, it.prime2MeanName + "Diag");
+                vectorOf(it.vPrime2Off, it.prime2MeanName + "Off");
             }
         } else {
-            scalarOf(it.sMean, it.field + "Mean");
-            if (it.prime2Mean) scalarOf(it.sPrime2, it.field + "Prime2Mean");
+            scalarOf(it.sMean, it.meanName);
+            if (it.prime2Mean) scalarOf(it.sPrime2, it.prime2MeanName);
         }
         if (it.count == 0) continue;
         const io::DimensionSet d = dimensionsOf(it.field);
@@ -1871,6 +2206,10 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
         if (it.sPrime2) {
             publish(*it.sPrime2, &d2);
             reg.add(*it.sPrime2);
+        }
+        if (it.vPrime2Diag) {
+            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+            host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
         }
     }
 }
@@ -1903,7 +2242,7 @@ void FieldAverage::write() {
                     }
                     return r;
                 };
-                d.name = it.field + "Prime2Mean";
+                d.name = it.prime2MeanName;
                 d.className = "volSymmTensorField";
                 d.nComponents = 6;
                 d.internal = merge(d.internal, o.internal);
@@ -1963,29 +2302,367 @@ void VelocityGradientField::write() {
     }
 }
 
+// ============================================================== momentumError
+
+MomentumError::MomentumError(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    auto check = [&](const char* key, const std::string& have) {
+        const std::string n = dict.getOrDefault<std::string>(key, key);
+        if (n != have)
+            throw std::runtime_error("function object " + name_ + ": " + key + " " + n + " is not the solver's " +
+                                     have);
+    };
+    check("p", host.p().name());
+    check("U", host.U().name());
+    check("phi", host.phi().name());
+    if (dict.found("cellZones")) {
+        zones_ = dict.get<std::vector<std::string>>("cellZones");
+        nLayers_ = dict.getOrDefault<label>("nLayers", 0);
+        if (nLayers_ < 0) throw std::runtime_error("function object " + name_ + ": nLayers must not be negative");
+    } else {
+        (void)dict.findEntry("nLayers");
+    }
+}
+
+void MomentumError::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const bool rhoW = host_.compressible() && host_.rho();
+    // rho nuEff (cells and boundary faces).
+    fv::volScalarField g(ctx, rhoW ? "(rho*nuEff)" : "nuEff", scalar(0), "calculated");
+    {
+        const fv::volScalarField& nuEff = host_.turbulence().nuEff();
+        g.internal() = nuEff.internal().clone();
+        g.boundary() = nuEff.boundary().clone();
+        if (rhoW) {
+            const fv::volScalarField& rho = *host_.rho();
+            const scalar* rc = rho.internal().data();
+            const scalar* rb = rho.boundary().data();
+            scalar* gc = g.internal().data();
+            scalar* gb = g.boundary().data();
+            parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { gc[c] *= rc[c]; });
+            parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { gb[b] *= rb[b]; });
+        }
+        g.updateGhosts();
+    }
+    if (zones_.empty()) {
+        auto e = compute(ctx, host_.U(), host_.p(), host_.phi(), g, "momentError");
+        if (!err_) {
+            err_ = std::move(e);
+            publish(*err_);
+        } else {
+            err_->internal() = e->internal().clone();
+            err_->boundary() = e->boundary().clone();
+        }
+        return;
+    }
+    // cellZones: on the zones' sub-mesh, from the fields interpolated there
+    // (v2412 calcMomentError with zoneSubSet).
+    if (!sub_)
+        sub_ = std::make_unique<ZoneSubMesh>(host_.polyMesh(), host_.caseRef().meshExtras(), zones_, nLayers_,
+                                             "functions/" + name_);
+    const ZoneSubMesh& z = *sub_;
+    const fv::volVectorField U = z.interpolate(host_.U(), host_.U().name());
+    const fv::volScalarField p = z.interpolate(host_.p(), host_.p().name());
+    const fv::surfaceScalarField phi = z.interpolate(host_.phi());
+    const fv::volScalarField gs = z.interpolate(g, g.name());
+    const auto e = compute(z.context(), U, p, phi, gs, "momentErrorMap");
+    if (!err_) {
+        err_ = std::make_unique<fv::volVectorField>(ctx, "momentErrorMap", Vec3{}, "calculated");
+        publish(*err_);
+    }
+    err_->setInternal(z.mapToZone(*e, ctx.nCells()));
+}
+
+namespace {
+// s dev2(T(a)): dev2(A) = A - (2/3) tr(A) I.
+VELA_HD inline Tensor scaledDev2T(scalar s, const Tensor& a) {
+    Tensor t = transpose(a);
+    const scalar d = scalar(2) / scalar(3) * tr(t);
+    t.xx -= d;
+    t.yy -= d;
+    t.zz -= d;
+    return s * t;
+}
+}  // namespace
+
+std::unique_ptr<fv::volVectorField> MomentumError::compute(const fv::FvContext& ctx, const fv::volVectorField& U,
+                                                           const fv::volScalarField& p,
+                                                           const fv::surfaceScalarField& phi,
+                                                           const fv::volScalarField& g, const std::string& name) const {
+    const fv::FvSchemes& sc = host_.schemes();
+    const fv::GradScheme gradU = sc.grad("grad(" + U.name() + ")");
+    const auto G = fv::fvc::grad(U, gradU);
+    // (rho nuEff) dev2(T(grad(U))): dev2(A) = A - (2/3) tr(A) I.
+    fv::volTensorField tau(ctx, "tau", fv::volTensorField::Unset{}, "calculated");
+    {
+        const scalar* gc = g.internal().data();
+        const scalar* gb = g.boundary().data();
+        const Tensor* Gc = G.internal().data();
+        const Tensor* Gb = G.boundary().data();
+        Tensor* tc = tau.internal().data();
+        Tensor* tb = tau.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { tc[c] = scaledDev2T(gc[c], Gc[c]); });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { tb[b] = scaledDev2T(gb[b], Gb[b]); });
+        tau.updateGhosts();
+    }
+    const auto divTau = fv::fvc::div(tau);
+    const auto lap = fv::fvc::laplacian(g, U, sc.laplacian("laplacian(nuEff,U)"), gradU);
+    const auto conv = fv::fvc::div(phi, U, sc.div("div(" + phi.name() + "," + U.name() + ")"), gradU);
+    const auto gp = fv::fvc::grad(p, sc.grad("grad(" + p.name() + ")"));
+    std::unique_ptr<fv::volVectorField> err = std::make_unique<fv::volVectorField>(ctx, name, Vec3{}, "calculated");
+    auto sum = [](label n, const Vec3* a, const Vec3* b, const Vec3* d, const Vec3* l, Vec3* o) {
+        parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i] + b[i] + (-d[i] - l[i]); });
+    };
+    sum(ctx.nCells(), conv.internal().data(), gp.internal().data(), divTau.internal().data(), lap.internal().data(),
+        err->internal().data());
+    sum(ctx.nBoundaryFaces(), conv.boundary().data(), gp.boundary().data(), divTau.boundary().data(),
+        lap.boundary().data(), err->boundary().data());
+    return err;
+}
+
+void MomentumError::write() {
+    if (!err_) execute();
+    if (log_)
+        host_.log() << "    functionObjects::momentumError " << name_ << " writing field: " << err_->name() << "\n";
+    const bool mass = host_.compressible() && host_.rho();
+    writeField(solvers::toFieldData(*err_, mass ? solvers::dimensions(1, -2, -2) : solvers::dimensions(0, 1, -2)));
+}
+
+// ============================================================== exprField
+
+ExprField::ExprField(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string where = "functions/" + name_;
+    field_ = dict.get<std::string>("field");
+    const std::string action = dict.getOrDefault<std::string>("action", "new");
+    if (action == "modify")
+        modify_ = true;
+    else if (action == "none")
+        none_ = true;
+    else if (action != "new")
+        throw std::runtime_error(where + ": unknown action " + action + " (none, new, modify)");
+    namespace ex = utilities::expr;
+    const int prec = 6;
+    expression_ = ex::expandExpression(dict.get<std::string>("expression"), dict, nullptr, prec, "exprField");
+    if (modify_ && dict.found("fieldMask"))
+        mask_ = ex::expandExpression(dict.get<std::string>("fieldMask"), dict, nullptr, prec, "exprField");
+    else
+        dict.findEntry("fieldMask");
+    if (dict.found("variables")) variables_ = ex::variableStrings(dict, nullptr, prec, "exprField");
+    if (dict.found("dimensions")) {
+        io::TokenStream ts(dict.lookupStream("dimensions"), dict.path() + "/dimensions");
+        dims_ = io::readDimensions(ts);
+        hasDims_ = true;
+    }
+    if (dict.getOrDefault<bool>("autowrite", false))
+        io::refuse("functionObjects", where + ": exprField autowrite true");
+    if (!dict.getOrDefault<bool>("store", true)) io::refuse("functionObjects", where + ": exprField store false");
+    // The scoped name (prefix ignored by modify, as OpenFOAM).
+    if (dict.getOrDefault<bool>("useNamePrefix", false) && !modify_) field_ = name_ + ":" + field_;
+    // Preloaded fields only matter in post-processing.
+    dict.findEntry("readFields");
+    for (const char* k : {"functions", "functions<scalar>", "functions<vector>"})
+        if (dict.found(k)) io::refuse("functionObjects", where + ": exprField " + k);
+}
+
+void ExprField::perform() {
+    namespace ex = utilities::expr;
+    if (none_) return;
+    const fv::FvContext& ctx = host_.context();
+    const PolyMesh& pm = host_.polyMesh();
+    const MeshGeometry& g = ctx.mesh().hostGeometry();
+    if (faceCentres_.empty()) {
+        for (const Patch& p : pm.patches) {
+            std::vector<double> c;
+            if (p.type != "empty")
+                for (label i = 0; i < p.size; ++i) {
+                    const Vec3 x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                    c.insert(c.end(), {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)});
+                }
+            faceCentres_.push_back(std::move(c));
+        }
+    }
+    const label nIn = ctx.nInternalFaces();
+    auto values = [&](const auto* f, ex::VolValue& out) {
+        using V = std::decay_t<decltype(f->internal().data()[0])>;
+        constexpr int nc = std::is_same_v<V, Vec3> ? 3 : 1;
+        out.kind = nc == 3 ? ex::Kind::vector : ex::Kind::scalar;
+        auto flat = [&](const V* d, label n, std::vector<double>& o) {
+            std::vector<V> h(static_cast<std::size_t>(n));
+            if (n > 0) mem::copyBackendToHost(h.data(), d, sizeof(V) * static_cast<std::size_t>(n));
+            for (const V& x : h) {
+                if constexpr (nc == 3)
+                    o.insert(o.end(), {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)});
+                else
+                    o.push_back(static_cast<double>(x));
+            }
+        };
+        flat(f->internal().data(), ctx.nCells(), out.cells);
+        for (const Patch& p : pm.patches) {
+            std::vector<double> pv;
+            if (p.type != "empty") flat(f->boundary().data() + (p.start - nIn), p.size, pv);
+            out.patches.push_back(std::move(pv));
+        }
+        out.known.assign(out.patches.size(), 1);
+    };
+    ex::VolContext ec;
+    ec.mesh = &pm;
+    ec.geom = &g;
+    ec.time = host_.time();
+    ec.faceCentres = &faceCentres_;
+    ec.tool = "exprField";
+    ec.field = [&](const std::string& n, int patch, ex::VolValue& out) {
+        if (patch >= 0) return false;
+        if (const fv::volScalarField* f = scalarField(n)) {
+            values(f, out);
+            return true;
+        }
+        if (const fv::volVectorField* f = vectorField(n)) {
+            values(f, out);
+            return true;
+        }
+        return false;
+    };
+    ec.cellZone = [this](const std::string& n, std::vector<label>& cells) {
+        for (const io::Zone& z : host_.caseRef().meshExtras().cellZones)
+            if (z.name == n) {
+                cells = z.labels;
+                return true;
+            }
+        return false;
+    };
+    ex::VolDriver driver(ec);
+    driver.addVariables(variables_);
+    std::vector<double> mask;
+    if (modify_ && !mask_.empty() && mask_ != "true" && mask_ != "1") {
+        const ex::VolValue m = driver.parse(mask_);
+        if (m.kind != ex::Kind::logical)
+            throw std::runtime_error("functions/" + name_ + ": field-mask: " + mask_ +
+                                     " does not evaluate to a logical expression");
+        mask = m.cells;
+    }
+    const ex::VolValue v = driver.parse(expression_);
+    if (v.kind == ex::Kind::logical)
+        io::refuse("functionObjects", "functions/" + name_ + ": exprField with a logical expression");
+    fv::volScalarField* sOut = nullptr;
+    fv::volVectorField* vOut = nullptr;
+    if (s_ || v_ || modify_) {
+        // An earlier exprField's field (or this one's).
+        sOut = s_ ? s_.get() : const_cast<fv::volScalarField*>(scalarField(field_));
+        vOut = v_ ? v_.get() : const_cast<fv::volVectorField*>(vectorField(field_));
+        if (!sOut && !vOut) throw std::runtime_error("functions/" + name_ + ": exprField: missing-field: " + field_);
+        if (modify_ && !host_.functionObjectScalars.count(field_) && !host_.functionObjectVectors.count(field_))
+            io::refuse("functionObjects", "functions/" + name_ + ": exprField modify of " + field_ +
+                                              " (only fields of earlier exprField function objects)");
+    } else {
+        if (scalarField(field_) || vectorField(field_))
+            io::refuse("functionObjects", "functions/" + name_ + ": exprField new over the existing field " + field_);
+        // The driver's result fields are dimensionless (v2412).
+        io::DimensionSet d;
+        if (hasDims_) d = dims_;
+        if (v.kind == ex::Kind::vector) {
+            v_ = std::make_unique<fv::volVectorField>(ctx, field_, Vec3{}, "zeroGradient");
+            vOut = v_.get();
+            publish(*v_, &d);
+        } else {
+            s_ = std::make_unique<fv::volScalarField>(ctx, field_, scalar(0), "zeroGradient");
+            sOut = s_.get();
+            publish(*s_, &d);
+        }
+    }
+    if ((v.kind == ex::Kind::vector) != (vOut != nullptr))
+        throw std::runtime_error("functions/" + name_ + ": exprField: the expression's type differs from field " +
+                                 field_);
+    auto apply = [&](auto* out) {
+        using V = std::decay_t<decltype(out->internal().data()[0])>;
+        constexpr int nc = std::is_same_v<V, Vec3> ? 3 : 1;
+        const label n = ctx.nCells();
+        std::vector<V> cells(static_cast<std::size_t>(n));
+        mem::copyBackendToHost(cells.data(), out->internal().data(), sizeof(V) * static_cast<std::size_t>(n));
+        label changed = 0;
+        for (label c = 0; c < n; ++c) {
+            if (!mask.empty() && mask[static_cast<std::size_t>(c)] < 0.5) continue;
+            ++changed;
+            const double* x = &v.cells[static_cast<std::size_t>(c) * nc];
+            if constexpr (nc == 3)
+                cells[c] = Vec3(static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2]));
+            else
+                cells[c] = static_cast<scalar>(x[0]);
+        }
+        out->setInternal(cells);
+        out->correctBoundaryConditions();
+        if (modify_ && log_) {
+            const long long total = parallel::sum(static_cast<long long>(n));
+            const long long nSet = parallel::sum(static_cast<long long>(changed));
+            host_.log() << name_ << ": set " << (nSet == total ? std::string("all ") : std::to_string(nSet) + " of ")
+                        << total << " values (field: " << field_ << ")\n\n";
+        }
+    };
+    if (vOut)
+        apply(vOut);
+    else
+        apply(sOut);
+    if (hasDims_) host_.functionObjectDimensions[field_] = dims_;
+}
+
+void ExprField::execute() { perform(); }
+
+void ExprField::write() {
+    perform();
+    if (none_ || (!s_ && !v_ && !modify_)) return;
+    const fv::volScalarField* s = s_ ? s_.get() : scalarField(field_);
+    const fv::volVectorField* v = v_ ? v_.get() : vectorField(field_);
+    const io::DimensionSet d = dimensionsOf(field_);
+    if (s)
+        writeField(solvers::toFieldData(*s, d, "zeroGradient"));
+    else if (v)
+        writeField(solvers::toFieldData(*v, d, "zeroGradient"));
+}
+
+// ============================================================== syncObjects
+
+SyncObjects::SyncObjects(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string root = dict.getOrDefault<std::string>("root", "");
+    if (!root.empty())
+        io::refuse("functionObjects",
+                   "functions/" + name_ + ": syncObjects root " + root + " (the time database only)");
+}
+
+void SyncObjects::execute() {
+    if (parallel::multiWorld()) fv::syncMappedDatabases();
+}
+
 // ============================================================== readFields
 
 ReadFields::ReadFields(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
-    const io::Case& c = host.caseRef();
-    const std::string& t = host.startTimeName();
-    fv::FieldRegistry& reg = host.context().registry();
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+    : FunctionObject(host, std::move(name), dict), fields_(dict.get<std::vector<std::string>>("fields")) {
+    // v2412 readOnStart (default true): the fields are read at the start.
+    if (!dict.getOrDefault<bool>("readOnStart", true))
+        io::refuse("functionObjects", "functions/" + name_ + ": readFields readOnStart false");
+    load(host.startTimeName());
+}
+
+void ReadFields::load(const std::string& t) {
+    const io::Case& c = host_.caseRef();
+    fv::FieldRegistry& reg = host_.context().registry();
+    for (const std::string& f : fields_) {
         if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
         io::FieldData data = c.readField(f, t);
         data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {
             scalars_.push_back(
-                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
+                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host_.context(), data)));
             reg.add(*scalars_.back());
         } else if (data.className == "volVectorField") {
-            vectors_.push_back(std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(host.context(), data)));
+            vectors_.push_back(
+                std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(host_.context(), data)));
             reg.add(*vectors_.back());
         } else {
             io::refuse("functionObjects", "functions/" + name_ + ": readFields of " + data.className + " " + f +
                                               " is not supported (volScalarField and volVectorField are)");
         }
-        host.log() << "readFields " << name_ << ": reading " << data.className << " " << f << "\n";
+        host_.log() << "readFields " << name_ << ": reading " << data.className << " " << f << "\n";
     }
 }
 
@@ -2105,8 +2782,7 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     }
     // The static modes never read U (v1912 looks it up only for total and
     // isentropic pressure), so any name passes there.
-    if (kind_ != Kind::CourantNo && UName_ != host.U().name() &&
-        (kind_ != Kind::pressure || total_ || isentropic_))
+    if (kind_ != Kind::CourantNo && UName_ != host.U().name() && (kind_ != Kind::pressure || total_ || isentropic_))
         throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
 }
 
@@ -2215,6 +2891,23 @@ void WriteObjects::write() {
             else if (o == "omega")
                 dims = solvers::dimensions(0, 0, -1);
             writeField(solvers::toFieldData(*f, dims));
+        } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
+                   sd && host_.context().registry().vectorField(o)) {
+            // An OpenFOAM 13 fvModel source: written as OpenFOAM 13 does,
+            // the cell values under "tmp<name>".
+            const std::vector<Vec3> v = host_.context().registry().vectorField(o)->internalToHost();
+            const std::size_t n = static_cast<std::size_t>(host_.context().nCells());
+            io::FieldData d;
+            d.name = "tmp<" + o + ">";
+            d.className = "volVectorField::Internal";
+            d.nComponents = 3;
+            d.dimensions.exponents = *sd;
+            d.internalUniform = true;
+            for (std::size_t c = 1; c < n && d.internalUniform; ++c)
+                d.internalUniform = v[c].x == v[0].x && v[c].y == v[0].y && v[c].z == v[0].z;
+            for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
+                d.internal.insert(d.internal.end(), {double(v[c].x), double(v[c].y), double(v[c].z)});
+            writeField(d);
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,
                                   "writeObjects: " + o + " is not a field of this run");

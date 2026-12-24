@@ -99,6 +99,10 @@ public:
     // False when the host has no velocity field (standalone postProcess
     // without U read): U() must not be called then.
     virtual bool hasU() const { return true; }
+    // OpenFOAM 13 functions module: the solver evolves the cloud of a
+    // `type fvModel` function object with an fvModel of type clouds (the
+    // function object list leaves that entry to it).
+    virtual bool runsCloudsModel() const { return false; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
@@ -107,6 +111,10 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // False when findScalarField's field of that name is one OpenFOAM does
+    // not register (computed on demand): a function object's result of the
+    // same name is then the one other function objects see.
+    virtual bool registersScalarField(const std::string& /*name*/) const { return true; }
     // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
     // or null.
     virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
@@ -118,6 +126,8 @@ public:
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
     // The finite-rate chemistry (reacting solvers with the chemistry on).
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component solver (null without).
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
@@ -132,6 +142,9 @@ public:
     // Every time step size the solver sets is replaced by f(time)
     // (setTimeStep).
     virtual void setDeltaTFunction(std::function<double(double)> /*f*/) {}
+    // A function object's adjustTimeStep that may shorten the step the
+    // solver set (after the write-time adjustment): f(deltaT) -> deltaT.
+    virtual void setDeltaTAdjuster(std::function<double(double)> /*f*/) {}
     // The time step of the next step (OpenFOAM's Time::setDeltaT with
     // adjustment to the write times); false where the run cannot change it.
     virtual bool setDeltaT(double /*dt*/) { return false; }
@@ -202,6 +215,13 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
+    // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
+    struct DeviceSymmTensorField {
+        const fv::volVectorField* diag = nullptr;
+        const fv::volVectorField* off = nullptr;
+    };
+    std::map<std::string, DeviceSymmTensorField> functionObjectDeviceSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
@@ -233,9 +253,15 @@ public:
     // Function objects with `region <name>` (not region0): the host of that
     // region, or null when the solver has no such region (refused).
     virtual Host* regionHost(const std::string& /*region*/) { return nullptr; }
-    // Where postProcessing tables go: <case>/postProcessing, and
-    // <case>/postProcessing/<region> for another region (v1912 writeFile).
+    // The surface film's region (filmFlux); empty without a film.
+    virtual std::string filmRegionName() const { return {}; }
+    // Where postProcessing tables go: <case>/postProcessing.
     virtual std::string postProcessingDir() const;
+    // The mesh region the function objects of this host work on ("" for
+    // the default region): their tables go to postProcessing/<region>/<name>
+    // (probes: postProcessing/<name>/<region>), their fields to
+    // <time>/<region>/.
+    virtual std::string regionName() const;
 };
 
 // A region's view for function objects (v1912 `region <name>`): the
@@ -251,13 +277,16 @@ public:
         const fv::FvSchemes* schemes = nullptr;
         std::function<const fv::volScalarField*(const std::string&)> scalar;
         std::function<const fv::volVectorField*(const std::string&)> vector;
+        // The region's case (its zones, constant/<region>); the primary's
+        // when null.
+        const io::Case* cs = nullptr;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
     // tables (the others still refuse a region).
     static bool supports(const std::string& type);
 
-    const io::Case& caseRef() const override { return p_.caseRef(); }
+    const io::Case& caseRef() const override { return r_.cs ? *r_.cs : p_.caseRef(); }
     const fv::FvContext& context() const override { return *r_.context; }
     const PolyMesh& polyMesh() const override { return *r_.mesh; }
     const fv::FvSchemes& schemes() const override { return *r_.schemes; }
@@ -296,7 +325,8 @@ public:
         const override {
         return p_.solverPerformance();
     }
-    std::string postProcessingDir() const override { return p_.postProcessingDir() + "/" + r_.name; }
+    std::string postProcessingDir() const override { return p_.postProcessingDir(); }
+    std::string regionName() const override { return r_.name; }
 
 private:
     std::runtime_error unavailable(const std::string& what) const {
@@ -344,6 +374,8 @@ public:
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
+    // The function object's own writePrecision (OpenFOAM writeFile).
+    void setPrecision(int p) { precision_ = std::max(1, p); }
 
     void header(const std::string& text);                            // "# Force"
     void headerValue(const std::string& key, const std::string& v);  // "# CofR        : (...)"
@@ -375,6 +407,10 @@ public:
     virtual void write() {}
     // Called once after the last time step.
     virtual void end() {}
+    // OpenFOAM 13 also executes and writes a function object once at the
+    // start (functionObject::executeAtStart, default yes): the types that
+    // follow that rule in VelaCFD (coded) return true.
+    virtual bool foundationExecuteAtStart() const { return false; }
     // Called after every completed time step, once all objects have
     // executed and written (old-time levels of ddt).
     virtual void afterStep() {}
@@ -411,7 +447,14 @@ public:
 protected:
     // Indices of the mesh patches selected by `patches` (names, regular
     // expressions or patch groups). Throws if an entry matches nothing.
-    std::vector<label> selectPatches(const std::vector<std::string>& names) const;
+    // warnMissing: a name matching no patch is OpenFOAM v2412's
+    // polyBoundaryMesh::patchSet warning in the log, not an error.
+    // missing: when given, names matching no patch are collected there
+    // (no warning, no error).
+    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false,
+                                     std::vector<std::string>* missing = nullptr) const;
+    // Whether any patch of the mesh is in a group.
+    bool anyPatchGroups() const;
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 #include "vela/linalg/solver.hpp"
 
 namespace vela::linalg {
@@ -50,6 +53,68 @@ private:
     Array<scalar> rDinvPos_;
     Array<scalar> diluValues_;
 };
+
+// OpenFOAM's DIC/DILU in natural (face) order: rD[u] -= upper*lower/rD[l]
+// over the faces, then forward and backward substitutions face by face
+// (DILU's forward sweep in neighbour order, OpenFOAM's losort). Strictly
+// sequential: one thread, on the GPU too. Used only to finish solves that
+// the multicolour factorisation cannot converge (SolverControls::
+// gamgFallback); fvSolution names "DIC" and "DILU" select the multicolour
+// one.
+class SequentialDILUPreconditioner final : public Preconditioner {
+public:
+    // `symmetric` (DIC): the forward sweep in face order, as OpenFOAM's DIC;
+    // otherwise (DILU) in neighbour order. Same answer, other round-off.
+    explicit SequentialDILUPreconditioner(bool symmetric) : symmetric_(symmetric) {}
+    void update(const LduMatrix& A) override;
+    void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
+    std::vector<const void*> graphKey() const override;
+    // Public only because it holds a device lambda (nvcc refuses them in
+    // private member functions); not part of the interface.
+    void sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const;
+
+private:
+    const LduMatrix* A_ = nullptr;
+    Array<scalar> rD_;
+    Array<label> losort_;
+    std::uint64_t losortFor_ = 0;
+    bool symmetric_;
+};
+
+// OpenFOAM's DIC/DILU in its natural (face) order, on the host: rD[u] -=
+// upper lower / rD[l] over the faces, then sequential forward and backward
+// substitutions over the faces, as OpenFOAM's DICPreconditioner and
+// DILUPreconditioner do. Opt-in for CPU builds (VELA_NATURAL_DIC=1, see
+// docs/numerics.md): it converges like OpenFOAM's (on structured meshes
+// the multicolour order is red-black, which takes up to ~4x the PCG
+// iterations), but every sweep is serial.
+class NaturalDILUPreconditioner final : public Preconditioner {
+public:
+    void update(const LduMatrix& A) override;
+    void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
+    bool deviceResident() const override { return false; }
+
+    // Whether the natural order is available for A: a host backend, and
+    // faces ordered as OpenFOAM's (lower < upper, lower addresses
+    // non-decreasing), so that every value a sweep reads is final.
+    static bool usable(const LduMatrix& A);
+
+private:
+    void sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower, const scalar* upper) const;
+    const LduMatrix* A_ = nullptr;
+    std::vector<scalar> rD_;
+    // A matrix whose faces are not in that order (checked once per
+    // addressing) gets the multicolour factorisation instead.
+    std::uint64_t checkedId_ = 0;
+    bool natural_ = false;
+    MulticolorDILUPreconditioner fallback_;
+};
+
+// VELA_NATURAL_DIC set (and not 0): DIC/DILU use NaturalDILUPreconditioner
+// where it is usable.
+bool naturalDICRequested();
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).
 // forward: colours ascending; backward: descending.

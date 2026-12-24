@@ -110,6 +110,7 @@ public:
     // `strict` makes report() throw if any ignored or loud unread notice
     // exists.
     void setShowAll(bool all) { showAll_ = all; }
+    bool showAll() const { return showAll_; }
     void setStrict(bool strict) { strict_ = strict; }
     bool strict() const { return strict_; }
     // Flushes `log`, prints new notices to stderr, and in strict mode throws
@@ -152,6 +153,6 @@ Notices& notices();
 bool knownLibraries(const Entry& libs);
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false,
-                      bool refiningMesh = false, bool interfaceTracking = false);
+                      bool refiningMesh = false, bool interfaceTracking = false, bool meshToMesh = false);
 
 }  // namespace vela::io

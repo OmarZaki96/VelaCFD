@@ -10,11 +10,21 @@
 #            2; }`, adjustTimeStep (OpenFOAM 13's deltaTFactor rule and the
 #            Courant number of the previous step's fluxes), 6 steps;
 #   viscous  a laminar Sutherland gas over a no-slip wall (OpenFOAM 13's
-#            viscous stress and heat flux forms), 4 steps.
-# Both start with fields that change at the first step, where OpenFOAM 13
+#            viscous stress and heat flux forms), 4 steps;
+#   lts      the viscous channel with local time stepping (localEuler, the
+#            PIMPLE maxCo/maxDeltaT/rDeltaTSmoothingCoeff controls) and a
+#            rarefied-gas wall (maxwellSlipU with thermal creep and
+#            curvature, smoluchowskiJumpT), 4 iterations.
+#   moving   a laminar gas in an axisymmetric wedge pushed by a piston wall
+#            (velocityComponentLaplacian mover; OpenFOAM 13 keeps a moving
+#            wall's values on a move, relaxes UEqn and EEqn at factor 1 and
+#            sizes the time step from the fluxes before the move), with the
+#            meshToMesh topology changer swapping to a finer mesh
+#            (constant/meshes/1e-07) after 12 steps, 25 steps.
+# All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
-# 1.5e-6 (viscous).
+# 1.5e-6 (viscous, lts), piston speed 100 -> 101 (moving).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -31,7 +41,10 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationShockFluid"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous}
+# moving: the piston's compression waves grow round-off (1e-13 at step 3)
+# through the limiters to 3e-9 by the end.
+TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts moving}
 NAMES="U p T rho"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
@@ -50,13 +63,135 @@ field() {  # file class dims internal boundary...
     } > "$f"
 }
 
+wedgeMesh() {  # file x0 nx: a 5 degree wedge, y 1e-4..6e-4, x x0..1e-3
+    local f=$1 x0=$2 nx=$3
+    { header dictionary blockMeshDict
+      cat <<EOF2
+convertToMeters 1;
+c 0.99904822158185780;
+s 0.04361938736533600;
+vertices
+(
+    ($x0 #calc "1e-4*\$c" #calc "-1e-4*\$s") (1e-3 #calc "1e-4*\$c" #calc "-1e-4*\$s")
+    (1e-3 #calc "6e-4*\$c" #calc "-6e-4*\$s") ($x0 #calc "6e-4*\$c" #calc "-6e-4*\$s")
+    ($x0 #calc "1e-4*\$c" #calc "1e-4*\$s") (1e-3 #calc "1e-4*\$c" #calc "1e-4*\$s")
+    (1e-3 #calc "6e-4*\$c" #calc "6e-4*\$s") ($x0 #calc "6e-4*\$c" #calc "6e-4*\$s")
+);
+blocks ( hex (0 1 2 3 4 5 6 7) ($nx 10 1) simpleGrading (1 1 1) );
+boundary
+(
+    piston { type wall; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((2 6 5 1)); }
+    top { type wall; faces ((3 7 6 2)); }
+    bottom { type wall; faces ((1 5 4 0)); }
+    front { type wedge; faces ((4 5 6 7)); }
+    back { type wedge; faces ((0 3 2 1)); }
+);
+EOF2
+    } > "$f"
+}
+
+mfield() {  # file class dims internal piston outlet top bottom
+    { header "$2" "$(basename "$1")"
+      printf 'dimensions %s;\ninternalField %s;\nboundaryField\n{\n' "$3" "$4"
+      printf '    piston { %s }\n    outlet { %s }\n    top { %s }\n    bottom { %s }\n' "$5" "$6" "$7" "$8"
+      printf '    front { type wedge; }\n    back { type wedge; }\n}\n'
+    } > "$1"
+}
+
+setUpMoving() {  # dir piston-speed
+    local c=$1 up=$2
+    wedgeMesh "$c/system/blockMeshDict" 0 20
+    mkdir -p "$c/system/meshes/1e-07"
+    wedgeMesh "$c/system/meshes/1e-07/blockMeshDict" 1e-05 24
+    { header dictionary controlDict
+      cat <<EOF2
+solver shockFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime 2e-07; deltaT 1e-08;
+writeControl adjustableRunTime; writeInterval 2e-07; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 8; runTimeModifiable false; adjustTimeStep yes; maxCo 0.2;
+EOF2
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF2'
+fluxScheme Kurganov;
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; reconstruct(rho) vanLeer; reconstruct(U) vanLeerV; reconstruct(T) vanLeer; }
+snGradSchemes { default corrected; }
+EOF2
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF2'
+solvers
+{
+    "(rho|rhoU|rhoE).*" { solver diagonal; }
+    "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "cellMotionUx.*" { solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; }
+relaxationFactors { equations { ".*" 1; } }
+EOF2
+    } > "$c/system/fvSolution"
+    { header dictionary dynamicMeshDict
+      cat <<'EOF2'
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver velocityComponentLaplacian;
+    component x;
+    diffusivity directional (1 200 0);
+}
+topoChanger
+{
+    type meshToMesh;
+    libs ("libmeshToMeshTopoChanger.so");
+    times (1e-7);
+    timeDelta 1e-9;
+}
+EOF2
+    } > "$c/constant/dynamicMeshDict"
+    { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/momentumTransport"
+    { header dictionary physicalProperties
+      printf 'thermoType\n{\n    type hePsiThermo;\n    mixture pureMixture;\n'
+      printf '    transport const;\n    thermo hConst;\n    equationOfState perfectGas;\n    specie specie;\n'
+      printf '    energy sensibleInternalEnergy;\n}\nmixture\n{\n    specie { molWeight 28.9; }\n'
+      printf '    thermodynamics { Cp 1007; hf 0; }\n    transport { mu 1e-3; Pr 0.7; }\n}\n'
+    } > "$c/constant/physicalProperties"
+    mfield "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type movingWallVelocity; value uniform (0 0 0);' \
+        'type zeroGradient;' 'type noSlip;' 'type noSlip;'
+    mfield "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' 'type zeroGradient;' \
+        'type fixedValue; value uniform 100000;' 'type zeroGradient;' 'type zeroGradient;'
+    mfield "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' 'type zeroGradient;' \
+        'type fixedValue; value uniform 300;' 'type zeroGradient;' 'type fixedValue; value uniform 320;'
+    { header pointScalarField pointMotionUx
+      printf 'dimensions [0 1 -1 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n'
+      printf '    piston { type uniformFixedValue; uniformValue constant %s; }\n' "$up"
+      printf '    outlet { type uniformFixedValue; uniformValue constant 0; }\n'
+      printf '    top { type slip; }\n    bottom { type slip; }\n'
+      printf '    front { type wedge; }\n    back { type wedge; }\n}\n'
+    } > "$c/0/pointMotionUx"
+}
+
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    local L H nx ny dt end adjust nOuter bottom
+    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple=""
+    if [ "$k" = moving ]; then
+        setUpMoving "$c" "${ctl:-100}"
+        return
+    fi
     if [ "$k" = oblique ]; then
         L=4.1; H=1; nx=30; ny=15; dt=0.0025; end=0.02; adjust="adjustTimeStep yes; maxCo 0.1;"; nOuter=2
         bottom="symmetryPlane"
+    elif [ "$k" = lts ]; then
+        L=1e-3; H=5e-4; nx=30; ny=15; dt=1; end=4; adjust="adjustTimeStep no;"; nOuter=1
+        bottom="wall"; ddt=localEuler; pimple="maxCo 0.4; maxDeltaT 1e-6; rDeltaTSmoothingCoeff 0.05;"
     else
         L=1e-3; H=5e-4; nx=30; ny=15; dt=1e-9; end=4e-9; adjust="adjustTimeStep no;"; nOuter=1
         bottom="wall"
@@ -86,9 +221,9 @@ timeFormat general; timePrecision 8; runTimeModifiable false; $adjust
 EOF2
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
-      cat <<'EOF2'
+      cat <<EOF2
 fluxScheme Kurganov;
-ddtSchemes { default Euler; }
+ddtSchemes { default $ddt; }
 gradSchemes { default Gauss linear; }
 divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
@@ -104,7 +239,7 @@ solvers
     "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-PIMPLE { nOuterCorrectors $nOuter; }
+PIMPLE { nOuterCorrectors $nOuter; $pimple }
 EOF2
     } > "$c/system/fvSolution"
     { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/momentumTransport"
@@ -117,7 +252,8 @@ EOF2
       else
           printf '    transport sutherland;\n    thermo hConst;\n    equationOfState perfectGas;\n    specie specie;\n'
           printf '    energy sensibleInternalEnergy;\n}\nmixture\n{\n    specie { molWeight 28.96; }\n'
-          printf '    thermodynamics { Cp 1004.5; hf 0; }\n    transport { As %s; Ts 110.4; }\n}\n' "${ctl:-1.458e-06}"
+          printf '    thermodynamics { Cp 1004.5; hf 0; }\n    transport { As %s; Ts 110.4; Pr 0.72; }\n}\n' \
+              "${ctl:-1.458e-06}"
       fi
     } > "$c/constant/physicalProperties"
     if [ "$k" = oblique ]; then
@@ -134,14 +270,35 @@ EOF2
         field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (600 0 0)' \
             'top { type fixedValue; value uniform (560 -40 0); }' \
             'inlet { type fixedValue; value uniform (600 0 0); }' 'outlet { type zeroGradient; }' \
-            'bottom { type noSlip; }'
+            "$(if [ "$k" = lts ]; then
+                echo 'bottom { type maxwellSlipU; accommodationCoeff 0.85; Uwall uniform (0 0 0);' \
+                    'thermalCreep on; curvature on; value uniform (600 0 0); }'
+            else echo 'bottom { type noSlip; }'; fi)"
         field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000' 'top { type zeroGradient; }' \
             'inlet { type fixedValue; value uniform 100000; }' 'outlet { type zeroGradient; }' \
             'bottom { type zeroGradient; }'
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' 'top { type fixedValue; value uniform 330; }' \
             'inlet { type fixedValue; value uniform 300; }' 'outlet { type zeroGradient; }' \
-            'bottom { type fixedValue; value uniform 350; }'
+            "$(if [ "$k" = lts ]; then
+                echo 'bottom { type smoluchowskiJumpT; accommodationCoeff 0.85; Twall uniform 350;' \
+                    'gamma 1.4; value uniform 300; }'
+            else echo 'bottom { type fixedValue; value uniform 350; }'; fi)"
     fi
+}
+
+meshes() {  # blockMesh command: the meshToMesh meshes of system/meshes/<time>
+    local t d
+    [ -d system/meshes ] || return 0
+    for t in $(ls system/meshes); do
+        if [ "$1" = blockMesh ]; then
+            blockMesh -mesh "$t" > "log.blockMesh.$t" 2>&1 || return 1
+        else  # VelaCFD: in a case of its own
+            d=meshes-$t
+            rm -rf "$d"; mkdir -p "$d/system" constant/meshes/"$t"
+            cp "system/meshes/$t/blockMeshDict" system/controlDict "$d/system/"
+            "$@" -case "$d" > "log.blockMesh.$t" 2>&1 && mv "$d/constant/polyMesh" "constant/meshes/$t/" || return 1
+        fi
+    done
 }
 
 lastTime() { (cd "$1" && ls -d [0-9]* | sort -g | tail -1); }
@@ -150,12 +307,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for k in $CASES; do
         rm -rf "${REF:?}/$k"; mkdir -p "$REF/$k"
         setUp "$WORK/ref-$k" "$k"
-        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && meshes blockMesh &&
+            foamRun > log.foamRun 2>&1) ||
             { tail -20 "$WORK/ref-$k/log.foamRun"; echo "OpenFOAM failed ($k)"; exit 1; }
         e=$(lastTime "$WORK/ref-$k")
         echo "$e" > "$REF/$k/time"
         for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$k/$e/$f" > "$REF/$k/$f.gz"; done
         gzip -9 -n -c "$WORK/ref-$k/constant/polyMesh/points" > "$REF/$k/points.gz"
+        [ "$k" != moving ] || gzip -9 -n -c "$WORK/ref-$k/constant/meshes/1e-07/polyMesh/points" > "$REF/$k/points-1e-07.gz"
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
@@ -163,7 +322,9 @@ fi
 
 runVela() {  # dir case
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
-        gunzip -c "$REF/$2/points.gz" > constant/polyMesh/points && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        gunzip -c "$REF/$2/points.gz" > constant/polyMesh/points && meshes "$BUILD/vela" blockMesh &&
+        { [ "$2" != moving ] || gunzip -c "$REF/$2/points-1e-07.gz" > constant/meshes/1e-07/polyMesh/points; } &&
+        "$BUILD/vela" -strict > log.vela 2>&1) ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
 
@@ -177,16 +338,19 @@ for k in $CASES; do
     runVela "$WORK/case-$k" "$k"
     [ "$(lastTime "$WORK/case-$k")" = "$e" ] || { echo "FAIL $k: last time $(lastTime "$WORK/case-$k"), OpenFOAM 13 $e"; fail=1; continue; }
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$WORK/case-$k/$e" "$r" "$TOL" $NAMES; then
+    tol=$TOL
+    [ "$k" != moving ] || tol=$TOL_MOVING
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/case-$k/$e" "$r" "$tol" $NAMES; then
         echo "PASS $k"
     else
         echo "FAIL $k"; fail=1
     fi
-    if [ "$k" = oblique ]; then ctl=1.26; else ctl=1.5e-06; fi
+    case $k in oblique) ctl=1.26 ;; viscous) ctl=1.5e-06 ;; *) ctl=101 ;; esac
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$WORK/control-$k/$e" "$r" "$TOL" $NAMES > "$WORK/control-$k/compare.log" 2>&1; then
+    if python3 "$FIELDS" "$WORK/control-$k/$e" "$r" "$tol" $NAMES > "$WORK/control-$k/compare.log" 2>&1; then
         cat "$WORK/control-$k/compare.log"
         echo "must-fail control PASSED ($k): the comparison cannot see the change"; fail=1
     else

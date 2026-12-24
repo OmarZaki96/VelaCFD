@@ -9,7 +9,7 @@ either reported as a notice (*ignored*, *approximated*, *unread*) or stops
 the run with a named `unsupported [...]` error, never skipped silently: see
 [Migrating from OpenFOAM](migrating-from-openfoam.md#what-happens-with-unsupported-settings).
 
-**Coverage of OpenFOAM v1912:** 102 of its 103 solver applications and 154 of its 158 utilities.
+**Coverage of OpenFOAM v1912:** 103 of its 103 solver applications and 154 of its 158 utilities.
 
 ## Applications
 
@@ -20,7 +20,7 @@ fields (`tests/`).
 
 | Application | What it solves | Validation against OpenFOAM |
 |---|---|---|
-| `acousticFoam` | acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412) | [`solvers/acoustic_foam_validation.sh`](../tests/solvers/acoustic_foam_validation.sh) |
+| `acousticFoam` | acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412) | [`finiteArea/vibration_shell_validation.sh`](../tests/finiteArea/vibration_shell_validation.sh), [`solvers/acoustic_foam_validation.sh`](../tests/solvers/acoustic_foam_validation.sh) |
 | `adjointOptimisationFoam` | adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities | [`adjoint/adjoint_multipoint_validation.sh`](../tests/adjoint/adjoint_multipoint_validation.sh), [`adjoint/adjoint_optimisation_validation.sh`](../tests/adjoint/adjoint_optimisation_validation.sh), [`adjoint/adjoint_parallel_validation.sh`](../tests/adjoint/adjoint_parallel_validation.sh) and 4 more |
 | `adjointShapeOptimizationFoam` | steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha) | [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `boundaryFoam` | steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar) | [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh), [`solvers/les_tutorials_validation.sh`](../tests/solvers/les_tutorials_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
@@ -28,6 +28,7 @@ fields (`tests/`).
 | `buoyantBoussinesqSimpleFoam` | steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES) | [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh) |
 | `buoyantPimpleFoam` | transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`functionObjects/hydrostatic_validation.sh`](../tests/functionObjects/hydrostatic_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 6 more |
 | `buoyantSimpleFoam` | steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`heatTransfer/solar_validation.sh`](../tests/heatTransfer/solar_validation.sh) and 3 more |
+| `cavitatingDyMFoam` | cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh) | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `cavitatingFoam` | transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `chemFoam` | single-cell chemistry at constant pressure or volume (initialConditions) | [`combustion/chem_validation.sh`](../tests/combustion/chem_validation.sh) |
 | `chtMultiRegionFoam` | transient multi-region conjugate heat transfer (solid regions) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`cht/foundation_multi_run_validation.sh`](../tests/cht/foundation_multi_run_validation.sh), [`solvers/solid_foam_validation.sh`](../tests/solvers/solid_foam_validation.sh) and 1 more |
@@ -62,7 +63,7 @@ fields (`tests/`).
 | `interPhaseChangeDyMFoam` | interPhaseChangeFoam on a moving mesh (dynamicMeshDict motion solvers) | [`multiphase/phase_change_openfoam_validation.sh`](../tests/multiphase/phase_change_openfoam_validation.sh) |
 | `interPhaseChangeFoam` | two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES | [`multiphase/phase_change_openfoam_validation.sh`](../tests/multiphase/phase_change_openfoam_validation.sh) |
 | `isothermalFilm` | transient isothermal liquid film on a film mesh one cell thick (OpenFOAM 13 isothermalFilm module) | [`io/foundation_isothermal_film_validation.sh`](../tests/io/foundation_isothermal_film_validation.sh) |
-| `kinematicParcelFoam` | transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412) | [`lagrangian/kinematic_parcel_validation.sh`](../tests/lagrangian/kinematic_parcel_validation.sh), [`lagrangian/particle_drag_v2412_validation.sh`](../tests/lagrangian/particle_drag_v2412_validation.sh) |
+| `kinematicParcelFoam` | transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412) | [`lagrangian/kinematic_parcel_validation.sh`](../tests/lagrangian/kinematic_parcel_validation.sh), [`lagrangian/moving_injector_v2412_validation.sh`](../tests/lagrangian/moving_injector_v2412_validation.sh), [`lagrangian/particle_drag_v2412_validation.sh`](../tests/lagrangian/particle_drag_v2412_validation.sh) |
 | `laplacianFoam` | diffusion (Laplace equation) of a scalar T | [`parallel/multi_world_validation.sh`](../tests/parallel/multi_world_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `liquidFilmFoam` | finite-area thin liquid film driven by gravity and surface tension | [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh) |
 | `magneticFoam` | magnetic field of permanent magnets (one potential solve) | [`electromagnetics/em_validation.sh`](../tests/electromagnetics/em_validation.sh) |
@@ -135,7 +136,7 @@ fields (`tests/`).
 | `XiEngineFoam` | XiFoam (premixed combustion) in an engine on a layered piston mesh | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`lagrangian/engine_validation.sh`](../tests/lagrangian/engine_validation.sh) |
 | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo) | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`combustion/xi_validation.sh`](../tests/combustion/xi_validation.sh), [`io/foundation_xifluid_validation.sh`](../tests/io/foundation_xifluid_validation.sh) |
 
-### OpenFOAM v1912 solvers not supported yet (1)
+### OpenFOAM v1912 solvers not supported yet (0)
 
 A case naming one of these stops with `unsupported [application]`. Many are
 variants (`*DyMFoam`) or rarely used; the [roadmap](roadmap.md) says what
@@ -143,7 +144,6 @@ is planned.
 
 | | | | |
 |---|---|---|---|
-| `cavitatingDyMFoam` |  |  |  |
 
 ## Utilities
 
@@ -220,7 +220,7 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `lumpedPointForces` | lumped point motion: the forces on each point | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
 | `lumpedPointMovement` | lumped point motion: the response file or slave mode | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
 | `lumpedPointZones` | lumped point motion: the zones of each point (constant/lumpedPointMovement) | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
-| `makeFaMesh` | finite-area mesh (constant/faMesh) from system/faMeshDefinition | [`finiteArea/film_shell_validation.sh`](../tests/finiteArea/film_shell_validation.sh), [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh), [`solvers/interface_surfactant_validation.sh`](../tests/solvers/interface_surfactant_validation.sh) and 1 more |
+| `makeFaMesh` | finite-area mesh (constant/faMesh) from system/faMeshDefinition | [`finiteArea/film_shell_validation.sh`](../tests/finiteArea/film_shell_validation.sh), [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh), [`finiteArea/vibration_shell_validation.sh`](../tests/finiteArea/vibration_shell_validation.sh) and 2 more |
 | `mapFields` | map the fields of another case onto this case's mesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `mapFieldsPar` | map fields conservatively (overlap volumes and areas) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `mdInitialise` | fill an mdFoam case with molecules (system/mdInitialiseDict) | [`lagrangian/md_validation.sh`](../tests/lagrangian/md_validation.sh) |
@@ -325,7 +325,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 ## Boundary conditions
 
-181 types. Patch field types (`type` in `0/` files). An unknown type stops the run with the list of supported ones. See [numerics.md](numerics.md#boundary-conditions).
+182 types. Patch field types (`type` in `0/` files). An unknown type stops the run with the list of supported ones. See [numerics.md](numerics.md#boundary-conditions).
 
 | Type | Notes |
 |---|---|
@@ -362,7 +362,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |
 | `externalTemperature` | OpenFOAM Foundation multi-region cases |
-| `externalWallHeatFluxTemperature` | multi-region cases |
+| `externalWallHeatFluxTemperature` | multi-region cases; in single-region compressible solvers `mode` power, flux or coefficient (with layers), `kappaMethod fluidThermo`, no `qr`, `emissivity` or `relaxation` |
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |
@@ -503,7 +503,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `variableHeightFlowRate` |  |
 | `variableHeightFlowRateInletVelocity` |  |
 | `velocityFilmShell` | OpenFOAM v2412 kinematicThinFilm |
-| `vibrationShell` | OpenFOAM v2412 KirchhoffShell plate (acousticFoam), externalFileSource |
+| `vibrationShell` | OpenFOAM v2412 KirchhoffShell |
 | `wallHeatTransfer` |  |
 | `waveAlpha` | interFoam family; constant/waveProperties |
 | `waveSurfacePressure` | potentialFreeSurfaceFoam |
@@ -569,7 +569,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 ## Function objects
 
-108 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
+110 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
 
 | | | |
 |---|---|---|
@@ -579,36 +579,39 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `continuityError` | `CourantNo` | `Curle` |
 | `cylindrical` | `dataCloud` | `ddt` |
 | `ddt2` | `derivedFields` | `DESModelRegions` |
-| `div` | `dsmcFields` | `energySpectrum` |
-| `energyTransport` | `ensightWrite` | `enstrophy` |
-| `externalCoupled` | `extractEulerianParticles` | `fieldAverage` |
-| `fieldCoordinateSystemTransform` | `fieldExtents` | `fieldMinMax` |
-| `fieldValueDelta` | `flowType` | `flux` |
-| `fluxSummary` | `forceCoeffs` | `forces` |
-| `grad` | `heatTransferCoeff` | `histogram` |
-| `hydrostaticPressure` | `icoUncoupledKinematicCloud` | `Lambda2` |
-| `lambVector` | `limitFields` | `MachNo` |
-| `mag` | `magSqr` | `mapFields` |
-| `momentum` | `multiFieldValue` | `nearWallFields` |
-| `particleDistribution` | `patchProbes` | `PecletNo` |
-| `phaseForces` | `pointHistory` | `pressure` |
-| `probes` | `processorField` | `proudmanAcousticPower` |
-| `psiReactionThermoMoleFractions` | `psiSpecieReactionRates` | `Q` |
-| `randomise` | `readFields` | `reference` |
-| `regionSizeDistribution` | `removeRegisteredObject` | `residuals` |
-| `rhoReactionThermoMoleFractions` | `rhoSpecieReactionRates` | `runTimeControl` |
-| `scalarTransport` | `setFlow` | `sets` |
-| `setTimeStep` | `sixDoFRigidBodyState` | `sizeDistribution` |
-| `solverInfo` | `stabilityBlendingFactor` | `streamFunction` |
-| `streamLine` | `subtract` | `surfaceDistance` |
-| `surfaceFieldValue` | `surfaceInterpolate` | `surfaces` |
-| `systemCall` | `thermoCoupleProbes` | `timeActivatedFileUpdate` |
-| `timeInfo` | `turbulenceFields` | `valueAverage` |
-| `volFieldValue` | `vorticity` | `vtkCloud` |
-| `vtkWrite` | `wallBoundedStreamLine` | `wallHeatFlux` |
-| `wallShearStress` | `writeCellCentres` | `writeCellVolumes` |
-| `writeDictionary` | `writeFreeSurface` | `writeObjects` |
-| `XiReactionRate` | `yPlus` | `zeroGradient` |
+| `div` | `dsmcFields` | `electricPotential` |
+| `energySpectrum` | `energyTransport` | `ensightWrite` |
+| `enstrophy` | `externalCoupled` | `extractEulerianParticles` |
+| `fieldAverage` | `fieldCoordinateSystemTransform` | `fieldExtents` |
+| `fieldMinMax` | `fieldValueDelta` | `flowType` |
+| `flux` | `fluxSummary` | `forceCoeffs` |
+| `forces` | `grad` | `graphFunctionObject` |
+| `heatTransferCoeff` | `histogram` | `hydrostaticPressure` |
+| `icoUncoupledKinematicCloud` | `Lambda2` | `lambVector` |
+| `limitFields` | `MachNo` | `mag` |
+| `magSqr` | `mapFields` | `momentum` |
+| `multiFieldValue` | `nearWallFields` | `particleDistribution` |
+| `patchProbes` | `PecletNo` | `phaseForces` |
+| `pointHistory` | `pressure` | `probes` |
+| `processorField` | `proudmanAcousticPower` | `psiReactionThermoMoleFractions` |
+| `psiSpecieReactionRates` | `Q` | `randomise` |
+| `readFields` | `reference` | `regionSizeDistribution` |
+| `removeRegisteredObject` | `residuals` | `rhoReactionThermoMoleFractions` |
+| `rhoSpecieReactionRates` | `runTimeControl` | `scalarTransport` |
+| `setFlow` | `sets` | `setTimeStep` |
+| `sixDoFRigidBodyState` | `sizeDistribution` | `solverInfo` |
+| `stabilityBlendingFactor` | `streamFunction` | `streamLine` |
+| `subtract` | `surfaceDistance` | `surfaceFieldValue` |
+| `surfaceInterpolate` | `surfaces` | `systemCall` |
+| `thermoCoupleProbes` | `timeActivatedFileUpdate` | `timeInfo` |
+| `turbulenceFields` | `valueAverage` | `volFieldValue` |
+| `vorticity` | `vtkCloud` | `vtkWrite` |
+| `wallBoundedStreamLine` | `wallHeatFlux` | `wallShearStress` |
+| `writeCellCentres` | `writeCellVolumes` | `writeDictionary` |
+| `writeFreeSurface` | `writeObjects` | `XiReactionRate` |
+| `yPlus` | `zeroGradient` |  |
+
+Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but VelaCFD does not render these images and says so in the log; ParaView can make them from the written results.
 
 ## Discretisation schemes
 
@@ -617,7 +620,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | Dictionary | Supported |
 |---|---|
 | ddtSchemes | steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam) |
-| gradSchemes | Gauss linear, Gauss pointLinear, leastSquares, cellLimited/cellMDLimited <grad> <k> |
+| gradSchemes | Gauss linear, Gauss pointLinear, leastSquares, iterativeGauss <interp> <n>, cellLimited/cellMDLimited/faceLimited/faceMDLimited <grad> <k> |
 | divSchemes | [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod) |
 | laplacianSchemes | Gauss linear <snGrad> |
 | snGradSchemes | corrected, uncorrected, orthogonal, limited [corrected] <k> |
@@ -627,6 +630,6 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 `fvSolution` solvers. See [numerics.md](numerics.md#linear-solvers-fvsolution).
 
-- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG
+- PCG (PPCG, PPCR as PCG), PBiCGStab, PBiCG (as PBiCGStab across cyclic or processor interfaces), smoothSolver, GAMG
 - preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG
 - smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)

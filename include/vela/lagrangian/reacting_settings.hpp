@@ -77,7 +77,12 @@ struct ReactingSettings {
     CloudKind kind = CloudKind::kinematic;
     // constantProperties
     double T0 = 0, Cp0 = 0, TMin = 200, TMax = 5000, pMin = 1000, minParcelMass = 1e-15;
+    // OpenFOAM 13 thermoCloud: the parcels' Cp after each step (negative:
+    // Cp kept, v1912).
+    double thermoCp13 = -1;
     bool constantVolume = false;
+    // volumeUpdateMethod updateRhoAndVol (OpenFOAM v2412).
+    bool updateRhoAndVol = false;
     int integT = 0;  // integrationSchemes T: 0 Euler, 1 analytical
     // heatTransferModel
     bool heatTransfer = false, bird = false;

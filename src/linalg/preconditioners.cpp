@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/preconditioners.hpp"
 
+#include <cstdlib>
+#include <string>
+
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -197,6 +200,137 @@ void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scala
             pt[c] = px[c] + omega * (pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
         });
     copy(x, tmp);
+}
+
+// ------------------------------------------- sequential DIC/DILU (OpenFOAM)
+void SequentialDILUPreconditioner::update(const LduMatrix& A) {
+    A_ = &A;
+    const label n = A.nCells();
+    const label nf = A.addressing().nFaces();
+    if (rD_.size() != n) rD_ = Array<scalar>(n);
+    if (losortFor_ != A.addressing().id() || losort_.size() != nf) {
+        // Faces by neighbour, ties in face order (OpenFOAM's losort).
+        const std::vector<label>& up = A.addressing().hostUpper();
+        std::vector<label> count(static_cast<std::size_t>(n) + 1, 0), order(static_cast<std::size_t>(nf));
+        for (label f = 0; f < nf; ++f) ++count[static_cast<std::size_t>(up[f]) + 1];
+        for (label c = 0; c < n; ++c) count[c + 1] += count[c];
+        for (label f = 0; f < nf; ++f) order[static_cast<std::size_t>(count[up[f]]++)] = f;
+        losort_.assign(order);
+        losortFor_ = A.addressing().id();
+    }
+    const LduMatrixView M = A.view();
+    scalar* rD = rD_.data();
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            for (label c = 0; c < M.addr.nCells; ++c) rD[c] = M.diag[c];
+            for (label f = 0; f < M.addr.nFaces; ++f) {
+                const label l = M.addr.lowerAddr[f], u = M.addr.upperAddr[f];
+                rD[u] -= M.upper[f] * M.lower[f] / rD[l];
+            }
+            for (label c = 0; c < M.addr.nCells; ++c) rD[c] = scalar(1) / rD[c];
+        });
+}
+
+void SequentialDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const {
+    const LduMatrixView M = A_->view();
+    const scalar* rD = rD_.data();
+    const label* lo = losort_.data();
+    scalar* pw = w.data();
+    const scalar* pr = r.data();
+    // OpenFOAM's orders: DILU forward in neighbour (losort) order with the
+    // lower coefficients, backward in reverse face order with the upper
+    // ones; transposed, forward in face order with the upper ones and
+    // backward in reverse neighbour order with the lower ones. DIC: both
+    // in face order.
+    const scalar* fwd = transposed ? M.upper : M.lower;
+    const scalar* bwd = transposed ? M.lower : M.upper;
+    const bool fwdLosort = !symmetric_ && !transposed;
+    const bool bwdLosort = !symmetric_ && transposed;
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            for (label c = 0; c < M.addr.nCells; ++c) pw[c] = rD[c] * pr[c];
+            for (label k = 0; k < M.addr.nFaces; ++k) {
+                const label f = fwdLosort ? lo[k] : k;
+                const label u = M.addr.upperAddr[f];
+                pw[u] -= rD[u] * fwd[f] * pw[M.addr.lowerAddr[f]];
+            }
+            for (label k = M.addr.nFaces - 1; k >= 0; --k) {
+                const label f = bwdLosort ? lo[k] : k;
+                const label l = M.addr.lowerAddr[f];
+                pw[l] -= rD[l] * bwd[f] * pw[M.addr.upperAddr[f]];
+            }
+        });
+}
+
+void SequentialDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, false); }
+void SequentialDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, true); }
+
+std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
+    const LduMatrixView M = A_->view();
+    return {this, rD_.data(), losort_.data(), &A_->addressing(), M.diag, M.upper, M.lower};
+}
+
+bool naturalDICRequested() {
+    const char* e = std::getenv("VELA_NATURAL_DIC");
+    return e && *e && std::string(e) != "0";
+}
+
+bool NaturalDILUPreconditioner::usable(const LduMatrix& A) {
+#if defined(VELA_ENABLE_CUDA)
+    (void)A;
+    return false;
+#else
+    const auto& l = A.addressing().hostLower();
+    const auto& u = A.addressing().hostUpper();
+    for (std::size_t f = 0; f < l.size(); ++f)
+        if (!(l[f] < u[f]) || (f > 0 && l[f] < l[f - 1])) return false;
+    return true;
+#endif
+}
+
+void NaturalDILUPreconditioner::update(const LduMatrix& A) {
+    A_ = &A;
+    if (checkedId_ != A.addressing().id()) {
+        checkedId_ = A.addressing().id();
+        natural_ = usable(A);
+    }
+    if (!natural_) {
+        fallback_.update(A);
+        return;
+    }
+    const label n = A.nCells();
+    const auto& l = A.addressing().hostLower();
+    const auto& u = A.addressing().hostUpper();
+    const scalar* d = A.diag().data();
+    const scalar* up = A.upper().data();
+    const scalar* lo = A.lower().data();
+    rD_.assign(d, d + n);
+    for (std::size_t f = 0; f < l.size(); ++f) rD_[u[f]] -= up[f] * lo[f] / rD_[l[f]];
+    for (label c = 0; c < n; ++c) rD_[c] = scalar(1) / rD_[c];
+}
+
+void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower,
+                                      const scalar* upper) const {
+    const label n = A_->nCells();
+    const auto& l = A_->addressing().hostLower();
+    const auto& u = A_->addressing().hostUpper();
+    scalar* W = w.data();
+    const scalar* R = r.data();
+    const scalar* rD = rD_.data();
+    for (label c = 0; c < n; ++c) W[c] = rD[c] * R[c];
+    const std::size_t nf = l.size();
+    for (std::size_t f = 0; f < nf; ++f) W[u[f]] -= rD[u[f]] * lower[f] * W[l[f]];
+    for (std::size_t f = nf; f-- > 0;) W[l[f]] -= rD[l[f]] * upper[f] * W[u[f]];
+}
+
+void NaturalDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
+    if (!natural_) return fallback_.precondition(w, r);
+    sweep(w, r, A_->lower().data(), A_->upper().data());
+}
+
+void NaturalDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const {
+    if (!natural_) return fallback_.preconditionT(w, r);
+    sweep(w, r, A_->upper().data(), A_->lower().data());
 }
 
 }  // namespace vela::linalg

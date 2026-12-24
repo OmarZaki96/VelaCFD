@@ -361,14 +361,22 @@ FaMatrix<T> famDiv(const EdgeField<double>& phi, AreaField<T>& psi, const std::v
         }
     }
     // fam += edgeIntegrate(flux - phi*euclidianInterpolate): zero for
-    // scalars, the frame rotation's correction for vectors.
+    // scalars, the frame rotation's correction for vectors; for vectors
+    // also fam::div's removal of the explicit divergence's normal part.
     addConvectionCorrection(a, phi, psi, w);
+    // Vectors: the normal part of the explicit divergence is taken off.
+    addNormalConvection(a, phi, psi, w);
     return a;
 }
 void addConvectionCorrection(FaMatrix<double>& a, const EdgeField<double>& phi, AreaField<double>& psi,
                              const std::vector<double>& w);
 void addConvectionCorrection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaField<P3>& psi,
                              const std::vector<double>& w);
+// fam::div's normal-divergence removal (vectors; nothing for scalars).
+void addNormalConvection(FaMatrix<double>& a, const EdgeField<double>& phi, AreaField<double>& psi,
+                         const std::vector<double>& w);
+void addNormalConvection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaField<P3>& psi,
+                         const std::vector<double>& w);
 
 // Gauss laplacian of a scalar field with edge diffusivity `gamma`
 // (nEdges values), corrected for non-orthogonality when `corrected` and

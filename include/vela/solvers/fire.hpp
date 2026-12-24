@@ -36,6 +36,8 @@ struct SingleStepReaction {
     scalar s = 0, stoicRatio = 0, qFuel = 0;
     // Molar weight per specie.
     std::vector<double> W;
+    // The reaction's own (molar) coefficients of its right side.
+    std::vector<double> rhsMolar;
 };
 
 // FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.

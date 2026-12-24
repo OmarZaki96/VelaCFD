@@ -17,6 +17,7 @@
 // The interFoam pieces (alpha transport, interface, surface tension,
 // gravity) are inherited; see docs/multiphase.md.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,11 +38,44 @@ public:
     // isoAlpha or gradAlpha reconstruction, a face velocity Uf for
     // ddtCorr, no contErr p term in the temperature equation). Static
     // meshes, serial.
+    // `region`: a compressibleVoF region of an OpenFOAM 13 foamMultiRun
+    // case, driven by the multi-region solver through the stages below.
     CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false,
-                            bool isoAdvector = false);
+                            bool isoAdvector = false, const std::string& region = {});
     ~CompressibleInterSolver() override;
 
     void step() override;
+
+    // The stages of a time step, in foamMultiRun's order (step() runs them
+    // for each outer corrector): the start of the step, then per outer
+    // corrector the phase fraction and continuity errors (prePredictor),
+    // the momentum predictor, the temperature equation (repeated for
+    // foamMultiRun's nEnergyCorrectors), the pressure correctors and the
+    // turbulence.
+    void beginStepStage();
+    void prePredictorStage(label outer, bool finalIter);
+    void momentumPredictorStage(bool finalIter);
+    void thermophysicalPredictorStage(bool finalIter);
+    void pressureCorrectorStage(bool finalIter);
+    void transportCorrectorStage(bool finalIter);
+    // Called before the temperature equation is assembled (the coupled
+    // walls of a multi-region case).
+    void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // OpenFOAM 13 kappaEff(patchi) on all boundary faces: sum alpha_i
+    // (kappa_i + rho_i Cp_i nut).
+    void kappaEffBoundary(Array<scalar>& out) const;
+    void writeRegionFields() { writeFields(); }
+    // What a foamMultiRun region does not support yet (refused).
+    void refuseInMultiRun(const std::string& region) const;
+    using IncompressibleSolver::regionIncrementTime;
+    fv::volScalarField& temperature() { return *T_; }
+    const io::FieldData& temperatureData() const { return Tdata_; }
+    const thermo::FluidThermo& thermoOf(int phase) const { return phase == 1 ? *thermo1_ : *thermo2_; }
+    // Courant numbers of the flow and the interface (the time-step limits).
+    void courantNumbers(scalar& mean, scalar& co, scalar& alphaMean, scalar& alphaCo) const {
+        courantNumber(mean, co);
+        alphaCourantNumber(alphaMean, alphaCo);
+    }
 
     const fv::volScalarField& T() const { return *T_; }
     const thermo::FluidThermo& thermo1() const { return *thermo1_; }
@@ -169,6 +203,13 @@ private:
     // Face flux of phase 2: phi - alphaPhi1 (time-averaged over sub-cycles).
     Array<scalar> alphaPhi2_;
     long long stepCount_ = 0;
+    // State of the time step's stages.
+    bool stepFirst_ = false;
+    label stepOuter_ = 0, stepNCorr_ = 1;
+    bool stepMomentumPredictor_ = true, stepTurbFinalOnly_ = true, stepCorrectPhi_ = false, stepMoveMeshOuter_ = false;
+    std::unique_ptr<fv::fvVectorMatrix> stepUEqn_;
+    PressureCorrectorOptions stepOpts_;
+    std::function<void()> beforeEnergy_;
     // compressibleInterFilmFoam: the surface film and its sources of the
     // current step (thermoSingleLayer::Srho and Sh, per cell).
     std::unique_ptr<SurfaceFilm> film_;
@@ -186,7 +227,6 @@ private:
     bool foundation_ = false, totalInternalEnergy_ = true;
     scalar vDotResidualAlpha_ = 1e-4, pRef_ = 0;
     bool hasPBound_ = false;
-    bool foundationPrghStarted_ = false;  // a pressure corrector has run
     scalar pBound_ = 0;
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
     Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;
@@ -198,11 +238,7 @@ public:
     // refuses them in private member functions and on private types).
     // OpenFOAM 13 compressible::VoFCavitation fvModel: the cavitation
     // model's constants (by value, for device kernels).
-    struct Cavitation {
-        int model = -1;        // 0 Kunz, 1 Merkle, 2 SchnerrSauer; -1: none
-        bool liquid2 = false;  // the liquid is phase 2
-        scalar pSat = 0, Cc = 0, Cv = 0, UInf = 0, tInf = 0, n = 0, alphaNuc = 0, mcMerkle = 0;
-    };
+    using Cavitation = VoFCavitation;
     Cavitation cavitation_;
     void readCavitation(const std::vector<std::pair<std::string, std::string>>& models);
     // mDot12Alpha (m1A2, m2A1) or mDot12P (m1P, m2P), per cell, from the

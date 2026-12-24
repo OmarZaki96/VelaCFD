@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/case.hpp"
 
-#include "vela/io/file_handler.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -17,6 +15,7 @@
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -56,6 +55,8 @@ const std::vector<UnreadRule> controlDictRules = {
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    // OpenFOAM 13 patch distance settings (waves tutorials).
+    {"patchDist", L::quiet},
     {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
 };
 const std::vector<UnreadRule> fvSolutionRules = {
@@ -116,6 +117,9 @@ WriteOptions ControlDict::writeOptions() const {
     o.binary = writeFormat == "binary";
     o.precision = writePrecision;
     o.compress = writeCompression;
+    // OpenFOAM v2412 Time::readDict: compression is disabled (with a
+    // warning) for binary output.
+    if (o.binary && !foundationDialect() && esiVersion() >= 2412) o.compress = false;
     return o;
 }
 
@@ -128,7 +132,8 @@ ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     ControlDict c;
-    c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    c.file = (fs::path(caseDir) / "system" / "controlDict").string();
+    c.dict = readDictionary(c.file, po);
     if (!functionsDictFile().empty() || !functionsOverride().empty()) {
         // As OpenFOAM's postProcess: -dict replaces controlDict's functions
         // with the file's, -func/-funcs add theirs.
@@ -149,11 +154,11 @@ ControlDict readControlDict(const std::string& caseDir) {
             if (functionsDictFile().empty()) f.setSourceName("-func");
         }
         c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
-    } else if (!c.dict.findEntry("functions")) {
-        // OpenFOAM Foundation: function objects in system/functions when the
-        // controlDict has none.
-        const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
-        if (fileExists(ff)) {
+    } else if (const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
+               (!c.dict.findEntry("functions") || foundationDialect()) && fileExists(ff)) {
+        // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
+        // 13 ignores controlDict's functions when that file exists.
+        {
             Dictionary f = readDictionary(ff, po);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
@@ -174,8 +179,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     if (d.found("writeCompression")) {
         // "on"/"off" or the older "compressed"/"uncompressed"
         const TokenList& t = d.lookupStream("writeCompression");
+        // (v2412 knows only switches: the others are off, with a warning.)
         if (t.size() == 1 && t[0].isWord("compressed"))
-            c.writeCompression = true;
+            c.writeCompression = foundationDialect() || esiVersion() < 2412;
         else if (t.size() == 1 && t[0].isWord("uncompressed"))
             c.writeCompression = false;
         else
@@ -246,6 +252,8 @@ void setFoundationDialect(bool on) {
     foundationFlag() = on;
     // OpenFOAM 13 computes face centres its own way (round-off).
     setFoundationGeometry(on);
+    // ... and reads numbers with strtod (v1912: strtold).
+    setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
 
@@ -258,13 +266,91 @@ bool& steadyCorrectorsFlag() {
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
+int& esiVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setEsiVersion(int version) { esiVersionFlag() = version; }
+namespace {
+bool& combinedWallFlag() {
+    static bool on = true;
+    return on;
+}
+}  // namespace
+void readOptimisationSwitches(const std::string& caseDir) {
+    // controlDict OptimisationSwitches override etc/controlDict's
+    // (useCombinedWallPatch 1 there).
+    combinedWallFlag() = true;
+    const std::string file = caseDir + "/system/controlDict";
+    if (!fileExists(file)) return;
+    try {
+        ParseOptions po;
+        po.caseDir = caseDir;
+        const Dictionary d = readDictionary(file, po);
+        if (const Dictionary* os = d.findDict("OptimisationSwitches"))
+            if (os->found("useCombinedWallPatch")) combinedWallFlag() = os->get<label>("useCombinedWallPatch") != 0;
+    } catch (const std::exception&) {
+        // An unreadable controlDict is reported where the case is read.
+    }
+}
+bool useCombinedWallPatch() { return combinedWallFlag(); }
+int esiVersion() { return esiVersionFlag(); }
+
+bool isFoundationCase(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
+    // The Foundation's banner, or its application layout: foamRun or
+    // foamMultiRun with a `solver` (module) entry.
+    if (text.find("https://openfoam.org") != std::string::npos) return true;
+    std::istringstream is(text);
+    std::string line;
+    while (std::getline(is, line)) {
+        // Only top-level entries: a nested `solver` (an ODE solver inside a
+        // function object, say) says nothing about the dialect.
+        if (line.empty() || line[0] == ' ' || line[0] == '\t') continue;
+        std::istringstream ls(line);
+        std::string key, value;
+        ls >> key >> value;
+        if (!value.empty() && value.back() == ';') value.pop_back();
+        if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
+        if (key == "solver" && !value.empty()) return true;
+    }
+    return false;
+}
+int esiBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t v = text.find("Version:");
+    if (v == std::string::npos || (end != std::string::npos && v > end)) return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    // "v2412" in the tutorials, "2412" in files that v2412's own utilities
+    // (foamDictionary, ...) rewrote.
+    if (i < text.size() && text[i] == 'v') ++i;
+    int n = 0, digits = 0;
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    return digits == 4 ? n : 0;
+}
+namespace {
 bool& v2412Flag() {
     static bool on = false;
     return on;
 }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
-bool v2412Dialect() { return v2412Flag(); }
+bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
@@ -274,7 +360,14 @@ namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
 std::string foundationSelection(const Dictionary& d) {
     std::string out;
-    if (d.found("selectionMode")) return "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+    if (d.found("selectionMode")) {
+        // With the keyword the mode names (cellZone, cellSet, points), which
+        // the copy of the other entries skips.
+        out = "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+        for (const char* k : {"cellZone", "cellSet", "points"})
+            if (d.found(k)) out += std::string(k) + " " + toString(d.lookupStream(k)) + ";\n";
+        return out;
+    }
     if (const Entry* ze = d.findEntry("cellZone"); ze && ze->isDict()) {
         // A zone generator (Foundation v12+).
         std::string why;
@@ -307,6 +400,38 @@ std::string foundationCopy(const Dictionary& d, std::initializer_list<const char
 }
 }  // namespace
 
+namespace {
+// controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
+// temporaries (an fvModel's <model><field>Su) for function objects.
+bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
+    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(p)) return false;
+    ParseOptions po;
+    const Dictionary d = readDictionary(p.string(), po);
+    const Entry* e = d.findEntry("cacheTemporaryObjects");
+    if (!e || !e->isStream()) return false;
+    for (const Token& t : e->stream())
+        if (t.isStringOrWord() && t.text == name) return true;
+    return false;
+}
+
+// True when the field file 0/<region>/<name> (or its .orig) is a
+// volVectorField.
+bool foundationVectorField(const std::string& caseDir, const std::string& region, const std::string& name) {
+    fs::path dir = fs::path(caseDir) / "0";
+    if (!region.empty()) dir /= region;
+    for (const std::string& f : {name, name + ".orig"}) {
+        std::ifstream in(dir / f);
+        if (!in) continue;
+        std::string head(4096, '\0');
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<std::size_t>(in.gcount()));
+        return head.find("volVectorField") != std::string::npos;
+    }
+    return false;
+}
+}  // namespace
+
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
     FoundationOptions r;
     ParseOptions po;
@@ -330,12 +455,19 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const Entry* fe : o.subDict("sources").entries()) {
                         if (!fe->isDict()) continue;
                         const Entry* ex = fe->dict().findEntry("explicit");
-                        const bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        // A Function1 dictionary (OpenFOAM 13) does not show
+                        // its rank: take it from the field file's class.
+                        if (ex && ex->isDict()) vec = foundationVectorField(caseDir, region, fe->keyword());
                         r.text += n + "_" + fe->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") +
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
                                                      "sources"}) +
-                                  (foundationDialect() ? "foundationSuSp true;\n" : "") + "sources\n{\n" +
+                                  (foundationDialect() ? "foundationSuSp true;\n" : "") +
+                                  (foundationDialect() && cachedTemporaryObject(caseDir, n + fe->keyword() + "Su")
+                                       ? "foundationSuName " + n + fe->keyword() + "Su;\n"
+                                       : "") +
+                                  "sources\n{\n" +
                                   fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
@@ -381,11 +513,16 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
                                   foundationCopy(o, {"type", "libs"}) + "}\n";
                     }
-                } else if (type == "compressible::VoFCavitation") {
+                } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                    r.vofCavitationTypes.push_back(type);
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "parcelCloud") {
+                    for (const char* k : {"type", "libs", "executeControl", "writeControl"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.parcelClouds.push_back(n);
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -694,6 +831,8 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             refuse("thermophysicalTransport", file + ": " + type + " model " + model +
                                                   " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
                                                   "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+        t.temperatureGradientHeatFlux =
+            model == "eddyDiffusivity" || model == "nonUnityLewisEddyDiffusivity" || model == "Fourier";
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {
@@ -702,7 +841,10 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
         }
     }
-    if (turbulent && !t.coeffs.found("Prt")) {
+    // OpenFOAM 13 takes Prt from thermophysicalTransport only: a Prt left in
+    // the momentum transport model's coefficients (v1912's place) is not
+    // read there.
+    if (turbulent) {
         std::ostringstream os;
         os << std::setprecision(17) << prt;
         t.coeffs.setText("Prt", os.str());
@@ -758,8 +900,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
 // ---- Case ------------------------------------------------------------------------------------
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
-    dataDir_ =
-        parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
+    dataDir_ = parallel::active() ? fileHandler::processorDir(dir_, parallel::myRank()) : dir_;
     parse_.caseDir = dir_;
     notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);
@@ -801,6 +942,19 @@ void Case::reloadSystem() {
             // The SIMPLE copy's residualControl is the one read (and reported).
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
+            // OpenFOAM 13 runs up to nOuterCorrectors SIMPLE-like outer
+            // iterations inside every steady time step (until its
+            // outerCorrectorResidualControl is met); the SIMPLE application
+            // runs one per time step, so each written step differs.
+            if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nOuterCorrectors");
+                n && n->isStream() && toString(n->stream()) != "1") {
+                for (const char* d : {"PIMPLE", "SIMPLE"})
+                    if (const Entry* m = fvSolution_.subDict(d).findEntry("nOuterCorrectors")) m->markUsed();
+                notices().approximated(solution, "PIMPLE/nOuterCorrectors",
+                                       "a steady run does one outer iteration per time step (v1912 SIMPLE), not " +
+                                           toString(n->stream()) +
+                                           ": every time step before convergence differs from OpenFOAM 13");
+            }
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
                 n && n->isStream() && toString(n->stream()) != "1" && !foundationSteadyCorrectors())
                 notices().approximated(solution, "PIMPLE/nCorrectors",
@@ -822,6 +976,9 @@ void Case::reloadSystem() {
             if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
+            // The copy is read only with a turbulence model (and SIMPLE has
+            // no final iteration); OpenFOAM 13 reads it in any case.
+            a->findEntry("turbOnFinalIterOnly")->markUsed();
         }
         // ... and for v1912's SIMPLErho.
         if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {
@@ -831,12 +988,16 @@ void Case::reloadSystem() {
                 a->set("SIMPLErho", sr->stream());
             }
         }
-        // compressibleVoF and incompressibleVoF read the Foundation alpha
+        // compressibleVoF, incompressibleDriftFlux and incompressibleVoF read the Foundation alpha
         // controls and interfaceCompression scheme themselves
         // (twoPhaseSolver's MULES and interfaceCompressionNew).
-        const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        // A region of foamMultiRun: its module in regionSolvers.
+        if (const Dictionary* rs = control_.dict.findDict("regionSolvers"); rs && !region_.empty())
+            module = rs->getOrDefault<std::string>(region_, module);
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
-        if (module != "compressibleVoF" && (module != "incompressibleVoF" || !foundationCompressibleForms()))
+        if (module != "compressibleVoF" && module != "incompressibleDriftFlux" &&
+            (module != "incompressibleVoF" || !foundationCompressibleForms()))
             translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant

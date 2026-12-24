@@ -12,6 +12,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -155,6 +156,12 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     makeFields();
     if (kind_ == Kind::yPlus) {
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
+        if (io::v2412Dialect()) {
+            // v2412 yPlus: writeFields (default true) and useWallFunction.
+            writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+            if (!dict.getOrDefault<bool>("useWallFunction", true))
+                io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
+        }
     } else if (kind_ == Kind::wallHeatFlux) {
         host.log() << "wallHeatFlux " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
@@ -175,6 +182,10 @@ void WallFunctionObject::makeFields() {
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+        // OpenFOAM stores the field: a later function object (a sets or
+        // surfaces sample of wallHeatFlux) finds it when it runs.
+        const io::DimensionSet d = solvers::dimensions(1, 0, -3);
+        publish(*q_, &d);
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
     }
@@ -299,7 +310,7 @@ void WallFunctionObject::write() {
     std::ostream& log = host_.log();
     if (kind_ == Kind::yPlus) {
         computeYPlus();
-        writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
+        if (writeFields_) writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
         const std::vector<scalar> yb = yPlus_->boundaryToHost();
         DatFile& f = file("yPlus");
         if (!headerWritten_) {
@@ -307,7 +318,7 @@ void WallFunctionObject::write() {
             f.columns({"patch", "min", "max", "average"});
             headerWritten_ = true;
         }
-        if (log_) log << "yPlus " << name_ << " write:\n    writing field yPlus\n";
+        if (log_) log << "yPlus " << name_ << " write:\n" << (writeFields_ ? "    writing field yPlus\n" : "");
         for (label i : patches_) {
             const long long size = parallel::sum(static_cast<long long>(pl[i].size));
             if (size == 0) continue;
@@ -353,6 +364,12 @@ void WallFunctionObject::write() {
         }
     } else {
         computeWallShearStress();
+        // OpenFOAM stores the field: later function objects (coded ones
+        // too) look it up.
+        {
+            const io::DimensionSet d = host_.thermo() ? solvers::dimensions(1, -1, -2) : solvers::dimensions(0, 2, -2);
+            publish(*tau_, &d);
+        }
         if (writeFields_)
             writeField(solvers::toFieldData(
                 *tau_, host_.thermo() ? solvers::dimensions(1, -1, -2) : solvers::dimensions(0, 2, -2)));
@@ -372,7 +389,11 @@ void WallFunctionObject::write() {
                     << host_.num(s.mn.z) << "), (" << host_.num(s.mx.x) << " " << host_.num(s.mx.y) << " "
                     << host_.num(s.mx.z) << ")\n";
             }
-            f.time(host_.timeName());
+            // OpenFOAM 13 writes the user time value unpadded (v1912: the time name).
+            if (io::foundationDialect())
+                f.os() << f.fmt(host_.timeToUserTime(host_.time()));
+            else
+                f.time(host_.timeName());
             f.word(pl[i].name) << s.mn << s.mx;
             f.endRow();
         }

@@ -15,6 +15,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/schemes.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -163,12 +164,13 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     const scalar* cb = thermoCpBoundary_.data();
     const scalar* ac = thermo_->alpha().internal().data();
     const scalar* ab = thermo_->alpha().boundary().data();
-    const scalar* tc = alphat_->internal().data();
-    const scalar* tb = alphat_->boundary().data();
+    // Laminar (Fourier): kappa = Cp alpha.
+    const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+    const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
     scalar* oc = kEff.internal().data();
     scalar* ob = kEff.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + tb[b]); });
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = cc[c] * (ac[c] + (tc ? tc[c] : scalar(0))); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
     kEff.updateGhosts();
     const fv::volScalarField lapT =
         fv::fvc::laplacian(kEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), schemes_.grad("grad(T)"));
@@ -186,7 +188,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
     // laplacian, implicit, less itself applied to the current he.
     {
-        const fv::volScalarField alphaEff = thermo_->alphaEff(*alphat_);
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         fv::LaplacianScheme unc;
         unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
         const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
@@ -196,7 +198,7 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
     }
     // - fvc::div(interpolate(DEff) hGradY magSf).
     const label n = thermo_->nSpecies();
-    if (n == 0) return;
+    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
     const FvMeshView& mv = v.m;
     Array<scalar> hGradY(nf);
     {
@@ -340,7 +342,12 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     }
     for (label i = 0; i < n; ++i) {
         // (v1912: composition.active(i), false for TDAC's inactive species)
-        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) {
+            // OpenFOAM 13 evaluates the conditions of the species it does
+            // not solve (Yi.correctBoundaryConditions(), in specie order).
+            if (io::foundationDialect()) thermo_->Y(i).correctBoundaryConditions();
+            continue;
+        }
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
@@ -361,7 +368,9 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
         fvOptions_->constrain(eqn);
-        logSolve(eqn.solve(linearSolver("Yi")));
+        // OpenFOAM 13: YiEqn.solve("Yi") takes YiFinal in the final outer
+        // corrector; v1912 always "Yi".
+        logSolve(eqn.solve(linearSolver(finalIter && io::foundationDialect() ? "YiFinal" : "Yi")));
         fvOptions_->correct(Yi);
         // Yi.max(0); Yt += Yi
         scalar* yc = Yi.internal().data();

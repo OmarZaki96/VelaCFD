@@ -42,7 +42,8 @@ struct ControlDict {
     bool adjustTimeStep = false;
     double maxCo = 1;
     double maxDeltaT = 1e300;
-    Dictionary dict;  // everything, including function objects
+    Dictionary dict;   // everything, including function objects
+    std::string file;  // the controlDict read
 
     // Write options matching writeFormat / writePrecision / writeCompression.
     WriteOptions writeOptions() const;
@@ -74,16 +75,33 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// True for an OpenFOAM Foundation case (controlDict with the Foundation's
+// banner, application foamRun/foamMultiRun or a `solver` entry): utilities
+// then read and write in OpenFOAM 13's dialect.
+bool isFoundationCase(const std::string& caseDir);
+// The ESI release in the banner of the case's controlDict ("Version:
+// v2412" gives 2412); 0 without such a banner. Utilities whose v2412
+// output differs from v1912 by round-off follow v2412 from 2412 on.
+int esiBannerVersion(const std::string& caseDir);
+// The ESI release whose forms apply (set from the banner when a command
+// starts; 0: v1912's).
+void setEsiVersion(int version);
+// OptimisationSwitches of the case's controlDict that change v2412 results:
+// useCombinedWallPatch (cellDistFuncs, default 1). Read when a command
+// starts.
+void readOptimisationSwitches(const std::string& caseDir);
+bool useCombinedWallPatch();
+int esiVersion();
 // The steady OpenFOAM Foundation run maps to a solver that runs every
 // PIMPLE nCorrectors pressure corrector of an iteration as OpenFOAM 13's
 // SIMPLE mode does (buoyant fluids); otherwise one corrector is run, with
 // a notice.
 void setFoundationSteadyCorrectors(bool on);
 bool foundationSteadyCorrectors();
-// The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
-// reconstructionScheme, ...): where v2412 computes something differently
-// from v1912 and nothing else tells them apart (setFlow vortex2D's flux),
-// v2412's rules apply.
+// v2412's rules apply where v2412 computes something differently from
+// v1912: for a case whose banner names v2412 or later (esiVersion(), not a
+// Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
+// reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
@@ -113,12 +131,17 @@ struct FoundationOptions {
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
+    std::vector<std::string> vofCavitationTypes;  // the type of each vofCavitation entry
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;
+    // fvModels parcelCloud (the OpenFOAM 13 Lagrangian library's coupled
+    // parcel cloud): entry names. Only OpenFOAM Foundation `fluid`
+    // (single region, transient) applies them.
+    std::vector<std::string> parcelClouds;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
@@ -197,6 +220,10 @@ struct TurbulenceProperties {
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity: the turbulent Schmidt
     // number (0: unity Lewis number).
     double Sct = 0;
+    // OpenFOAM 13 eddyDiffusivity, nonUnityLewisEddyDiffusivity and Fourier:
+    // the heat flux is -fvc::laplacian(kappaEff, T) with an implicit
+    // laplacianCorrection(alphaEff, he), not fvm::laplacian(alphaEff, he).
+    bool temperatureGradientHeatFlux = false;
     std::string file;
     Dictionary dict;
 };

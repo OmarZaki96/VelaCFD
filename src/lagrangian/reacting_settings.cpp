@@ -231,9 +231,15 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
                 s.constantVolume = false;
             else if (m == "constantVolume")
                 s.constantVolume = true;
+            else if (m == "updateRhoAndVol")
+                s.updateRhoAndVol = true;
             else
                 throw std::runtime_error("constantProperties: volumeUpdateMethod " + m +
-                                         " is not supported (use constantRho or constantVolume)");
+                                         " is not supported (constantRho, constantVolume, updateRhoAndVol)");
+            if (s.updateRhoAndVol && kind != CloudKind::reactingMultiphase)
+                throw std::runtime_error(
+                    "constantProperties: volumeUpdateMethod updateRhoAndVol is only supported on reactingMultiphase "
+                    "clouds");
         }
     }
 
@@ -279,7 +285,24 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     } else if (ht != "none") {
         refuse("heatTransferModel", rel + ": heat transfer model " + ht + " (none, RanzMarshall)");
     }
-    if (thermoOnly) return s;
+    if (thermoOnly) {
+        // OpenFOAM 13 (a cloud `type` entry): ThermoParcel::calc sets Cp =
+        // composition().Cp(0, (1), p, T0) after the heat transfer, which
+        // for a solid phase 0 is the carrier's first solid (solids()[0]).
+        if (dict.found("type") && sm.found("compositionModel")) {
+            const std::string cm = sm.get<std::string>("compositionModel");
+            if (cm != "singlePhaseMixture")
+                refuse("compositionModel", rel + ": composition model " + cm + " (singlePhaseMixture)");
+            const std::vector<CompositionPhase> ph = readPhases(sm.subDict("singlePhaseMixtureCoeffs"), rel);
+            ReactingSettings sol;
+            if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, sol, rel);
+            if (ph.empty() || ph[0].type != 2 || sol.solids.empty())
+                refuse("compositionModel", rel + ": an OpenFOAM 13 thermoCloud whose first composition phase is "
+                                                 "not solid (with carrier solids) is not supported yet");
+            s.thermoCp13 = sol.solids[0].Cp;
+        }
+        return s;
+    }
 
     // Liquids and solids of the carrier thermo.
     if (const io::Dictionary* lq = thermoDict.findDict("liquids")) s.liquids = thermo::readLiquidMixture(*lq);
@@ -407,9 +430,47 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             p.liqId[p.nActive++] = lid;
         }
         if (s.idLiquid < 0) refuse("phaseChangeModel", rel + ": phase change needs a liquid phase");
+    } else if (pcm == "liquidEvapFuchsKnudsen") {
+        // OpenFOAM v2412: evaporation and condensation of a (liquid solid)
+        // solution.
+        PhaseChangeSettings& p = s.phaseChange;
+        p.model = 3;
+        const io::Dictionary& c = sm.subDict(pcm + "Coeffs");
+        const std::string et = c.get<std::string>("enthalpyTransfer");
+        if (et == "latentHeat")
+            p.enthalpyTransfer = 0;
+        else if (et == "enthalpyDifference")
+            p.enthalpyTransfer = 1;
+        else
+            refuse("enthalpyTransfer", rel + ": enthalpyTransfer " + et + " (latentHeat, enthalpyDifference)");
+        p.gamma = c.get<double>("gamma");
+        p.alpham = c.get<double>("alpham");
+        const std::vector<std::string> sol = c.get<std::vector<std::string>>("solution");
+        if (sol.size() != 2) refuse("solution", rel + ": solution must be (liquid solid)");
+        const std::string act = c.get<std::string>("activityCoefficient");
+        if (act != "Hoff") refuse("activityCoefficient", rel + ": activityCoefficient " + act + " (Hoff)");
+        p.ic = c.get<double>("ic");
+        if (s.idLiquid < 0 || s.idSolid < 0)
+            refuse("phaseChangeModel", rel + ": liquidEvapFuchsKnudsen needs a liquid and a solid phase");
+        const auto local = [&](int phase, const std::string& n) {
+            const std::vector<std::string>& names = s.phases[static_cast<std::size_t>(phase)].names;
+            for (std::size_t i = 0; i < names.size(); ++i)
+                if (names[i] == n) return static_cast<int>(i);
+            return -1;
+        };
+        p.liqId[0] = local(s.idLiquid, sol[0]);
+        p.solId = local(s.idSolid, sol[1]);
+        if (p.liqId[0] < 0 || p.solId < 0)
+            refuse("solution",
+                   rel + ": solution (" + sol[0] + " " + sol[1] + ") is not a liquid and a solid component");
+        if (static_cast<std::size_t>(p.solId) >= s.solids.size())
+            refuse("solution", rel + ": solid " + sol[1] + " has no solid properties");
+        p.nActive = 1;
+        if (kind != CloudKind::reactingMultiphase)
+            refuse("phaseChangeModel", rel + ": liquidEvapFuchsKnudsen is only supported on reactingMultiphase clouds");
     } else if (pcm != "none") {
-        refuse("phaseChangeModel",
-               rel + ": phase change model " + pcm + " (none, liquidEvaporation, liquidEvaporationBoil)");
+        refuse("phaseChangeModel", rel + ": phase change model " + pcm +
+                                       " (none, liquidEvaporation, liquidEvaporationBoil, liquidEvapFuchsKnudsen)");
     }
     if (spray) {
         if (kind != CloudKind::reacting)

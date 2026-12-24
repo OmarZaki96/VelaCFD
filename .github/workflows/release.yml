@@ -13,6 +13,10 @@ on:
       tag:
         description: "Tag to create on main and release, e.g. v0.1.0"
         required: true
+      windows_only:
+        description: "Only build the Windows zip and attach it to the existing release of this tag"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,6 +24,7 @@ permissions:
 
 jobs:
   release:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -167,6 +172,8 @@ jobs:
   windows:
     # Cross-compiled CPU zip; checked against the Linux package on the cavity.
     needs: [release, packages]
+    # windows_only attaches the zip to a release whose other jobs already ran.
+    if: ${{ !cancelled() && (inputs.windows_only || needs.packages.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -179,7 +186,8 @@ jobs:
       - name: Install MinGW-w64 and Wine
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64 \
+            libgomp1 libopenmpi3t64 libscotch-7.0  # the Linux package's runtime libraries, for the comparison
       - name: Build the zip
         run: |
           cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake \
@@ -207,8 +215,51 @@ jobs:
             diff <(sed 1,3d win/0.5/$f | tr -d '\r') <(sed 1,3d lin/0.5/$f)
           done
           echo "Windows and Linux cavity results are identical"
+          mkdir -p cavity-ref && cp -r "$cav" cavity-ref/case && cp -r lin/0.5 cavity-ref/linux-0.5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cavity-linux
+          path: cavity-ref
       - name: Attach the zip to the release
         run: |
+          # A later windows_only run only re-checks a zip that is already attached.
+          if gh release view "$TAG" --json assets -q '.assets[].name' | grep -q -- '-windows-.*\.zip$'; then
+            echo "The release already has a Windows zip; leaving it as it is"; exit 0
+          fi
           mkdir -p dist && cp build-win/velacfd-*-windows-*.zip dist/
           (cd dist && sha256sum * > SHA256SUMS-windows)
           gh release upload "$TAG" dist/*
+
+  windows-native:
+    # Runs the zip as released on real Windows and compares the cavity with the Linux package.
+    needs: windows
+    # Skipped ancestors (release, packages in a windows_only run) would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cavity-linux
+          path: ref
+      - name: Download and check the released zip
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'velacfd-*-windows-*.zip' -p SHA256SUMS-windows -D dl
+          (cd dl && sha256sum -c SHA256SUMS-windows)
+          7z x -ozip dl/velacfd-*-windows-*.zip > /dev/null
+          echo "VELA_EXE=$(find "$PWD/zip" -name vela.exe | head -1)" >> "$GITHUB_ENV"
+      - name: Run the cavity and compare with Linux
+        run: |
+          cp -r ref/case run && cd run
+          "$VELA_EXE" blockMesh > log.blockMesh
+          "$VELA_EXE" > log.vela
+          for f in U p; do
+            diff <(sed 1,3d 0.5/$f | tr -d '\r') <(sed 1,3d ../ref/linux-0.5/$f | tr -d '\r')
+          done
+          echo "The released zip gives the Linux results on Windows"

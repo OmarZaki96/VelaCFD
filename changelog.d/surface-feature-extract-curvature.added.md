@@ -1,0 +1,1 @@
+- `vela surfaceFeatureExtract` writes v2412's point curvature (`curvature yes`) and its VTK surface (`writeVTK yes`); airfoilWithLayers and block_with_curvature are identical with v2412 (gate `surfaceFeatureExtract2412`).

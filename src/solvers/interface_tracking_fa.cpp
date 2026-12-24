@@ -190,6 +190,14 @@ std::vector<scalar> denseSolve(std::vector<scalar> A, std::vector<scalar> b, std
 
 }  // namespace
 
+// For the 2-D interfaceTracking path (interface_tracking.cpp).
+scalar itFaceSweptVol(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, const std::vector<label>& f) {
+    return faceSweptVol(p0, p1, f);
+}
+void itFaceGeometry(const std::vector<Vec3>& p, const std::vector<label>& f, Vec3& centre, Vec3& areaNormal) {
+    faceGeometry(p, f, centre, areaNormal);
+}
+
 FaFreeSurface::FaFreeSurface(const PolyMesh& mesh, std::vector<label> faces, const io::Dictionary& /*meshDict*/,
                              const Surfactant& surfactant, const std::vector<double>& Cs0, scalar sigma0, scalar rho,
                              Vec3 g, scalar nu, std::vector<scalar> pa, std::ostream& log)

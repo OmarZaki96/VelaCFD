@@ -317,6 +317,38 @@ void rotatedCouplingSource(const linalg::LduMatrixView A, const GhostView gv, co
         });
 }
 
+// Couplings whose donors carry their own rotation (v2412 cyclicPeriodicAMI
+// with a rotational periodic patch, GhostView::donorTransform), component d
+// of a segregated solve: OpenFOAM's source holds the coupling with the
+// rotated interpolation of the current solution (addBoundarySource), less
+// the plain one that the component's interface adds back implicitly.
+template <class T>
+void donorRotatedCouplingSource(const linalg::LduMatrixView A, const GhostView gv, const T* psi, int d, scalar* b) {
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                const label e = A.addr.rowEntries[k];
+                if (!A.addr.isInterfaceEntry(e)) continue;
+                // Each ghost once (its donors are entries of this row).
+                bool seen = false;
+                for (label q = A.addr.rowOffsets[c]; q < k; ++q) seen = seen || A.addr.rowEntries[q] == e;
+                if (seen) continue;
+                const label g = e - A.addr.nFaces;
+                scalar extra = 0;
+                for (label m = gv.donorOffsets[g]; m < gv.donorOffsets[g + 1]; ++m) {
+                    const label t = gv.donorTransform[m];
+                    if (t < 0) continue;
+                    const T x = psi[gv.donorCells[m]];
+                    const T rx = transform(gv.transforms[t], x);
+                    extra += gv.donorWeights[m] * (FieldTraits<T>::cmpt(rx, d) - FieldTraits<T>::cmpt(x, d));
+                }
+                s += A.offDiag(e) * extra;
+            }
+            b[c] -= s;
+        });
+}
+
 // Interface coefficients of rotated couplings scaled by R_dd (from the
 // unscaled copy u0).
 inline void scaleRotatedCoefficients(label nFaces, const GhostView gv, const scalar* u0, scalar* u, int d) {
@@ -718,6 +750,10 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
+    // solution altogether (the field, its boundary values included, stays
+    // as it is, and nothing is logged).
+    if (solver.controls().maxIter == 0) return {};
     const FvContext& ctx = context();
     if (const Overset* ov = ctx.overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {
@@ -857,6 +893,9 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
                 // Sources first, from the unscaled coefficients.
                 for (std::size_t k = 0; k < dirs.size(); ++k) {
                     rotatedCouplingSource(std::as_const(A_).view(), gv, psi_->internal().data(), dirs[k], bs[k].data());
+                    if (gv.donorTransform)
+                        donorRotatedCouplingSource(std::as_const(A_).view(), gv, psi_->internal().data(), dirs[k],
+                                                   bs[k].data());
                 }
                 for (std::size_t k = 0; k < dirs.size(); ++k) {
                     const int d = dirs[k];

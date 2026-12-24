@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: long analytic cylinders are sampled only where they reach the domain (relativeMotion ran out of memory), and a zone surface inside another no longer leaves the inner zone empty.

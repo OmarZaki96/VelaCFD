@@ -1,0 +1,1 @@
+- Multi-region runs now print the notices recorded during the run before the summary line (they were only counted).

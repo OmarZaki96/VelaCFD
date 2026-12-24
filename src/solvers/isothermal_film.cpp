@@ -132,6 +132,38 @@ void alphaRhoU(fv::volVectorField& out, const fv::volScalarField& alpha, const f
     parallel_for(out.boundary().size(), VELA_LAMBDA(label b) { ob[b] = ub[b] * (ab[b] * rb[b]); });
 }
 
+// The contact-line force of the cells that own a contact-angle face
+// (IsothermalFilmSolver::contactForce on the device). contact: the cell has
+// an internal face across which delta crosses deltaWet.
+void contactForceKernel(const FvMeshView m, label nc, const scalar* d, const Vec3* gb, scalar dw, scalar sigma, Vec3 gv,
+                        const label* cellFace, const label* face, const scalar* coeffs, const label* eo,
+                        const Vec3* edges, Vec3* force) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            force[c] = Vec3{};
+            const label j = cellFace[c];
+            if (j < 0) return;
+            bool contact = false;
+            for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = m.cellFaces[k];
+                if (f >= m.nInternalFaces) continue;
+                const label o = m.owner[f], n = m.neighbour[f];
+                if (c == o ? (d[o] > dw && d[n] < dw) : (d[o] < dw && d[n] > dw)) contact = true;
+            }
+            if (!contact) return;
+            const Vec3 g = gb[face[j] - m.nInternalFaces];
+            const Vec3 n = g / (magV(g) + kRootVSmall);
+            const scalar* cf = coeffs + 4 * j;
+            const scalar uCoeff = std::tanh(dotV(n, gv) / cf[3]);
+            const scalar cosTheta =
+                std::cos(cf[0] + (cf[1] - cf[0]) * maxS(uCoeff, scalar(0)) - (cf[2] - cf[0]) * minS(uCoeff, scalar(0)));
+            scalar clen = 0;
+            for (label e = eo[j]; e < eo[j + 1]; ++e) clen += magV(cross(n, edges[e]));
+            clen /= 2;
+            force[c] = n * (sigma * (1 - cosTheta) * clen / m.V[c]);
+        });
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------
@@ -556,9 +588,13 @@ fv::fvVectorMatrix IsothermalFilmSolver::divDevTau() {
 // contact-line force n sigma (1 - cos(theta)) L / V.
 Array<Vec3> IsothermalFilmSolver::contactForce() const {
     const fv::FvContext& ctx = *ctx_;
-    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nInt = ctx.nInternalFaces();
-    std::vector<Vec3> force(static_cast<std::size_t>(nc), Vec3{});
-    if (contactAngles_.empty()) return Array<Vec3>(force);
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    if (contactAngles_.empty()) {
+        Array<Vec3> zero(nc);
+        Vec3* z = zero.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { z[c] = Vec3{}; });
+        return zero;
+    }
     // grad of delta with zero film-patch values.
     Array<scalar> dB = delta_->boundary().clone();
     {
@@ -570,45 +606,42 @@ Array<Vec3> IsothermalFilmSolver::contactForce() const {
             });
     }
     const fv::volVectorField gd = filmGrad<scalar>(*delta_, dB);
-    const std::vector<scalar> d = delta_->internal().toHost();
-    const std::vector<Vec3> gb = gd.boundary().toHost();
-    const PolyMesh& pm = polyMeshRef();
-    const std::vector<label>& owner = pm.owner;
-    const std::vector<label>& neigh = pm.neighbour;
-    const MeshGeometry& geo = ctx.mesh().hostGeometry();
-    std::vector<char> contact(static_cast<std::size_t>(nc), 0);
-    const scalar dw = deltaWet_;
-    for (label f = 0; f < nInt; ++f) {
-        const label o = owner[static_cast<std::size_t>(f)], n = neigh[static_cast<std::size_t>(f)];
-        if (d[o] > dw && d[n] < dw)
-            contact[o] = 1;
-        else if (d[o] < dw && d[n] > dw)
-            contact[n] = 1;
-    }
-    for (const ContactAngle& ca : contactAngles_) {
-        const Patch& p = ctx.patches()[static_cast<std::size_t>(ca.patch)];
-        for (label k = 0; k < p.size; ++k) {
-            const label f = p.start + k;
-            const label c = owner[static_cast<std::size_t>(f)];
-            if (!contact[c]) continue;
-            const Vec3 g = gb[static_cast<std::size_t>(f - nInt)];
-            const Vec3 n = g / (magV(g) + kRootVSmall);
-            const scalar uCoeff = std::tanh(dotV(n, g_) / ca.gTheta);
-            const scalar cosTheta = std::cos(ca.theta0 + (ca.thetaRec - ca.theta0) * maxS(uCoeff, scalar(0)) -
-                                             (ca.thetaAdv - ca.theta0) * minS(uCoeff, scalar(0)));
-            const label* fp = pm.face(f);
-            const label fs = pm.faceSize(f);
-            scalar clen = 0;
-            for (label i = 0; i < fs; ++i) {
-                const Vec3 e = pm.points[static_cast<std::size_t>(fp[(i + 1) % fs])] -
-                               pm.points[static_cast<std::size_t>(fp[i])];
-                clen += magV(cross(n, e));
+    ContactData& cd = contact_;
+    if (cd.nCells != nc) {
+        // A cell's force is its last contact-angle face's (patch order, then
+        // face order), as the serial loop overwrote it.
+        const PolyMesh& pm = polyMeshRef();
+        std::vector<label> cellFace(static_cast<std::size_t>(nc), -1), faces, eo{0};
+        std::vector<scalar> coeffs;
+        std::vector<Vec3> edges;
+        for (const ContactAngle& ca : contactAngles_) {
+            const Patch& p = ctx.patches()[static_cast<std::size_t>(ca.patch)];
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                cellFace[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] =
+                    static_cast<label>(faces.size());
+                faces.push_back(f);
+                coeffs.insert(coeffs.end(), {ca.theta0, ca.thetaRec, ca.thetaAdv, ca.gTheta});
+                const label* fp = pm.face(f);
+                const label fs = pm.faceSize(f);
+                for (label i = 0; i < fs; ++i)
+                    edges.push_back(pm.points[static_cast<std::size_t>(fp[(i + 1) % fs])] -
+                                    pm.points[static_cast<std::size_t>(fp[i])]);
+                eo.push_back(static_cast<label>(edges.size()));
             }
-            clen /= 2;
-            force[c] = n * (sigma_ * (1 - cosTheta) * clen / geo.cellVolumes[static_cast<std::size_t>(c)]);
         }
+        cd.cellFace = Array<label>(cellFace);
+        cd.face = Array<label>(faces);
+        cd.coeffs = Array<scalar>(coeffs);
+        cd.edgeOffsets = Array<label>(eo);
+        cd.edges = Array<Vec3>(edges);
+        cd.nCells = nc;
     }
-    return Array<Vec3>(force);
+    Array<Vec3> force(nc);
+    contactForceKernel(ctx.view().m, nc, delta_->internal().data(), gd.boundary().data(), deltaWet_, sigma_, g_,
+                       cd.cellFace.data(), cd.face.data(), cd.coeffs.data(), cd.edgeOffsets.data(), cd.edges.data(),
+                       force.data());
+    return force;
 }
 
 const fv::volScalarField* IsothermalFilmSolver::findExtraScalarField(const std::string& name) const {
@@ -741,6 +774,16 @@ void IsothermalFilmSolver::continuityPredictor() {
             nb, VELA_LAMBDA(label b) {
                 if (film[b] == scalar(0) && vb[b] != scalar(0)) ab[b] = db[b] / vb[b];
             });
+        // OpenFOAM 13's `==`: fixed-value patches take the new values too
+        // (a turbulentInlet delta changes every step).
+        for (label i = 0; i < alpha_->nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&alpha_->patchField(i));
+            if (!mp || mp->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue) continue;
+            const label n = mp->size(), b0 = mp->boundaryStart();
+            if (n == 0) continue;
+            scalar* rv = mp->refValue().data();
+            parallel_for(n, VELA_LAMBDA(label k) { rv[k] = ab[b0 + k]; });
+        }
     }
     // fvm::ddt(rho, alpha) + fvc::div(alphaRhoPhi) == 0: a diagonal equation.
     {
@@ -913,17 +956,21 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     // planes (2) every scalar's snGrad is zero (basicSymmetry::snGrad), for
     // the stored boundary values of p (taken before the mappedFilmPressure
     // patch updated the cells) too.
-    std::vector<scalar> zg(static_cast<std::size_t>(nb), scalar(0));
-    for (label i = 0; i < alpha_->nPatches(); ++i) {
-        const fv::PatchField<scalar>& pf = alpha_->patchField(i);
-        if (pf.type() != "zeroGradient") continue;
-        for (label k = 0; k < pf.size(); ++k) zg[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+    if (alphaSnGradMask_.size() != nb) {
+        std::vector<scalar> zg(static_cast<std::size_t>(nb), scalar(0));
+        for (label i = 0; i < alpha_->nPatches(); ++i) {
+            const fv::PatchField<scalar>& pf = alpha_->patchField(i);
+            if (pf.type() != "zeroGradient") continue;
+            for (label k = 0; k < pf.size(); ++k)
+                zg[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+        }
+        for (const Patch& pt : ctx.patches()) {
+            if (pt.type != "symmetry" && pt.type != "symmetryPlane") continue;
+            for (label k = 0; k < pt.size; ++k) zg[static_cast<std::size_t>(pt.start - ctx.nInternalFaces() + k)] = 2;
+        }
+        alphaSnGradMask_ = Array<scalar>(zg);
     }
-    for (const Patch& pt : ctx.patches()) {
-        if (pt.type != "symmetry" && pt.type != "symmetryPlane") continue;
-        for (label k = 0; k < pt.size; ++k) zg[static_cast<std::size_t>(pt.start - ctx.nInternalFaces() + k)] = 2;
-    }
-    Array<scalar> zgA(zg);
+    const Array<scalar>& zgA = alphaSnGradMask_;
     const scalar* x = xs.data();
     const scalar* pc = lap.internal().data();
     const scalar* pi = p_->internal().data();
@@ -1053,16 +1100,19 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                 });
             // 1: U's value (not assignable); 2: a symmetry plane, where
             // rAU*H() takes the constraint (its normal part removed).
-            std::vector<scalar> fixedU(static_cast<std::size_t>(nb), scalar(0));
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                const bool sym = pf.type() == "symmetry" || pf.type() == "symmetryPlane";
-                if (pf.assignable() && !sym) continue;
-                for (label k = 0; k < pf.size(); ++k)
-                    fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] =
-                        pf.assignable() ? scalar(2) : scalar(1);
+            if (fixedUMask_.size() != nb) {
+                std::vector<scalar> fixedU(static_cast<std::size_t>(nb), scalar(0));
+                for (label i = 0; i < U.nPatches(); ++i) {
+                    const fv::PatchField<Vec3>& pf = U.patchField(i);
+                    const bool sym = pf.type() == "symmetry" || pf.type() == "symmetryPlane";
+                    if (pf.assignable() && !sym) continue;
+                    for (label k = 0; k < pf.size(); ++k)
+                        fixedU[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] =
+                            pf.assignable() ? scalar(2) : scalar(1);
+                }
+                fixedUMask_ = Array<scalar>(fixedU);
             }
-            const Array<scalar> fx(fixedU);
+            const Array<scalar>& fx = fixedUMask_;
             const scalar* fxp = fx.data();
             const Vec3* ub = U.boundary().data();
             Vec3* hbb = HbyA.boundary().data();

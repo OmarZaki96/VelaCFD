@@ -109,6 +109,8 @@ public:
     virtual std::string type() const = 0;
     // Effective viscosity nu + nut, with boundary values.
     virtual const fv::volScalarField& nuEff() const = 0;
+    // OpenFOAM 13 laminar generalisedNewtonian: nu from the strain rate.
+    void setViscosityModel(std::unique_ptr<ViscosityModel> model);
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
     // validate() for a model rebuilt on a refined mesh from mapped fields:
@@ -139,9 +141,21 @@ public:
     // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
     // other models.
     virtual bool lesRegion(scalar* /*out*/) const { return false; }
+    // Its boundary values (device, nBoundaryFaces) where the model computes
+    // them; false: 0 on walls and 1 elsewhere (the Spalart-Allmaras models).
+    virtual bool lesRegionBoundary(scalar* /*boundary*/) const { return false; }
+    // DES models (OpenFOAM v2412 DESModel::fd(), the turbulenceFields field
+    // fd): writes the shielding function to out[c] (device, nCells) and
+    // its boundary value to *boundary; false for other models. Models
+    // without a delayed form give 0, as v2412.
+    virtual bool desFd(scalar* /*out*/, scalar* /*boundary*/) const { return false; }
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
+    // False for a findField field OpenFOAM computes on demand and does not
+    // keep in its object registry (Smagorinsky's and WALE's k), which a
+    // function object's result of the same name then hides.
+    virtual bool registersField(const std::string& /*name*/) const { return true; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();

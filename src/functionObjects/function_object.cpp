@@ -43,7 +43,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::timeStep;
     } else if (control == "writeTime" || control == "outputTime") {
         kind_ = Kind::writeTime;
-    } else if (control == "runTime" || control == "adjustableRunTime") {
+    } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
@@ -54,8 +54,9 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
     } else if (control == "none") {
         kind_ = Kind::none;
     } else {
-        throw std::runtime_error(dict.path() + ": unknown " + prefix + "Control " + control +
-                                 " (timeStep, writeTime, runTime, adjustableRunTime, clockTime, cpuTime, onEnd, none)");
+        throw std::runtime_error(
+            dict.path() + ": unknown " + prefix + "Control " + control +
+            " (timeStep, writeTime, runTime, adjustableRunTime, adjustable, clockTime, cpuTime, onEnd, none)");
     }
 }
 
@@ -104,7 +105,12 @@ bool TimeControl::check(const Host& host) {
 
 std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) / "postProcessing").string(); }
 
-bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
+std::string Host::regionName() const { return caseRef().region(); }
+
+bool RegionHost::supports(const std::string& type) {
+    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue" ||
+           type == "surfaceFieldValue" || type == "filmFlux";
+}
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
                  const std::string& timeDir, bool open)
@@ -113,10 +119,19 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     if (!parallel::master() || !open) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
-    const fs::path dir = fs::path(host.postProcessingDir()) / foName /
-                         (!timeDir.empty()    ? timeDir
-                          : extension.empty() ? host.startTimeName()
-                                              : host.fileStartTimeName());
+    // Another region: postProcessing/<region>/<name> (OpenFOAM's writeFile),
+    // probes postProcessing/<name>/<region>.
+    const std::string region = host.regionName();
+    fs::path base = fs::path(host.postProcessingDir());
+    if (region.empty())
+        base /= foName;
+    else if (extension.empty())
+        base = base / foName / region;
+    else
+        base = base / region / foName;
+    const fs::path dir = base / (!timeDir.empty()    ? timeDir
+                                 : extension.empty() ? host.startTimeName()
+                                                     : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
@@ -153,7 +168,11 @@ void DatFile::columnsUnpadded(const std::vector<std::string>& names) {
     os_ << "\n";
 }
 
-void DatFile::time(const std::string& timeName) { os_ << padded(timeName, static_cast<std::size_t>(width())); }
+void DatFile::time(const std::string& timeName) {
+    // postProcess -constant: OpenFOAM's time column holds the time value,
+    // 0 for constant/.
+    os_ << padded(timeName == "constant" ? std::string("0") : timeName, static_cast<std::size_t>(width()));
+}
 
 std::string DatFile::fmt(double v) const {
     char buf[64];
@@ -204,9 +223,18 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
     }
 }
 
-std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names) const {
+bool FunctionObject::anyPatchGroups() const {
+    for (const auto& pi : host_.caseRef().meshExtras().patches)
+        if (!pi.groups.empty()) return true;
+    return false;
+}
+
+std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing,
+                                                 std::vector<std::string>* missing) const {
     const auto& patches = host_.context().patches();
     const auto& info = host_.caseRef().meshExtras().patches;
+    bool anyGroups = false;
+    for (const auto& pi : info) anyGroups = anyGroups || !pi.groups.empty();
     std::vector<bool> sel(patches.size(), false);
     for (const auto& n : names) {
         const bool isRegex = n.find_first_of(".*+?[](){}|^$\\") != std::string::npos;
@@ -222,6 +250,19 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
                 sel[i] = true;
                 any = true;
             }
+        }
+        if (!any && missing) {
+            missing->push_back(isRegex ? "\"" + n + "\"" : n);
+            continue;
+        }
+        if (!any && warnMissing) {
+            host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
+                           "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
+                           "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
+                        << (anyGroups ? "1112\n    Cannot find any patch or group names"
+                                      : "1118\n    Cannot find any patch names")
+                        << " matching " << (isRegex ? "\"" + n + "\"" : n) << "\n";
+            continue;
         }
         if (!any) throw std::runtime_error("function object " + name_ + ": no patch matches \"" + n + "\"");
     }
@@ -244,7 +285,9 @@ std::vector<label> FunctionObject::wallPatches() const {
 
 void FunctionObject::writeField(const io::FieldData& data) const {
     const io::Case& c = host_.caseRef();
-    const fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    // <time>/<region>/ for a region of a multi-region case.
+    fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    if (const std::string region = host_.regionName(); !region.empty()) dir /= region;
     std::error_code ec;
     fs::create_directories(dir, ec);
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
@@ -254,6 +297,9 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
     auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, toFile_);
+    // OpenFOAM writeFile: writePrecision of the function object's dictionary,
+    // the controlDict's by default.
+    if (dict_.found("writePrecision")) f->setPrecision(dict_.get<int>("writePrecision"));
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
@@ -325,8 +371,9 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
-    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
+    if (it != host_.functionObjectScalars.end() && !host_.registersScalarField(name)) return it->second;
+    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     if (it != host_.functionObjectScalars.end()) return it->second;
     return host_.context().registry().scalarField(name);  // readFields
 }
@@ -400,6 +447,7 @@ struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
+    bool atStart = false;  // OpenFOAM 13 executeAtStart
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
@@ -452,19 +500,47 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         const std::string type = d.get<std::string>("type");
         // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
         d.findEntry("libs");
+        // OpenFOAM 13 functions module: `type fvModel` with a clouds model is
+        // the solver's cloud.
+        if (type == "fvModel" && host.runsCloudsModel()) {
+            const io::Dictionary* m = d.findDict("fvModel");
+            if (m && m->getOrDefault<std::string>("type", "") == "clouds") {
+                markAllUsed(d);
+                continue;
+            }
+        }
         Host* foHost = &host;
-        if (d.findEntry("region")) {
+        if (type == "filmFlux") {
+            // v2412 finds the film by name (surfaceFilmProperties); it runs
+            // on the film's mesh.
+            foHost = host.regionHost(host.filmRegionName());
+            if (!foHost || host.filmRegionName().empty())
+                io::refuse("functionObjects", "functions/" + name + ": filmFlux without a surface film");
+        } else if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
                 Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
                 if (!rh)
-                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
-                                                           (RegionHost::supports(type)
-                                                                ? std::string("this case has no such region")
-                                                                : "a " + type + " function object in another region") +
-                                                           " is not supported)");
+                    io::refuse("functionObjectRegion",
+                               "functions/" + name + ": region " + region + " (" +
+                                   (RegionHost::supports(type) ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                   " is not supported)");
                 foHost = rh;
             }
+        }
+        // OpenFOAM v2412's runTimePostProcessing renders images through VTK
+        // (in builds without VTK it is a stand-in that does nothing).
+        // VelaCFD renders nothing: the case runs, with a notice.
+        if (type == "runTimePostProcessing") {
+            markAllUsed(d);
+            const std::string msg =
+                "runTimePostProcessing is not supported: the case runs, but VelaCFD does not render these images "
+                "(ParaView can make them from the written results)";
+            // Printed as it is met (not an ignored setting: -strict runs on).
+            if (parallel::master())
+                host.log() << "--> VelaCFD notice: " << file << ": functions/" << name << ": " << msg << "\n";
+            continue;
         }
         auto fo = create(type, *foHost, name, d);
         if (!fo) {
@@ -503,14 +579,23 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             }
         }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
+        item->atStart = io::foundationDialect() && item->fo->foundationExecuteAtStart() &&
+                        d.getOrDefault<bool>("executeAtStart", true);
         items_.push_back(std::move(item));
     }
+    // OpenFOAM 13 functionObjectList::start: execute and write once.
+    for (auto& it : items_)
+        if (it->atStart) {
+            it->fo->execute();
+            it->fo->write();
+        }
 }
 
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -591,6 +676,7 @@ void FunctionObjectList::releaseMesh() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
@@ -612,14 +698,18 @@ std::vector<std::string> availableTypes() {
                                   "mapFields",
                                   "PecletNo",
                                   "Q",
+                                  "Qdot (OpenFOAM 13)",
                                   "XiReactionRate",
                                   "abort",
                                   "add",
                                   "adjustTimeStepToChemistry",
+                                  "age (OpenFOAM 13)",
+                                  "bXiProgress (OpenFOAM 13)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
                                   "columnAverage",
+                                  "comfort (OpenFOAM 13)",
                                   "components",
                                   "continuityError",
                                   "dataCloud",
@@ -640,6 +730,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "filmFlux",
                                   "fluxSummary",
                                   "flowType",
                                   "forceCoeffs",
@@ -649,14 +740,24 @@ std::vector<std::string> availableTypes() {
                                   "histogram",
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
+                                  "kinematicParticleCloud",
+                                  "cloudAge",
+                                  "LagrangianDistribution",
+                                  "cloudSurfaceDistribution",
                                   "lambVector",
+                                  "layerAverage (OpenFOAM 13)",
+                                  "cutLayerAverage (OpenFOAM 13)",
+                                  "power (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
                                   "mag",
                                   "magSqr",
                                   "cylindrical",
                                   "momentum",
+                                  "momentumError",
+                                  "exprField",
                                   "multiFieldValue",
+                                  "multiply (OpenFOAM 13)",
                                   "nearWallFields",
                                   "particleDistribution",
                                   "pointHistory",
@@ -676,24 +777,36 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "electricPotential",
+                                  "graphFunctionObject",
                                   "setFlow",
                                   "setTimeStep",
+                                  "setTimeStepFaRegion",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "solverInfo",
+                                  "specieAdvectiveFlux (OpenFOAM 13)",
+                                  "specieDiffusiveFlux (OpenFOAM 13)",
+                                  "specieFlux (OpenFOAM 13)",
                                   "stabilityBlendingFactor",
                                   "streamLine",
+                                  "streamlines (OpenFOAM 13)",
                                   "streamFunction",
                                   "subtract",
                                   "surfaceDistance",
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
+                                  "syncObjects",
                                   "systemCall",
                                   "thermoCoupleProbes",
+                                  "time (OpenFOAM 13)",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
+                                  "tr (OpenFOAM 13)",
+                                  "reconstruct (OpenFOAM 13)",
                                   "turbulenceFields",
+                                  "uniform (OpenFOAM 13)",
                                   "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
@@ -721,6 +834,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "syncObjects") return std::make_unique<SyncObjects>(host, name, dict);
     if (type == "adjustTimeStepToChemistry") return std::make_unique<AdjustTimeStepToChemistry>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
     if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
@@ -732,6 +846,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "setTimeStepFaRegion") return std::make_unique<SetTimeStepFaRegion>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
@@ -750,6 +865,20 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
+    if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
+    if (type == "layerAverage") return std::make_unique<LayerAverage13>(host, name, dict);
+    if (type == "cutLayerAverage") return std::make_unique<CutLayerAverage13>(host, name, dict);
+    if (type == "power") return std::make_unique<Power13>(host, name, dict);
+    if (type == "uniform")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);
+    if (type == "tr") return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::tr);
+    if (type == "reconstruct" && io::foundationDialect())
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::reconstruct);
+    if (type == "multiply")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
+    if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
+        return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
     if (type == "coded") return std::make_unique<CodedFunctionObject>(host, name, dict);
@@ -758,6 +887,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
     if (type == "particleDistribution") return std::make_unique<ParticleDistribution>(host, name, dict);
     if (type == "icoUncoupledKinematicCloud") return std::make_unique<IcoUncoupledKinematicCloud>(host, name, dict);
+    if (type == "kinematicParticleCloud") return std::make_unique<KinematicParticleCloud>(host, name, dict);
+    if (type == "cloudAge") return std::make_unique<CloudAge>(host, name, dict);
+    if (type == "LagrangianDistribution") return std::make_unique<LagrangianDistribution>(host, name, dict);
+    if (type == "cloudSurfaceDistribution") return std::make_unique<CloudSurfaceDistribution>(host, name, dict);
     if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
     if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
@@ -773,8 +906,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
     if (type == "surfaceInterpolate") return std::make_unique<SurfaceInterpolate>(host, name, dict);
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
+    if (type == "filmFlux") return std::make_unique<FilmFlux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
+    if (type == "time") return std::make_unique<TimeInfo>(host, name, dict, true);
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
@@ -783,6 +918,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
+    if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
+    if (type == "age") return std::make_unique<Age>(host, name, dict);
+    if (type == "comfort") return std::make_unique<Comfort>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
@@ -795,13 +934,19 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "streamlines" && io::foundationDialect()) return std::make_unique<StreamlinesOF13>(host, name, dict);
     if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
-    if (type == "sets") return std::make_unique<Sets>(host, name, dict);
+    if (type == "sets") {
+        if (io::foundationDialect()) return std::make_unique<SetsOF13>(host, name, dict);
+        return std::make_unique<Sets>(host, name, dict);
+    }
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "momentumError") return std::make_unique<MomentumError>(host, name, dict);
+    if (type == "exprField") return std::make_unique<ExprField>(host, name, dict);
     if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;

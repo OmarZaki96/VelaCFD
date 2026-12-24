@@ -493,10 +493,22 @@ public:
         out.internalUniform = false;
         for (scalar x : alpha1_.toHost()) out.internal.push_back(static_cast<double>(x));
         const auto& patches = host_.ctx.patches();
+        const PolyMesh& pm = host_.polyMesh;
         for (std::size_t i = 0; i < patches.size(); ++i) {
             io::PatchFieldData pd;
             pd.name = patches[i].name;
-            pd.type = patches[i].type == "empty" ? "empty" : "zeroGradient";
+            // Constraint patches keep their own type (reconstructPar reads
+            // the processors' files); a processor patch writes the value of
+            // its face cells (alpha1 is zero-gradient).
+            pd.type = isConstraintPatchType(patches[i].type) ? patches[i].type : "zeroGradient";
+            if (patches[i].type == "processor" || patches[i].type == "processorCyclic") {
+                const Patch& pp = pm.patches[i];
+                pd.hasValue = true;
+                pd.valueUniform = false;
+                for (label k = 0; k < pp.size; ++k)
+                    pd.value.push_back(
+                        out.internal[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)])]);
+            }
             out.patches.push_back(std::move(pd));
         }
         return {out};

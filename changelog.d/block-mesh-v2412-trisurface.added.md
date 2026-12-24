@@ -1,0 +1,1 @@
+- `vela blockMesh` on OpenFOAM v2412 cases projects vertices, edges and faces onto `triSurfaceMesh` geometries (STL/OBJ in constant/geometry) as v2412 does; the NACA4412 and aerofoilNACA0012 blockMesh meshes are identical (gate `blockMesh2412`, new "trisurf" case).

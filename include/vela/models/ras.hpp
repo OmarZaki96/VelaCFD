@@ -15,6 +15,18 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::io {
+bool foundationDialect();
+}  // namespace vela::io
+
+namespace vela::models {
+// The default kMin, epsilonMin and omegaMin of a RAS model: v1912's SMALL
+// (1e-15), OpenFOAM 13's small (machine epsilon).
+inline scalar rasMinDefault() {
+    return io::foundationDialect() && sizeof(scalar) == 8 ? scalar(2.2204460492503131e-16) : scalar(1e-15);
+}
+}  // namespace vela::models
+
 namespace vela::models {
 
 // Wall-function data for the wall patches of a mesh, built once at
@@ -132,6 +144,12 @@ struct WallDistance {
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
+
+// OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
+// distance to the nearest point of the triangulated wall faces (cells);
+// wall faces SMALL, other boundary faces their cell's value (coupled faces
+// are left for the caller to evaluate). Not in single-precision builds.
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
 
 // OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
 // correct): a second face-cell wave carrying the nearest wall-face polygon
@@ -303,6 +321,12 @@ protected:
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    // Cells of the wall-patch faces (sorted) and the mesh topology they
+    // belong to: meshMoved() copies only their centres from the device.
+    std::vector<label> wallOwnerCells_;
+    Array<label> wallOwnerCellsDev_;
+    std::uint64_t wallOwnerTopology_ = 0;
+    label wallOwnerNCells_ = -1;
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
@@ -315,8 +339,9 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
-    Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
-    Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
+    Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutSpaldingTol_;  // nutUSpaldingWallFunction tolerance per boundary face
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
@@ -396,7 +421,7 @@ protected:
     virtual void addEpsilonSource(fv::fvScalarMatrix& /*eqn*/) {}
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
-    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
@@ -642,6 +667,10 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // OpenFOAM v2412 kOmegaSSTDES/DDES useSigma: S2 (cells and boundary
+    // faces) replaced by the sigma strain where the model is in LES mode;
+    // true when it did, and GbyNu0 is then S2 itself.
+    virtual bool sigmaS2(const fv::volTensorField& /*gradU*/, fv::volScalarField& /*S2*/) const { return false; }
     // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
     // returns false when there is none.
     virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,
@@ -660,7 +689,7 @@ protected:
     scalar a1_ = 0.31, b1_ = 1.0, c1_ = 10.0;
     bool F3_ = false;
     scalar kInf_ = 0, omegaInf_ = 0;  // decay control (0 when off)
-    scalar kMin_ = 1e-15, omegaMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), omegaMin_ = rasMinDefault();
     io::FieldData kData_, omegaData_;
     fv::volScalarField k_, omega_;
     Array<scalar> yCells_, yBoundary_;
@@ -878,6 +907,9 @@ public:
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
     void correctNutLS();
+    // OpenFOAM 13's LaunderSharmaKE::boundEpsilon: epsilon >=
+    // Cmu k^2/(nutMaxCoeff nu) on cells and boundary faces.
+    void boundEpsilonLS();
 };
 
 // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
@@ -1002,7 +1034,10 @@ public:
                CnatCrit = 1250, Cint = 0.75, CtsCrit = 1000, CrNat = 0.02, C11 = 3.4e-6, C12 = 1.0e-10, CR = 0.12,
                CalphaTheta = 0.035, Css = 1.5, CtauL = 4360, Cw1 = 0.44, Cw2 = 0.92, Cw3 = 0.3, CwR = 1.5,
                Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
-        scalar kMin = 1e-15, omegaMin = 1e-15;
+        scalar kMin = rasMinDefault(), omegaMin = rasMinDefault();
+        // ROOTVSMALL: v1912 1e-150, OpenFOAM 13 sqrt(DBL_MIN).
+        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8 ? scalar(1.4916681462400413e-154)
+                                                                          : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
     };
 
     // Public for nvcc (device lambdas).
@@ -1082,6 +1117,9 @@ public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
     // Compressible: OpenFOAM's DivDevRhoReff (every term weighted by rho).
     fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    // OpenFOAM 13 form (Foundation cases): the stress as a face flux.
+    fv::fvVectorMatrix divDevTau13(fv::volVectorField& U, const fv::volTensorField& gradU,
+                                   const fv::GradScheme& gs) const;
     bool modelStress() const override { return true; }
     const fv::VolField<SymmTensor>& R() const { return R_; }
     const fv::volScalarField& k() const { return k_; }
@@ -1114,7 +1152,7 @@ protected:
     io::FieldData RData_;
     fv::VolField<SymmTensor> R_;
     fv::volScalarField k_;
-    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
     scalar couplingFactor_ = 0;
     std::vector<label> wallPatches_;  // patches of type wall
 };
@@ -1142,6 +1180,7 @@ public:
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
     void correctNut();
+    void boundEpsilon13();
     // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
     void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
     // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).

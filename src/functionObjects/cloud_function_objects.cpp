@@ -20,11 +20,13 @@
 // such tests joined by and/or; vector fields test their magnitude).
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -32,6 +34,7 @@
 
 #include "types.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -306,6 +309,11 @@ bool ParcelSelection::calculate(const lagrangian::KinematicCloud::Objects& o, st
 CloudInfo::CloudInfo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     clouds_ = dict.get<std::vector<std::string>>("clouds");
+    if (const io::Dictionary* sel = dict_.findDict("selection")) {
+        if (parallel::nRanks() > 1)
+            io::refuse("functionObjects", dict.path() + ": cloudInfo selection in decomposed runs");
+        selection_.setDict(sel);
+    }
     host.log() << type() << " " << name_ << ": ";
     if (!clouds_.empty()) {
         host.log() << "applying to clouds:\n";
@@ -328,7 +336,41 @@ void CloudInfo::write() {
         for (auto* c : all)
             if (c->name() == cn) cloud = c;
         if (!cloud) throw std::runtime_error("cloudInfo " + name_ + ": no cloud " + cn);
-        const auto s = cloud->summary();
+        auto s = cloud->summary();
+        // v2412: with a selection, the totals are summed by hand over the
+        // chosen parcels (mass pi/6 sum(n rho d^3), D10 = sum(n d)/sum(n),
+        // D32 = sum(n d^3)/sum(n d^2), sums floored at VSMALL).
+        const auto o = selection_.active() ? cloud->objects() : lagrangian::KinematicCloud::Objects{};
+        if (selection_.active() && selection_.calculate(o, host_.log(), log_)) {
+            const std::vector<double>* d = nullptr;
+            const std::vector<double>* rho = nullptr;
+            const std::vector<double>* np = nullptr;
+            for (const auto& [k, v] : o.scalars) {
+                if (k == "d") d = &v;
+                if (k == "rho") rho = &v;
+                if (k == "nParticle") np = &v;
+            }
+            label n = 0;
+            double mass = 0, dmax = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            for (std::size_t i = 0; i < selection_.selected().size(); ++i) {
+                if (!selection_.selected()[i]) continue;
+                const double di = (*d)[i];
+                const double ni = (*np)[i];
+                ++n;
+                mass += ni * (*rho)[i] * (di * di * di);
+                dmax = std::max(dmax, di);
+                s0 += ni;
+                s1 += ni * di;
+                s2 += ni * (di * di);
+                s3 += ni * (di * di * di);
+            }
+            constexpr double vSmall = 1e-300;
+            s.nParcels = n;
+            s.mass = mass * (M_PI / 6.0);
+            s.Dmax = std::max(0.0, dmax);
+            s.D10 = s1 / std::max(s0, vSmall);
+            s.D32 = s3 / std::max(s2, vSmall);
+        }
         if (log_)
             host_.log() << type() << " " << name_ << " write:\n"
                         << "    number of parcels : " << s.nParcels << "\n"
@@ -794,6 +836,301 @@ std::vector<io::FieldData> IcoUncoupledKinematicCloud::writeData() const {
     return {};
 }
 
+// ============================================================== kinematicParticleCloud
+
+namespace {
+std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*>& particleClouds() {
+    static std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*> m;
+    return m;
+}
+}  // namespace
+
+KinematicParticleCloud::KinematicParticleCloud(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": kinematicParticleCloud in decomposed runs");
+    if (host.compressible() || host.nuIsField() || !host.transient())
+        io::refuse("functionObjects", dict.path() +
+                                          ": kinematicParticleCloud needs a transient incompressible solver with a "
+                                          "uniform viscosity");
+    if (host.meshMoving()) io::refuse("functionObjects", dict.path() + ": kinematicParticleCloud on a moving mesh");
+    const io::Case& c = host.caseRef();
+    geometry_ = computeGeometry(host.polyMesh());
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(host.polyMesh(), geometry_);
+    cloud_ = std::make_unique<lagrangian::Cloud13>(name_, c, host.polyMesh(), geometry_, *trackMesh_, host.nu(),
+                                                   host.fileStartTimeName());
+    particleClouds()[{&host, name_}] = this;
+}
+
+KinematicParticleCloud::~KinematicParticleCloud() { particleClouds().erase({&host_, name_}); }
+
+KinematicParticleCloud* KinematicParticleCloud::find(const Host& host, const std::string& name) {
+    const auto it = particleClouds().find({&host, name});
+    return it == particleClouds().end() ? nullptr : it->second;
+}
+
+void KinematicParticleCloud::execute() {
+    const fv::volVectorField& U = host_.U();
+    // CarrierField: without an old-time level (a frozen carrier) the
+    // current values only.
+    const bool old = U.nOldTimes() > 0;
+    cloud_->solve(host_.time(), host_.deltaT(), host_.timeIndex(), U.internal(), U.boundary(),
+                  old ? U.oldTime() : U.internal(), old ? U.oldTimeBoundary() : U.boundary());
+}
+
+void KinematicParticleCloud::write() {
+    cloud_->write(host_.caseRef().dataDir() + "/" + host_.timeName(), host_.timeName(), host_.time(),
+                  host_.caseRef().control().writePrecision);
+}
+
+CloudAge::CloudAge(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string cloudName = dict.get<std::string>("cloud");
+    KinematicParticleCloud* c = KinematicParticleCloud::find(host, cloudName);
+    if (!c)
+        io::refuse("functionObjects", dict.path() + ": cloudAge of cloud " + cloudName +
+                                          " (a kinematicParticleCloud function object listed before it)");
+    c->cloud().addAge();
+}
+
+// ============================================================== LagrangianDistribution, cloudSurfaceDistribution
+
+namespace {
+
+constexpr scalar kDistVGreat = DBL_MAX / 10;        // OpenFOAM 13 vGreat
+const scalar kDistRootVSmall = std::sqrt(DBL_MIN);  // OpenFOAM 13 rootVSmall
+
+// `fields (a b)` or `field a` (exactly one of them; for weights neither).
+std::vector<std::string> readFieldList(const io::Dictionary& dict, const std::string& key, bool optional) {
+    const bool many = dict.found(key + "s"), one = dict.found(key);
+    if (optional && !many && !one) return {};
+    if (many == one)
+        throw std::runtime_error(dict.path() + ": keywords " + key + "s and " + key + " both " + (many ? "" : "un") +
+                                 "defined");
+    if (many) return dict.get<std::vector<std::string>>(key + "s");
+    return {dict.get<std::string>(key)};
+}
+
+// The particle fields a distribution can take: d and age (scalars), U.
+int fieldComponents(const std::string& dictPath, const std::string& f, bool age) {
+    if (f == "d" || (f == "age" && age)) return 1;
+    if (f == "U") return 3;
+    io::refuse("functionObjects",
+               dictPath + ": distribution of Lagrangian field " + f + " (d, U" + (age ? ", age" : "") + ")");
+    return 0;
+}
+
+scalar component(const lagrangian::Cloud13::Values& v, const std::string& f, int c) {
+    if (f == "d") return v.d;
+    if (f == "age") return v.age;
+    return c == 0 ? v.U.x : c == 1 ? v.U.y : v.U.z;
+}
+
+// Linear binning to the nodes of nBins equal bins over range (OpenFOAM 13).
+void binAdd(std::vector<scalar>& sum, std::pair<scalar, scalar> range, int nBins, scalar x, scalar w) {
+    const scalar f = (x - range.first) / std::max(range.second - range.first, kDistRootVSmall);
+    const int bini = static_cast<int>(std::min<scalar>(std::max<scalar>(std::floor(f * nBins), 0), nBins - 1));
+    const scalar g = f * nBins - static_cast<scalar>(bini);
+    sum[static_cast<std::size_t>(bini)] += w * (1 - g);
+    sum[static_cast<std::size_t>(bini) + 1] += w * g;
+}
+
+// The PDF (trapezoidal-end normalised) and CDF of the node sums, written
+// as OpenFOAM 13's raw set writer does.
+void writeDistribution(const fs::path& dir, const std::string& name, std::pair<scalar, scalar> range, int nBins,
+                       std::vector<scalar> pdf, int P) {
+    std::vector<scalar> x;
+    if (range.first == range.second) {
+        x = {range.first};
+        pdf = {kDistVGreat};
+    } else {
+        x.resize(static_cast<std::size_t>(nBins) + 1);
+        for (int i = 0; i <= nBins; ++i) {
+            const scalar f = static_cast<scalar>(i) / nBins;
+            x[static_cast<std::size_t>(i)] = (1 - f) * range.first + f * range.second;
+        }
+        scalar total = 0;
+        for (scalar v : pdf) total += v;
+        const scalar norm = total * (range.second - range.first) / nBins;
+        for (scalar& v : pdf) v /= norm;
+        pdf.front() *= 2;
+        pdf.back() *= 2;
+    }
+    std::vector<scalar> cdf(x.size(), 0);
+    if (range.first == range.second) {
+        cdf[0] = 1;
+    } else {
+        for (std::size_t i = 1; i < x.size(); ++i) cdf[i] = cdf[i - 1] + (x[i] - x[i - 1]) * (pdf[i] + pdf[i - 1]) / 2;
+    }
+    fs::create_directories(dir);
+    std::ofstream os(dir / (name + ".xy"));
+    if (!os) throw std::runtime_error("cannot write " + (dir / (name + ".xy")).string());
+    const int W = P + 7;
+    auto col = [&](const std::string& v, int w) {
+        if (static_cast<int>(v.size()) < w) os << std::string(static_cast<std::size_t>(w) - v.size(), ' ');
+        os << v;
+    };
+    os << "# ";
+    col(name, W - 2);
+    os << ' ';
+    col("PDF", W);
+    os << ' ';
+    col("CDF", W);
+    os << '\n';
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        col(ofNum(x[i], P), W);
+        os << ' ';
+        col(ofNum(pdf[i], P), W);
+        os << ' ';
+        col(ofNum(cdf[i], P), W);
+        os << '\n';
+    }
+}
+
+std::string componentName(const std::string& f, int ncmpt, int c) {
+    if (ncmpt == 1) return f;
+    return f + "_" + (c == 0 ? "x" : c == 1 ? "y" : "z");
+}
+
+}  // namespace
+
+LagrangianDistribution::LagrangianDistribution(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string cloudName = dict.get<std::string>("Lagrangian");
+    cloud_ = KinematicParticleCloud::find(host, cloudName);
+    if (!cloud_)
+        io::refuse("functionObjects", dict.path() + ": LagrangianDistribution of " + cloudName +
+                                          " (a kinematicParticleCloud function object listed before it)");
+    fields_ = readFieldList(dict, "field", false);
+    weightFields_ = readFieldList(dict, "weightField", true);
+    nBins_ = dict.get<int>("nBins");
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw)");
+    const bool age = cloud_->cloud().hasAge();
+    for (const std::string& f : fields_) fieldComponents(dict.path(), f, age);
+    for (const std::string& f : weightFields_)
+        if (fieldComponents(dict.path(), f, age) != 1)
+            io::refuse("functionObjects", dict.path() + ": weight field " + f + " is not a scalar");
+}
+
+void LagrangianDistribution::write() {
+    const std::vector<lagrangian::Cloud13::Values> v = cloud_->cloud().values();
+    if (v.empty()) return;
+    std::vector<scalar> weight(v.size(), 1);
+    for (const std::string& w : weightFields_)
+        for (std::size_t i = 0; i < v.size(); ++i) weight[i] *= component(v[i], w, 0);
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    const int P = host_.caseRef().control().writePrecision;
+    const bool age = cloud_->cloud().hasAge();
+    for (const std::string& f : fields_) {
+        const int nc = fieldComponents(dict_.path(), f, age);
+        for (int c = 0; c < nc; ++c) {
+            std::pair<scalar, scalar> range{component(v[0], f, c), component(v[0], f, c)};
+            for (const auto& p : v) {
+                range.first = std::min(range.first, component(p, f, c));
+                range.second = std::max(range.second, component(p, f, c));
+            }
+            std::vector<scalar> sum(static_cast<std::size_t>(nBins_) + 1, 0);
+            if (range.first != range.second)
+                for (std::size_t i = 0; i < v.size(); ++i) binAdd(sum, range, nBins_, component(v[i], f, c), weight[i]);
+            writeDistribution(dir, componentName(f, nc, c), range, nBins_, sum, P);
+        }
+    }
+}
+
+CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string cloudName = dict.get<std::string>("cloud");
+    KinematicParticleCloud* c = KinematicParticleCloud::find(host, cloudName);
+    if (!c)
+        io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution of cloud " + cloudName +
+                                          " (a kinematicParticleCloud function object listed before it)");
+    const std::string select = dict.found("select") ? dict.get<std::string>("select") : "patch";
+    if (select != "patch" || dict.found("faceZone") || dict.found("faceSet"))
+        io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution of a faceZone or faceSet (patch)");
+    const std::string patch = dict.get<std::string>("patch");
+    const auto& patches = host.polyMesh().patches;
+    for (std::size_t i = 0; i < patches.size(); ++i)
+        if (patches[i].name == patch) patch_ = static_cast<label>(i);
+    if (patch_ < 0) throw std::runtime_error(dict.path() + ": no patch " + patch);
+    fields_ = readFieldList(dict, "field", false);
+    weightFields_ = readFieldList(dict, "weightField", true);
+    nBins_ = dict.get<int>("nBins");
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw)");
+    const bool age = c->cloud().hasAge();
+    for (const std::string& f : fields_) fieldComponents(dict.path(), f, age);
+    for (const std::string& f : weightFields_)
+        if (fieldComponents(dict.path(), f, age) != 1)
+            io::refuse("functionObjects", dict.path() + ": weight field " + f + " is not a scalar");
+    const fs::path props =
+        fs::path(host.caseRef().dir()) / host.fileStartTimeName() / "uniform" / (name_ + "Properties");
+    if (fs::exists(props))
+        io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution restarted from " + props.string());
+    sums_.resize(fields_.size());
+    ranges_.resize(fields_.size());
+    nSamples_.assign(fields_.size(), 0);
+    c->cloud().addPatchObserver([this](label patch, const std::vector<lagrangian::Cloud13::Values>& v) {
+        if (patch == patch_) add(v);
+    });
+}
+
+void CloudSurfaceDistribution::add(const std::vector<lagrangian::Cloud13::Values>& v) {
+    std::vector<scalar> weight(v.size(), 1);
+    for (const std::string& w : weightFields_)
+        for (std::size_t i = 0; i < v.size(); ++i) weight[i] *= component(v[i], w, 0);
+    for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
+        const std::string& f = fields_[fi];
+        const int nc = f == "U" ? 3 : 1;
+        if (sums_[fi].empty()) {
+            sums_[fi].assign(static_cast<std::size_t>(nc),
+                             std::vector<scalar>(static_cast<std::size_t>(nBins_) + 1, 0));
+            ranges_[fi].assign(static_cast<std::size_t>(nc), {kDistVGreat, -kDistVGreat});
+            nSamples_[fi] = 0;
+        }
+        for (int c = 0; c < nc; ++c) {
+            auto& range = ranges_[fi][static_cast<std::size_t>(c)];
+            const auto range0 = range;
+            bool changed = false;
+            for (const auto& p : v) {
+                const scalar x = component(p, f, c);
+                if (x < range.first) {
+                    range.first = x;
+                    changed = true;
+                }
+                if (x > range.second) {
+                    range.second = x;
+                    changed = true;
+                }
+            }
+            auto& sum = sums_[fi][static_cast<std::size_t>(c)];
+            if (changed && nSamples_[fi]) {
+                const std::vector<scalar> sum0 = sum;
+                sum.assign(sum0.size(), 0);
+                for (std::size_t n0 = 0; n0 < sum0.size(); ++n0) {
+                    const scalar a = static_cast<scalar>(n0) / nBins_;
+                    const scalar x = (1 - a) * range0.first + a * range0.second;
+                    binAdd(sum, range, nBins_, x, sum0[n0]);
+                }
+            }
+            for (std::size_t i = 0; i < v.size(); ++i) binAdd(sum, range, nBins_, component(v[i], f, c), weight[i]);
+        }
+        nSamples_[fi] += static_cast<long long>(v.size());
+    }
+}
+
+void CloudSurfaceDistribution::write() {
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    const int P = host_.caseRef().control().writePrecision;
+    for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
+        if (nSamples_[fi] == 0) continue;
+        const int nc = static_cast<int>(sums_[fi].size());
+        for (int c = 0; c < nc; ++c)
+            writeDistribution(dir, componentName(fields_[fi], nc, c), ranges_[fi][static_cast<std::size_t>(c)], nBins_,
+                              sums_[fi][static_cast<std::size_t>(c)], P);
+    }
+}
+
 // ============================================================== dsmcFields
 
 DsmcFields::DsmcFields(Host& host, std::string name, const io::Dictionary& dict)
@@ -848,7 +1185,8 @@ void DsmcFields::write() {
     double minRhoN = 1e300;
     for (std::size_t i = 0; i < n; ++i)
         if (used[i]) minRhoN = std::min(minRhoN, std::abs(static_cast<double>(rhoN[i])));
-    if (!(minRhoN > 1e-300)) {
+    // VSMALL (OpenFOAM 13 vSmall: the smallest normal double).
+    if (!(minRhoN > (io::foundationDialect() ? std::numeric_limits<double>::min() : 1e-300))) {
         if (log_) {
             // OpenFOAM prints the dimensioned min(mag(rhoNMean)).
             std::string dims;

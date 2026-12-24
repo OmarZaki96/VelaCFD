@@ -113,6 +113,12 @@ public:
     // Called before the energy equation is assembled (multi-region
     // coupled temperature conditions).
     void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // OpenFOAM v2412's implicitly coupled regions (chtMultiRegionFoam with
+    // useImplicit walls): solveEnergy hands the assembled energy equation to
+    // the sink instead of solving it; finishEnergy then does what follows
+    // the solution (fvOptions correct, thermo correct, radiation).
+    void setEnergySink(std::function<void(fv::fvScalarMatrix&&)> f) { energySink_ = std::move(f); }
+    void finishEnergy(bool finalIter);
     // Extra fields written with the region's fields (multi-region: the
     // water film thickness of humidityTemperatureCoupledMixed walls).
     void setExtraWriteData(std::function<void(std::vector<io::FieldData>&)> f) { extraWrite_ = std::move(f); }
@@ -308,7 +314,7 @@ public:
         keepThermoCp_ = true;
         thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
     }
-    bool keepsThermoCp() const { return keepThermoCp_ || Sct_ > 0; }
+    bool keepsThermoCp() const { return keepThermoCp_ || Sct_ > 0 || temperatureHeatFlux_; }
     const Array<scalar>& thermoCpBoundary() const { return thermoCpBoundary_; }
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity::divq(he), added to E:
     // -fvc::laplacian(kappaEff, T) - fvm::laplacianCorrection(alphaEff, he)
@@ -364,6 +370,10 @@ protected:
     const thermo::Chemistry* chemistryModel() const override { return chemistry_.get(); }
     // OpenFOAM 13's adjustTimeStepToChemistry limit (1e300 if not listed).
     double chemistryMaxDeltaT() const;
+    std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const override {
+        if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
+        return std::make_unique<fv::volScalarField>(speciesDiffusivity());
+    }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
@@ -502,6 +512,7 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    std::function<void(fv::fvScalarMatrix&&)> energySink_;
     std::function<void(std::vector<io::FieldData>&)> extraWrite_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
@@ -510,6 +521,9 @@ protected:
     scalar Prt_ = 1;
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity's Sct (0: unity Lewis).
     scalar Sct_ = 0;
+    // OpenFOAM 13 eddyDiffusivity / Fourier / nonUnityLewisEddyDiffusivity:
+    // divq = -fvc::laplacian(kappaEff, T) - fvm::laplacianCorrection(alphaEff, he).
+    bool temperatureHeatFlux_ = false;
     // Cp at the last thermo correct (nonUnityLewisEddyDiffusivity).
     Array<scalar> thermoCpCells_, thermoCpBoundary_;
     bool keepThermoCp_ = false;

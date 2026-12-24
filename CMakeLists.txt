@@ -133,8 +133,10 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
+  src/fv/thermal_shell_patch_field.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/vibration_shell_patch_field.cpp
+  src/fv/electrostatic_deposition_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -143,10 +145,15 @@ set(VELA_CUDA_SOURCES
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
+  src/fv/foundation_waves.cpp
+  src/fv/level_set13.cpp
+  src/fv/wave13_patch_fields.cpp
   src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
+  src/fv/coded_patch_function1.cpp
+  src/fv/acmi_scaling.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
@@ -155,12 +162,14 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/iso_advection.cpp
+  src/fv/mplic.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
@@ -235,6 +244,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/inter_vof_cavitation.cpp
+  src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
@@ -277,6 +288,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/cloud13.cpp
   src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
@@ -308,10 +320,14 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/comfort_age.cpp
   src/functionObjects/scalar_transport.cpp
+  src/functionObjects/electric_potential.cpp
+  src/functionObjects/graph_function_object.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
@@ -324,6 +340,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
+  src/utilities/poly_faces.cpp
   src/utilities/par.cpp
   src/utilities/field_files.cpp
   src/utilities/cloud_files.cpp
@@ -331,8 +348,19 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/coupled_order13.cpp
   src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
+  src/utilities/split_baffles.cpp
+  src/utilities/create_non_conformal_couples.cpp
+  src/utilities/non_conformal13.cpp
+  src/utilities/set_waves.cpp
+  src/utilities/snappy_hex_mesh_config.cpp
+  src/utilities/zero_dimensional_mesh.cpp
+  src/utilities/foam_setup_cht.cpp
+  src/utilities/star3_to_foam.cpp
+  src/utilities/set_atm_boundary_layer.cpp
+  src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp
   src/utilities/surface_orient.cpp
@@ -355,8 +383,10 @@ set(VELA_CUDA_SOURCES
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp
+  src/fa/thermal_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
+  src/solvers/savage_hutter.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -422,9 +452,13 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_ensight.cpp
   src/utilities/inside_cells.cpp
   src/utilities/surface_mesh_extract.cpp
+  src/utilities/foam_to_surface.cpp
+  src/utilities/cumulative_displacement.cpp
   src/utilities/foam_to_gmv.cpp
   src/utilities/foam_data_to_fluent.cpp
   src/utilities/single_cell_mesh.cpp
+  src/utilities/slope_mesh.cpp
+  src/utilities/release_area_mapping.cpp
   src/utilities/surface_mesh_import.cpp
   src/utilities/post_channel.cpp
   src/utilities/refine_wall_layer.cpp
@@ -449,6 +483,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_hook_up.cpp
   src/utilities/modify_mesh.cpp
   src/utilities/select_cells.cpp
+  src/utilities/surface_cell_classification.cpp
+  src/utilities/snappy_refine_mesh.cpp
   src/utilities/surface_inflate.cpp
   src/utilities/surface_split_non_manifolds.cpp
   src/utilities/surface_coarsen.cpp
@@ -464,6 +500,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_box_turb.cpp
   src/utilities/snappy_hex_mesh.cpp
   src/utilities/mesh_quality.cpp
+  src/utilities/ami_log.cpp
   src/utilities/mesh_cutter.cpp
   src/utilities/hex_refinement_faces.cpp
   src/utilities/pdr_set_fields.cpp
@@ -480,6 +517,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp

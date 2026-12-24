@@ -218,6 +218,7 @@ boundaryField
     ParseOptions po;
     po.caseDir = tmp / "case";
     po.warnings = &warnings;
+    po.etcDirs = {tmp / "no-etc"};  // no OpenFOAM templates: streamlines is skipped
     const Dictionary d = readDictionary(tmp / "case/system/main", po);
     CHECK(!d.found("FoamFile"));
     CHECK(d.get<int>("commonValue") == 42);
@@ -225,6 +226,18 @@ boundaryField
     CHECK(!d.found("toRemove") && !d.found("alsoRemove"));
     CHECK(d.subDict("nested").found("z") && !d.subDict("nested").found("x"));
     CHECK(warnings.size() == 1 && warnings[0].find("includeFunc") != std::string::npos);
+
+    // OpenFOAM.com #includeFunc: a <case>/system template (entries in a
+    // sub-dictionary of its name), positional arguments set field/fields,
+    // named ones are added; a built-in template when there is no etc.
+    writeText(tmp / "case/system/myProbe", "myProbe { type probes; fields (p); interval 2; }\n");
+    writeText(tmp / "case/system/funcs",
+              "functions\n{\n    #includeFunc myProbe(U, interval=5)\n    #includeFunc \"Q\"\n}\n");
+    const Dictionary fn = readDictionary(tmp / "case/system/funcs", po).subDict("functions");
+    const Dictionary& probe = fn.subDict("myProbe(U,interval=5)");
+    CHECK(probe.get<std::string>("type") == "probes" && probe.get<std::string>("field") == "U");
+    CHECK(probe.get<int>("interval") == 5 && probe.lookupStream("fields").size() == 4);
+    CHECK(fn.subDict("Q").get<std::string>("type") == "Q" && fn.subDict("Q").get<std::string>("field") == "U");
     const Dictionary& bf = d.subDict("boundaryField");
     CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
     CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");
@@ -235,12 +248,69 @@ boundaryField
     const Dictionary m = readDictionary(tmp / "case/system/merge", po);
     CHECK(m.subDict("a").get<int>("x") == 1 && m.subDict("a").get<int>("y") == 3 && m.subDict("a").get<int>("z") == 4);
 
+    // OpenFOAM 13 #includeModel of a configuration file in constant/ (with
+    // a named argument), and of one under <etc>/caseDicts/fvModels; an
+    // unknown one is an error, not a silently dropped model.
+    std::filesystem::create_directories(tmp / "case/constant");
+    std::filesystem::create_directories(tmp / "etc/caseDicts/fvModels/porosity");
+    writeText(tmp / "case/constant/gradP", "type semiImplicitSource;\nvolumeMode specific;\n");
+    writeText(tmp / "etc/caseDicts/fvModels/porosity/porousZone", "type porosityForce;\ncellZone <cellZoneName>;\n");
+    writeText(tmp / "case/constant/fvModels",
+              "#includeModel gradP(volumeMode=absolute)\n#includeModel porousZone(cellZone=porous)\n");
+    {
+        ParseOptions pm = po;
+        pm.etcDirs = {tmp / "etc"};
+        const Dictionary fm = readDictionary(tmp / "case/constant/fvModels", pm);
+        CHECK(fm.subDict("gradP(volumeMode=absolute)").get<std::string>("type") == "semiImplicitSource");
+        CHECK(fm.subDict("gradP(volumeMode=absolute)").get<std::string>("volumeMode") == "absolute");
+        CHECK(fm.subDict("porousZone(cellZone=porous)").get<std::string>("cellZone") == "porous");
+        writeText(tmp / "case/constant/badModels", "#includeModel nothingHere\n");
+        CHECK(throwsParseError([&] { readDictionary(tmp / "case/constant/badModels", pm); }, "includeModel"));
+    }
+
     writeText(tmp / "case/system/calc", "a 1;\nb #calc \"$a*2\";\n");
     CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
+
+    // OpenFOAM 13 #ifeq/#else/#endif (variables, scoped and file-scoped
+    // lookups, numbers compared as numbers, nesting) and $<file>!<keyword>
+    // relative to the top-level file.
+    writeText(tmp / "case/system/schemes", "ddtSchemes { default steadyState; }\n");
+    writeText(tmp / "case/system/ifeq", R"X(
+ddtSchemes { default Euler; }
+timeScheme $schemes!ddtSchemes/default;
+n 2;
+divSchemes
+{
+#ifeq $!ddtSchemes/default steadyState
+    a wrong;
+#else
+    a right;
+#ifeq $n 2.0
+    b yes;
+#ifeq x y
+    c wrong;
+#endif
+#else
+    b no;
+#endif
+#endif
+}
+#ifeq $timeScheme steadyState
+steady yes;
+#endif
+)X");
+    const Dictionary ie = readDictionary(tmp / "case/system/ifeq", po);
+    CHECK(ie.get<std::string>("timeScheme") == "steadyState");
+    CHECK(ie.subDict("divSchemes").get<std::string>("a") == "right");
+    CHECK(ie.subDict("divSchemes").get<std::string>("b") == "yes");
+    CHECK(!ie.subDict("divSchemes").found("c"));
+    CHECK(ie.get<std::string>("steady") == "yes");
+    writeText(tmp / "case/system/ifeqOpen", "#ifeq a b\nx 1;\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeqOpen", po); }, "#endif"));
 }
 
 // #eval: scalar expressions with $variables (at the eval precision), the
@@ -312,6 +382,49 @@ static void testCalcAndTemplates() {
     CHECK(lp.get<double>("minFactor") == 0.2 && lp.get<double>("maxFactor") == 1.5);
     CHECK(throwsParseError([] { parseDictionary("a #calc \"foo(1)\";", "e"); }, "unknown function foo"));
     CHECK(throwsParseError([] { parseDictionary("a #includeConstraint other(x=1)\n", "e"); }, "#includeConstraint"));
+}
+
+// OpenFOAM 13 #includeFunc of a configuration file: found in the case's
+// system directory or under <etc>/caseDicts/functions, the arguments set
+// field/fields/objects and their keywords, "name" names the entry, the
+// #includeEtc runs after the arguments are set, unset fields become empty
+// and any other unset placeholder is an error (checked against OpenFOAM 13's
+// foamDictionary -expand on the tutorials).
+static void testIncludeFuncConfigFiles() {
+    TempDir tmp("dict_include_func");
+    writeText(tmp / "etc/caseDicts/functions/surfaceFieldValue/patchAverage",
+              "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n"
+              "#includeEtc \"caseDicts/functions/surfaceFieldValue/patchValue.cfg\"\n");
+    writeText(tmp / "etc/caseDicts/functions/surfaceFieldValue/patchValue.cfg",
+              "type surfaceFieldValue;\nregionType patch;\nname $patch;\nwriteControl timeStep;\n");
+    writeText(tmp / "etc/caseDicts/functions/fields/mag", "type mag;\nfield <fieldName>;\nexecuteControl writeTime;\n");
+    writeText(tmp / "etc/caseDicts/functions/surface/cut", "type surfaces;\npoint <point>;\nfields (<fieldNames>);\n");
+    writeText(tmp / "case/system/myProbe", "type probes;\nfields (<fieldNames>);\ncode #{ <vector> x; #};\n");
+    writeText(tmp / "case/system/functions",
+              "#includeFunc patchAverage(patch=inlet, fields=(p U))\n"
+              "#includeFunc patchAverage(name=outletMean, patch=outlet, T)\n"
+              "#includeFunc mag(U, executeControl=timeStep)\n"
+              "#includeFunc myProbe\n"
+              "#includeFuncIfPresent notAnywhere\n");
+    ParseOptions po;
+    po.caseDir = tmp / "case";
+    po.etcDirs = {tmp / "etc"};
+    po.foundation = true;  // OpenFOAM 13 expansion (v2412 has its own)
+    const Dictionary d = readDictionary(tmp / "case/system/functions", po);
+    const Dictionary& a = d.subDict("patchAverage(patch=inlet,fields=(pU))");
+    CHECK(a.get<std::string>("type") == "surfaceFieldValue" && a.get<std::string>("patch") == "inlet");
+    CHECK(a.get<std::string>("name") == "inlet" && !a.found("field"));
+    CHECK(a.lookupStream("fields").size() == 4 && a.lookupStream("objects").size() == 4);
+    const Dictionary& o = d.subDict("outletMean");
+    CHECK(o.get<std::string>("field") == "T" && o.get<std::string>("patch") == "outlet");
+    const Dictionary& m = d.subDict("mag(U,executeControl=timeStep)");
+    CHECK(m.get<std::string>("field") == "U" && m.get<std::string>("executeControl") == "timeStep");
+    // A case-local file: unset fields become (); verbatim code is kept.
+    const Dictionary& p = d.subDict("myProbe");
+    CHECK(p.get<std::string>("type") == "probes" && p.lookupStream("fields").size() == 2);
+    CHECK(d.size() == 4);
+    writeText(tmp / "case/system/bad", "#includeFunc cut(fields=(p))\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/bad", po); }, "needs point"));
 }
 
 // keepVariables leaves $variables in values as written.
@@ -424,6 +537,7 @@ static void run() {
     testWriteRoundTrip();
     testEval();
     testCalcAndTemplates();
+    testIncludeFuncConfigFiles();
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();
