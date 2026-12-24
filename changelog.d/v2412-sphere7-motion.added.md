@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `multiDisplacement` motion solver (displacementLaplacian then displacementPointSmoothing), the v2412 displacementLaplacian with feature-edge point conditions (surfaceSlip, edgeSlip) and the `pointAttraction` point condition. The v2412 tutorial mesh/blockMesh/sphere7 now moves as v2412 does (serial runs; within 1e-15).

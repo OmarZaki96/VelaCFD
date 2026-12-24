@@ -21,13 +21,21 @@
 #   geometricElementTransform, 1 pass; 10 steps.
 # - pipeClip: the same with the laplacian smoother, 3 passes, and the edge
 #   moves clipped by a small edgeSlipDisplacement velocity; 3 steps.
-# The meshes, their point patches and the pipe's surface and edgeMesh are
-# stored as v2412 wrote them (v2412's blockMesh, topoSet,
+# - sphere7: the v2412 tutorial mesh/blockMesh/sphere7 (a sphere meshed by
+#   blockMesh onto box222.obj, one cell layer refined by refineHexMesh):
+#   multiDisplacement, displacementLaplacian (uniform diffusivity, the cell
+#   displacement solved to round-off with PCG) then the laplacian point
+#   smoother (10 passes), the patches sliding on box222.obj, the feature
+#   edges on its edgeMesh (edgeSlipDisplacement) and the corners pulled to
+#   its nearest points (pointAttraction, both meshPoint patches); 5 steps.
+# The meshes, their point patches and the pipe's and sphere7's surfaces
+# and edgeMeshes are stored as v2412 wrote them (v2412's blockMesh, topoSet,
 # surfaceMeshExtract -featureAngle, surfaceFeatureExtract); Vela and v2412
 # agree to the last bit; tolerance 1e-12.
 # (meshQuality holds v2412's etc/caseDicts/meshQualityDict values.)
 # Must-fail controls: badMove with the second relaxation factor 0.7, zoneBlock
-# with transformationParameter 0.6, pipeClip with a 10% larger velocity.
+# with transformationParameter 0.6, pipeClip with a 10% larger velocity,
+# sphere7 with 5 smoother passes.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412's environment (WM_PROJECT_DIR)
 # rewrites the stored meshes and points.
@@ -218,6 +226,61 @@ EOF2
     fi
 }
 
+setUpSphere7() {  # dir [passes]
+    local c=$1 passes=${2:-10}
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant/polyMesh" "$c/system"
+    controlDict "$c" 5
+    { header dictionary fvSolution
+      printf 'solvers { "cellDisplacement.*" { solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 2000; } }\nPIMPLE {}\n'
+    } > "$c/system/fvSolution"
+    { header dictionary dynamicMeshDict
+      cat <<EOF2
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver multiDisplacement;
+solvers
+{
+    displacementLaplacian { motionSolver displacementLaplacian; diffusivity uniform; }
+    displacementPointSmoothing
+    {
+        motionSolver displacementPointSmoothing;
+        pointSmoother laplacian;
+        nPointSmootherIter $passes;
+    }
+}
+EOF2
+    } > "$c/constant/dynamicMeshDict"
+    { header pointVectorField pointDisplacement
+      cat <<EOF2
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    "(min|max)(X|Y|Z)"
+    {
+        type surfaceSlipDisplacement; value uniform (0 0 0); velocity (0.1 0.1 0.1); projectMode nearest;
+        geometry { box { type triSurfaceMesh; file box222.obj; } }
+    }
+    boundaryEdges { type edgeSlipDisplacement; file "box222.eMesh"; velocity (0.1 0.1 0.1); }
+    boundaryPoints { type pointAttraction; file "box222.eMesh"; velocity (0.1 0.1 0.1); }
+}
+EOF2
+    } > "$c/0/pointDisplacement"
+    { header volVectorField cellDisplacement
+      cat <<EOF2
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { "(min|max)(X|Y|Z)" { type cellMotion; value uniform (0 0 0); } }
+EOF2
+    } > "$c/0/cellDisplacement"
+    if [ -n "${MAKE_REFERENCE:-}" ]; then
+        local t="$WM_PROJECT_DIR/tutorials/mesh/blockMesh/sphere7"
+        cp "$t/system/blockMeshDict" "$t/system/topoSetDict" "$t/system/surfaceFeatureExtractDict" "$c/system/"
+        mkdir -p "$c/constant/triSurface"
+        cp "$t/constant/triSurface/box222.obj" "$c/constant/triSurface/"
+    fi
+}
+
 # The v2412 mesh (and its point patches): made by v2412 for the reference,
 # otherwise copied from the stored files.
 makeMesh() {  # dir case
@@ -226,7 +289,16 @@ makeMesh() {  # dir case
         (cd "$c" && blockMesh > log.blockMesh 2>&1)
         [ "$name" = zoneBlock ] && (cd "$c" && topoSet > log.topoSet 2>&1)
         mkdir -p "$c/constant/triSurface"
-        if [ "$name" = pipe ]; then
+        if [ "$name" = sphere7 ]; then
+            # refineHexMesh rewrites the fields of 0 (without the point patches).
+            (cd "$c" && mv 0 0.keep && topoSet > log.topoSet 2>&1 &&
+                refineHexMesh c0 -overwrite > log.refineHexMesh 2>&1 && rm -rf 0 && mv 0.keep 0)
+            (cd "$c" && surfaceMeshExtract -featureAngle 45 constant/triSurface/blockMesh.obj \
+                > log.surfaceMeshExtract 2>&1)
+            (cd "$c" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1)
+            mkdir -p "$REF/$name"
+            for f in box222.obj box222.eMesh; do gzip -9nc "$c/constant/triSurface/$f" > "$REF/$name/$f.gz"; done
+        elif [ "$name" = pipe ]; then
             mkdir -p "$REF/$name/pointMesh"
             (cd "$c" && surfaceMeshExtract -featureAngle 50 constant/triSurface/blockMesh.obj \
                 > log.surfaceMeshExtract 2>&1)
@@ -251,6 +323,9 @@ makeMesh() {  # dir case
         if [ "$name" = pipe ]; then
             mkdir -p "$c/constant/triSurface"
             for f in blockMesh.obj blockMesh.eMesh; do gunzip -c "$REF/$name/$f.gz" > "$c/constant/triSurface/$f"; done
+        elif [ "$name" = sphere7 ]; then
+            mkdir -p "$c/constant/triSurface"
+            for f in box222.obj box222.eMesh; do gunzip -c "$REF/$name/$f.gz" > "$c/constant/triSurface/$f"; done
         fi
     fi
     rm -f "$c/system/blockMeshDict" "$c/system/topoSetDict" "$c/system/surfaceFeatureExtractDict"
@@ -330,10 +405,12 @@ check badMove 'setUpBadMove "$c"' 1 2 5 10
 check zoneBlock 'setUpZoneBlock "$c"' 1 3 6
 check pipe 'setUpPipe "$c"' 1 10
 check pipeClip 'setUpPipe "$c" laplacian 3 0.002 3' 1 3
+check sphere7 'setUpSphere7 "$c"' 1 5
 if [ -z "${MAKE_REFERENCE:-}" ]; then
     mustFail badMove-relax "setUpBadMove \"\$c\" '1.0 0.7 0.6 0.4 0.2 0.0'" 1 2 5 10
     mustFail zoneBlock-tp "setUpZoneBlock \"\$c\" 0.6" 1 3 6
     mustFail pipeClip-velocity 'setUpPipe "$c" laplacian 3 0.0022 3' 1 3
+    mustFail sphere7-passes 'setUpSphere7 "$c" 5' 1 5
 fi
 [ $fail = 0 ] && echo "== displacementPointSmoothing matches OpenFOAM v2412"
 exit $fail

@@ -148,6 +148,9 @@ public:
     // to the points of its cellZone (zonePoints()).
     bool multi() const { return !parts_.empty(); }
     const std::vector<std::unique_ptr<MeshMotion>>& parts() const { return parts_; }
+    // multiDisplacement (OpenFOAM v2412): the displacement solvers, each
+    // started from the previous one's displacement and points.
+    const std::vector<std::pair<std::string, std::unique_ptr<MeshMotion>>>& sequence() const { return sequence_; }
     const std::vector<label>& zonePoints() const { return zonePoints_; }
     // dynamicOversetFvMesh with a list of motion solvers (`solvers`, as
     // OpenFOAM's dynamicMotionSolverListFvMesh): each part (solidBody or a
@@ -169,6 +172,7 @@ private:
     std::vector<label> selectedPoints(const io::Dictionary& c, const PolyMesh& mesh,
                                       const io::MeshExtras& extras) const;
     std::vector<std::unique_ptr<MeshMotion>> parts_;
+    std::vector<std::pair<std::string, std::unique_ptr<MeshMotion>>> sequence_;
     std::vector<label> zonePoints_;
     std::unique_ptr<io::Dictionary> dict_;
     std::vector<Vec3> points0_;

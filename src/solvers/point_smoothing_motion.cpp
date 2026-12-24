@@ -32,15 +32,21 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../functionObjects/point_interpolation.hpp"
 #include "../utilities/foam_octree.hpp"
 #include "../utilities/foam_tri_geometry.hpp"
 #include "../utilities/mesh_quality.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_context.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
+#include "vela/fv/vol_field.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
 namespace {
@@ -348,11 +354,35 @@ public:
         hit = hit_;
         return true;
     }
+    // pointAttractionDisplacement's point tree: the nearest edgeMesh point
+    // (treeDataPoint: magSqr distance), built on first use.
+    bool nearestPoint(const Vec3& sample, double distSqr, Vec3& hit) const {
+        if (pointTree_.empty())
+            pointTree_.build(
+                octree::searchDomain(pts_), static_cast<label>(pts_.size()),
+                [&](label k, const octree::Box& b) { return b.contains(pts_[static_cast<std::size_t>(k)]); }, 8, 10,
+                3.0);
+        const label k = pointTree_.findNearest(
+            sample, distSqr, [&](const std::vector<label>& shapes, const Vec3& p, double& best, label& bi) {
+                for (label s2 : shapes) {
+                    const Vec3 d = pts_[static_cast<std::size_t>(s2)] - p;
+                    const double dd = double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z;
+                    if (dd < best) {
+                        best = dd;
+                        bi = s2;
+                    }
+                }
+            });
+        if (k < 0) return false;
+        hit = pts_[static_cast<std::size_t>(k)];
+        return true;
+    }
 
 private:
     std::vector<Vec3> pts_;
     std::vector<std::array<label, 2>> edges_;
     octree::Tree tree_;
+    mutable octree::Tree pointTree_;
     mutable Vec3 hit_{};
 };
 
@@ -454,13 +484,19 @@ struct CellPointConnectivity {
 
 class PointSmoothingMotion final : public LaplacianMotion {
 public:
+    // ctx: displacementLaplacian (the cell displacement's mesh), else null.
     PointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
-                         const std::string& startTime, const fv::MeshMotion& motion);
+                         const std::string& startTime, const fv::MeshMotion& motion, const fv::FvContext* ctx);
     const std::vector<Vec3>* pointDisplacement() const override { return &pd_; }
+    bool setPointDisplacement(const std::vector<Vec3>& d) override;
+    bool usesContext() const override { return laplacian_; }
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
-    std::string description() const override { return "displacementPointSmoothing (" + smootherName_ + ")"; }
+    std::string description() const override {
+        return laplacian_ ? "displacementLaplacian (diffusivity uniform; v2412 point conditions)"
+                          : "displacementPointSmoothing (" + smootherName_ + ")";
+    }
 
 private:
     struct PointPatch {
@@ -472,8 +508,9 @@ private:
         std::vector<Vec3> value;
         std::unique_ptr<fv::Function1<Vec3>> uniformValue;
         std::unique_ptr<NearestSurface> surface;  // surfaceSlipDisplacement
-        std::unique_ptr<NearestEdges> edges;      // edgeSlipDisplacement
-        Vec3 velocity{};                          // edgeSlipDisplacement
+        std::unique_ptr<NearestEdges> edges;      // edgeSlipDisplacement, pointAttraction
+        bool attraction = false;                  // pointAttraction: the nearest edgeMesh point
+        Vec3 velocity{};                          // edgeSlipDisplacement, pointAttraction
         bool updated = false;                     // pointPatchField::updated()
     };
     void evaluate(const PolyMesh& mesh, double t, double deltaT);
@@ -486,6 +523,18 @@ private:
     void smoothLaplacian(const std::vector<label>& faces, const std::vector<Vec3>& current);
     void smoothGeometric(const std::vector<label>& faces, const std::vector<Vec3>& current);
     void relax(const PolyMesh& mesh);
+    void projectionReach(const PolyMesh& mesh);
+    void updateAllCoeffs(double t, double deltaT);
+    std::vector<Vec3> laplacianPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                      bool finalIter, const MotionSolveServices& services);
+
+    // displacementLaplacian (diffusivity uniform) with these point
+    // conditions: the cell displacement, cellMotion (fixed) on the patches
+    // marked in cellMotionPatch_, zeroGradient elsewhere.
+    bool laplacian_ = false;
+    const fv::FvContext* ctx_ = nullptr;
+    std::unique_ptr<fv::VolField<Vec3>> cellDisp_;
+    std::vector<char> cellMotionPatch_;
 
     PolyMesh mesh_;  // topology (points: the working copy for the checks)
     std::vector<std::vector<label>> cells_;
@@ -505,34 +554,52 @@ private:
 };
 
 PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
-                                           const std::string& startTime, const fv::MeshMotion& motion)
-    : mesh_(mesh), points0_(points0), relaxed_(mesh.points) {
+                                           const std::string& startTime, const fv::MeshMotion& motion,
+                                           const fv::FvContext* ctx)
+    : laplacian_(ctx != nullptr), ctx_(ctx), mesh_(mesh), points0_(points0), relaxed_(mesh.points) {
+    const std::string solverName = laplacian_ ? "displacementLaplacian" : "displacementPointSmoothing";
     if (parallel::nRanks() > 1)
-        io::refuse("dynamicMesh", "motionSolver displacementPointSmoothing in a decomposed run is not supported yet");
+        io::refuse("dynamicMesh", "motionSolver " + solverName +
+                                      (laplacian_ ? " with v2412 feature-edge point conditions" : "") +
+                                      " in a decomposed run is not supported yet");
     const io::Dictionary& coeffs = motion.coeffs();
-    smootherName_ = coeffs.get<std::string>("pointSmoother");
-    if (smootherName_ == "geometricElementTransform") {
+    if (laplacian_) {
+        std::string dname;
+        try {
+            dname = coeffs.get<std::string>("diffusivity");
+        } catch (const std::exception&) {
+            dname = "this diffusivity";
+            if (const io::Entry* de = coeffs.findEntry("diffusivity")) io::markAllUsed(*de);
+        }
+        if (dname != "uniform")
+            io::refuse("dynamicMesh", coeffs.path() + "/diffusivity: " + dname +
+                                          " with v2412 feature-edge point conditions is not supported yet "
+                                          "(uniform is)");
+    }
+    smootherName_ = laplacian_ ? std::string() : coeffs.get<std::string>("pointSmoother");
+    if (laplacian_) {
+    } else if (smootherName_ == "geometricElementTransform") {
         transformation_ = coeffs.get<scalar>("transformationParameter");
     } else if (smootherName_ != "laplacian") {
         io::refuse("dynamicMesh", coeffs.path() + "/pointSmoother: " + smootherName_ +
                                       " is not supported yet (laplacian and geometricElementTransform are)");
     }
-    nIter_ = coeffs.get<label>("nPointSmootherIter");
-    if (coeffs.found("relaxationFactors")) {
+    nIter_ = laplacian_ ? 0 : coeffs.get<label>("nPointSmootherIter");
+    if (!laplacian_ && coeffs.found("relaxationFactors")) {
         relaxationFactors_ = coeffs.get<std::vector<scalar>>("relaxationFactors");
         const io::Dictionary* q = coeffs.findDict("meshQuality");
         if (!q) throw std::runtime_error(coeffs.path() + ": relaxationFactors need a meshQuality dictionary");
         quality_ = utilities::quality::readControls(*q);
         io::markAllUsed(*coeffs.findEntry("meshQuality"));
     }
-    const bool moveInternal = coeffs.getOrDefault<bool>("moveInternalFaces", true);
+    const bool moveInternal = laplacian_ || coeffs.getOrDefault<bool>("moveInternalFaces", true);
     facesToMove_.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
     for (label f = moveInternal ? 0 : mesh.nInternalFaces(); f < mesh.nFaces(); ++f) facesToMove_[f] = 1;
 
     for (const Patch& p : mesh.patches)
         if ((p.type == "empty" || p.type == "wedge") && p.size > 0)
-            io::refuse("dynamicMesh", "displacementPointSmoothing on a 2-D mesh (" + p.type + " patch " + p.name +
-                                          ") is not supported yet");
+            io::refuse("dynamicMesh",
+                       solverName + " on a 2-D mesh (" + p.type + " patch " + p.name + ") is not supported yet");
     cells_ = utilities::quality::cellFaces(mesh);
     pointCells_.resize(static_cast<std::size_t>(mesh.nPoints()));
     for (std::size_t ci = 0; ci < cells_.size(); ++ci) {
@@ -654,23 +721,163 @@ PointSmoothingMotion::PointSmoothingMotion(const PolyMesh& mesh, const std::vect
             io::markAllUsed(*d.dict.findEntry("geometry"));
             // v2412 reads no velocity for this condition.
             if (d.dict.found("velocity")) io::markAllUsed(*d.dict.findEntry("velocity"));
-        } else if (pp.type == "edgeSlipDisplacement") {
+        } else if (pp.type == "edgeSlipDisplacement" || pp.type == "pointAttraction") {
             const std::string where = path + "/" + pp.name;
             if (d.dict.found("frozenPointsZone"))
-                io::refuse("dynamicMesh", where + ": edgeSlipDisplacement frozenPointsZone is not supported yet");
+                io::refuse("dynamicMesh", where + ": " + pp.type + " frozenPointsZone is not supported yet");
             const std::string file = d.dict.get<std::string>("file");
             if (fs::exists(fs::path(c.dir()) / "constant" / "extendedFeatureEdgeMesh" / file))
-                io::refuse("dynamicMesh", where + ": edgeSlipDisplacement from an extendedFeatureEdgeMesh (" + file +
+                io::refuse("dynamicMesh", where + ": " + pp.type + " from an extendedFeatureEdgeMesh (" + file +
                                               ") is not supported yet (constant/triSurface edgeMesh files are)");
             pp.edges = std::make_unique<NearestEdges>(c.dir() + "/constant/triSurface/" + file);
             pp.velocity = d.dict.get<Vec3>("velocity");
+            pp.attraction = pp.type == "pointAttraction";
         } else if (pp.type != "slip" && pp.type != "zeroGradient" && pp.type != "calculated") {
             io::refuse("dynamicMesh", path + ": point condition " + pp.type + " on " + pp.name +
                                           " with displacementPointSmoothing is not supported yet (slip, fixedValue, "
-                                          "uniformFixedValue, zeroGradient, calculated, surfaceSlipDisplacement and "
-                                          "edgeSlipDisplacement are)");
+                                          "uniformFixedValue, zeroGradient, calculated, surfaceSlipDisplacement, "
+                                          "edgeSlipDisplacement and pointAttraction are)");
         }
     }
+    if (!laplacian_) return;
+    // The cell displacement: its start-time file (cellMotion: fixed from
+    // the point values; zeroGradient), as v2412 reads it.
+    if (!c.hasField("cellDisplacement", startTime))
+        io::refuse("dynamicMesh", c.dataDir() + "/" + startTime +
+                                      "/cellDisplacement: displacementLaplacian with v2412 feature-edge point "
+                                      "conditions needs the cell displacement file");
+    const io::FieldData cd = c.readField("cellDisplacement", startTime);
+    if (cd.nComponents != 3) throw std::runtime_error(startTime + "/cellDisplacement: expected a volVectorField");
+    std::vector<fv::PatchFieldSpec<Vec3>> specs(mesh.patches.size());
+    cellMotionPatch_.assign(mesh.patches.size(), 0);
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        if (i >= cd.patches.size()) throw std::runtime_error(startTime + "/cellDisplacement: too few patches");
+        const std::string& ct = cd.patches[i].type;
+        specs[i].fieldName = "cellDisplacement";
+        if (ct == "cellMotion") {
+            cellMotionPatch_[i] = 1;
+            specs[i].type = "fixedValue";
+            specs[i].value.assign(static_cast<std::size_t>(mesh.patches[i].size), Vec3{0, 0, 0});
+        } else if (ct == "zeroGradient") {
+            specs[i].type = "zeroGradient";
+        } else {
+            io::refuse("dynamicMesh", startTime + "/cellDisplacement: patch " + mesh.patches[i].name + ": " + ct +
+                                          " with v2412 feature-edge point conditions is not supported yet "
+                                          "(cellMotion and zeroGradient are)");
+        }
+    }
+    std::vector<Vec3> cells(static_cast<std::size_t>(ctx_->nCells()), Vec3{0, 0, 0});
+    const std::vector<double> v = cd.internalValues(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        cells[i] =
+            Vec3{static_cast<scalar>(v[3 * i]), static_cast<scalar>(v[3 * i + 1]), static_cast<scalar>(v[3 * i + 2])};
+    cellDisp_ = std::make_unique<fv::VolField<Vec3>>(*ctx_, "cellDisplacement", std::move(cells), specs);
+}
+
+bool PointSmoothingMotion::setPointDisplacement(const std::vector<Vec3>& d) {
+    if (d.size() != pd_.size()) return false;
+    pd_ = d;
+    // operator==: the fixed conditions' values too.
+    for (PointPatch& pp : patches_) {
+        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        for (std::size_t k = 0; k < pp.points.size(); ++k) pp.value[k] = pd_[static_cast<std::size_t>(pp.points[k])];
+    }
+    return true;
+}
+
+// mesh.bounds().mag() of the current points (the projection reach).
+void PointSmoothingMotion::projectionReach(const PolyMesh& mesh) {
+    Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max()};
+    Vec3 hi = -1 * lo;
+    for (const Vec3& p : mesh.points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    const Vec3 span = hi - lo;
+    projectLen_ = std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+}
+
+// pointDisplacement.boundaryFieldRef().updateCoeffs() in patch order: the
+// fixed conditions put their values in the field (valuePointPatchField),
+// the slip-displacement ones project.
+void PointSmoothingMotion::updateAllCoeffs(double t, double deltaT) {
+    for (PointPatch& pp : patches_) {
+        if (pp.surface || pp.edges) {
+            updateCoeffs(pp, t, deltaT);
+            continue;
+        }
+        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
+        if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
+        for (std::size_t k = 0; k < pp.points.size(); ++k) pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+    }
+}
+
+// displacementLaplacianFvMotionSolver::solve() and curPoints() (v2412):
+// the point conditions' updateCoeffs, the cellMotion face values
+// (face::average of the point displacement on the current points), the
+// Laplacian of the cell displacement, its interpolation to the points
+// (volPointInterpolation; then pointConstraints::constrain evaluates the
+// conditions, which only reset the updated flags of the projecting ones),
+// and, the point field having more patches than the cell field, one more
+// evaluation of the conditions (the projections again).
+std::vector<Vec3> PointSmoothingMotion::laplacianPoints(const PolyMesh& mesh, double t, double deltaT,
+                                                        const fv::FvSchemes& schemes, bool finalIter,
+                                                        const MotionSolveServices& services) {
+    projectionReach(mesh);
+    updateAllCoeffs(t, deltaT);
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        if (!cellMotionPatch_[i]) continue;
+        const Patch& p = mesh.patches[i];
+        std::vector<Vec3> fvals(static_cast<std::size_t>(p.size));
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const label* v = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            const auto P = [&](label j) { return mesh.points[static_cast<std::size_t>(v[j])]; };
+            const auto F = [&](label j) { return pd_[static_cast<std::size_t>(v[j])]; };
+            if (n == 3) {
+                fvals[static_cast<std::size_t>(k)] = (scalar(1) / scalar(3)) * ((F(0) + F(1)) + F(2));
+                continue;
+            }
+            Vec3 centre{0, 0, 0}, cf{0, 0, 0};
+            for (label j = 0; j < n; ++j) {
+                centre += P(j);
+                cf += F(j);
+            }
+            centre /= scalar(n);
+            cf /= scalar(n);
+            scalar sumA = 0;
+            Vec3 sumAf{0, 0, 0};
+            for (label j = 0; j < n; ++j) {
+                const Vec3 ttcf = (F(j) + F((j + 1) % n)) + cf;
+                const scalar ta = mag(cross(P(j) - centre, P((j + 1) % n) - centre));
+                sumA += ta;
+                sumAf += ta * ttcf;
+            }
+            fvals[static_cast<std::size_t>(k)] = sumA > kVSmall ? sumAf / (3 * sumA) : cf;
+        }
+        auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&cellDisp_->patchField(static_cast<label>(i)));
+        if (!mp) throw std::logic_error("displacementLaplacian: cellMotion patch is not a fixed patch");
+        mp->refValue().assign(fvals);
+    }
+    cellDisp_->correctBoundaryConditions();
+    fv::surfaceScalarField gamma(*ctx_, "diffusivity", scalar(1));
+    fv::FvMatrix<Vec3> eqn =
+        fv::fvm::laplacian(gamma, *cellDisp_, schemes.laplacian("laplacian(diffusivity,cellDisplacement)"),
+                           schemes.grad("grad(cellDisplacement)"));
+    services.log(eqn.solve(services.solver(std::string("cellDisplacement") + (finalIter ? "Final" : ""))));
+    cellDisp_->correctBoundaryConditions();
+    {
+        const functionObjects::CellPointInterpolation interp(mesh);
+        pd_ = interp.pointValues(*cellDisp_);
+    }
+    // pointConstraints::constrain: correctBoundaryConditions (no corner
+    // constraints from plain and meshPoint patches).
+    evaluate(mesh, t, deltaT);
+    if (patches_.size() != mesh.patches.size()) evaluate(mesh, t, deltaT);
+    std::vector<Vec3> p(pd_.size());
+    for (std::size_t i = 0; i < p.size(); ++i) p[i] = points0_[i] + pd_[i];
+    return p;
 }
 
 // facePointPatch::pointNormals (PrimitivePatch: the face unit normals
@@ -749,7 +956,9 @@ void PointSmoothingMotion::updateCoeffs(PointPatch& pp, double, double deltaT) {
             const Vec3 cur = pd_[i];
             Vec3 disp = cur;
             Vec3 hit;
-            if (pp.edges->nearest(points0_[i] + cur, lenSqr, hit)) disp = hit - points0_[i];
+            const bool found = pp.attraction ? pp.edges->nearestPoint(points0_[i] + cur, lenSqr, hit)
+                                             : pp.edges->nearest(points0_[i] + cur, lenSqr, hit);
+            if (found) disp = hit - points0_[i];
             Vec3 d = disp - cur;
             const scalar magD = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
             if (magD > scalar(1e-150)) {
@@ -1091,32 +1300,12 @@ void PointSmoothingMotion::relax(const PolyMesh& mesh) {
 }
 
 // displacementPointSmoothingMotionSolver::solve, then curPoints.
-std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes&,
-                                                  bool, const MotionSolveServices&) {
-    // mesh.bounds().mag() of the current points (the projection reach).
-    {
-        Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
-                std::numeric_limits<scalar>::max()};
-        Vec3 hi = -1 * lo;
-        for (const Vec3& p : mesh.points) {
-            lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-            hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
-        }
-        const Vec3 span = hi - lo;
-        projectLen_ = std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
-    }
-    // pointDisplacement.boundaryFieldRef().updateCoeffs() in patch order:
-    // the fixed conditions put their values in the field
-    // (valuePointPatchField), the slip-displacement ones project.
-    for (PointPatch& pp : patches_) {
-        if (pp.surface || pp.edges) {
-            updateCoeffs(pp, t, deltaT);
-            continue;
-        }
-        if (pp.type != "fixedValue" && pp.type != "uniformFixedValue") continue;
-        if (pp.uniformValue) pp.value.assign(pp.points.size(), pp.uniformValue->value(t));
-        for (std::size_t k = 0; k < pp.points.size(); ++k) pd_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
-    }
+std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t, double deltaT,
+                                                  const fv::FvSchemes& schemes, bool finalIter,
+                                                  const MotionSolveServices& services) {
+    if (laplacian_) return laplacianPoints(mesh, t, deltaT, schemes, finalIter, services);
+    projectionReach(mesh);
+    updateAllCoeffs(t, deltaT);
     std::vector<char> affected(static_cast<std::size_t>(mesh_.nFaces()), 0);
     markAffectedFaces(facesToMove_, affected);
     const std::vector<label> faces = toList(affected);
@@ -1136,6 +1325,16 @@ std::vector<Vec3> PointSmoothingMotion::newPoints(const PolyMesh& mesh, double t
 }
 
 std::vector<io::FieldData> PointSmoothingMotion::writeData() const {
+    std::vector<io::FieldData> out;
+    if (cellDisp_) {
+        io::FieldData cdata = toFieldData(*cellDisp_, dimensions(0, 1, 0));
+        for (std::size_t i = 0; i < cdata.patches.size() && i < cellMotionPatch_.size(); ++i) {
+            if (!cellMotionPatch_[i]) continue;
+            cdata.patches[i].type = "cellMotion";
+            cdata.patches[i].dict.setText("type", "cellMotion");
+        }
+        out.push_back(std::move(cdata));
+    }
     io::FieldData p = pointData_;
     p.internalUniform = false;
     p.internal.clear();
@@ -1157,7 +1356,8 @@ std::vector<io::FieldData> PointSmoothingMotion::writeData() const {
             p.patches[i].value.push_back(v.z);
         }
     }
-    return {p};
+    out.push_back(std::move(p));
+    return out;
 }
 
 }  // namespace
@@ -1165,7 +1365,109 @@ std::vector<io::FieldData> PointSmoothingMotion::writeData() const {
 std::unique_ptr<LaplacianMotion> newPointSmoothingMotion(const PolyMesh& mesh, const std::vector<Vec3>& points0,
                                                          const io::Case& c, const std::string& startTime,
                                                          const fv::MeshMotion& motion) {
-    return std::make_unique<PointSmoothingMotion>(mesh, points0, c, startTime, motion);
+    return std::make_unique<PointSmoothingMotion>(mesh, points0, c, startTime, motion, nullptr);
+}
+
+bool needsV2412PointConditions(const io::Case& c, const std::string& startTime) {
+    if (!io::v2412Dialect()) return false;
+    if (fs::exists(fs::path(c.dir()) / "constant" / "polyMesh" / "pointMesh" / "boundary")) return true;
+    const fs::path f = fs::path(c.dataDir()) / startTime / "pointDisplacement";
+    if (!fs::exists(f)) return false;
+    const std::string s = readText(f.string());
+    return s.find("edgeSlipDisplacement") != std::string::npos || s.find("pointAttraction") != std::string::npos;
+}
+
+std::unique_ptr<LaplacianMotion> newV2412DisplacementLaplacian(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                               const std::vector<Vec3>& points0, const io::Case& c,
+                                                               const std::string& startTime,
+                                                               const fv::MeshMotion& motion) {
+    return std::make_unique<PointSmoothingMotion>(mesh, points0, c, startTime, motion, &ctx);
+}
+
+namespace {
+
+// multiDisplacementMotionSolver (v2412): the displacement solvers in turn;
+// each gets the displacement the previous one left (operator==), solves on
+// the points it left, and at the end every solver holds the last
+// displacement.
+class MultiDisplacementMotion final : public LaplacianMotion {
+public:
+    MultiDisplacementMotion(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
+                            const io::Case& c, const std::string& startTime, const fv::MeshMotion& motion) {
+        for (const auto& [name, sub] : motion.sequence()) {
+            std::unique_ptr<LaplacianMotion> m;
+            if (sub->solver() == "displacementLaplacian" && needsV2412PointConditions(c, startTime))
+                m = newV2412DisplacementLaplacian(ctx, mesh, points0, c, startTime, *sub);
+            else
+                m = LaplacianMotion::New(ctx, mesh, points0, c, startTime, *sub);
+            if (!subs_.empty() && m->usesContext())
+                io::refuse("dynamicMesh", "constant/dynamicMeshDict: multiDisplacement: " + name + " (" +
+                                              sub->solver() +
+                                              ") after another solver is not supported yet (only first)");
+            if (!m->pointDisplacement())
+                throw std::runtime_error("constant/dynamicMeshDict: multiDisplacement: " + name +
+                                         " has no point displacement");
+            names_.push_back(name);
+            subs_.push_back(std::move(m));
+        }
+        pd_ = *subs_.front()->pointDisplacement();
+    }
+    const std::vector<Vec3>* pointDisplacement() const override { return &pd_; }
+    bool setPointDisplacement(const std::vector<Vec3>& d) override {
+        pd_ = d;
+        for (auto& m : subs_) m->setPointDisplacement(pd_);
+        return true;
+    }
+    std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                bool finalIter, const MotionSolveServices& services) override {
+        std::vector<Vec3> p;
+        PolyMesh moved;
+        for (std::size_t i = 0; i < subs_.size(); ++i) {
+            if (!subs_[i]->setPointDisplacement(pd_))
+                throw std::runtime_error("multiDisplacement: " + names_[i] + " cannot take a displacement");
+            if (i == 0) {
+                p = subs_[i]->newPoints(mesh, t, deltaT, schemes, finalIter, services);
+            } else {
+                if (i == 1) moved = mesh;
+                moved.points = p;
+                p = subs_[i]->newPoints(moved, t, deltaT, schemes, finalIter, services);
+            }
+            pd_ = *subs_[i]->pointDisplacement();
+        }
+        for (auto& m : subs_) m->setPointDisplacement(pd_);
+        return p;
+    }
+    std::vector<io::FieldData> writeData() const override {
+        std::vector<io::FieldData> out;
+        for (std::size_t i = subs_.size(); i-- > 0;) {
+            for (io::FieldData& f : subs_[i]->writeData()) {
+                const bool have =
+                    std::any_of(out.begin(), out.end(), [&](const io::FieldData& g) { return g.name == f.name; });
+                if (!have && !f.name.empty()) out.push_back(std::move(f));
+            }
+        }
+        return out;
+    }
+    std::string description() const override {
+        std::string d = "multiDisplacement (";
+        for (std::size_t i = 0; i < subs_.size(); ++i)
+            d += (i ? "; " : "") + names_[i] + ": " + subs_[i]->description();
+        return d + ")";
+    }
+
+private:
+    std::vector<std::string> names_;
+    std::vector<std::unique_ptr<LaplacianMotion>> subs_;
+    std::vector<Vec3> pd_;
+};
+
+}  // namespace
+
+std::unique_ptr<LaplacianMotion> newMultiDisplacementMotion(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                            const std::vector<Vec3>& points0, const io::Case& c,
+                                                            const std::string& startTime,
+                                                            const fv::MeshMotion& motion) {
+    return std::make_unique<MultiDisplacementMotion>(ctx, mesh, points0, c, startTime, motion);
 }
 
 }  // namespace vela::solvers

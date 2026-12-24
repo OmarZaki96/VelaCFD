@@ -2796,6 +2796,9 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
     if (s == "displacementPointSmoothing") return newPointSmoothingMotion(mesh, points0, c, startTime, motion);
+    if (s == "multiDisplacement") return newMultiDisplacementMotion(ctx, mesh, points0, c, startTime, motion);
+    if (s == "displacementLaplacian" && needsV2412PointConditions(c, startTime))
+        return newV2412DisplacementLaplacian(ctx, mesh, points0, c, startTime, motion);
     if (s == "coded") return newCodedMotion(mesh, points0, c, motion);
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
