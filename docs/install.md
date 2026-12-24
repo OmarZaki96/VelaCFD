@@ -7,9 +7,9 @@ of them give the same `vela` as a build from source (see the
 > **Tested so far (0.8.0):** the CPU `.deb` is installed and run on the
 > icoFoam cavity. The CUDA `.deb` is installed and run on that case on an
 > NVIDIA A100, and every output file is byte-identical to a source build.
-> The released Windows zip runs that case under Wine with the same fields
-> as Linux. The Windows build has not yet been run on real Windows, and the
-> images only start `vela -help`. Please report problems on the
+> The released Windows zip runs that case on Windows (GitHub's
+> `windows-latest` runner) with the same fields as Linux, and every release
+> now repeats that check. The images only start `vela -help`. Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
 ## Linux package (Ubuntu 24.04)
