@@ -8,6 +8,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
+
 #ifndef VELA_SINGLE_PRECISION
 #include "../utilities/foam_octree.hpp"  // double only
 #endif
@@ -62,9 +64,35 @@ Vec3 faceCentreOF(const PolyMesh& m, label f) {
     return sumA > kVSmall ? sumAc / (3 * sumA) : c;
 }
 
+// OpenFOAM 13 face::centre (face::areaAndCentre): triangle centres around
+// the point average, weighted by their area projected on the face normal.
+Vec3 faceCentre13(const PolyMesh& m, label f) {
+    const label* v = m.face(f);
+    const label n = m.faceSize(f);
+    auto P = [&](label i) { return m.points[static_cast<std::size_t>(v[i])]; };
+    if (n == 3) return (scalar(1) / scalar(3)) * (P(0) + P(1) + P(2));
+    Vec3 c{0, 0, 0};
+    for (label i = 0; i < n; ++i) c += P(i);
+    c /= scalar(n);
+    Vec3 sumA{0, 0, 0};
+    for (label i = 0; i < n; ++i) sumA += crossOF(P((i + 1) % n) - P(i), c - P(i));
+    const scalar mA = mag(sumA);
+    const Vec3 hat = mA > 0 ? sumA / mA : Vec3{0, 0, 0};
+    scalar sumAn = 0;
+    Vec3 sumAnc{0, 0, 0};
+    for (label i = 0; i < n; ++i) {
+        const Vec3 next = P((i + 1) % n);
+        const Vec3 a = crossOF(next - P(i), c - P(i));
+        const Vec3 tc = P(i) + next + c;
+        const scalar an = dotOF(a, hat);
+        sumAn += an;
+        sumAnc += an * tc;
+    }
+    return sumAn > kVSmall ? (scalar(1) / scalar(3)) * sumAnc / sumAn : c;
+}
+
 // triangle::nearestPointClassify (distance and nearest point only).
-VELA_HD inline void nearestOnTri(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, Vec3& near,
-                                 scalar& dist) {
+VELA_HD inline void nearestOnTri(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, Vec3& near, scalar& dist) {
     const Vec3 ab = b - a, ac = c - a, ap = p - a;
     const scalar d1 = dotOF(ab, ap), d2 = dotOF(ac, ap);
     if (d1 <= 0 && d2 <= 0) {
@@ -254,7 +282,8 @@ oct::Box procBoxRndExt(const PolyMesh& pm) {
     const double s = 1e-4;
     Vec3 span = root.max - root.min;
     const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
-    span = Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)), std::max(span.z, scalar(minSpan))};
+    span =
+        Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)), std::max(span.z, scalar(minSpan))};
     Vec3 r1;
     r1.x = rnd.sample01();
     r1.y = rnd.sample01();
@@ -396,8 +425,8 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
         if (t == "processor" && parallel::active()) continue;  // referred parcels (InteractionLists)
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
-            refuse("pairCollision", file + ": pair collisions across coupled patches (" + p.name +
-                                        ") are not supported yet");
+            refuse("pairCollision",
+                   file + ": pair collisions across coupled patches (" + p.name + ") are not supported yet");
     }
     maxInteractionDistance_ = coeffs.get<scalar>("maxInteractionDistance");
     (void)coeffs.getOrDefault<bool>("writeReferredParticleCloud", false);
@@ -419,8 +448,9 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     Gstar_ = G / (scalar(2) * (scalar(2) - nu));
     cohesion_ = std::abs(cohesionEnergyDensity_) > kVSmall;
     if (cohesion_)
-        refuse("cohesionEnergyDensity", file + ": cohesion between parcels (pairSpringSliderDashpot "
-                                               "cohesionEnergyDensity) is not supported yet");
+        refuse("cohesionEnergyDensity", file +
+                                            ": cohesion between parcels (pairSpringSliderDashpot "
+                                            "cohesionEnergyDensity) is not supported yet");
 
     const std::string wallModel = coeffs.get<std::string>("wallModel");
     if (wallModel != "wallLocalSpringSliderDashpot" && wallModel != "wallSpringSliderDashpot")
@@ -503,8 +533,8 @@ void PairCollision::buildInteractionLists() {
     }
     int nb[3];
     scalar h[3];
-    const scalar lo[3] = {all.lo.x, all.lo.y, all.lo.z}, span[3] = {all.hi.x - all.lo.x, all.hi.y - all.lo.y,
-                                                                    all.hi.z - all.lo.z};
+    const scalar lo[3] = {all.lo.x, all.lo.y, all.lo.z},
+                 span[3] = {all.hi.x - all.lo.x, all.hi.y - all.lo.y, all.hi.z - all.lo.z};
     const scalar ms[3] = {maxSize.x, maxSize.y, maxSize.z};
     for (int d = 0; d < 3; ++d) {
         h[d] = std::max(ms[d] + 2 * maxInteractionDistance_, span[d] / 256 + scalar(1e-300));
@@ -594,7 +624,7 @@ void PairCollision::buildInteractionLists() {
     std::vector<std::vector<label>> perCell(static_cast<sz>(nc));
     const auto& Sf = mesh_.geometry().faceAreas;
     for (label f : wallFaces) {
-        centre[static_cast<sz>(f)] = faceCentreOF(pm, f);
+        centre[static_cast<sz>(f)] = io::foundationDialect() ? faceCentre13(pm, f) : faceCentreOF(pm, f);
         const Vec3 s = Sf[static_cast<sz>(f)];
         normal[static_cast<sz>(f)] = normalisedOF(s);
         BBox fb{{scalar(1e300), scalar(1e300), scalar(1e300)}, {scalar(-1e300), scalar(-1e300), scalar(-1e300)}};
@@ -1081,8 +1111,8 @@ label PairCollision::nSubCycles(const ParcelArrays& P, double deltaT) const {
         props(eqW, vfW, rMin, rhoMax, UMagMax);
         rMin /= scalar(2);
         const scalar Estar = wallPropsHost_[static_cast<std::size_t>(maxEstarIndex_)].Estar;
-        const double minDt =
-            5.429675 * rMin * std::pow(rhoMax / (Estar * std::sqrt(UMagMax) + kVSmall), 0.4) / wallCollisionResolutionSteps_;
+        const double minDt = 5.429675 * rMin * std::pow(rhoMax / (Estar * std::sqrt(UMagMax) + kVSmall), 0.4) /
+                             wallCollisionResolutionSteps_;
         nSub = std::max(nSub, static_cast<label>(std::ceil(deltaT / minDt)));
     }
     return nSub;
@@ -1171,6 +1201,9 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     {
         Vec3* xs = pos_.data();
         Vec3* om = omega_.data();
+        // OpenFOAM 13 sub-cycles end at step fractions k/n: the last one's
+        // positions come from the current mesh (particle::position).
+        const bool atEnd = foundation_;
         scalar* de = dEff_.data();
         scalar* ms = mass_.data();
         Vec3* AU = allU_.data();
@@ -1179,7 +1212,7 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
         // Each parcel's position and size once, not once per neighbour.
         parallel_for(
             n, VELA_LAMBDA(label i) {
-                xs[i] = position(m, st[i]);
+                xs[i] = atEnd ? positionAtEnd(m, st[i]) : position(m, st[i]);
                 const scalar di = dP[i];
                 const scalar mi = rhoP[i] * (kPi / scalar(6) * (di * di * di));
                 ms[i] = mi;
@@ -1215,6 +1248,11 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const Vec3* AU = allU_.data();
     const scalar* AA = allAge_.data();
     const long long* AK = allKey_.data();
+    // The flat-wall tolerances: v1912 SMALL 1e-15, OpenFOAM 13 small
+    // (DBL_EPSILON), which also normalises the real-wall direction with
+    // |pW| + small and the referred one with |pW|.
+    const bool f13 = foundation_;
+    const scalar wallSmall = f13 ? scalar(2.220446049250313e-16) : kSmall;
     parallel_for(
         n, VELA_LAMBDA(label me) {
             Records R;
@@ -1262,7 +1300,8 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 fN *= forceCoeff;
                 F += fN;
                 const Vec3 omegaO = om[o];
-                const Vec3 USlip = UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
+                const Vec3 USlip =
+                    UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
                 const int rec = R.matchPair(AK[o]);
                 if (rec < 0) return;
                 Vec3& tO = R.pData[rec];
@@ -1316,13 +1355,19 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             label flatF[kSites], otherF[kSites], sharpF[kSites];
             int nFlat = 0, nOther = 0, nSharp = 0;
             bool overflowSites = false;
-            const scalar flatExcl = std::sqrt(3 * kSmall);
+            const scalar flatExcl = std::sqrt(3 * wallSmall);
             // A wall site: fc is the face, or -1 - k for referred wall face k.
             auto addSite = [&](const Vec3& nearPt, scalar dist, const Vec3& normal, label fc) {
                 if (!(dist < r)) return;
-                const Vec3 pW = normalisedOF(nearPt - xMe);
+                Vec3 pW = nearPt - xMe;
+                if (f13) {
+                    const scalar mp = std::sqrt(dotOF(pW, pW));
+                    pW = pW / (fc >= 0 ? mp + wallSmall : mp);
+                } else {
+                    pW = normalisedOF(pW);
+                }
                 const scalar align = dotOF(normal, pW);
-                if (align > scalar(1) - kSmall) {
+                if (align > scalar(1) - wallSmall) {
                     bool dup = false;
                     const scalar rng = (r * flatExcl) * (r * flatExcl);
                     for (int i = 0; i < nFlat && !dup; ++i) dup = magSqr(flatPt[i] - nearPt) < rng;

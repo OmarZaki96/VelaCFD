@@ -79,7 +79,8 @@ bool fixesUdm(const std::string& t) {
                                         "turbulentInlet",
                                         "codedFixedValue",
                                         "slip",
-                                        "partialSlip"};
+                                        "partialSlip",
+                                        "MRFnoSlip"};
     for (const char* x : types)
         if (t == x) return true;
     return false;
@@ -119,13 +120,18 @@ DriftFluxSolver::DriftFluxSolver(const std::string& caseDir, std::ostream& log)
     }
     readDrift();
     initDriftFields();
+    // OpenFOAM 13 makes the initial flux divergence-free (fv::correctPhi
+    // with rAU 1) before the run.
+    if (of13_) correctPhiInitial(false);
     // driftFluxFoam sets no initial time step from maxCo and limits it by
     // the flow Courant number alone.
     initialDeltaT_ = false;
     alphaCourantControl_ = false;
     alphaApplyPrevCorr_ = alphaApplyPrevCorr_ && MULESCorr_;
     startTimeIndex_ = time_->timeIndex();
-    createTurbulence();
+    // OpenFOAM 13's incompressibleDriftFlux never validates the model: the
+    // first step's momentum equation sees nut as read.
+    createTurbulence(nullptr, !of13_);
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -208,12 +214,26 @@ void DriftFluxSolver::readDrift() {
     generalUdm_ = rv == "general";
     const io::Dictionary* rc = tp.findDict(rv + "Coeffs");
     const io::Dictionary& rcd = rc ? *rc : tp;
-    if (!rcd.found("V0") && rcd.found("Vc"))
-        io::refuse("relativeVelocityModel",
-                   file + ": Vc (OpenFOAM Foundation's settling velocity) has no v1912 equivalent; give V0");
-    V0_ = vectorValue(rcd, "V0");
+    of13_ = io::foundationDialect();
+    if (of13_) {
+        // The settling time scale Vc times the mixture acceleration.
+        Vc_ = entryValue(rcd, "Vc");
+        if (const io::Entry* e = rcd.findEntry("V0")) e->markUsed();
+        if (const std::string pd = tp.getOrDefault<std::string>("packingDispersionModel", "none"); pd != "none")
+            io::refuse("packingDispersionModel",
+                       file + ": packing dispersion model " + pd + " is not implemented (none only)");
+    } else {
+        if (!rcd.found("V0") && rcd.found("Vc"))
+            io::refuse("relativeVelocityModel",
+                       file + ": Vc (OpenFOAM Foundation's settling velocity) has no v1912 equivalent; give V0");
+        V0_ = vectorValue(rcd, "V0");
+    }
     a_ = entryValue(rcd, "a");
-    residualAlpha_ = entryValue(rcd, "residualAlpha");
+    if (!of13_ || generalUdm_) {
+        residualAlpha_ = entryValue(rcd, "residualAlpha");
+    } else if (const io::Entry* e = rcd.findEntry("residualAlpha")) {
+        e->markUsed();  // read by the general model only
+    }
     if (generalUdm_) {
         a1_ = entryValue(rcd, "a1");
     } else if (const io::Entry* e = rcd.findEntry("a1")) {
@@ -224,6 +244,14 @@ void DriftFluxSolver::readDrift() {
     // alphaControls.H (no interface compression).
     const std::string alphaName = "alpha." + phase1_;
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
+    if (of13_) {
+        // OpenFOAM 13's twoPhaseSolver controls and MULES, bounded to [0, 1]
+        // (the mixture's alphaMax is read but MULES does not use it).
+        foundationVoF_ = true;
+        readFoundationAlphaControls(ad);
+        alphaMax_ = 1;
+        return;
+    }
     nAlphaCorr_ = ad.get<label>("nAlphaCorr");
     nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
     MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
@@ -321,7 +349,10 @@ void DriftFluxSolver::initDriftFields() {
         UdmCalculated_ = Array<scalar>(m);
     }
     phir_ = std::make_unique<fv::surfaceScalarField>(ctx, "phir", scalar(0));
-    driftPhir_ = phir_.get();
+    if (of13_)
+        foundationPhir_ = phir_.get();
+    else
+        driftPhir_ = phir_.get();
     if (case_.hasField("Udm", startTimeName_))
         io::notices().approximated(case_.dataDir() + "/" + startTimeName_ + "/Udm", "Udm",
                                    "the stored relative velocity is not read; it is formed from the model "
@@ -376,6 +407,7 @@ void DriftFluxSolver::correctDriftMixture() {
     const scalar k = plasticCoeff_, n = plasticExponent_, muMax = muMax_;
     const scalar bc = binghamCoeff_, be = binghamExponent_, bo = binghamOffset_;
     const int model = viscosity_ == Viscosity::plastic ? 0 : viscosity_ == Viscosity::BinghamPlastic ? 1 : 2;
+    const bool of13 = of13_;
     const scalar* ai = alpha1_->internal().data();
     const scalar* ab = alpha1_->boundary().data();
     scalar* mi = mu_->internal().data();
@@ -385,14 +417,18 @@ void DriftFluxSolver::correctDriftMixture() {
     if (model == 1) gradU = std::make_unique<fv::volTensorField>(fv::fvc::grad(*U_, schemes_.grad("grad(U)")));
     const Tensor* gi = gradU ? gradU->internal().data() : nullptr;
     const Tensor* gb = gradU ? gradU->boundary().data() : nullptr;
-    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    // OpenFOAM's SMALL: 1e-15 in v1912, DBL_EPSILON in OpenFOAM 13 (whose
+    // vGreat is DBL_MAX/10, so the exponent cap is log10 of that).
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(of13 ? 2.2204460492503131e-16 : 1e-15);
+    const scalar exCap = scalar(307.25471555991675);
     const auto muOf = [=] VELA_HD(scalar a, const Tensor* g) -> scalar {
         if (model == 2)
             return muc * (scalar(1) + scalar(2.5) * a + scalar(10.05) * (a * a) +
                           scalar(0.00273) * std::exp(scalar(16.6) * a));
         const scalar mup = minS(muc + k * (std::pow(scalar(10), n * a) - scalar(1)), muMax);
         if (model == 0) return mup;
-        const scalar tauy = bc * (std::pow(scalar(10), be * (maxS(a, scalar(0)) + bo)) - std::pow(scalar(10), be * bo));
+        const scalar ex = be * (maxS(a, scalar(0)) + bo);
+        const scalar tauy = bc * (std::pow(scalar(10), of13 ? minS(ex, exCap) : ex) - std::pow(scalar(10), be * bo));
         const Tensor& t = *g;
         const scalar sxy = scalar(0.5) * (t.xy + t.yx), sxz = scalar(0.5) * (t.xz + t.zx),
                      syz = scalar(0.5) * (t.yz + t.zy);
@@ -416,6 +452,10 @@ void DriftFluxSolver::correctDriftMixture() {
 void DriftFluxSolver::correctUdm() {
     // Udm = (rhoc/rho) V0 f(alphad), rho = alphac rhoc + alphad rhod; the
     // fixed patches keep zero.
+    if (of13_) {
+        correctUdm13();
+        return;
+    }
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const scalar rc = rho2_, rd = rho1_, a = a_, a1 = a1_, ra = residualAlpha_;
@@ -442,6 +482,44 @@ void DriftFluxSolver::correctUdm() {
     if (ctx.nGhosts() > 0) Udm_->updateGhosts();
 }
 
+void DriftFluxSolver::correctUdm13() {
+    // OpenFOAM 13: Udm = UdmCoeff (g - (U & grad(U))), UdmCoeff =
+    // (rhoc/rho) Vc f(alphad) with the mixture rho; the fixed patches keep
+    // zero (their assignment is ignored).
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + U_->name() + ")"));
+    const scalar rc = rho2_, a = a_, a1 = a1_, ra = residualAlpha_, Vc = Vc_;
+    const Vec3 g = g_;
+    const bool general = generalUdm_;
+    const auto udm = [=] VELA_HD(scalar ad, scalar rho, const Vec3& u, const Tensor& t) -> Vec3 {
+        scalar c = (rc / rho) * Vc;
+        if (general) {
+            const scalar m = maxS(ad - ra, scalar(0));
+            c = c * (std::exp(-a * m) - std::exp(-a1 * m));
+        } else {
+            c = c * std::pow(scalar(10), -a * maxS(ad, scalar(0)));
+        }
+        const Vec3 ug{u.x * t.xx + u.y * t.yx + u.z * t.zx, u.x * t.xy + u.y * t.yy + u.z * t.zy,
+                      u.x * t.xz + u.y * t.yz + u.z * t.zz};
+        return c * Vec3{g.x - ug.x, g.y - ug.y, g.z - ug.z};
+    };
+    const scalar* ai = alpha1_->internal().data();
+    const scalar* ab = alpha1_->boundary().data();
+    const scalar* ri = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const Vec3* uci = U_->internal().data();
+    const Vec3* ucb = U_->boundary().data();
+    const Tensor* gi = gradU.internal().data();
+    const Tensor* gb = gradU.boundary().data();
+    const scalar* calc = UdmCalculated_.data();
+    Vec3* ui = Udm_->internal().data();
+    Vec3* ub = Udm_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = udm(ai[c], ri[c], uci[c], gi[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ub[b] = calc[b] > 0 ? udm(ab[b], rb[b], ucb[b], gb[b]) : Vec3{}; });
+    if (ctx.nGhosts() > 0) Udm_->updateGhosts();
+}
+
 void DriftFluxSolver::addMomentumTerms(fv::fvVectorMatrix& UEqn) {
     // + fvc::div(tauDm), tauDm = betad Udm Udm + betac Ucm Ucm with
     // betad = alphad rhod, betac = alphac rhoc and Ucm = betad Udm/betac.
@@ -449,9 +527,11 @@ void DriftFluxSolver::addMomentumTerms(fv::fvVectorMatrix& UEqn) {
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     fv::volTensorField tau(ctx, "tauDm", Tensor{}, "calculated");
     const scalar rc = rho2_, rd = rho1_;
+    const bool of13 = of13_;
     const auto tauOf = [=] VELA_HD(scalar ad, scalar ac, const Vec3& u) -> Tensor {
         const scalar betac = ac * rc, betad = ad * rd;
-        const Vec3 ucm = (scalar(1) / betac) * (betad * u);
+        const Vec3 bu = betad * u;
+        const Vec3 ucm = of13 ? Vec3{bu.x / betac, bu.y / betac, bu.z / betac} : (scalar(1) / betac) * bu;
         const Tensor t1 = outer(u), t2 = outer(ucm);
         return Tensor(betad * t1.xx + betac * t2.xx, betad * t1.xy + betac * t2.xy, betad * t1.xz + betac * t2.xz,
                       betad * t1.yx + betac * t2.yx, betad * t1.yy + betac * t2.yy, betad * t1.yz + betac * t2.yz,
@@ -523,6 +603,7 @@ void DriftFluxSolver::solveDriftAlpha(bool finalIter) {
         alphaEqn(dt, finalIter);
         alphaPhi.values() = alphaPhi10_->values().clone();
     }
+    diffusionFinal_ = finalIter;
     diffuseAlpha(alphaPhi);
     // rhoPhi = alphaPhi (rho1 - rho2) + phi rho2; rho = mixture rho.
     {
@@ -563,7 +644,11 @@ void DriftFluxSolver::diffuseAlpha(fv::surfaceScalarField& alphaPhi) {
                 S[c] += rDt * a0[c] * V;
                 S[c] += V * (rDt * (a[c] - a0[c]));
             });
-        logSolve(eqn.solve(linearSolver("alpha1Diffusion")));
+        // OpenFOAM 13: <alpha>Diffusion, <alpha>DiffusionFinal on the final
+        // outer iteration.
+        const std::string dName =
+            !of13_ ? std::string("alpha1Diffusion") : aName + "Diffusion" + (diffusionFinal_ ? "Final" : "");
+        logSolve(eqn.solve(linearSolver(dName)));
         const auto fl = eqn.flux();
         scalar* ap = alphaPhi.values().data();
         const scalar* fv = fl.values().data();
@@ -604,12 +689,19 @@ void DriftFluxSolver::step() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         storePrevIter();
-        correctUdm();
+        // OpenFOAM 13 forms Udm at the end of prePredictor (zero before the
+        // first step), v1912 before the alpha equation.
+        if (!of13_) correctUdm();
+        // OpenFOAM 13 (VoFSolver::preSolve) evaluates U's conditions before
+        // the first step when the case has MRF zones (MRFnoSlip walls then
+        // carry Omega x r into the mixture's strain rate).
+        if (of13_ && stepCount_ == 1 && outer == 1 && !mrf_->empty()) mrf_->correctBoundaryVelocity(*U_);
         solveDriftAlpha(final);
         // OpenFOAM first stores rho's old time when the momentum equation
         // asks for it: in the first time step, after the alpha equation.
         if (stepCount_ == 1 && outer == 1) rho0_ = rho_->internal().clone();
         correctDriftMixture();
+        if (of13_) correctUdm();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
         o.finalOuter = final;
