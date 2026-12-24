@@ -23,8 +23,9 @@ enum VelaCodedKind {
     VELA_CODED_FO_WRITE = 7,
     VELA_CODED_FO_END = 8,
     VELA_CODED_FO_DESTROY = 9,
-    VELA_CODED_STREAM = 10,  // #codeStream in a dictionary
-    VELA_CODED_MOTION = 11   // coded motion solver: curPoints()
+    VELA_CODED_STREAM = 10,     // #codeStream in a dictionary
+    VELA_CODED_FUNCTION1 = 11,  // coded Function1: value(time) to value
+    VELA_CODED_MOTION = 12      // coded motion solver: curPoints()
 };
 
 struct VelaCodedContext {
@@ -122,6 +123,12 @@ struct VelaCodedContext {
     // field of that name exists or the type is not supported.
     int (*registerField)(void* host, const char* name, int nComponents, const double* cells, const double* dims,
                          const char* patchType);
+    // Function objects: ends the run after this time step, writing
+    // (OpenFOAM's Time::writeAndEnd).
+    void (*writeAndEnd)(void* host);
+    // Digits of scalars in Info/Pout (0: 6). OpenFOAM 13 prints at
+    // writePrecision.
+    int infoPrecision;
     // Coded motion solver: the initial points (3 per point) and the
     // current ones; curPoints() writes the new points.
     long nPoints;
@@ -130,4 +137,4 @@ struct VelaCodedContext {
     double* newPoints;
 };
 }
-#define VELA_CODED_ABI 6
+#define VELA_CODED_ABI 8

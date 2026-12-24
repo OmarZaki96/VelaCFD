@@ -23,6 +23,10 @@ public:
     // Reads `<model>Coeffs` (or the top level) of the transport dictionary;
     // refuses models that are not implemented.
     explicit ViscosityModel(const io::TransportProperties& tp);
+    // OpenFOAM 13 laminar generalisedNewtonian: `viscosityModel` and its
+    // coefficients in the laminar dictionary (or <model>Coeffs), nu0 the
+    // physical viscosity (physicalProperties nu). CrossPowerLaw only.
+    ViscosityModel(const io::Dictionary& laminar, scalar nu0, const std::string& file);
 
     const std::string& type() const { return type_; }
     // nu from the strain rate sqrt(2)|symm(grad U)| on cells and boundary

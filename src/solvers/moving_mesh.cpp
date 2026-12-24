@@ -119,8 +119,9 @@ void IncompressibleSolver::setupMeshMotion() {
             }
             if (motion_->interfaceTracking()) {
                 if (!laplacianMotion_ || motion_->solver() != "velocityLaplacian")
-                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only the velocityLaplacian motion "
-                                                    "solver is supported yet");
+                    io::refuse("interfaceTracking",
+                               "interfaceTrackingFvMesh: only the velocityLaplacian motion "
+                               "solver is supported yet");
                 if (turbulenceProps_ && turbulenceProps_->simulationType != "laminar")
                     io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only laminar flow is supported yet");
                 if (nuIsField_)
@@ -327,17 +328,17 @@ MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
     services.gravity = gravityRead_ ? &g_ : nullptr;
-    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
-                                 Vec3& F, Vec3& M) {
+    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& F,
+                                 Vec3& M) {
         std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
         if (!pf) {
             if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
                 throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
                                          ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
             }
-            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch},
-                                                                rhoName, static_cast<scalar>(rhoInf),
-                                                                forceDensityField());
+            pf =
+                std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch}, rhoName,
+                                                               static_cast<scalar>(rhoInf), forceDensityField());
         }
         pf->compute(cofR, F, M);
     };
@@ -407,9 +408,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             // The free-surface points follow the flux through the surface.
             const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
             const double dt0 = time_->deltaT0();
-            const double c = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2
-                                 ? 1.0 + dt / (dt + dt0)
-                                 : 1.0;
+            const double c =
+                ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 ? 1.0 + dt / (dt + dt0) : 1.0;
             interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, newStep,
                                                  *laplacianMotion_);
         }
@@ -476,7 +476,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 
     // dynamicMotionSolverFvMesh::update: U.correctBoundaryConditions().
     fv::volVectorField& U = *U_;
-    const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
+    // (OpenFOAM 13's functions module only moves the mesh: U keeps the
+    // boundary values it was read with.)
+    const bool walls = functionsModule_         ? false
+                       : crankNicolsonMeshPhi() ? refreshMovingWallsCN(true)
+                                                : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();

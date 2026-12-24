@@ -95,6 +95,18 @@ moves through it. Supported:
   reaching a non-wall patch without a rule leave the domain, as in
   OpenFOAM (and are counted as escaped by the system even when a local
   rule rebounds them, as OpenFOAM does);
+- OpenFOAM v2412's `multiInteraction` with a `standardWallInteraction`
+  and a `recycleInteraction` sub-model (in either order;
+  `oneInteractionOnly` is read). `recycleInteraction` removes a parcel at
+  each outlet of `recyclePatches ((outlet inlet) ...)` and, after the
+  step's report, puts it back at a random point of the inlet patch
+  (drawn as v2412's patch injection does) with `nParticle` times
+  `recycleFraction` and the carrier velocity of its cell. The log reports
+  each sub-model as v2412 does (removed and injected parcels and mass per
+  patch), and the counters are kept in the cloud's OutputProperties for
+  restarts. Not supported yet: steady or decomposed clouds, pair
+  collisions or MPPIC, `outputByInjectorId`, outlets that are walls, and
+  other sub-models;
 - `solution coupled yes` (two-way coupling, used by DPMFoam): the momentum
   each parcel gives the carrier (`UTrans`) and its implicit coefficient
   (`UCoeff`) per cell, `sourceTerms schemes U semiImplicit` or `explicit`
