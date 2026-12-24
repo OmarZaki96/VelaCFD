@@ -439,6 +439,10 @@ public:
     // mesh flux allow fvm::ddt backward on a moving mesh.
     void setBackwardOnMovingMesh(bool b) { backwardMoving_ = b; }
     bool backwardOnMovingMesh() const { return backwardMoving_; }
+    // interpolationSchemes default skewCorrected linear: fvc::flux and
+    // fvc::interpolateDefault add OpenFOAM's skewness correction.
+    void setSkewCorrectedInterpolation(bool b) { skewInterp_ = b; }
+    bool skewCorrectedInterpolation() const { return skewInterp_; }
     // Overset meshes (vela/fv/overset.hpp): set by the overset solvers.
     void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
     const Overset* overset() const { return overset_.get(); }
@@ -447,6 +451,7 @@ private:
     const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     bool backwardMoving_ = false;
+    bool skewInterp_ = false;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();
     const FvMesh& mesh_;

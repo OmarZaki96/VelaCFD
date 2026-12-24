@@ -147,6 +147,21 @@ private:
         scalar theta0 = 0, thetaAdv = 0, thetaRec = 0, gTheta = 1;
     };
     std::vector<ContactAngle> contactAngles_;
+    // Device data of contactForce, built on first use: per cell the last
+    // contact-angle face that owns it (-1: none), per such face its angle
+    // coefficients and its edge vectors.
+    struct ContactData {
+        label nCells = -1;
+        Array<label> cellFace;     // per cell: index into the faces below
+        Array<label> face;         // mesh face
+        Array<scalar> coeffs;      // theta0, thetaRec, thetaAdv, gTheta
+        Array<label> edgeOffsets;  // CSR into edges
+        Array<Vec3> edges;
+    };
+    mutable ContactData contact_;
+    // Static boundary masks of faceTerms (alpha zeroGradient 1, symmetry 2)
+    // and correctAlpha (U fixed 1, symmetry 2), built on first use.
+    Array<scalar> alphaSnGradMask_, fixedUMask_;
     scalar maxCo_ = 0;
     double maxDeltaT_ = 1e300;
     bool adjustTimeStep_ = false;

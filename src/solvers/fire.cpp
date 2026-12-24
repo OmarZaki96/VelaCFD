@@ -410,7 +410,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             fsd_.sigmaExt = static_cast<scalar>(fd->get<double>("sigmaExt"));
             fsd_.omegaMin = static_cast<scalar>(fd->get<double>("omegaMin"));
             const fv::DivScheme du = schemes_.div("div(U)");
-            if (du.bounded || du.interp.kind != fv::Interp::linear)
+            if (du.bounded || du.interp.kind != fv::Interp::linear || du.interp.skewCorrected)
                 io::refuse("divSchemes", "FSD: div(U) must be Gauss linear");
             if (reaction_.O2 < 0) throw std::runtime_error("FSD: specie O2 not found");
             fsdOmegaData_ = case_.readField("FSDomega", time_->timeName());

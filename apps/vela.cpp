@@ -261,6 +261,7 @@ enum class Kind {
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
     cavitating,
+    cavitatingDyM,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -373,6 +374,7 @@ const std::vector<Application> applications = {
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"cavitatingFoam", Kind::cavitating,
      "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
+    {"cavitatingDyMFoam", Kind::cavitatingDyM, "cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -827,11 +829,11 @@ std::string applicationOf(const std::string& caseDir) {
         bool anyFilm = false, anyFluid = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid, multicomponentFluid, solid and film regions run as "
-                                                    "chtMultiRegionFoam)");
+                                                    " (fluid, multicomponentFluid, compressibleVoF, solid and film "
+                                                    "regions run as chtMultiRegionFoam)");
             anyFilm = anyFilm || m == "film";
             anyFluid = anyFluid || m == "fluid";
         }
@@ -885,20 +887,11 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
         throw std::runtime_error("VELA_OPENFOAM_DIALECT must be v1912 or v2412, not '" + forced + "'");
     const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
     io::setEsiVersion(version);
+    io::readOptimisationSwitches(caseDir);
     // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
     // where they differ from v1912's (wall distance across touching wall
     // patches, ...).
     if (forced.empty() && version >= 2306) io::setV2412Dialect(true);
-    // v2412's OptimisationSwitches of the case's controlDict that Vela follows.
-    if (io::v2412Dialect()) {
-        try {
-            const io::Dictionary cd = io::readDictionary(caseDir + "/system/controlDict");
-            if (const io::Dictionary* sw = cd.findDict("OptimisationSwitches"))
-                io::setCombinedWallPatch(sw->getOrDefault<bool>("useCombinedWallPatch", true));
-        } catch (const std::exception&) {
-            // The run reads (and reports) the controlDict itself.
-        }
-    }
     // v1912 is the default and prints nothing (v1912 logs stay as they were).
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
@@ -960,6 +953,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str(), out);
             case Kind::cavitating:
                 return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str(), out);
+            case Kind::cavitatingDyM:
+                return apps::runSolver<solvers::CavitatingDyMSolver>(o, label.c_str(), out);
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str(), out);
             case Kind::rhoSimple:
@@ -1211,6 +1206,7 @@ int main(int argc, char** argv) {
         } else {
             // An ESI case's banner release (v2412 forms).
             io::setEsiVersion(io::esiBannerVersion(caseDir));
+            io::readOptimisationSwitches(caseDir);
         }
     }
     if (argc > 1 && std::string(argv[1]) == "ensemble") {

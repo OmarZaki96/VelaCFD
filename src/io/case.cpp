@@ -271,6 +271,29 @@ int& esiVersionFlag() {
 }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+namespace {
+bool& combinedWallFlag() {
+    static bool on = true;
+    return on;
+}
+}  // namespace
+void readOptimisationSwitches(const std::string& caseDir) {
+    // controlDict OptimisationSwitches override etc/controlDict's
+    // (useCombinedWallPatch 1 there).
+    combinedWallFlag() = true;
+    const std::string file = caseDir + "/system/controlDict";
+    if (!fileExists(file)) return;
+    try {
+        ParseOptions po;
+        po.caseDir = caseDir;
+        const Dictionary d = readDictionary(file, po);
+        if (const Dictionary* os = d.findDict("OptimisationSwitches"))
+            if (os->found("useCombinedWallPatch")) combinedWallFlag() = os->get<label>("useCombinedWallPatch") != 0;
+    } catch (const std::exception&) {
+        // An unreadable controlDict is reported where the case is read.
+    }
+}
+bool useCombinedWallPatch() { return combinedWallFlag(); }
 int esiVersion() { return esiVersionFlag(); }
 
 bool isFoundationCase(const std::string& caseDir) {
@@ -325,14 +348,6 @@ bool& v2412Flag() {
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
-namespace {
-bool& combinedWallPatchFlag() {
-    static bool on = true;
-    return on;
-}
-}  // namespace
-void setCombinedWallPatch(bool on) { combinedWallPatchFlag() = on; }
-bool combinedWallPatch() { return v2412Dialect() && combinedWallPatchFlag(); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
@@ -449,8 +464,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
                                   foundationCopy(o, {"type", "libs"}) + "}\n";
                     }
-                } else if (type == "compressible::VoFCavitation") {
+                } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                    r.vofCavitationTypes.push_back(type);
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
@@ -902,7 +918,10 @@ void Case::reloadSystem() {
         // compressibleVoF and incompressibleVoF read the Foundation alpha
         // controls and interfaceCompression scheme themselves
         // (twoPhaseSolver's MULES and interfaceCompressionNew).
-        const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        std::string module = control_.dict.getOrDefault<std::string>("solver", "");
+        // A region of foamMultiRun: its module in regionSolvers.
+        if (const Dictionary* rs = control_.dict.findDict("regionSolvers"); rs && !region_.empty())
+            module = rs->getOrDefault<std::string>(region_, module);
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
         if (module != "compressibleVoF" && (module != "incompressibleVoF" || !foundationCompressibleForms()))
             translateFoundationVoF(fvSchemes_, fvSolution_);

@@ -192,7 +192,7 @@ void IncompressibleSolver::setupMeshMotion() {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(setup_.ufName, startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
-        const auto Ui = fv::fvc::interpolate(*U_);
+        const auto Ui = fv::fvc::interpolateDefault(*U_);
         const Vec3* ui = Ui.values().data();
         Vec3* uf = Uf_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
@@ -322,20 +322,15 @@ void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
 
-void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
-    const double dt = time_->deltaT();
-    // Moves within one time step (moveMeshOuterCorrectors) all sweep from
-    // the points at its start.
-    const bool newStep = motionTimeIndex_ != time_->timeIndex();
-    if (newStep) {
-        stepStartPoints_ = movedMesh_->points;
-        motionTimeIndex_ = time_->timeIndex();
-        meshPhiPrev_ = meshPhi_.clone();
-    }
-    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
+// The services the motion solvers use: linear solvers, logging (off for
+// a solve whose result is not the step's motion), the function-object host
+// and the patch forces of sixDoFRigidBodyDisplacement conditions.
+MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    services.log = [this, logSolves](const std::vector<linalg::SolverPerformance>& perf) {
+        if (logSolves) logSolve(perf, false);
+    };
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
     services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
@@ -352,6 +347,21 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         }
         pf->compute(cofR, F, M);
     };
+    return services;
+}
+
+void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
+    const double dt = time_->deltaT();
+    // Moves within one time step (moveMeshOuterCorrectors) all sweep from
+    // the points at its start.
+    const bool newStep = motionTimeIndex_ != time_->timeIndex();
+    if (newStep) {
+        stepStartPoints_ = movedMesh_->points;
+        motionTimeIndex_ = time_->timeIndex();
+        meshPhiPrev_ = meshPhi_.clone();
+    }
+    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
+    MotionSolveServices services = motionServices(true);
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows
@@ -645,6 +655,13 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
+    std::unique_ptr<fv::surfaceScalarField> rhof;
+    if (correctPhiRho_) {
+        rhof = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(*correctPhiRho_));
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] *= r[f]; });
+    }
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         fv::volScalarField divPhi = fv::fvc::div(*phi_);
         if (correctPhiDivU_) {
@@ -662,7 +679,15 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    correctPhiContinuityErrors();
+    if (rhof) {
+        const scalar* r = rhof->values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(
+            v.m.nFaces, VELA_LAMBDA(label f) {
+                if (v.active(f) != 0) ph[f] /= r[f];
+            });
+    }
+    if (correctPhiContinuityErrs_) correctPhiContinuityErrors();
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
@@ -727,7 +752,7 @@ void IncompressibleSolver::writeMovedPoints() const {
 
 void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {
     const fv::FvView v = ctx_->view();
-    const auto Ui = fv::fvc::interpolate(*U_);
+    const auto Ui = fv::fvc::interpolateDefault(*U_);
     const Vec3* ui = Ui.values().data();
     const scalar* ph = (phiAbsolute ? phiAbsolute : phi_.get())->values().data();
     Vec3* uf = Uf_.data();
