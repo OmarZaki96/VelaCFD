@@ -18,7 +18,11 @@
 #    interpolate yes (cellPoint, compared within the tolerance);
 #  - decomposed: a laminar incompressibleFluid run of 2 steps on 3
 #    processors, the graph of U and p and a cut plane (its processors'
-#    points merged as OpenFOAM 13 merges them) at the end.
+#    points merged as OpenFOAM 13 merges them) at the end;
+#  - serial: the same run with reconstruct(phi) (the cell velocity from the
+#    face fluxes; field compared within the tolerance) and streamlinesPatch
+#    seeded from a boundaryRandom set on the walls, tracking along
+#    U=reconstruct(phi) (tracks byte for byte).
 # Must-fail controls: direction (0.3 0.2 1.01) and cut normal (1 -1 0.301)
 # in the VelaCFD copy.
 #
@@ -178,7 +182,21 @@ parallelFunctions() {  # dir direction
     } > "$1/system/functions"
 }
 
+serialFunctions() {  # dir
+    { header dictionary functions
+      printf '#includeFunc reconstruct(phi)\n'
+      printf '#includeFunc streamlinesPatch(patch=walls, nPoints=12, U=reconstruct(phi), p)\n'
+    } > "$1/system/functions"
+}
+SL='streamlinesPatch(p,patch=walls,nPoints=12,U=reconstruct(phi))'
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    s="$WORK/refSerial"
+    setUp "$s"
+    serialFunctions "$s"
+    (cd "$s" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (serial)"; exit 1; }
+    gzip -9 -n -c "$s/0.01/reconstruct(phi)" > "$REF/reconstruct.gz"
+    cp "$s/postProcessing/$SL/0.01/tracks.vtk" "$REF/tracksPatch.vtk"
     c="$WORK/ref"
     [ -f "$REF/T.gz" ] || { echo "store T.gz and U.gz in $REF first"; exit 1; }
     setUp "$c"
@@ -312,6 +330,39 @@ for s in "${CUT_FILE[@]}"; do
     fi
 done
 rm "$c/constant/polyMesh/cellZones"
+
+# The numbers of two field files (internal and boundary values) within tol.
+compareFieldFile() {  # file reference.gz tol
+    python3 - "$1" "$2" "$3" <<'EOF'
+import gzip, re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+def values(text):
+    return [float(x) for x in num.findall(text[text.index("internalField"):])]
+try:
+    a = values(open(sys.argv[1]).read())
+except (OSError, ValueError) as e:
+    sys.exit(f"  {e}")
+b = values(gzip.open(sys.argv[2], "rt").read())
+if len(a) != len(b):
+    sys.exit(f"  {len(a)} numbers, reference {len(b)}")
+scale = max(abs(v) for v in b) or 1.0
+worst = max(abs(u - v) for u, v in zip(a, b)) / scale
+print(f"  max difference {worst:.3e} of the largest value (tol {float(sys.argv[3]):g})")
+sys.exit(0 if worst <= float(sys.argv[3]) else 1)
+EOF
+}
+q="$WORK/serial"
+setUp "$q"
+serialFunctions "$q"
+(cd "$q" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
+    { tail -n 20 "$q"/log.*; exit 1; }
+compareFieldFile "$q/0.01/reconstruct(phi)" "$REF/reconstruct.gz" "$TOL" && echo "PASS reconstruct(phi)" ||
+    { echo "FAIL reconstruct(phi)"; fail=1; }
+if cmp -s "$q/postProcessing/$SL/0.01/tracks.vtk" "$REF/tracksPatch.vtk"; then
+    echo "PASS streamlinesPatch (boundaryRandom seeds, U=reconstruct(phi))"
+else
+    echo "FAIL streamlinesPatch"; diff "$q/postProcessing/$SL/0.01/tracks.vtk" "$REF/tracksPatch.vtk" | head -4 || true; fail=1
+fi
 
 runParallel() {  # dir direction
     parallelFunctions "$1" "$2"

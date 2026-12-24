@@ -221,7 +221,14 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
     }
 }
 
-std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing) const {
+bool FunctionObject::anyPatchGroups() const {
+    for (const auto& pi : host_.caseRef().meshExtras().patches)
+        if (!pi.groups.empty()) return true;
+    return false;
+}
+
+std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing,
+                                                 std::vector<std::string>* missing) const {
     const auto& patches = host_.context().patches();
     const auto& info = host_.caseRef().meshExtras().patches;
     bool anyGroups = false;
@@ -241,6 +248,10 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
                 sel[i] = true;
                 any = true;
             }
+        }
+        if (!any && missing) {
+            missing->push_back(isRegex ? "\"" + n + "\"" : n);
+            continue;
         }
         if (!any && warnMissing) {
             host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
@@ -783,6 +794,7 @@ std::vector<std::string> availableTypes() {
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "tr (OpenFOAM 13)",
+                                  "reconstruct (OpenFOAM 13)",
                                   "turbulenceFields",
                                   "uniform (OpenFOAM 13)",
                                   "valueAverage",
@@ -849,6 +861,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "uniform")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);
     if (type == "tr") return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::tr);
+    if (type == "reconstruct" && io::foundationDialect())
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::reconstruct);
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);

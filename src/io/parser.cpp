@@ -19,6 +19,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
+#include "vela/io/notices.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
 #include <zlib.h>
@@ -693,6 +694,34 @@ const char* builtinFoundationFunction(const std::string& name) {
                "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
                "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
                "        normal $normal;\n    }\n}\n";
+    if (name == "reconstruct")
+        return "type reconstruct;\nlibs (\"libfieldFunctionObjects.so\");\nfield <fieldName>;\n"
+               "executeControl writeTime;\nwriteControl writeTime;\n";
+    static const std::string streamlines =
+        "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
+        "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
+    static const std::string line = "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
+                                    "direction both;\n" +
+                                    streamlines +
+                                    "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
+                                    "    end $end;\n    nPoints $nPoints;\n}\n";
+    static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
+                                     streamlines +
+                                     "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
+                                     "    nPoints $nPoints;\n}\n";
+    static const std::string surfaceValue =
+        "type surfaceFieldValue;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl timeStep;\n"
+        "writeInterval 1;\nwriteFields false;\n";
+    static const std::string patchAverage =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
+    static const std::string patchIntegrate =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
+    static const std::string patchFlowRate = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
+    if (name == "patchAverage") return patchAverage.c_str();
+    if (name == "patchIntegrate") return patchIntegrate.c_str();
+    if (name == "patchFlowRate") return patchFlowRate.c_str();
+    if (name == "streamlinesLine") return line.c_str();
+    if (name == "streamlinesPatch") return patch.c_str();
     return nullptr;
 }
 
@@ -2011,6 +2040,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         // The arguments may start on the next line, in parentheses
         // (OpenFOAM Foundation: "#includeFunc name\n(\n  a=1,\n  b=2\n)").
         if (rest.find('(') == std::string::npos && lx.peekChar() == '(') rest += " " + lx.readRestOfLine();
+        bool missing13 = false;
         if ((opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent")) {
             std::vector<std::string> dirs = opts_.etcDirs;
             if (dirs.empty()) {
@@ -2029,12 +2059,23 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                 return;
             }
             if (!found && d == "includeFuncIfPresent") return;
+            missing13 = !found;
         }
         if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
             Lexer sub(text, "<#" + d + rest + ">");
             Parser p(opts_, depth_ + 1);
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
+            return;
+        }
+        if (missing13) {
+            // OpenFOAM 13 stops on a function it has no file for.
+            std::string call = rest;
+            const auto b = call.find_first_not_of(" \t");
+            call = b == std::string::npos ? "" : call.substr(b);
+            notices().ignored(lx.sourceName(), "#includeFunc " + call,
+                              "no OpenFOAM 13 configuration file for this function (OpenFOAM 13 stops; VelaCFD "
+                              "searches system/ and $FOAM_ETC or $WM_PROJECT_DIR/etc/caseDicts/functions)");
             return;
         }
         // OpenFOAM 13 #includeModel / #includeConstraint of any other

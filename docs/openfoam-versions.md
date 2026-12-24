@@ -1003,8 +1003,19 @@ OpenFOAM 13 after one step). Also read for these cases:
   refused.
 - In OpenFOAM 13 cases `system/functions` replaces the controlDict's
   `functions`, as OpenFOAM 13 does. `-func` takes any OpenFOAM 13 function
-  configuration file, and `graphCutLayerAverage` and `cutPlaneSurface` also
-  work where no OpenFOAM is installed.
+  configuration file. `graphCutLayerAverage`, `cutPlaneSurface`,
+  `reconstruct`, `streamlinesLine`, `streamlinesPatch`, `patchAverage`,
+  `patchIntegrate` and `patchFlowRate` also work where no OpenFOAM is
+  installed; any other `#includeFunc` without a configuration file is
+  reported as ignored (an error with `-strict`; OpenFOAM 13 stops).
+- OpenFOAM 13's `reconstruct` (`#includeFunc reconstruct(phi)`): the cell
+  vector of a face field from its face values (fvc::reconstruct), written
+  as `reconstruct(<field>)` with `extrapolatedCalculated` boundaries; other
+  function objects (`streamlines` U, `sets`) can use it.
+- OpenFOAM 13's `streamlines` seeded from a `boundaryRandom` set
+  (`#includeFunc streamlinesPatch`): points on the patches' face triangles
+  drawn by OpenFOAM 13's global random generator (seed 261782), so the
+  tracks are the same as OpenFOAM 13's (serial runs).
 - OpenFOAM 13's `power` (incompressible single-phase solvers): the face
   powers `stressUSf`, `pUSf`, `tauUSf` of the face forces tauf =
   interpolate(nuEff) (nf & interpolate(dev2(T(grad(U)))) + snGrad(U)) |Sf|,

@@ -41,6 +41,7 @@
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/parallel/comm.hpp"
@@ -1545,8 +1546,9 @@ std::vector<scalar> streamPolyBoundary(const PolyMesh& pm, const F& field, const
 
 // The field's cell and (cellPoint) point values, as the sets build them;
 // false if it is neither a scalar nor a vector field.
-bool streamField(const fv::FieldRegistry& reg, const SampleMesh& sm, const PointInterp13* cp, const std::string& n,
-                 StreamField& f) {
+// sf/vf: the field named n (solver or function-object field), or null.
+bool streamField(const fv::volScalarField* sf, const fv::volVectorField* vf, const SampleMesh& sm,
+                 const PointInterp13* cp, const std::string& n, StreamField& f) {
     const PolyMesh& pm = sm.mesh;
     f.name = n;
     std::vector<std::vector<scalar>> c, b;
@@ -1556,14 +1558,14 @@ bool streamField(const fv::FieldRegistry& reg, const SampleMesh& sm, const Point
             for (std::size_t k = 0; k < c.size(); ++k)
                 f.points.push_back(cp->values(c[k], streamPolyBoundary(pm, field, b[k])));
     };
-    if (const fv::volScalarField* s = reg.scalarField(n)) {
+    if (const fv::volScalarField* s = sf) {
         f.nCmpt = 1;
         c = {s->internalToHost()};
         b = {s->boundaryToHost()};
         finish(*s);
         return true;
     }
-    if (const fv::volVectorField* v = reg.vectorField(n)) {
+    if (const fv::volVectorField* v = vf) {
         f.nCmpt = 3;
         c.resize(3);
         b.resize(3);
@@ -1787,11 +1789,19 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
     dict.getOrDefault<std::string>("cloudName", "streamlines");
     const io::Dictionary& seed = dict.subDict("seedSampleSet");
     const std::string st = seed.get<std::string>("type");
-    if (st != "lineUniform") srefuse("seedSampleSet type " + st + " (lineUniform is implemented)");
-    start_ = seed.get<Vec3>("start");
-    end_ = seed.get<Vec3>("end");
+    if (st != "lineUniform" && st != "boundaryRandom")
+        srefuse("seedSampleSet type " + st + " (lineUniform and boundaryRandom are implemented)");
     nPoints_ = seed.get<label>("nPoints");
     seed.getOrDefault<std::string>("axis", "default");
+    if (st == "boundaryRandom") {
+        boundaryRandom_ = true;
+        seedPatches_ = selectPatches(seed.get<std::vector<std::string>>("patches"), false, &missingSeedPatches_);
+        std::sort(seedPatches_.begin(), seedPatches_.end());
+        seedPatches_.erase(std::unique(seedPatches_.begin(), seedPatches_.end()), seedPatches_.end());
+    } else {
+        start_ = seed.get<Vec3>("start");
+        end_ = seed.get<Vec3>("end");
+    }
     const std::string format = dict.get<std::string>("setFormat");
     if (format != "vtk") srefuse("setFormat " + format + " (vtk is implemented)");
     if (dict.found("writeFormat") && dict.get<std::string>("writeFormat") != "ascii") srefuse("binary vtk tracks");
@@ -1802,6 +1812,68 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
     else
         host.log() << "    fixed track length specified : " << trackLength_ << "\n\n";
 }
+
+// OpenFOAM 13's boundaryRandom set: the patch faces split into triangles
+// (face base point, point i, point i+1 from the face's tet base point);
+// for each point three draws of one global generator (seed 261782): the
+// processor (by area share), the triangle (by area), and a point of the
+// triangle (two uniform numbers folded into it); the sample is that point
+// pulled rootSmall toward the owner cell's centre.
+namespace {
+void boundaryRandomSeeds(const SampleMesh& sm, const std::vector<label>& seedPatches_, label nPoints_, Samples& seeds) {
+    const PolyMesh& m = sm.mesh;
+    struct Tri {
+        label face, a, b, c;
+    };
+    std::vector<Tri> tris;
+    for (label pi : seedPatches_) {
+        const Patch& pp = m.patches[static_cast<std::size_t>(pi)];
+        for (label f = pp.start; f < pp.start + pp.size; ++f) {
+            const label n = m.faceSize(f);
+            const label* fp = m.face(f);
+            const label base = std::max<label>(sm.tetBase[static_cast<std::size_t>(f)], 0);
+            for (label t = 1; t < n - 1; ++t) {
+                const label i = (t + base) % n, j = (i + 1) % n;
+                tris.push_back({f, fp[base], fp[i], fp[j]});
+            }
+        }
+    }
+    const auto P = [&](label i) -> const Vec3& { return m.points[static_cast<std::size_t>(i)]; };
+    std::vector<double> frac(tris.size() + 1, 0.0);
+    for (std::size_t k = 0; k < tris.size(); ++k) {
+        const Vec3 n = scalar(0.5) * lg::crossOF(P(tris[k].b) - P(tris[k].a), P(tris[k].c) - P(tris[k].a));
+        frac[k + 1] = frac[k] + std::sqrt(lg::dotOF(n, n));
+    }
+    // Processor shares (serial here: the whole range).
+    const std::vector<double> procFrac{0.0, frac.back() != 0 ? 1.0 : 0.0};
+    if (!tris.empty()) {
+        const double total = frac.back();
+        for (double& v : frac) v /= total;
+    }
+    lagrangian::Random13 rnd;
+    rnd.setState((static_cast<std::uint64_t>(261782) << 16) + 0x330EULL);
+    constexpr double rootSmall = 1.4901161193847656e-08;
+    for (label i = 0; i < nPoints_; ++i) {
+        const double rProc = rnd.scalar01();
+        const double rTri = rnd.scalar01();
+        double s = rnd.scalar01(), t = rnd.scalar01();
+        if (s + t > 1) {
+            s = 1 - s;
+            t = 1 - t;
+        }
+        if (!(procFrac[0] < rProc && rProc <= procFrac[1])) continue;
+        std::size_t k = 0;
+        while (rTri > frac[k + 1]) ++k;
+        const Tri& tr = tris[k];
+        const label cell = m.owner[static_cast<std::size_t>(tr.face)];
+        const Vec3& cc = sm.geo.cellCentres[static_cast<std::size_t>(cell)];
+        const double w = 1 - rootSmall;
+        const Vec3 x = scalar(rootSmall) * cc + scalar(w * (1 - s - t)) * P(tr.a) + scalar(w * s) * P(tr.b) + scalar(w * t) * P(tr.c);
+        seeds.x.push_back(x);
+        seeds.cell.push_back(cell);
+    }
+}
+}  // namespace
 
 void StreamlinesOF13::write() {
     host_.log() << "streamlines " << name_ << " write:\n";
@@ -1814,7 +1886,7 @@ void StreamlinesOF13::write() {
     int Ucol = -1, col = 0;
     for (const std::string& n : fields_) {
         StreamField f;
-        if (!streamField(reg, sm, cp.get(), n, f)) {
+        if (!streamField(scalarField(n), vectorField(n), sm, cp.get(), n, f)) {
             if (reg.symmTensorField(n) || reg.tensorField(n))
                 io::refuse("streamlines", "tensor field " + n + " along streamlines");
             host_.log() << "--> FOAM Warning :     functionObjects::streamlines " << name_
@@ -1828,7 +1900,7 @@ void StreamlinesOF13::write() {
     }
     StreamField Uf;
     if (Ucol < 0) {
-        if (!streamField(reg, sm, cp.get(), U_, Uf) || Uf.nCmpt != 3)
+        if (!streamField(scalarField(U_), vectorField(U_), sm, cp.get(), U_, Uf) || Uf.nCmpt != 3)
             throw std::runtime_error("streamlines " + name_ + ": cannot find the velocity field " + U_);
     }
     // The bounding box of the points: polyMesh::bounds().mag().
@@ -1839,14 +1911,26 @@ void StreamlinesOF13::write() {
     }
     const double maxDt = std::sqrt(lg::dotOF(hi - lo, hi - lo));
 
-    // Seeds: the lineUniform set's points.
-    std::vector<Vec3> pts;
-    for (label i = 0; i < nPoints_; ++i) {
-        const double t = static_cast<double>(i) / static_cast<double>(nPoints_ - 1);
-        pts.push_back(static_cast<scalar>(1 - t) * start_ + static_cast<scalar>(t) * end_);
-    }
+    // Seeds: the lineUniform set's points, or boundaryRandom's.
     Samples seeds;
-    pointSamples(sm, pts, seeds);
+    if (boundaryRandom_) {
+        // OpenFOAM 13 warns when it first seeds.
+        for (const std::string& n : missingSeedPatches_)
+            host_.log() << "--> FOAM Warning : \n    From function Foam::labelHashSet "
+                           "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
+                           "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 814\n"
+                           "    Cannot find any patch "
+                        << (anyPatchGroups() ? "or group " : "") << "names matching " << n << "\n";
+        missingSeedPatches_.clear();
+        boundaryRandomSeeds(sm, seedPatches_, nPoints_, seeds);
+    } else {
+        std::vector<Vec3> pts;
+        for (label i = 0; i < nPoints_; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(nPoints_ - 1);
+            pts.push_back(static_cast<scalar>(1 - t) * start_ + static_cast<scalar>(t) * end_);
+        }
+        pointSamples(sm, pts, seeds);
+    }
     std::vector<StreamParticle> initial;
     for (std::size_t i = 0; i < seeds.x.size(); ++i) {
         StreamParticle sp;

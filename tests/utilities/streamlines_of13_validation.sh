@@ -35,7 +35,7 @@ REF="$HERE/data/streamlinesOF13"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 CASES="box3d slab2d"
-FUNCS="streamlinesBoth streamlinesLength streamlinesBack"
+FUNCS="streamlinesBoth streamlinesLength streamlinesBack streamlinesRandom"
 rm -rf "$WORK/cases"
 python3 "$HERE/make_post_process_cases.py" "$WORK/cases"
 python3 "$HERE/make_streamlines_funcs.py" "$WORK/cases/box3d" 0.43

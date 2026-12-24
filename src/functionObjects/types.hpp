@@ -998,6 +998,10 @@ private:
     double trackLength_ = 0;
     Vec3 start_{}, end_{};
     label nPoints_ = 0;
+    // seedSampleSet: lineUniform, or boundaryRandom over these patches.
+    bool boundaryRandom_ = false;
+    std::vector<label> seedPatches_;
+    std::vector<std::string> missingSeedPatches_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -2504,7 +2508,7 @@ private:
 // them.
 class FieldExpression13 : public FunctionObject {
 public:
-    enum class Kind { uniform, tr, multiply };
+    enum class Kind { uniform, tr, multiply, reconstruct };
     FieldExpression13(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override;
     void execute() override;

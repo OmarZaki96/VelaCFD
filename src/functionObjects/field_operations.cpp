@@ -1263,6 +1263,13 @@ FieldExpression13::FieldExpression13(Host& host, std::string name, const io::Dic
             fields_ = {dict.get<std::string>("field")};
             resultName_ = dict.getOrDefault<std::string>("result", "tr(" + fields_[0] + ")");
             break;
+        case Kind::reconstruct:
+            // fvc::reconstruct of a face field: the cell vector from the
+            // face fluxes (boundary values: the cell values,
+            // extrapolatedCalculated).
+            fields_ = {dict.get<std::string>("field")};
+            resultName_ = dict.getOrDefault<std::string>("result", "reconstruct(" + fields_[0] + ")");
+            break;
         case Kind::multiply: {
             fields_ = dict.get<std::vector<std::string>>("fields");
             if (fields_.size() < 2) throw std::runtime_error(dict.path() + ": multiply needs at least two fields");
@@ -1275,7 +1282,10 @@ FieldExpression13::FieldExpression13(Host& host, std::string name, const io::Dic
 }
 
 std::string FieldExpression13::type() const {
-    return kind_ == Kind::uniform ? "uniform" : kind_ == Kind::tr ? "tr" : "multiply";
+    return kind_ == Kind::uniform       ? "uniform"
+           : kind_ == Kind::tr          ? "tr"
+           : kind_ == Kind::reconstruct ? "reconstruct"
+                                        : "multiply";
 }
 
 void FieldExpression13::execute() {
@@ -1295,6 +1305,18 @@ void FieldExpression13::execute() {
             traceOf(d.internal().size(), d.internal().data(), s_->internal().data());
             traceOf(d.boundary().size(), d.boundary().data(), s_->boundary().data());
             dims_ = dimensionsOf(fields_[0]);
+            break;
+        }
+        case Kind::reconstruct: {
+            const std::string& f = fields_[0];
+            const fv::surfaceScalarField* sf = f == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(f);
+            if (!sf) throw std::runtime_error("function object " + name_ + ": " + f + " is not a face field of this run");
+            fv::volVectorField r = fv::fvc::reconstruct(*sf);
+            if (!v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
+            v_->internal() = r.internal().clone();
+            v_->boundary() = r.boundary().clone();
+            dims_ = dimensionsOf(f);
+            dims_.exponents[1] -= 2;  // per area
             break;
         }
         case Kind::multiply: {
@@ -1350,7 +1372,7 @@ void FieldExpression13::write() {
     if (!s_ && !v_) execute();
     if (log_) host_.log() << "    functionObjects::" << type() << " " << name_ << " writing field: " << resultName_ << "\n";
     if (s_) writeField(solvers::toFieldData(*s_, dims_, "calculated"));
-    if (v_) writeField(solvers::toFieldData(*v_, dims_, "calculated"));
+    if (v_) writeField(solvers::toFieldData(*v_, dims_, kind_ == Kind::reconstruct ? "extrapolatedCalculated" : "calculated"));
 }
 
 }  // namespace vela::functionObjects

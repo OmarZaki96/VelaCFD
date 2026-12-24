@@ -444,7 +444,12 @@ protected:
     // expressions or patch groups). Throws if an entry matches nothing.
     // warnMissing: a name matching no patch is OpenFOAM v2412's
     // polyBoundaryMesh::patchSet warning in the log, not an error.
-    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false) const;
+    // missing: when given, names matching no patch are collected there
+    // (no warning, no error).
+    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false,
+                                     std::vector<std::string>* missing = nullptr) const;
+    // Whether any patch of the mesh is in a group.
+    bool anyPatchGroups() const;
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.

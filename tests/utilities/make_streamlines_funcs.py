@@ -11,6 +11,9 @@ lines at height <z>):
                      U only among the fields, lifeTime 300
   streamlinesBack    cellPoint, backward, nSubCycle 3, lifeTime 40 (tracks
                      that run out of life), U not among the fields
+  streamlinesRandom  cellPoint, both directions, nSubCycle 4, seeds from a
+                     boundaryRandom set on top and the wall group (no patch
+                     matches "inlet": a warning)
 
 Usage: make_streamlines_funcs.py <case> <z>
 """
@@ -42,6 +45,8 @@ def main():
         "interpolationScheme cell;\nwriteAge no;\nfields (T U Tb);\n" + seed((0.5, 0.2, z), (1.5, 0.8, z), 5),
         "streamlinesBack": COMMON + "lifeTime 40;\nnSubCycle 3;\ndirection backward;\nfields (Tb);\n"
         + seed((1.9, 0.05, z), (1.2, 0.95, z), 6),
+        "streamlinesRandom": COMMON + "lifeTime 10000;\nnSubCycle 4;\ndirection both;\nfields (U T);\n"
+        "seedSampleSet\n{\n    type    boundaryRandom;\n    patches (top inlet wall);\n    nPoints 9;\n}\n",
     }
     for name, body in funcs.items():
         with open(os.path.join(case, "system", name), "w") as f:
