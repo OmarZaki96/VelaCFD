@@ -994,10 +994,13 @@ OpenFOAM 13 after one step). Also read for these cases:
   distance, x, y, z or xyz, serial and decomposed runs, `cellZone all`.
   Refused: `distance` fields, `interpolate yes`, other cell zones.
 - OpenFOAM 13's `cutPlane` surface (`#includeFunc cutPlaneSurface`): the
-  polygons where a plane (`planeType pointAndNormal`) cuts each cell, with
-  cell values (`interpolate no`), written as OpenFOAM 13's legacy `.vtk`
-  file. Decomposed runs merge the processors' points as OpenFOAM 13 does.
-  Refused: `interpolate yes`, other plane types, cell zones.
+  polygons where a plane (`planeType` `pointAndNormal`, `embeddedPoints` or
+  `planeEquation`) cuts each cell, or each cell of the cell zone `zone`,
+  written as OpenFOAM 13's legacy `.vtk` file. Values are the cell values,
+  or, with `interpolate yes`, `cellPoint` values at the points (each point
+  in the cell of the last polygon that uses it). Decomposed runs merge the
+  processors' points as OpenFOAM 13 does. Other interpolation schemes are
+  refused.
 - In OpenFOAM 13 cases `system/functions` replaces the controlDict's
   `functions`, as OpenFOAM 13 does. `-func` takes any OpenFOAM 13 function
   configuration file, and `graphCutLayerAverage` and `cutPlaneSurface` also

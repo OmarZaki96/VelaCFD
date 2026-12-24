@@ -344,7 +344,7 @@ struct CutPlane13 {
     std::vector<label> conn, offsets, cells;
 };
 
-CutPlane13 cutPlane13(const PolyMesh& mesh, const std::vector<double>& alpha) {
+CutPlane13 cutPlane13(const PolyMesh& mesh, const std::vector<double>& alpha, const std::vector<label>* zone) {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
     const double iso = 0;
     CutPlane13 out;
@@ -382,7 +382,14 @@ CutPlane13 cutPlane13(const PolyMesh& mesh, const std::vector<double>& alpha) {
     };
     std::map<std::pair<label, label>, label> edgePoint;  // mesh edge -> surface point
     const auto key = [](label a, label b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); };
+    // The cells of the zone (polygons still in cell order), else all cells.
+    std::vector<char> inZone;
+    if (zone) {
+        inZone.assign(sz(mesh.nCells), 0);
+        for (label c : *zone) inZone[sz(c)] = 1;
+    }
     for (label c = 0; c < mesh.nCells; ++c) {
+        if (zone && !inZone[sz(c)]) continue;
         const std::vector<label>& cf = cellFaces[sz(c)];
         // cut[i][e]: the face-edge at the other end of the cut leaving
         // face i through edge e, or -1.
@@ -1290,32 +1297,100 @@ void Surfaces::build() {
         d.findEntry("surfMeshStore");
         const std::string type = d.get<std::string>("type");
         if (type == "cutPlane") {
-            // OpenFOAM 13 sampledCutPlane: the cut polygons of each cell,
-            // cell values on them.
+            // OpenFOAM 13 sampledCutPlane: the cut polygons of each cell
+            // (of the cell zone `zone`), cell values on them, or with
+            // interpolate the cellPoint values at the polygons' points
+            // (each point in the cell of the last polygon using it).
             const std::string key = scope + "/surfaces/" + e->keyword();
-            const std::string planeType = d.getOrDefault<std::string>("planeType", "pointAndNormal");
-            if (planeType != "pointAndNormal")
-                io::refuse("functionObjects", key + ": cutPlane planeType " + planeType + " (pointAndNormal is supported)");
-            if (d.getOrDefault<bool>("interpolate", false))
-                io::refuse("functionObjects", key + ": cutPlane with interpolate true (cell values are supported)");
-            for (const char* k : {"zone", "cellZone"})
-                if (d.found(k)) io::refuse("functionObjects", key + ": cutPlane in a cell zone");
-            const io::Dictionary& pn = d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
-            const Vec3 point = pn.get<Vec3>("point");
-            const Vec3 n = pn.get<Vec3>("normal");
-            const double m = std::sqrt(double(n.x) * n.x + double(n.y) * n.y + double(n.z) * n.z);
+            // OpenFOAM 13 plane(dict): planeEquation, embeddedPoints or
+            // pointAndNormal, read from <planeType>Dict if present.
+            const std::string planeType = d.get<std::string>("planeType");
+            const io::Dictionary& pd = d.findDict(planeType + "Dict") ? d.subDict(planeType + "Dict") : d;
+            double nv[3], pt[3];
+            const auto readVec = [&](std::initializer_list<const char*> keys, double* out) {
+                for (const char* k : keys)
+                    if (pd.found(k)) {
+                        const Vec3 v = pd.get<Vec3>(k);
+                        out[0] = v.x;
+                        out[1] = v.y;
+                        out[2] = v.z;
+                        return;
+                    }
+                throw std::runtime_error(key + ": keyword " + *keys.begin() + " not found");
+            };
+            if (planeType == "pointAndNormal") {
+                readVec({"point", "basePoint"}, pt);
+                readVec({"normal", "normalVector"}, nv);
+                const double m = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
+                for (double& c : nv) c /= m;
+            } else if (planeType == "embeddedPoints") {
+                double p1[3], p2[3], p3[3];
+                readVec({"point1"}, p1);
+                readVec({"point2"}, p2);
+                readVec({"point3"}, p3);
+                const double a1[3] = {p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]};
+                const double a2[3] = {p2[0] - p3[0], p2[1] - p3[1], p2[2] - p3[2]};
+                nv[0] = a1[1] * a2[2] - a1[2] * a2[1];
+                nv[1] = a1[2] * a2[0] - a1[0] * a2[2];
+                nv[2] = a1[0] * a2[1] - a1[1] * a2[0];
+                const double m = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
+                for (double& c : nv) c = m > 0 ? c / m : 0.0;  // normalised(): 0 for a zero vector
+                for (int k = 0; k < 3; ++k) pt[k] = (p1[k] + p2[k] + p3[k]) / 3;
+            } else if (planeType == "planeEquation") {
+                const double a = pd.get<double>("a"), b = pd.get<double>("b"), c = pd.get<double>("c"),
+                             dd = pd.get<double>("d");
+                nv[0] = a;
+                nv[1] = b;
+                nv[2] = c;
+                const double m = std::sqrt(a * a + b * b + c * c);
+                if (m > 0)
+                    for (double& x : nv) x /= m;
+                if (!(m > std::abs(dd) * 1e-300)) throw std::runtime_error(key + ": plane is too far from the origin");
+                for (int k = 0; k < 3; ++k) pt[k] = -dd / m * nv[k];
+            } else {
+                throw std::runtime_error(key + ": invalid plane type " + planeType +
+                                         " (planeEquation, embeddedPoints and pointAndNormal)");
+            }
+            if (nv[0] == 0 && nv[1] == 0 && nv[2] == 0) throw std::runtime_error(key + ": plane normal has zero length");
             const PolyMesh& mesh = host.polyMesh();
             std::vector<double> alpha(mesh.points.size());
             for (std::size_t k = 0; k < alpha.size(); ++k) {
                 const Vec3& x = mesh.points[k];
-                alpha[k] = (double(x.x) - point.x) * (n.x / m) + (double(x.y) - point.y) * (n.y / m) +
-                           (double(x.z) - point.z) * (n.z / m);
+                alpha[k] = (double(x.x) - pt[0]) * nv[0] + (double(x.y) - pt[1]) * nv[1] + (double(x.z) - pt[2]) * nv[2];
             }
-            CutPlane13 cut = cutPlane13(mesh, alpha);
+            const std::vector<label>* zone = nullptr;
+            if (d.found("zone")) {
+                const std::string zn = d.get<std::string>("zone");
+                for (const auto& z : host.caseRef().meshExtras().cellZones)
+                    if (z.name == zn) zone = &z.labels;
+                if (!zone) throw std::runtime_error(key + ": cell zone " + zn + " not found");
+            }
+            const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+            if (interpolate && scheme != "cellPoint")
+                io::refuse("functionObjects", key + ": cutPlane with interpolationScheme " + scheme +
+                                                  " (cellPoint is supported)");
+            CutPlane13 cut = cutPlane13(mesh, alpha, zone);
             Surface s;
             s.name = e->keyword();
             s.type = type;
             s.onCells = true;
+            if (interpolate) {
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+                s.interpolate = true;
+                std::vector<label> pointCell(cut.points.size(), -1);
+                label st = 0;
+                for (std::size_t f = 0; f < cut.offsets.size(); ++f) {
+                    for (label q = st; q < cut.offsets[f]; ++q)
+                        pointCell[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])] = cut.cells[f];
+                    st = cut.offsets[f];
+                }
+                for (std::size_t k = 0; k < cut.points.size(); ++k) {
+                    const CellPointInterpolation::Weights w = cellPoint_->weights(cut.points[k], pointCell[k]);
+                    s.cpCell.push_back(w.cell);
+                    for (int i = 0; i < 3; ++i) s.cpP.push_back(w.p[i]);
+                    for (int i = 0; i < 4; ++i) s.cpW.push_back(w.w[i]);
+                }
+            }
             s.faces.assign(cut.cells);
             label start = 0;
             for (label end : cut.offsets) {
@@ -2107,9 +2182,9 @@ namespace {
 // the nearest earlier one in that order within its tolerance band, and the
 // merged list is numbered in sorted order with the last original point of
 // each group kept. Nothing changes when no point merges.
-void mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn) {
+std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn) {
     const std::size_t n = points.size();
-    if (n == 0) return;
+    if (n == 0) return {};
     const double o[3] = {0, 0, 0};  // mergePoints' default origin
     std::vector<std::array<double, 3>> d(n);
     std::vector<double> mag2(n);
@@ -2145,11 +2220,12 @@ void mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& points, std::vecto
         }
         map[i] = equal >= 0 ? map[static_cast<std::size_t>(equal)] : next++;
     }
-    if (static_cast<std::size_t>(next) == n) return;
+    if (static_cast<std::size_t>(next) == n) return {};
     std::vector<Vec3> merged(static_cast<std::size_t>(next));
     for (std::size_t i = 0; i < n; ++i) merged[static_cast<std::size_t>(map[i])] = points[i];
     points = std::move(merged);
     for (label& c : conn) c = map[static_cast<std::size_t>(c)];
+    return map;
 }
 
 void writeLegacyVtk13(const fs::path& path, const std::vector<Vec3>& points, const std::vector<label>& conn,
@@ -2763,9 +2839,10 @@ void Surfaces::write() {
             if (!s.fmt.written()) continue;
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;  // v1912 skips empty surfaces
             const std::size_t width = 3 + nc;
-            const label n = s.interpolate
-                                ? static_cast<label>(s.edgePoints.empty() ? s.points.size() : s.edgePoints.size())
-                                : s.faces.size();
+            const label n = s.interpolate ? static_cast<label>(!s.cpCell.empty()       ? s.cpCell.size()
+                                                               : s.edgePoints.empty() ? s.points.size()
+                                                                                      : s.edgePoints.size())
+                                          : s.faces.size();
             std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
             if (s.interpolate && !s.edgePoints.empty()) {
                 // Linear along the edge between the two nodes' values.
@@ -2827,6 +2904,30 @@ void Surfaces::write() {
                     }
                     for (std::size_t c = 0; c < nc; ++c)
                         r[3 + c] = i1 > i0 ? sum[c] / static_cast<double>(i1 - i0) : 0.0;
+                }
+            } else if (s.interpolate && !s.cpCell.empty()) {
+                // OpenFOAM 13 cutPlane: cellPoint at each point.
+                const std::vector<scalar> sc = sfld ? sfld->internalToHost() : std::vector<scalar>{};
+                const std::vector<Vec3> vc = vfld ? vfld->internalToHost() : std::vector<Vec3>{};
+                for (label k = 0; k < n; ++k) {
+                    const std::size_t q = static_cast<std::size_t>(k);
+                    CellPointInterpolation::Weights w;
+                    w.cell = s.cpCell[q];
+                    for (int i = 0; i < 3; ++i) w.p[i] = s.cpP[3 * q + static_cast<std::size_t>(i)];
+                    for (int i = 0; i < 4; ++i) w.w[i] = s.cpW[4 * q + static_cast<std::size_t>(i)];
+                    double* r = rows.data() + q * width;
+                    const Vec3 x = s.geomPoints[q];
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
+                    if (sfld) {
+                        r[3] = static_cast<double>(CellPointInterpolation::interpolate(w, sc, sPts));
+                    } else {
+                        const Vec3 v = CellPointInterpolation::interpolate(w, vc, vPts);
+                        r[3] = v.x;
+                        r[4] = v.y;
+                        r[5] = v.z;
+                    }
                 }
             } else if (s.interpolate && !s.pifCell.empty()) {
                 // patchInternalField: the faces' interpolated cell values,
@@ -2983,6 +3084,7 @@ void Surfaces::write() {
             if (!s.fmt.polyData()) continue;
             std::vector<Vec3> points = s.geomPoints;
             std::vector<label> conn = s.conn, offsets = s.offsets;
+            std::vector<label> pointMap;  // OpenFOAM 13 merge: old to new points
             if (parallel::nRanks() > 1) {
                 // Each processor's points and polygons in turn.
                 std::vector<double> xyz;
@@ -3017,12 +3119,22 @@ void Surfaces::write() {
                         const double b = parallel::max(static_cast<scalar>(hi[k]));
                         span2 += (b - a) * (b - a);
                     }
-                    if (parallel::master()) mergeSurfacePoints13(1e-10 * std::sqrt(span2), points, conn);
+                    if (parallel::master()) pointMap = mergeSurfacePoints13(1e-10 * std::sqrt(span2), points, conn);
                 }
             }
             if (!parallel::master()) continue;
             // Scalars, then vectors, each by name (as OpenFOAM v1912).
             std::vector<VtpArray> arrays = std::move(vtpArrays[i]);
+            if (!pointMap.empty() && s.interpolate) {
+                // Point values follow their points (inplaceReorder).
+                for (VtpArray& a : arrays) {
+                    std::vector<double> v(points.size() * a.nc, 0.0);
+                    for (std::size_t k = 0; k < pointMap.size(); ++k)
+                        for (std::size_t c = 0; c < a.nc; ++c)
+                            v[static_cast<std::size_t>(pointMap[k]) * a.nc + c] = a.values[k * a.nc + c];
+                    a.values = std::move(v);
+                }
+            }
             std::stable_sort(arrays.begin(), arrays.end(), [](const VtpArray& a, const VtpArray& b) {
                 return a.nc != b.nc ? a.nc < b.nc : a.name < b.name;
             });

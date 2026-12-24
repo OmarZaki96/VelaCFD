@@ -13,7 +13,9 @@
 #  - post-processing (foamPostProcess -func graphCutLayerAverage(...)): the
 #    default columns, axis x, distance and xyz, another direction, and
 #    nOptimiseIter 5;
-#  - cutPlaneSurface(...) for four planes, one through a row of cells;
+#  - cutPlaneSurface(...) for four planes, one through a row of cells, and
+#    the planeEquation and embeddedPoints forms, a cell zone and
+#    interpolate yes (cellPoint, compared within the tolerance);
 #  - decomposed: a laminar incompressibleFluid run of 2 steps on 3
 #    processors, the graph of U and p and a cut plane (its processors'
 #    points merged as OpenFOAM 13 merges them) at the end.
@@ -133,11 +135,46 @@ EOF
     gunzip -c "$REF/U.gz" > "$c/0/U"
 }
 
+# The other plane forms, a cell zone and interpolate, from system/cutTests:
+# name|compare (identical, or tol: within TOL of the field's largest value).
+CUT_FILE=("e1|identical" "q1|identical" "z1|identical" "i1|tol" "z2|tol")
+cutTests() {  # dir
+    { header dictionary cutTests
+      cat <<'EOF'
+type surfaces;
+libs ("libsampling.so");
+writeControl writeTime;
+surfaceFormat vtk;
+interpolationScheme cellPoint;
+fields (T U);
+surfaces
+{
+    e1 { type cutPlane; interpolate no; planeType embeddedPoints;
+         embeddedPointsDict { point1 (0.01 0 0); point2 (0.08 0.03 0.02); point3 (0.03 0.09 0.06); } }
+    q1 { type cutPlane; interpolate no; planeType planeEquation; planeEquationDict { a 0.3; b 1; c -0.5; d -0.03; } }
+    z1 { type cutPlane; interpolate no; planeType pointAndNormal; point (0.05 0.05 0.03); normal (1 -1 0.3); zone zA; }
+    i1 { type cutPlane; interpolate yes; planeType pointAndNormal; point (0.05 0.05 0.03); normal (1 -1 0.3); }
+    z2 { type cutPlane; interpolate yes; planeType pointAndNormal; point (0.05 0.05 0.03); normal (1 -1 0.3); zone zA; }
+}
+EOF
+    } > "$1/system/cutTests"
+    # Every third cell, listed backwards (the cut is still in cell order).
+    python3 - "$1/constant/polyMesh/cellZones" <<'EOF'
+import sys
+cells = list(range(377, 0, -3))
+open(sys.argv[1], "w").write(
+    'FoamFile { version 2.0; format ascii; class regIOobject; location "constant/polyMesh"; object cellZones; }\n'
+    "1\n(\nzA\n{\n    type cellZone;\n    cellLabels List<label> %d\n(\n%s\n)\n;\n}\n)\n"
+    % (len(cells), "\n".join(map(str, cells))))
+EOF
+}
+
 # The parallel run's function object.
 parallelFunctions() {  # dir direction
     { header dictionary functions
       printf '#includeFunc graphCutLayerAverage(name=par, direction=(%s), nPoints=12, U, p)\n' "$2"
       printf '#includeFunc cutPlaneSurface(name=parCut, U, p, point=(0.05 0.05 0.03), normal=(1 -1 0.3), interpolate=no)\n'
+      printf '#includeFunc cutPlaneSurface(name=parCutI, U, p, point=(0.05 0.05 0.03), normal=(1 -1 0.3), interpolate=yes)\n'
     } > "$1/system/functions"
 }
 
@@ -156,11 +193,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
         cp "$c/postProcessing/${s%%|*}/0/cutPlane.vtk" "$REF/cutPlane_${s%%|*}.vtk"
     done
+    cutTests "$c"
+    (cd "$c" && foamPostProcess -time 0 -func cutTests >> log.foamPostProcess 2>&1) || { echo "OpenFOAM failed: cutTests"; exit 1; }
+    for s in "${CUT_FILE[@]}"; do cp "$c/postProcessing/cutTests/0/${s%%|*}.vtk" "$REF/cutPlane_${s%%|*}.vtk"; done
+    rm "$c/constant/polyMesh/cellZones"
     parallelFunctions "$c" "0.3 0.2 1"
     (cd "$c" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np $NP foamRun -parallel > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed (parallel)"; exit 1; }
     cp "$c/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy"
     cp "$c/postProcessing/parCut/0.01/cutPlane.vtk" "$REF/cutPlane_par.vtk"
+    cp "$c/postProcessing/parCutI/0.01/cutPlane.vtk" "$REF/cutPlane_parI.vtk"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -216,23 +258,9 @@ for s in "${CUTS[@]}"; do
     fi
 done
 
-runParallel() {  # dir direction
-    parallelFunctions "$1" "$2"
-    (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        OMP_NUM_THREADS=1 $MPIRUN -np $NP "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
-        { tail -n 20 "$1"/log.*; exit 1; }
-}
-p="$WORK/parallel"
-setUp "$p"
-(cd "$p" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
-runParallel "$p" "0.3 0.2 1"
-if compareGraph "$p/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy" "$PAR_TOL"; then
-    echo "PASS cutLayerAverage decomposed on $NP processors"
-else
-    echo "FAIL cutLayerAverage decomposed on $NP processors"; fail=1
-fi
-# The solver's fields differ by round-off: the same text, but numbers of the
-# data sections within PAR_TOL of their field's largest magnitude.
+# A cut-plane file: the same text, but numbers of the data sections within
+# the tolerance of their field's largest magnitude (round-off of a solver
+# run, or of the cellPoint weights with interpolate).
 compareVtk() {  # file reference tol
     python3 - "$1" "$2" "$3" <<'EOF'
 import sys
@@ -270,10 +298,45 @@ print(f"  cutPlane.vtk: geometry identical, fields within {worst:.3e} of their l
 sys.exit(0 if worst <= tol else 1)
 EOF
 }
+cutTests "$c"
+(cd "$c" && "$BUILD/vela" foamPostProcess -time 0 -func cutTests >> log.foamPostProcess 2>&1) ||
+    { tail -n 20 "$c/log.foamPostProcess"; exit 1; }
+for s in "${CUT_FILE[@]}"; do
+    n=${s%%|*}
+    if [ "${s#*|}" = identical ]; then
+        cmp "$c/postProcessing/cutTests/0/$n.vtk" "$REF/cutPlane_$n.vtk" && echo "PASS cutPlane $n (identical)" ||
+            { echo "FAIL cutPlane $n"; fail=1; }
+    else
+        compareVtk "$c/postProcessing/cutTests/0/$n.vtk" "$REF/cutPlane_$n.vtk" "$TOL" && echo "PASS cutPlane $n" ||
+            { echo "FAIL cutPlane $n"; fail=1; }
+    fi
+done
+rm "$c/constant/polyMesh/cellZones"
+
+runParallel() {  # dir direction
+    parallelFunctions "$1" "$2"
+    (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np $NP "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+        { tail -n 20 "$1"/log.*; exit 1; }
+}
+p="$WORK/parallel"
+setUp "$p"
+(cd "$p" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
+runParallel "$p" "0.3 0.2 1"
+if compareGraph "$p/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy" "$PAR_TOL"; then
+    echo "PASS cutLayerAverage decomposed on $NP processors"
+else
+    echo "FAIL cutLayerAverage decomposed on $NP processors"; fail=1
+fi
 if compareVtk "$p/postProcessing/parCut/0.01/cutPlane.vtk" "$REF/cutPlane_par.vtk" "$PAR_TOL"; then
     echo "PASS cutPlane decomposed on $NP processors"
 else
     echo "FAIL cutPlane decomposed on $NP processors"; fail=1
+fi
+if compareVtk "$p/postProcessing/parCutI/0.01/cutPlane.vtk" "$REF/cutPlane_parI.vtk" "$PAR_TOL"; then
+    echo "PASS cutPlane interpolate decomposed on $NP processors"
+else
+    echo "FAIL cutPlane interpolate decomposed on $NP processors"; fail=1
 fi
 
 k="$WORK/control"

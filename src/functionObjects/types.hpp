@@ -1051,6 +1051,10 @@ private:
         // around it with inverse-distance weights (faceToPointInterpolate).
         std::vector<label> pifCell, pifP;
         std::vector<scalar> pifW;
+        // OpenFOAM 13 cutPlane with interpolate: per point, the cellPoint
+        // weights (cell, 3 points, 4 weights).
+        std::vector<label> cpCell, cpP;
+        std::vector<scalar> cpW;
         std::vector<label> pifPointOffsets, pifPointFaces;
         std::vector<scalar> pifPointWeights;
     };
