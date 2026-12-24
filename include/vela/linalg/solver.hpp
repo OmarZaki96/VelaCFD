@@ -121,7 +121,14 @@ inline constexpr label kAutoPcgGamgMinCells = 500000;
 // 1.5x to 2.2x faster at every size but loose SIMPLE solves (relTol 0.1)
 // up to 1.4x slower; magnitude weights paid only at 4.9M cells (1.15x to
 // 1.4x faster steady, within 5% elsewhere).
+// CPU builds never switch krylovAcceleration on (0): there plain GAMG was
+// as fast or faster on every case measured (4 threads, docs/numerics.md),
+// up to 1.7x on turbulentFlatPlate (210k cells, aspect ratio 20k).
+#if defined(VELA_ENABLE_CUDA)
 inline constexpr label kAutoKrylovMinCells = 10000;
+#else
+inline constexpr label kAutoKrylovMinCells = 0;
+#endif
 inline constexpr scalar kAutoKrylovMaxRelTol = 0.02;
 inline constexpr label kAutoWeightsMinCells = 2000000;
 
