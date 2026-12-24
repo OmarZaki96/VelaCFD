@@ -141,8 +141,8 @@ public:
         const double x0 = pts_.front().first, x1 = pts_.back().first;
         if (a < x0 || a > x1 || b < x0 || b > x1)
             throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
-                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " +
-                                     std::to_string(b) + ") is not possible (OpenFOAM v1912 stops too)");
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " + std::to_string(b) +
+                                     ") is not possible (OpenFOAM v1912 stops too)");
         if (b < a) return integrate(b, a) * scalar(-1);
         T s = zero<T>();
         for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
@@ -179,9 +179,8 @@ public:
             for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
                 using Tr = FieldTraits<T>;
                 const double ed = static_cast<double>(Tr::cmpt(e, d));
-                const double v = std::abs(ed + 1) < 1e-15
-                                     ? std::log(x2 / x1)
-                                     : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                const double v = std::abs(ed + 1) < 1e-15 ? std::log(x2 / x1)
+                                                          : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
                 Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
             }
             s = s + t;
@@ -244,6 +243,47 @@ private:
     std::unique_ptr<Function1<T>> scale_, level_;
 };
 
+// OpenFOAM 13 sine and square: amplitude(t) wave(frequency (t - start)) +
+// level(t), amplitude and level Function1s of the entry's type, frequency a
+// number.
+template <class T>
+class FoundationWaveF : public Function1<T> {
+public:
+    FoundationWaveF(bool square, std::unique_ptr<Function1<T>> amplitude, double frequency, double start,
+                    double markSpace, std::unique_ptr<Function1<T>> level)
+        : square_(square),
+          amplitude_(std::move(amplitude)),
+          frequency_(frequency),
+          start_(start),
+          markSpace_(markSpace),
+          level_(std::move(level)) {}
+    std::string type() const override { return square_ ? "square" : "sine"; }
+    T value(double t) const override {
+        double w;
+        if (square_) {
+            const double markFraction = markSpace_ / (1 + markSpace_);
+            const double phi = frequency_ * (t - start_);
+            w = phi - std::floor(phi) < markFraction ? 1.0 : -1.0;
+        } else {
+            w = std::sin(2 * pi * frequency_ * (t - start_));
+        }
+        return scaleBy(amplitude_->value(t), static_cast<scalar>(w)) + level_->value(t);
+    }
+    bool integrable() const override { return !square_ && amplitude_->isConstant() && level_->integrable(); }
+    T integrate(double x1, double x2) const override {
+        const double phi1 = 2 * pi * frequency_ * (x1 - start_), phi2 = 2 * pi * frequency_ * (x2 - start_);
+        return scaleBy(amplitude_->value(0),
+                       static_cast<scalar>(-(std::cos(phi2) - std::cos(phi1)) / (2 * pi * frequency_))) +
+               level_->integrate(x1, x2);
+    }
+
+private:
+    bool square_;
+    std::unique_ptr<Function1<T>> amplitude_;
+    double frequency_, start_, markSpace_;
+    std::unique_ptr<Function1<T>> level_;
+};
+
 // scale: a scalar Function1 times a Function1 of the entry's type (OpenFOAM
 // Function1Types::Scale, keywords scale and value).
 template <class T>
@@ -257,8 +297,8 @@ public:
     // OpenFOAM 13 Scale::integral (no x-scaling here): with the scale or the
     // value constant (v1912's Scale has no integral).
     bool integrable() const override {
-        return io::foundationDialect() && ((scale_->isConstant() && value_->integrable()) ||
-                                           (value_->isConstant() && scale_->integrable()));
+        return io::foundationDialect() &&
+               ((scale_->isConstant() && value_->integrable()) || (value_->isConstant() && scale_->integrable()));
     }
     T integrate(double x1, double x2) const override {
         if (scale_->isConstant() && value_->integrable()) return scaleBy(value_->integrate(x1, x2), scale_->value(0));
@@ -305,36 +345,6 @@ public:
 
 private:
     std::string text_, where_;
-};
-
-// OpenFOAM's coded Function1: value(x) is the case's code, compiled with
-// the coded conditions' machinery (docs/coded.md) and run on the host.
-template <class T>
-class CodedF : public Function1<T> {
-public:
-    CodedF(coded::EntryFunction entry, std::string where) : entry_(entry), where_(std::move(where)) {}
-    std::string type() const override { return "coded"; }
-    T value(double x) const override {
-        constexpr int nc = FieldTraits<T>::nComponents;
-        double out[3] = {0, 0, 0};
-        VelaCodedContext c{};
-        c.kind = VELA_CODED_FUNCTION1;
-        c.nComponents = nc;
-        c.nFaces = 1;
-        c.value = out;
-        c.x = x;
-        c.patchIndex = -1;
-        c.patchName = where_.c_str();
-        c.fieldName = "";
-        coded::run(entry_, c, where_, 0, 0, 0, 0, "0");
-        T v{};
-        for (int k = 0; k < nc; ++k) FieldTraits<T>::setCmpt(v, k, static_cast<scalar>(out[k]));
-        return v;
-    }
-
-private:
-    coded::EntryFunction entry_;
-    std::string where_;
 };
 
 // OpenFOAM v2412 step: 1 on the closed interval [start, start + duration],
@@ -702,6 +712,31 @@ std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, co
     return pts;
 }
 
+// coded: C++ code (`code`, the body of value(x)) compiled when the case is
+// read (see coded/coded_library.hpp).
+template <class T>
+class CodedF : public Function1<T> {
+public:
+    CodedF(coded::EntryFunction entry, std::string what) : entry_(entry), what_(std::move(what)) {}
+    std::string type() const override { return "coded"; }
+    T value(double t) const override {
+        VelaCodedContext c{};
+        double out[3] = {0, 0, 0};
+        c.kind = VELA_CODED_FUNCTION1;
+        c.nComponents = FieldTraits<T>::nComponents;
+        c.value = out;
+        coded::run(entry_, c, what_, t, 0, 0, 0, "");
+        T v{};
+        for (int k = 0; k < FieldTraits<T>::nComponents; ++k)
+            FieldTraits<T>::setCmpt(v, k, static_cast<scalar>(out[k]));
+        return v;
+    }
+
+private:
+    coded::EntryFunction entry_;
+    std::string what_;
+};
+
 template <class T>
 std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& type, io::TokenStream* inlineArgs,
                                     const io::Dictionary& coeffs, const io::Dictionary& owner) {
@@ -710,6 +745,27 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if (!inlineArgs || inlineArgs->eof()) fail(owner, key, type + " needs a value");
         return *inlineArgs;
     };
+    if (type == "coded") {
+        if constexpr (FieldTraits<T>::nComponents == 1 || FieldTraits<T>::nComponents == 3) {
+            coded::Source src;
+            src.kind = coded::Source::Kind::function1;
+            if (!coeffs.readIfPresent("name", src.name)) src.name = key;  // v2412: the entry name
+            src.fieldType = FieldTraits<T>::nComponents == 1 ? "scalar" : "vector";
+            src.code = coded::codeEntry(coeffs, "code");
+            src.codeInclude = coded::codeEntry(coeffs, "codeInclude");
+            src.localCode = coded::codeEntry(coeffs, "localCode");
+            if (src.code.empty()) fail(owner, key, "coded needs code");
+            io::notices().ignored(coeffs, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options "
+                                  "for OpenFOAM libraries do not apply");
+            io::notices().ignored(coeffs, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
+            src.where = ctx;
+            src.caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+            return std::make_unique<CodedF<T>>(coded::load(src, std::cout), ctx);
+        } else {
+            fail(owner, key, "coded Function1 of this type is not supported (scalar and vector are)");
+        }
+    }
     if (type == "constant" || type == "uniform") {
         T v{};
         if (inlineArgs && !inlineArgs->eof()) {
@@ -740,8 +796,9 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
                 io::readValue(cs, cy);
                 cs.expectPunct(')');
                 if (cx < 0 || cy < 0) fail(owner, key, "columns must not be negative");
-                return makeTable<T>(readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx),
-                                    coeffs, ctx);
+                return makeTable<T>(
+                    readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx), coeffs,
+                    ctx);
             }
             return makeTable<T>(readTable<T>(ts), coeffs, ctx);
         }
@@ -760,6 +817,13 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
         io::TokenStream ts(coeffs.lookupStream("coeffs"), ctx);
         return std::make_unique<PolynomialF<T>>(readPolynomial<T>(ts));
+    }
+    if (io::foundationDialect() && (type == "sine" || type == "square")) {
+        if (!coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency'");
+        return std::make_unique<FoundationWaveF<T>>(
+            type == "square", Function1<T>::New("amplitude", coeffs), coeffs.get<double>("frequency"),
+            coeffs.getOrDefault<double>("start", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0),
+            Function1<T>::New("level", coeffs));
     }
     if (type == "sine" || type == "square" || type == "cosine") {
         // v2412: `period` replaces `frequency` when present.
@@ -816,23 +880,6 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         }
         (void)io::evaluateExpressionValue(text, 0.0);  // syntax check
         return std::make_unique<ExpressionF<T>>(std::move(text), key);
-    }
-    if (type == "coded") {
-        coded::Source src;
-        src.kind = coded::Source::Kind::function1;
-        if (!coeffs.readIfPresent("name", src.name)) src.name = key;
-        src.fieldType = std::is_same_v<T, scalar> ? "scalar" : "vector";
-        src.code = coded::codeEntry(coeffs, "code");
-        src.codeInclude = coded::codeEntry(coeffs, "codeInclude");
-        src.localCode = coded::codeEntry(coeffs, "localCode");
-        if (src.code.empty()) fail(owner, key, "coded Function1 needs `code`");
-        io::notices().ignored(coeffs, "codeOptions",
-                              "VelaCFD compiles the code against its own interface header; compiler options for "
-                              "OpenFOAM libraries do not apply");
-        io::notices().ignored(coeffs, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
-        src.where = ctx;
-        src.caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
-        return std::make_unique<CodedF<T>>(coded::load(src, std::cout), ctx);
     }
     if (type == "step") {
         if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");

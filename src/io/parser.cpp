@@ -212,6 +212,14 @@ overset { type overset; }
 internal { type internal; }
 )";
     }
+    if (name == "caseDicts/functions/fields/fieldAverage.cfg") {
+        // OpenFOAM 13: a fieldAverage function object written at write times.
+        return R"(
+type fieldAverage;
+libs ("libfieldFunctionObjects.so");
+writeControl writeTime;
+)";
+    }
     if (name == "caseDicts/surface/surfaceFeatureExtractDict.cfg") {
         // Defaults of surfaceFeatureExtract entries.
         return R"(
@@ -498,9 +506,39 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         for (const auto& [k, v] : named) text += k + " " + v + ";\n";
         return text + "}\n";
     }
-    if (directive == "includeModel" && name == "clouds" && open == std::string::npos) {
-        // OpenFOAM 13 etc/caseDicts/fvModels/clouds.
-        return "clouds\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n}\n";
+    if (directive == "includeFunc" && name == "scalarTransport" && positional.size() <= 1) {
+        // etc/caseDicts/functions/solvers/scalarTransport: the field is the
+        // positional argument (or field=...), viscosity diffusivity.
+        std::vector<std::pair<std::string, std::string>> entries = {{"type", "scalarTransport"},
+                                                                    {"field", "<fieldName>"},
+                                                                    {"diffusivity", "viscosity"},
+                                                                    {"alphal", "1"},
+                                                                    {"alphat", "1"},
+                                                                    {"writeControl", "writeTime"}};
+        if (!positional.empty()) entries[1].second = positional[0];
+        for (const auto& [k, v] : named) {
+            bool found = false;
+            for (auto& [ek, ev] : entries)
+                if (ek == k) {
+                    ev = v;
+                    found = true;
+                }
+            if (!found) entries.emplace_back(k, v);
+        }
+        if (entries[1].second == "<fieldName>") return "";
+        std::string text = key + "schemesField " + entries[1].second + ";\n";
+        for (const auto& [k, v] : entries) text += k + " " + v + ";\n";
+        return text + "}\n";
+    }
+    if (directive == "includeModel" && name == "clouds" && positional.empty()) {
+        // etc/caseDicts/fvModels/clouds, entry named by name= (else clouds).
+        std::string entryName = "clouds", text;
+        for (const auto& [k, v] : named)
+            if (k == "name")
+                entryName = v;
+            else
+                text += k + " " + v + ";\n";
+        return entryName + "\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n" + text + "}\n";
     }
     if (directive == "includeModel" && positional.empty() &&
         (name == "parcelCloud" || name == "kinematicParcelCloud" || name == "particleCloud" ||
@@ -1308,7 +1346,33 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         return;
     }
     const std::string& name = var.text;
-    // OpenFOAM's "$<file>!<keyword>": an entry of another dictionary file
+    // OpenFOAM 13: "$<file>!<keyword>" (e.g. ${${FOAM_CASE}/0/T!TWind})
+    // takes the keyword from another file (relative paths: from the case).
+    if (const std::size_t bang = name.find('!'); (opts_.foundation || foundationDialect()) &&
+                                                 bang != std::string::npos && bang > 0 &&
+                                                 name.find('/') != std::string::npos && name.find('/') < bang) {
+        std::string file = name.substr(0, bang);
+        const std::string key = name.substr(bang + 1);
+        if (!fs::path(file).is_absolute())
+            file = (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+        if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
+        if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
+        std::string resolved;
+        Lexer sub(readFileContents(file, &resolved), resolved);
+        FileHeader h;
+        readHeader(sub, h);
+        Dictionary other;
+        Parser p(opts_, depth_ + 1);
+        p.parseEntries(sub, other, fs::path(resolved).parent_path().string(), 0);
+        const Entry* e = other.findScoped(key, false);
+        if (!e || e->isDict()) lx.error("undefined variable $" + name + ": no entry " + key + " in " + file);
+        for (Token t : e->stream()) {
+            t.line = var.line;
+            out.push_back(std::move(t));
+        }
+        return;
+    }
+    // OpenFOAM.com's "$<file>!<keyword>": an entry of another dictionary file
     // (a relative path from the directory of the dictionary being read;
     // else, if there is no such file, from the case directory).
     if (const std::size_t bang = name.find('!'); bang != std::string::npos && bang > 0) {

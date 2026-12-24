@@ -25,7 +25,7 @@ enum VelaCodedKind {
     VELA_CODED_FO_DESTROY = 9,
     VELA_CODED_STREAM = 10,  // #codeStream in a dictionary
     // coded Function1: value(x) of the argument x into value[0..nComponents)
-    VELA_CODED_FUNCTION1 = 11,
+    VELA_CODED_FUNCTION1 = 11,  // value(x), x = time for a time Function1
     // coded PatchFunction1: value(x) on the patch (nFaces values)
     VELA_CODED_PATCH_FUNCTION1 = 12
 };
@@ -135,6 +135,12 @@ struct VelaCodedContext {
     // entry's dictionary (OpenFOAM's Function1<T>::New(key, dict) in the
     // code); nComponents 1 or 3; 0 if there is no such entry.
     int (*function1Value)(void* host, const char* key, int nComponents, double x, double* value);
+    // Function objects: ends the run after this time step, writing
+    // (OpenFOAM's Time::writeAndEnd).
+    void (*writeAndEnd)(void* host);
+    // Digits of scalars in Info/Pout (0: 6). OpenFOAM 13 prints at
+    // writePrecision.
+    int infoPrecision;
 };
 }
-#define VELA_CODED_ABI 6
+#define VELA_CODED_ABI 8

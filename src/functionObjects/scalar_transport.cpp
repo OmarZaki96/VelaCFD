@@ -142,6 +142,10 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
             io::refuse("functionObjects",
                        dict.path() + ": scalarTransport diffusivity " + t + " (none, constant, viscosity)");
         }
+        if (t != "viscosity") {  // the #includeFunc template sets them anyway
+            for (const char* k : {"alphal", "alphat"})
+                if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+        }
     } else {
         constantD_ = dict.readIfPresent("D", D_);
         dict.readIfPresent("alphaD", alphaD_);

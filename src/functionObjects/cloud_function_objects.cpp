@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -33,6 +34,7 @@
 
 #include "types.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -1144,7 +1146,8 @@ void DsmcFields::write() {
     double minRhoN = 1e300;
     for (std::size_t i = 0; i < n; ++i)
         if (used[i]) minRhoN = std::min(minRhoN, std::abs(static_cast<double>(rhoN[i])));
-    if (!(minRhoN > 1e-300)) {
+    // VSMALL (OpenFOAM 13 vSmall: the smallest normal double).
+    if (!(minRhoN > (io::foundationDialect() ? std::numeric_limits<double>::min() : 1e-300))) {
         if (log_) {
             // OpenFOAM prints the dimensioned min(mag(rhoNMean)).
             std::string dims;

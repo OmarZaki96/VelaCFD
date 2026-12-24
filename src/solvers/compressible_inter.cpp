@@ -1085,14 +1085,12 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const std::string pName = p.name();
 
     // OpenFOAM 13 builds the compressibility matrices (fvm::ddt(p_rgh))
-    // before it stores p_rgh_0, and that updates the conditions that set
-    // their value from U, phi or rho (prghTotalPressure): p_rgh_0 holds the
-    // updated values. In the first corrector of a run the conditions still
-    // count as updated from their construction.
-    if (foundation_) {
-        if (foundationPrghStarted_) p.correctBoundaryConditions();
-        foundationPrghStarted_ = true;
-    }
+    // before it stores p_rgh_0, and the fvMatrix constructor updates the
+    // conditions that set their value from U, phi or rho (prghTotalPressure):
+    // p_rgh_0 holds the updated values, in the first corrector of a run too
+    // (a condition read without a value entry starts from p0, so the
+    // phases' patch density would otherwise take that whole difference).
+    if (foundation_) p.correctBoundaryConditions();
     // p_rgh as it stands (OpenFOAM's p_rgh_0, taken before the solve; the
     // boundary values before the fixedFluxPressure gradients change).
     const Array<scalar> pRgh0 = p.internal().clone();

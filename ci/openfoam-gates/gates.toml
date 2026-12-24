@@ -759,6 +759,20 @@ script = "tests/multiphase/compressible_openfoam_validation.sh"
 estimate = 8
 
 [[gate]]
+name = "foundationPrghCyclic"
+title = "OpenFOAM 13 prghCyclicPressure (periodic p_rgh along gravity, incompressibleVoF) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_prgh_cyclic_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationDriftFlux"
+title = "OpenFOAM 13 incompressibleDriftFlux (settling channel, laminar and buoyantKEpsilon) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_drift_flux_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationCompressibleVoF"
 title = "OpenFOAM 13 compressibleVoF cases against stored OpenFOAM 13 results"
 shard = "multiphase-a"
@@ -1043,6 +1057,41 @@ name = "foundationVolumeBlockage"
 title = "OpenFOAM 13 volumeBlockage and volumeSource fvModels (incompressibleFluid, scalarTransport) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_volume_blockage_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFunctions"
+title = "OpenFOAM 13 solver functions module (frozen incompressibleFluid, scalarTransport template, coded writeAndEnd) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_functions_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationDsmc"
+title = "OpenFOAM 13 legacy dsmcFoam and dsmcInitialise (3-D, 2-D and periodic cases) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_dsmc_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationHopper"
+title = "OpenFOAM 13 functions module with a colliding cloud (hopper fill and emptying) and mapFieldsPar cloud mapping against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_hopper_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationDense"
+title = "OpenFOAM 13 incompressibleDenseParticleFluid with an MPPIC cloud (predictor-corrector motion, volumeFraction and flux cloud functions) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_dense_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationWilke"
+title = "OpenFOAM 13 multicomponentFluid with hePsiThermo (fluid-module pressure corrector) and Wilke-mixed transport against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_wilke_validation.sh"
 estimate = 1
 
 [[gate]]

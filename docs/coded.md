@@ -30,6 +30,10 @@ inlet
 }
 ```
 
+A `coded` Function1 (for example `uniformValue coded;` in a
+`uniformFixedValue` condition, with `name` and `code` beside it) is the body
+of `value(x)`, returning a scalar or a vector of `x` (usually the time).
+
 `codedMixed` sets the parameters of a mixed condition instead:
 
 ```

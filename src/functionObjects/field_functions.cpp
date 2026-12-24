@@ -5,6 +5,7 @@
 // fieldAverage, vorticity and Q. Behaviour and file layouts follow OpenFOAM
 // v1912 as observed from its output (tests/functionObjects).
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -1234,10 +1235,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         // <function object>.<surface>; the cell value on each face.
         const auto it = host.functionObjectSurfaces.find(regionName);
         if (it == host.functionObjectSurfaces.end()) {
-            io::notices().ignored(file, scope + "/name",
-                                  "surfaceFieldValue: no stored surface " + regionName +
-                                      " (a surfaces function object before this one, with store true, keeps it; "
-                                      "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
+            io::notices().ignored(
+                file, scope + "/name",
+                "surfaceFieldValue: no stored surface " + regionName +
+                    " (a surfaces function object before this one, with store true, keeps it; "
+                    "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
             disabled_ = true;
             for (const io::Entry* e : dict.entries()) e->markUsed();
             return;
@@ -1704,7 +1706,34 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     if (a == std::string::npos || b == std::string::npos || b < a) {
         throw std::runtime_error(dict.path() + ": fields ( <field> { ... } ... ) expected");
     }
-    const io::Dictionary fields = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/fields");
+    // OpenFOAM 13 also takes bare field names, which use the function
+    // object's own mean, prime2Mean and base: give each an empty dictionary.
+    std::string body = text.substr(a + 1, b - a - 1), items;
+    for (std::size_t i = 0; i < body.size();) {
+        if (std::isspace(static_cast<unsigned char>(body[i]))) {
+            ++i;
+            continue;
+        }
+        if (body[i] == '{') {
+            int depth = 0;
+            const std::size_t s0 = i;
+            for (; i < body.size(); ++i) {
+                if (body[i] == '{') ++depth;
+                if (body[i] == '}' && --depth == 0) break;
+            }
+            items.erase(items.size() - 4);  // the " {}" given to the name
+            items += " " + body.substr(s0, i + 1 - s0) + "\n";
+            ++i;
+            continue;
+        }
+        const std::size_t s0 = i;
+        while (i < body.size() && !std::isspace(static_cast<unsigned char>(body[i])) && body[i] != '{') ++i;
+        items += body.substr(s0, i - s0) + " {}\n";
+    }
+    const io::Dictionary fields = io::parseDictionary(items, dict.path() + "/fields");
+    const bool meanDefault = dict.getOrDefault<bool>("mean", true);
+    const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
+    const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
     io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
@@ -1727,9 +1756,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         const io::Dictionary& d = e->dict();
         Item it;
         it.field = e->keyword();
-        it.mean = d.getOrDefault<bool>("mean", true);
-        it.prime2Mean = d.getOrDefault<bool>("prime2Mean", false);
-        const std::string base = d.getOrDefault<std::string>("base", "time");
+        it.mean = d.getOrDefault<bool>("mean", meanDefault);
+        it.prime2Mean = d.getOrDefault<bool>("prime2Mean", prime2MeanDefault);
+        const std::string base = d.getOrDefault<std::string>("base", baseDefault);
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
@@ -2654,8 +2683,7 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     }
     // The static modes never read U (v1912 looks it up only for total and
     // isentropic pressure), so any name passes there.
-    if (kind_ != Kind::CourantNo && UName_ != host.U().name() &&
-        (kind_ != Kind::pressure || total_ || isentropic_))
+    if (kind_ != Kind::CourantNo && UName_ != host.U().name() && (kind_ != Kind::pressure || total_ || isentropic_))
         throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
 }
 

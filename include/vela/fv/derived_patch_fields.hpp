@@ -627,6 +627,7 @@ public:
     Array<scalar>& inflow() { return inflow_; }
 
 private:
+    std::unique_ptr<Function1<Vec3>> tangentialFn_;  // OpenFOAM 13 tangentialVelocity
     Array<Vec3> refValue_;
     Array<scalar> inflow_;
     std::string phiName_;

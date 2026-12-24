@@ -161,7 +161,7 @@ struct Distribution13 {
     // normal (min, max, mu, sigma) sampled for the exponent q: the error
     // function for q = 0, else OpenFOAM's unintegrable table of 2^level + 1
     // points (level 16) with equal CDF intervals.
-    void setNormal(double lo, double hi, double m, double s, int q, int level = 16) {
+    void setNormal(double lo, double hi, double m, double s, int q = 0, int level = 16) {
         min = lo;
         max = hi;
         mu = m;
@@ -224,6 +224,18 @@ struct Distribution13 {
     }
 
 private:
+    // standardNormal::approxErf and approxErfInv (a = 0.147; OpenFOAM 13's
+    // small is DBL_EPSILON; sign(0) is 1).
+    static double approxErf(double x) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846;
+        const double x2 = x * x;
+        return (x >= 0 ? 1.0 : -1.0) * std::sqrt(1 - std::exp(-x2 * (4 / pi + a * x2) / (1 + a * x2)));
+    }
+    static double approxErfInv(double y) {
+        constexpr double a = 0.147, pi = 3.14159265358979323846, small = 2.2204460492503131e-16;
+        const double l = std::log(std::max(1 - y * y, small / 2)), b = 2 / (pi * a) + l / 2;
+        return (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
+    }
     // unintegrable::sampleInterval: the root in (0, 1) of the quadratic of
     // a linear density, else the linear guess.
     static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1, double s) {
