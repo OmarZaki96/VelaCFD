@@ -14,6 +14,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/lagrangian/mppic_kernels.hpp"
 #include "vela/parallel/shared_points.hpp"
 
 namespace vela::lagrangian {
@@ -24,34 +25,9 @@ constexpr scalar kPi = scalar(3.14159265358979323846);
 
 [[noreturn]] void refuse(const std::string& key, const std::string& msg) { io::refuse(key, msg); }
 
-// AveragingMethod::interpolate: the cell value (basic), or the cell and
-// point values weighted by the barycentric coordinates (dual).
-template <class T>
-VELA_HD inline T avgInterp(const T* cell, const T* dual, int dualM, label c, const label* t, const Bary& y) {
-    if (!dualM) return cell[c];
-    return ((y.a * cell[c] + y.b * dual[t[0]]) + y.c * dual[t[1]]) + y.d * dual[t[2]];
-}
-
-// Dual::interpolateGrad of a scalar: the gradient of the linear function
-// through the tet's cell and point values.
-VELA_HD inline Vec3 avgGrad(const scalar* cell, const scalar* dual, const Vec3* pts, const Vec3* cc, label c,
-                            const label* t) {
-    const Vec3 C = cc[c];
-    const Vec3 a = pts[t[0]] - C, b = pts[t[1]] - C, e = pts[t[2]] - C;
-    const Tensor T = inv(Tensor{a.x, a.y, a.z, b.x, b.y, b.z, e.x, e.y, e.z});
-    // t = -T^T.x - T^T.y - T^T.z (minus the sum of T's columns)
-    const Vec3 tv = (Vec3{-T.xx, -T.yx, -T.zx} - Vec3{T.xy, T.yy, T.zy}) - Vec3{T.xz, T.yz, T.zz};
-    const scalar s0 = dual[t[0]], s1 = dual[t[1]], s2 = dual[t[2]];
-    const Vec3 TS{T.xx * s0 + T.xy * s1 + T.xz * s2, T.yx * s0 + T.yy * s1 + T.yz * s2,
-                  T.zx * s0 + T.zy * s1 + T.zz * s2};
-    return TS + tv * cell[c];
-}
-
-VELA_HD inline scalar magSqrOF(const Vec3& v) { return dotOF(v, v); }
 // KinematicParcel::volume and mass.
 VELA_HD inline scalar volumeOf(scalar d) { return kPi / scalar(6) * (d * d * d); }
 VELA_HD inline scalar massOf(scalar np, scalar rho, scalar d) { return np * (rho * volumeOf(d)); }
-VELA_HD inline scalar minModS(scalar a, scalar b) { return (a < 0 ? -a : a) < (b < 0 ? -b : b) ? a : b; }
 
 // Entries by target (CSR), each target's entries in the given order.
 void targetLists(const std::vector<label>& targetOf, label nTargets, std::vector<label>& off, std::vector<label>& list,
@@ -232,7 +208,8 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
         // read) is the first step's old level: zero.
         alphaOld_.assign(std::vector<scalar>(static_cast<std::size_t>(pmesh.nCells), scalar(0)));
     }
-    for (AvgField<scalar>* f : {&volume_, &radius_, &rhoAvg_, &uSqr_, &frequency_, &mass_, &weight_, &work_, &work2_})
+    for (AvgField<scalar>* f :
+         {&volume_, &radius_, &rhoAvg_, &uSqr_, &frequency_, &mass_, &weight_, &work_, &work2_, &dampTau_, &stress_})
         allocate(*f);
     allocate(u_);
     allocate(uTilde_);
@@ -597,16 +574,40 @@ void MPPIC::packingCorrection(ParcelArrays& P, scalar deltaT) {
 }
 
 void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
+    // PackingModels::Implicit: the volume-fraction solve (cacheFields), then
+    // each parcel takes uCorrect plus the difference between the face flux
+    // and uCorrect's normal component, weighted by its distance from the
+    // cell centre.
+    const label n = P.size();
+    if (P.UCorrect.size() != n) P.UCorrect.resize(n);
+    implicitCacheFields(P, deltaT);
+    const ImplicitPackingData& d = ipd_;
+    if (n == 0) return;
+    const TrackState* st = P.state.data();
+    Vec3* UC = P.UCorrect.data();
+    const Vec3* fa = faceArea_.data();
+    const scalar* phi = d.phiCorrect.data();
+    const Vec3* uc = d.uCorrect.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 U = uc[st[i].cell];
+            const label f = st[i].tetFace;
+            Vec3 nHat = fa[f];
+            const scalar nMag = std::sqrt(magSqrOF(nHat));
+            nHat /= nMag;
+            const scalar t = st[i].y.a;
+            UC[i] = U + (scalar(1) - t) * nHat * (phi[f] / nMag - dotOF(U, nHat));
+        });
+}
+
+void MPPIC::implicitCacheFields(const ParcelArrays& P, scalar deltaT) {
+    // alpha = max(theta, alphaMin), rho = max(rhoAverage, rhoMin) and
+    // tauPrime = dTaudTheta on the cells; the solver solves the
+    // volume-fraction equation for phiCorrect and uCorrect.
     const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
-    // PackingModels::Implicit: alpha = max(theta, alphaMin), rho =
-    // max(rhoAverage, rhoMin) and tauPrime = dTaudTheta on the cells; the
-    // solver solves the volume-fraction equation; each parcel then takes
-    // uCorrect plus the difference between the face flux and uCorrect's
-    // normal component, weighted by its distance from the cell centre.
     if (!implicitSolver_)
         throw std::logic_error("MPPIC: the implicit packing model needs the solver's volume-fraction equation");
     const label n = P.size();
-    if (P.UCorrect.size() != n) P.UCorrect.resize(n);
     const label nc = mesh_.mesh().nCells;
     ImplicitPackingData& d = ipd_;
     d.deltaT = deltaT;
@@ -659,22 +660,57 @@ void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
         scalar* ao = alphaOld_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { ao[c] = al[c]; });
     }
-    if (n == 0) return;
-    const TrackState* st = P.state.data();
-    Vec3* UC = P.UCorrect.data();
-    const Vec3* fa = faceArea_.data();
-    const scalar* phi = d.phiCorrect.data();
-    const Vec3* uc = d.uCorrect.data();
-    parallel_for(
-        n, VELA_LAMBDA(label i) {
-            const Vec3 U = uc[st[i].cell];
-            const label f = st[i].tetFace;
-            Vec3 nHat = fa[f];
-            const scalar nMag = std::sqrt(magSqrOF(nHat));
-            nHat /= nMag;
-            const scalar t = st[i].y.a;
-            UC[i] = U + (scalar(1) - t) * nHat * (phi[f] / nMag - dotOF(U, nHat));
-        });
+}
+
+void MPPIC::prepareV2412(const ParcelArrays& P, scalar deltaT) {
+    if (!dampingActive() && !packingActive()) return;
+    const scalar kSmall = small_;  // OpenFOAM's SMALL (1e-15, DBL_EPSILON in OpenFOAM 13)
+    updateAverages(P);
+    if (dampingActive()) oneByTau(dampingTs_, dampingAlphaPacked_, dampingA_, dampTau_, 1, false);
+    if (packing_ == 1) {
+        // PackingModels::Explicit::cacheFields: the particle stress
+        // (HarrisCrighton) of the volume average.
+        const scalar aP = stressAlphaPacked_, pS = pSolid_, be = beta_, ep = eps_;
+        for (int part = 0; part < 2; ++part) {
+            const label nv = part ? volume_.dual.size() : volume_.cell.size();
+            const scalar* al = part ? volume_.dual.data() : volume_.cell.data();
+            scalar* o = part ? stress_.dual.data() : stress_.cell.data();
+            parallel_for(
+                nv, VELA_LAMBDA(label i) {
+                    const scalar a = al[i];
+                    const scalar e1 = ep * (scalar(1) - a);
+                    const scalar e2 = e1 > kSmall ? e1 : kSmall;
+                    const scalar d0 = aP - a;
+                    const scalar den = d0 > e2 ? d0 : e2;
+                    o[i] = pS * std::pow(a, be) / den;
+                });
+        }
+    } else if (packing_ == 2) {
+        implicitCacheFields(P, deltaT);
+    }
+}
+
+MppicCorrView MPPIC::view2412() const {
+    MppicCorrView v;
+    v.damping = dampingActive() ? 1 : 0;
+    v.packing = packing_;
+    v.dual = dual_;
+    v.limiting = limiting_;
+    v.limitE = limitE_;
+    v.tauC = dampTau_.cell.data();
+    v.tauD = dual_ ? dampTau_.dual.data() : nullptr;
+    v.uC = u_.cell.data();
+    v.uD = dual_ ? u_.dual.data() : nullptr;
+    v.volC = volume_.cell.data();
+    v.volD = volume_.dual.data();
+    v.strC = stress_.cell.data();
+    v.strD = stress_.dual.data();
+    if (packing_ == 2) {
+        v.faceArea = faceArea_.data();
+        v.phiCorrect = ipd_.phiCorrect.data();
+        v.uCorrect = ipd_.uCorrect.data();
+    }
+    return v;
 }
 
 void MPPIC::storeOwnerAlpha(const ParcelArrays& P) {

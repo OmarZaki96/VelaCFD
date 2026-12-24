@@ -308,7 +308,7 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
 }
 
 MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, const Patch& ps, const PolyMesh& tgt,
-                               const MeshGeometry& gt, const Patch& pt, bool normalReach) {
+                               const MeshGeometry& /*gt*/, const Patch& pt, bool normalReach) {
     auto facePoints = [](const PolyMesh& m, label f) {
         std::vector<Vec3> p;
         for (label k = 0; k < m.faceSize(f); ++k) p.push_back(m.points[m.face(f)[k]]);
@@ -331,7 +331,9 @@ MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, cons
         tp[j] = facePoints(tgt, pt.start + j);
         boundsOf(tp[j], tlo[j], thi[j]);
         lo = {std::min(lo.x, tlo[j].x), std::min(lo.y, tlo[j].y), std::min(lo.z, tlo[j].z)};
-        meanSize += std::sqrt(double(mag(gt.faceAreas[pt.start + j])));
+        // The bin size follows the faces' boxes, not their areas: a sliver
+        // face (a closed valve gap) is long with almost no area.
+        meanSize += std::max({thi[j].x - tlo[j].x, thi[j].y - tlo[j].y, thi[j].z - tlo[j].z});
     }
     BoxGrid grid;
     grid.origin = lo;

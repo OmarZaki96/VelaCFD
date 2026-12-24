@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,9 @@
 #include "vela/core/vector.hpp"
 
 namespace vela {
+namespace io {
+class Dictionary;
+}
 
 // Coupling settings of a cyclic or cyclicAMI patch (boundary-file entries
 // neighbourPatch, transform, separationVector, rotationAxis, ...).
@@ -27,7 +31,20 @@ struct PatchCoupling {
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
+    bool hasScale{false};            // cyclicACMI (v2412): a `scale` PatchFunction1
+    // The boundary-file entry holding `scale` (its PatchFunction1 is built
+    // by the solvers that rescale the overlap in time, fv/acmi_scaling).
+    std::shared_ptr<const io::Dictionary> scaleOwner;
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
+    std::string originalPatch;       // nonConformalCyclic: the patch it is stitched from
+    // OpenFOAM 13 nonConformalMappedWall: the region of the neighbour patch
+    // and whether this side owns the couple (its original patch is the
+    // source of the intersection).
+    std::string neighbourRegion;
+    bool nonConformalOwner{false};
+    // nonConformalCyclic on a moving mesh: stitched again at every move,
+    // with room for more stitched faces than the first stitch makes.
+    bool stitchMoving{false};
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
     // cyclicPeriodicAMI: the stored number of periodic transforms (updated
@@ -51,14 +68,24 @@ constexpr label kZeroSample = -2;
 
 struct PatchMapping {
     std::string sampleMode;
-    std::string sampleRegion;
-    // OpenFOAM v2412 multi-world coupling: the world sampled (empty: this one).
+    // OpenFOAM v2412 multi-world runs: the world sampled (empty: this one)
+    // and whether its values come through the syncObjects database.
     std::string sampleWorld;
+    bool sampleDatabase{false};
+    std::string sampleRegion;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
+    // sampleMode nearestPatchFaceAMI: the AMI controls (AMIMethod,
+    // requireMatch, lowWeightCorrection, reverseTarget or flipNormals).
+    std::string amiMethod{"faceAreaWeightAMI"};
+    bool amiRequireMatch{true};
+    scalar amiLowWeightCorrection{-1};
+    bool amiReverse{false};
+    scalar amiMaxDistance2{-1};
+    scalar amiMinCosAngle{-1};
     // OpenFOAM Foundation mapped patch without a transformType: the
     // translation OpenFOAM computes from the two patches' area-weighted
     // centroids (none when they coincide) becomes the uniform offset.
@@ -105,8 +132,9 @@ struct Patch {
 // from it): wall functions and wall distance apply to both.
 // OpenFOAM 13's mappedExtrudedWall (the fluid side of an extruded film or
 // solid region) is a wallPolyPatch too.
+// OpenFOAM 13's nonConformalMappedWall (a couple of two regions' walls) too.
 inline bool isWallPatchType(const std::string& type) {
-    return type == "wall" || type == "mappedWall" || type == "mappedExtrudedWall";
+    return type == "wall" || type == "mappedWall" || type == "mappedExtrudedWall" || type == "nonConformalMappedWall";
 }
 
 struct PolyMesh {

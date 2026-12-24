@@ -1,0 +1,1 @@
+- `vela createPatch` takes `-allRegions` and OpenFOAM v2412's `constructFrom autoPatch`, which finds the walls between separately meshed regions and creates their AMI-mapped patch pairs.

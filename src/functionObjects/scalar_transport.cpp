@@ -152,6 +152,8 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
         dict.readIfPresent("alphaDt", alphaDt_);
     }
     nCorr_ = dict.getOrDefault<label>("nCorr", 0);
+    v2412Write_ = !io::foundationDialect() && io::v2412Dialect();
+    if (v2412Write_) dict.readIfPresent("tolerance", tol_);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
@@ -227,10 +229,14 @@ void ScalarTransport::execute() {
     const bool phase = phaseName_ != "none";
     const fv::volScalarField* alpha = phase ? host_.findScalarField(phaseName_) : nullptr;
     if (phase) diffusiveInPhase(D, *alpha);
-    // The phase form convects with alphaPhiUn (zero in v1912 interFoam).
+    // Decomposed runs: the neighbour cells' D on processor faces.
+    D.updateGhosts();
+    // The phase form convects with alphaPhiUn (zero in v1912 interFoam;
+    // OpenFOAM v2412 interFoam sets it to the last unlimited alpha flux).
     std::unique_ptr<fv::surfaceScalarField> zeroPhi;
-    if (phase) zeroPhi = std::make_unique<fv::surfaceScalarField>(ctx, phasePhiName_, scalar(0));
-    const fv::surfaceScalarField& phi = phase ? *zeroPhi : host_.phi();
+    const fv::surfaceScalarField* phasePhi = phase ? host_.findSurfaceField(phasePhiName_) : nullptr;
+    if (phase && !phasePhi) zeroPhi = std::make_unique<fv::surfaceScalarField>(ctx, phasePhiName_, scalar(0));
+    const fv::surfaceScalarField& phi = phase ? (phasePhi ? *phasePhi : *zeroPhi) : host_.phi();
     fv::volScalarField& s = *s_;
     const fv::DivScheme ds = schemes.div("div(" + phiName_ + "," + schemesField_ + ")");
     const fv::GradScheme gs =
@@ -268,12 +274,25 @@ void ScalarTransport::execute() {
         }
         if (relax > 0) M.relax(static_cast<scalar>(relax));
         if (fvOptions_) fvOptions_->constrain(M);
-        host_.logSolve(M.solve(host_.linearSolver(schemesField_)));
+        const auto perf = M.solve(host_.linearSolver(schemesField_));
+        host_.logSolve(perf);
+        // OpenFOAM v2412 stops the corrector loop once the initial residual
+        // is below `tolerance` (default 1).
+        if (v2412Write_ && !perf.empty() && perf.front().initialResidual < tol_) break;
     }
     if (log_) host_.log() << "\n";
-    // OpenFOAM 13's scalarTransport writes its field itself after executing
-    // (v1912: with the solver's fields, before).
-    if (io::foundationDialect() && host_.writeTime()) writeField(solvers::toFieldData(*s_, data_));
+    // OpenFOAM 13's and v2412's scalarTransport write their field
+    // themselves after executing (v1912: with the solver's fields, before).
+    if ((io::foundationDialect() || io::v2412Dialect()) && host_.writeTime())
+        writeField(solvers::toFieldData(*s_, data_));
+}
+
+void ScalarTransport::write() {
+    // OpenFOAM v2412: the field is not written with the solver's fields;
+    // the object writes it at its own write times, after executing.
+    if (!v2412Write_) return;
+    if (log_) host_.log() << "scalarTransport write: " << name() << "\n    " << fieldName_ << "\n\n";
+    writeField(solvers::toFieldData(*s_, data_));
 }
 
 fv::FvOptions* ScalarTransport::foundationOptions() const {
@@ -282,6 +301,7 @@ fv::FvOptions* ScalarTransport::foundationOptions() const {
 
 std::vector<io::FieldData> ScalarTransport::writeData() const {
     std::vector<io::FieldData> out;
+    if (v2412Write_) return out;
     out.push_back(solvers::toFieldData(*s_, data_));
     return out;
 }
@@ -541,6 +561,9 @@ void EnergyTransport::executeMultiphase() {
         scalar* o = rhoCp_.data();
         parallel_for(nc, VELA_LAMBDA(label i) { o[i] = r[i] * q[i]; });
     }
+    // Decomposed runs: the neighbour cells' values on processor faces.
+    cp.updateGhosts();
+    kappaEff.updateGhosts();
     // rhoCpPhi = interpolate(Cp) phi.
     fv::surfaceScalarField rhoCpPhi = fv::fvc::interpolate(cp);
     {

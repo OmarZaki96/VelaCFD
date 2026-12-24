@@ -1,0 +1,1 @@
+- OpenFOAM 13 solid regions use OpenFOAM 13's isotropic heat flux (`-fvc::laplacian(kappa, T) - fvm::laplacianCorrection(kappa/Cv, e)`): the non-orthogonal correction now sees the wall temperatures just evaluated. OpenFOAM 13's multiRegion/CHT/shellAndTubeHeatExchanger (snappy layers) now matches OpenFOAM 13 (its solid was 5e-2 off after 5 iterations).

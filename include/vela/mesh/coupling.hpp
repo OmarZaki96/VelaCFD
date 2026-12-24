@@ -50,6 +50,19 @@ struct Couplings {
     std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+    // OpenFOAM 13 nonConformalCyclic ghosts: their face is a stitched part
+    // of their poly face (ghostFace), with its own area and centre. Empty
+    // without such patches, else one entry per ghost (ghostOwnGeometry 0
+    // for the other ghosts).
+    std::vector<char> ghostOwnGeometry;
+    // Per patch: the number of stitched faces of a nonConformalCyclic
+    // patch (which has no poly faces), else -1. Empty without such patches.
+    std::vector<label> stitchedPatchSize;
+    std::vector<Vec3> ghostSf, ghostCf;
+    // Per ghost (empty when there are none): 1 for the placeholders after
+    // the stitched faces of a moving nonConformalCyclic patch (left out of
+    // the cells' face lists and the matrices).
+    std::vector<char> ghostPlaceholder;
     // Per donor, index into transforms (-1 for none), applied to the
     // donor's value before the weighting; empty when no donor has one
     // (OpenFOAM v2412 cyclicPeriodicAMI with a rotational periodic patch:
@@ -130,9 +143,35 @@ struct AmiFaceStats {
 };
 AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
 
+// Faces kept for a non-conformal patch on a moving mesh (stitched again at
+// every move): the stitched ones, then placeholders.
+label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
+
 // Area of the overlap of two planar polygons projected onto the plane with
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
+
+// Face-area-weighted AMI weights of the target faces onto each source face
+// (OpenFOAM faceAreaWeightAMI with requireMatch: the overlap areas, each
+// face's normalised by their sum), found by brute force over bounding boxes.
+// CSR: offsets (src.size() + 1 entries), faces (target indices), weights.
+// A source face that overlaps no target face has no entries.
+struct FaceAreaWeights {
+    std::vector<label> offsets, faces;
+    std::vector<double> weights;
+};
+// requireMatch false: the overlaps over the source face's own area instead
+// (uncovered parts then lower the weights). maxDistance2 > 0 skips target
+// faces whose centre lies that far (squared, along the source normal) from
+// the source face's plane; minCosAngle > -1 those whose normal, reversed,
+// makes a smaller cosine with the source normal (OpenFOAM advancingFrontAMI).
+struct FaceAreaWeightControls {
+    bool requireMatch = true;
+    double maxDistance2 = -1;
+    double minCosAngle = -1;
+};
+FaceAreaWeights faceAreaWeights(const std::vector<std::vector<Vec3>>& src, const std::vector<std::vector<Vec3>>& tgt,
+                                const FaceAreaWeightControls& controls = {});
 
 // Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
 Tensor rotationAbout(const Vec3& axis, scalar angle);
@@ -149,5 +188,17 @@ Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const
 // Overset patches are refused by buildCouplings unless the overset solvers
 // allow them (before they build their mesh).
 void allowOversetPatches(bool allow);
+
+// OpenFOAM 13 nonConformalCyclic couples on moving meshes are stitched
+// again at every move only for the solvers that map their face fields
+// across the new stitch (before they read their mesh); elsewhere they run
+// as cyclicAMI pairs.
+void allowMovingNonConformalStitch(bool allow);
+bool movingNonConformalStitchAllowed();
+// OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall)
+// stitched again at every move: set by the multi-region solver for a case
+// with a moving region.
+void allowMovingRegionCouples(bool allow);
+bool movingRegionCouplesAllowedNow();
 
 }  // namespace vela

@@ -19,6 +19,7 @@
 // corrector (transient). Fluid regions are not supported yet.
 
 #include <iosfwd>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -56,13 +57,20 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
+    void intersectCoupling(Region& r, Coupling& c);
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
+    // solidFoam on a moving mesh.
+    void setUpSolidMotion(Region& r, const std::string& startTime, double t0);
+    void moveSolidMesh(Region& r, bool finalIter);
+    bool moveMeshOuterCorrectors_ = false;
     void refreshFilmKappa(Region& r);
     // Face centres a patch is mapped by (film surfaces: their wall faces).
     std::vector<Vec3> mappingCentres(Region& r, label patchi) const;
+    void setUpAmiCoupling(Region& r, Region& s, Coupling& c, const PatchMapping& mp, const std::string& where);
     // OpenFOAM 13 film surfaces next to fluid regions: filmSurfaceVelocity,
     // mappedFilmPressure and the fluid's mappedValue velocity.
     void setUpFilmSurfaces();
@@ -80,6 +88,14 @@ public:
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
+    // OpenFOAM v2412 useImplicit coupled walls: every region's energy
+    // equation (assembled by solveFluid/solveSolid) solved as one system
+    // whose coupled wall faces join the regions' cells (fvMatrix
+    // addFvMatrix and lduPrimitiveMeshAssembly), then each region's
+    // thermo corrected (correctThermos.H).
+    struct EnergyBlock;
+    void setUpImplicitEnergy();
+    void solveCoupledEnergy(bool finalIter);
     void write();
     scalar solidDiffusionNumber() const;
 
@@ -89,19 +105,35 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    void moveRegions(bool finalIter);
+    bool movingRegions_ = false;      // OpenFOAM 13: some region has a mover
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
+    bool implicitEnergy_ = false;
+    std::vector<EnergyBlock> energyBlocks_;
+    std::unique_ptr<linalg::LduAddressing> energyAddr_;
+    std::vector<label> energyFaceOrder_;  // assembled face -> face in block order
+    // The device maps that assemble the blocks into energyAddr_'s matrix.
+    struct EnergyMaps;
+    std::shared_ptr<EnergyMaps> energyMaps_;
+    std::unique_ptr<linalg::LinearSolver> energySolver_;
     double cpu0_ = 0;
     std::string num(double x) const;
     void createFunctionObjects();
     std::unique_ptr<class ExternalCoupled> external_;
+    // Function objects of solid regions (run by a fluid region's solver).
+    std::map<std::string, std::unique_ptr<functionObjects::Host>> solidFunctionHosts_;
+    bool syncObjects_ = false;  // a syncObjects function object (multi-world database)
     // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
     // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
     std::set<std::string> filmRegionNames_;
     bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
+    // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
+    bool foamMultiRunConverged(const std::vector<Region*>& order);
+    std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute

@@ -152,6 +152,11 @@ std::string foundationFuncDictionary(const FuncCall& call) {
                "setFormat raw; sets { line { " +
                line + " } }";
     }
+    if (call.name == "graphCutLayerAverage") {
+        // direction, nPoints, axis, ... are set from the named arguments.
+        return "type cutLayerAverage; libs (\"libfieldFunctionObjects.so\"); writeControl writeTime; "
+               "writeInterval 1; setFormat raw;";
+    }
     if (call.name == "patchFlowRate") {
         return "type surfaceFieldValue; libs (\"libfieldFunctionObjects.so\"); writeControl timeStep; "
                "writeInterval 1; writeFields false; patch " +
@@ -284,6 +289,7 @@ public:
         mesh_ = std::make_unique<FvMesh>(*polyMesh_);
         ctx_ = std::make_unique<fv::FvContext>(*mesh_);
         ctx_->registry().setSchemes(&schemes_);
+        ctx_->registry().setPolyMesh(polyMesh_);  // point interpolation (pointLinear grads, cellPoint)
         const io::Dictionary* ddt = schemesDict_.findDict("ddtSchemes");
         if (ddt && ddt->found("default")) {
             const io::TokenList& t = ddt->lookupStream("default");
@@ -549,6 +555,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
     TimeOptions timeOpts;
     std::vector<std::string> funcSpecs;
     bool haveFunc = false;
+    bool withConstant = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -571,12 +578,15 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 timeOpts.latest = true;
             } else if (s == "-noZero") {
                 timeOpts.noZero = true;
+            } else if (s == "-constant") {
+                withConstant = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela postProcess [-case <dir>] -func <name(args)> | -funcs '(...)'\n"
-                             "                         [-time <ranges>] [-latestTime] [-noZero]\n"
+                             "                         [-time <ranges>] [-latestTime] [-noZero] [-constant]\n"
                              "Execute function objects on the fields of existing time directories, as\n"
                              "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
-                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n";
+                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n"
+                             "Without -func/-funcs it runs the controlDict functions, reading no fields.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, "option " + s);
@@ -584,13 +594,15 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 throw std::runtime_error("unexpected argument " + s + " (vela postProcess -help)");
             }
         }
-        if (!haveFunc) {
-            io::refuse(kTool,
-                       "running the controlDict functions without -func/-funcs (OpenFOAM reads no fields "
-                       "then; use the solver's -postProcess option)");
-        }
         std::cout << "Create time\n\n";
-        const std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
+        std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
+        if (withConstant) {
+            // timeSelector -constant: constant/ first, as time 0.
+            io::TimeDir c;
+            c.name = "constant";
+            c.value = 0;
+            times.insert(times.begin(), c);
+        }
         if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
         for (const io::TimeDir& td : io::listTimes(caseDir)) {
             std::error_code ec;
@@ -612,13 +624,35 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             host.setStart(times.front().name, times.front().value, fileStart);
         }
 
-        // The functions dictionary and the fields it needs.
+        // The functions dictionary and the fields it needs. Without -func,
+        // controlDict's own functions run and no field is read (they read
+        // their own, as readFields does).
         io::Dictionary controlDict("controlDict");
+        if (!haveFunc) controlDict = host.caseRef().control().dict;
         io::Dictionary& functions = controlDict.subDictOrAdd("functions");
         std::vector<Filter> required;
         std::string singleType, singleName;  // the (last) function's type and name
         const std::string systemDir = host.caseRef().dir() + "/system/";
-        const std::vector<std::string> known = functionObjects::availableTypes();
+        std::vector<std::string> known = functionObjects::availableTypes();
+        // Types listed as "<type> (OpenFOAM 13)" are known by their type.
+        for (std::string& k : known)
+            if (const auto at = k.find(" (OpenFOAM 13)"); at != std::string::npos) k.erase(at);
+        std::vector<std::unique_ptr<io::Dictionary>> expanded;
+        const auto expandFoundationFunc = [&](const std::string& spec) -> const io::Dictionary* {
+            io::ParseOptions po = host.caseRef().parseOptions();
+            po.foundation = true;
+            try {
+                auto d = std::make_unique<io::Dictionary>(
+                    io::parseDictionary("#includeFunc " + spec + "\n", systemDir + "functions", po));
+                if (d->entries().size() != 1 || !d->entries().front()->isDict()) return nullptr;
+                const io::Dictionary& f = d->entries().front()->dict();
+                if (!f.found("type")) return nullptr;
+                expanded.push_back(std::make_unique<io::Dictionary>(f));
+                return expanded.back().get();
+            } catch (const std::exception&) {
+                return nullptr;
+            }
+        };
         for (const std::string& spec : funcSpecs) {
             const FuncCall call = parseFunc(spec);
             io::Dictionary fd(call.spec);
@@ -631,6 +665,10 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             } else if (const std::string text13 = foundation ? foundationFuncDictionary(call) : std::string();
                        !text13.empty()) {
                 fd.merge(io::parseDictionary(text13, "-func " + call.name));
+            } else if (const io::Dictionary* inc = foundation ? expandFoundationFunc(spec) : nullptr) {
+                // Any other OpenFOAM 13 configuration file, expanded as
+                // #includeFunc expands it.
+                fd.merge(*inc);
             } else {
                 const std::string text = functionObjects::funcSpecDictionary(spec);
                 io::Dictionary parsed = io::parseDictionary(text, "-func");
@@ -670,8 +708,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             const std::string type = fd.get<std::string>("type");
             if (type == "ddt" || type == "ddt2")
                 io::refuse(kTool, "function object " + type + " (OpenFOAM's postProcess does not support it)");
-            if (std::find(known.begin(), known.end(), type) == known.end())
+            // (OpenFOAM 13-only types are listed with a " (OpenFOAM 13)" note.)
+            if (std::find(known.begin(), known.end(), type) == known.end() &&
+                !(foundation && std::find(known.begin(), known.end(), type + " (OpenFOAM 13)") != known.end()))
                 io::refuse(kTool, "function object type " + type + " (" + call.spec + ") is not implemented");
+            // OpenFOAM 13's streamlines reads its velocity field too.
+            if (foundation && type == "streamlines")
+                required.push_back(makeFilter(fd.getOrDefault<std::string>("U", "U")));
             singleType = type;
             singleName = foundation ? foundationEntryName(call) : call.spec;
             functions.set(singleName, std::move(fd), io::Dictionary::MergeMode::Merge);

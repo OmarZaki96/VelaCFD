@@ -98,10 +98,13 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     // buoyantLts: a buoyant solver with local time stepping (reactingParcelFoam,
     // rhoReactingBuoyantFoam).
+    // validateTurbulence false: the application never calls
+    // turbulence->validate() (rhoPimpleAdiabaticFoam), so nut keeps its read
+    // values until the first turbulence->correct().
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
                        bool premixed = false, bool overset = false, bool engineMesh = false,
-                       bool crankNicolsonMotion = false, bool buoyantLts = false);
+                       bool crankNicolsonMotion = false, bool buoyantLts = false, bool validateTurbulence = true);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -113,6 +116,12 @@ public:
     // Called before the energy equation is assembled (multi-region
     // coupled temperature conditions).
     void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // OpenFOAM v2412's implicitly coupled regions (chtMultiRegionFoam with
+    // useImplicit walls): solveEnergy hands the assembled energy equation to
+    // the sink instead of solving it; finishEnergy then does what follows
+    // the solution (fvOptions correct, thermo correct, radiation).
+    void setEnergySink(std::function<void(fv::fvScalarMatrix&&)> f) { energySink_ = std::move(f); }
+    void finishEnergy(bool finalIter);
     // Extra fields written with the region's fields (multi-region: the
     // water film thickness of humidityTemperatureCoupledMixed walls).
     void setExtraWriteData(std::function<void(std::vector<io::FieldData>&)> f) { extraWrite_ = std::move(f); }
@@ -308,7 +317,7 @@ public:
         keepThermoCp_ = true;
         thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
     }
-    bool keepsThermoCp() const { return keepThermoCp_ || Sct_ > 0; }
+    bool keepsThermoCp() const { return keepThermoCp_ || Sct_ > 0 || temperatureHeatFlux_; }
     const Array<scalar>& thermoCpBoundary() const { return thermoCpBoundary_; }
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity::divq(he), added to E:
     // -fvc::laplacian(kappaEff, T) - fvm::laplacianCorrection(alphaEff, he)
@@ -325,6 +334,9 @@ public:
     void correctReaction();
     // diffusionMulticomponent::correct (the chemistry's species rates).
     void correctDiffusionMulticomponent();
+    // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
+    void correctReaction13();
+    long long chemistryTimeIndex_ = -1;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
@@ -346,6 +358,9 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     void storeDivRhoU();
+    // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
+    // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
+    fv::volScalarField meshPressureWork13();
     // Compressible CorrectPhi: correctUphiBCs with rho, then
     // ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr) = divrhoU.
     void correctPhiAfterMotion() override;
@@ -361,6 +376,10 @@ protected:
     const thermo::Chemistry* chemistryModel() const override { return chemistry_.get(); }
     // OpenFOAM 13's adjustTimeStepToChemistry limit (1e300 if not listed).
     double chemistryMaxDeltaT() const;
+    std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const override {
+        if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
+        return std::make_unique<fv::volScalarField>(speciesDiffusivity());
+    }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
@@ -499,6 +518,7 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    std::function<void(fv::fvScalarMatrix&&)> energySink_;
     std::function<void(std::vector<io::FieldData>&)> extraWrite_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
@@ -507,6 +527,9 @@ protected:
     scalar Prt_ = 1;
     // OpenFOAM 13 nonUnityLewisEddyDiffusivity's Sct (0: unity Lewis).
     scalar Sct_ = 0;
+    // OpenFOAM 13 eddyDiffusivity / Fourier / nonUnityLewisEddyDiffusivity:
+    // divq = -fvc::laplacian(kappaEff, T) - fvm::laplacianCorrection(alphaEff, he).
+    bool temperatureHeatFlux_ = false;
     // Cp at the last thermo correct (nonUnityLewisEddyDiffusivity).
     Array<scalar> thermoCpCells_, thermoCpBoundary_;
     bool keepThermoCp_ = false;

@@ -251,6 +251,13 @@ TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view
     s.face = -1;
     s.stepFraction = 0;
     bool ok = true;
+    if (view.v2412) {
+        // OpenFOAM v2412 locate: no tangential/normal retry on a boundary
+        // face (the particle stays where its track ended).
+        locateV2412(view, s, pos, ok);
+        if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+        return s;
+    }
     track(view, s, pos - position(view, s), 0, ok);
     if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
     if (!onFace(s)) return s;

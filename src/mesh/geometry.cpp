@@ -114,6 +114,7 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
         }
         g.cellVolumes[c] *= scalar(1) / scalar(3);
     }
+    stitchNonConformalCouples(mesh, g);
     return g;
 }
 

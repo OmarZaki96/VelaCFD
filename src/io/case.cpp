@@ -55,6 +55,8 @@ const std::vector<UnreadRule> controlDictRules = {
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    // OpenFOAM 13 patch distance settings (waves tutorials).
+    {"patchDist", L::quiet},
     {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
 };
 const std::vector<UnreadRule> fvSolutionRules = {
@@ -126,6 +128,52 @@ std::string& functionsOverride();
 std::string& functionsDictFile();
 }  // namespace
 
+namespace {
+std::string& startTimeOverride();
+// OpenFOAM Time::setControls: when no time directory has the start time's
+// name at timePrecision (a restart from a time written with more digits,
+// such as 1.361537399996853 at precision 12), the precision is raised to
+// one that names an existing directory, so the run's later times are named
+// with as many digits. The precisions are tried from maxPrecision
+// (3 - log10(SMALL) = 18) down; ESI's loop stops once a lower precision
+// gives the same name and so keeps the highest matching one, OpenFOAM 13's
+// tries them all and keeps the lowest.
+// (The v1912 binaries keep timePrecision and then fail to read the fields,
+// so v1912 cases keep it too.)
+void raiseStartTimePrecision(ControlDict& c, const std::string& caseDir) {
+    if (!foundationDialect() && !v2412Dialect()) return;
+    if (!startTimeOverride().empty()) return;
+    const std::vector<TimeDir> times = listTimes(caseDir);
+    if (times.empty()) return;
+    double t = 0;
+    if (c.startFrom == "startTime")
+        t = c.startTime;
+    else if (c.startFrom == "firstTime")
+        t = times.front().value;
+    else if (c.startFrom == "latestTime")
+        t = times.back().value;
+    else
+        return;
+    const auto exists = [&](const std::string& name) {
+        for (const TimeDir& d : times)
+            if (d.name == name) return true;
+        return false;
+    };
+    std::string previous = timeName(t, c);
+    if (exists(previous)) return;
+    constexpr int maxPrecision = 18;
+    const bool foundation = foundationDialect();
+    int required = -1;
+    for (int p = maxPrecision; p > c.timePrecision; --p) {
+        std::string name = timeName(t, c.timeFormat, p);
+        if (!foundation && name == previous) break;
+        if (exists(name)) required = p;
+        previous = std::move(name);
+    }
+    if (required > 0) c.timePrecision = required;
+}
+}  // namespace
+
 ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
@@ -152,11 +200,11 @@ ControlDict readControlDict(const std::string& caseDir) {
             if (functionsDictFile().empty()) f.setSourceName("-func");
         }
         c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
-    } else if (!c.dict.findEntry("functions")) {
-        // OpenFOAM Foundation: function objects in system/functions when the
-        // controlDict has none.
-        const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
-        if (fileExists(ff)) {
+    } else if (const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
+               (!c.dict.findEntry("functions") || foundationDialect()) && fileExists(ff)) {
+        // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
+        // 13 ignores controlDict's functions when that file exists.
+        {
             Dictionary f = readDictionary(ff, po);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
@@ -194,6 +242,7 @@ ControlDict readControlDict(const std::string& caseDir) {
     notices().watch(c.dict, c.dict.sourceName(), controlDictRules);
     if (c.writeFormat != "ascii" && c.writeFormat != "binary")
         throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");
+    raiseStartTimePrecision(c, caseDir);
     return c;
 }
 
@@ -333,9 +382,11 @@ int esiBannerVersion(const std::string& caseDir) {
     if (v == std::string::npos || (end != std::string::npos && v > end)) return 0;
     std::size_t i = v + 8;
     while (i < text.size() && text[i] == ' ') ++i;
-    if (i >= text.size() || text[i] != 'v') return 0;
+    // "v2412" in the tutorials, "2412" in files that v2412's own utilities
+    // (foamDictionary, ...) rewrote.
+    if (i < text.size() && text[i] == 'v') ++i;
     int n = 0, digits = 0;
-    for (++i; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
@@ -356,7 +407,14 @@ namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
 std::string foundationSelection(const Dictionary& d) {
     std::string out;
-    if (d.found("selectionMode")) return "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+    if (d.found("selectionMode")) {
+        // With the keyword the mode names (cellZone, cellSet, points), which
+        // the copy of the other entries skips.
+        out = "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+        for (const char* k : {"cellZone", "cellSet", "points"})
+            if (d.found(k)) out += std::string(k) + " " + toString(d.lookupStream(k)) + ";\n";
+        return out;
+    }
     if (const Entry* ze = d.findEntry("cellZone"); ze && ze->isDict()) {
         // A zone generator (Foundation v12+).
         std::string why;
@@ -389,6 +447,38 @@ std::string foundationCopy(const Dictionary& d, std::initializer_list<const char
 }
 }  // namespace
 
+namespace {
+// controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
+// temporaries (an fvModel's <model><field>Su) for function objects.
+bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
+    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(p)) return false;
+    ParseOptions po;
+    const Dictionary d = readDictionary(p.string(), po);
+    const Entry* e = d.findEntry("cacheTemporaryObjects");
+    if (!e || !e->isStream()) return false;
+    for (const Token& t : e->stream())
+        if (t.isStringOrWord() && t.text == name) return true;
+    return false;
+}
+
+// True when the field file 0/<region>/<name> (or its .orig) is a
+// volVectorField.
+bool foundationVectorField(const std::string& caseDir, const std::string& region, const std::string& name) {
+    fs::path dir = fs::path(caseDir) / "0";
+    if (!region.empty()) dir /= region;
+    for (const std::string& f : {name, name + ".orig"}) {
+        std::ifstream in(dir / f);
+        if (!in) continue;
+        std::string head(4096, '\0');
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<std::size_t>(in.gcount()));
+        return head.find("volVectorField") != std::string::npos;
+    }
+    return false;
+}
+}  // namespace
+
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
     FoundationOptions r;
     ParseOptions po;
@@ -412,12 +502,19 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const Entry* fe : o.subDict("sources").entries()) {
                         if (!fe->isDict()) continue;
                         const Entry* ex = fe->dict().findEntry("explicit");
-                        const bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        // A Function1 dictionary (OpenFOAM 13) does not show
+                        // its rank: take it from the field file's class.
+                        if (ex && ex->isDict()) vec = foundationVectorField(caseDir, region, fe->keyword());
                         r.text += n + "_" + fe->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") +
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
                                                      "sources"}) +
-                                  (foundationDialect() ? "foundationSuSp true;\n" : "") + "sources\n{\n" +
+                                  (foundationDialect() ? "foundationSuSp true;\n" : "") +
+                                  (foundationDialect() && cachedTemporaryObject(caseDir, n + fe->keyword() + "Su")
+                                       ? "foundationSuName " + n + fe->keyword() + "Su;\n"
+                                       : "") +
+                                  "sources\n{\n" +
                                   fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
@@ -469,6 +566,10 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "parcelCloud") {
+                    for (const char* k : {"type", "libs", "executeControl", "writeControl"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.parcelClouds.push_back(n);
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -806,6 +907,8 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             refuse("thermophysicalTransport", file + ": " + type + " model " + model +
                                                   " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
                                                   "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+        t.temperatureGradientHeatFlux =
+            model == "eddyDiffusivity" || model == "nonUnityLewisEddyDiffusivity" || model == "Fourier";
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {
@@ -814,7 +917,10 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
         }
     }
-    if (turbulent && !t.coeffs.found("Prt")) {
+    // OpenFOAM 13 takes Prt from thermophysicalTransport only: a Prt left in
+    // the momentum transport model's coefficients (v1912's place) is not
+    // read there.
+    if (turbulent) {
         std::ostringstream os;
         os << std::setprecision(17) << prt;
         t.coeffs.setText("Prt", os.str());
@@ -913,6 +1019,19 @@ void Case::reloadSystem() {
             // The SIMPLE copy's residualControl is the one read (and reported).
             if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
                 for (const Entry* e : rc->entries()) e->markUsed();
+            // OpenFOAM 13 runs up to nOuterCorrectors SIMPLE-like outer
+            // iterations inside every steady time step (until its
+            // outerCorrectorResidualControl is met); the SIMPLE application
+            // runs one per time step, so each written step differs.
+            if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nOuterCorrectors");
+                n && n->isStream() && toString(n->stream()) != "1") {
+                for (const char* d : {"PIMPLE", "SIMPLE"})
+                    if (const Entry* m = fvSolution_.subDict(d).findEntry("nOuterCorrectors")) m->markUsed();
+                notices().approximated(solution, "PIMPLE/nOuterCorrectors",
+                                       "a steady run does one outer iteration per time step (v1912 SIMPLE), not " +
+                                           toString(n->stream()) +
+                                           ": every time step before convergence differs from OpenFOAM 13");
+            }
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
                 n && n->isStream() && toString(n->stream()) != "1" && !foundationSteadyCorrectors())
                 notices().approximated(solution, "PIMPLE/nCorrectors",
@@ -934,6 +1053,9 @@ void Case::reloadSystem() {
             if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
             tcf->markUsed();
             a->set("turbOnFinalIterOnly", tcf->stream());
+            // The copy is read only with a turbulence model (and SIMPLE has
+            // no final iteration); OpenFOAM 13 reads it in any case.
+            a->findEntry("turbOnFinalIterOnly")->markUsed();
         }
         // ... and for v1912's SIMPLErho.
         if (Dictionary* a = fvSolution_.findDict("PIMPLE")) {

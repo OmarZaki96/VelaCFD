@@ -300,7 +300,7 @@ void Tetrahedralisation::insert(int vi) {
     struct BFace {
         int a, b, c, out;
     };
-    std::vector<BFace> faces;
+    static thread_local std::vector<BFace> faces;  // reused: no allocation per point
     for (bool grown = true; grown;) {
         grown = false;
         faces.clear();
@@ -329,12 +329,20 @@ void Tetrahedralisation::insert(int vi) {
         free_.push_back(c);
     }
     // New tetrahedra (p, a, b, c): face 0 is the cavity face.
+    // Faces 1, 2, 3 of the new tetrahedra pair up across the cavity's
+    // boundary edges; each edge is found twice. A small open-addressing
+    // table pairs them (a sort per point was a third of the build).
     struct EdgeRef {
         int x, y, tet, face;
     };
-    std::vector<EdgeRef> edges;
-    edges.reserve(faces.size() * 3);
+    static thread_local std::vector<EdgeRef> table;
+    std::size_t cap = 16;
+    while (cap < faces.size() * 3 * 2) cap *= 2;
+    if (table.size() < cap) table.resize(cap);
+    for (std::size_t i = 0; i < cap; ++i) table[i].x = -1;
+    const std::size_t mask = cap - 1;
     int firstNew = -1;
+    std::size_t paired = 0;
     for (const BFace& f : faces) {
         const int nt = newTet(vi, f.a, f.b, f.c);
         if (firstNew < 0) firstNew = nt;
@@ -349,19 +357,28 @@ void Tetrahedralisation::insert(int vi) {
         }
         // Faces 1, 2, 3 = (p, c, b), (p, a, c), (p, b, a): opposite a, b, c.
         const int ev[3][2] = {{f.b, f.c}, {f.a, f.c}, {f.a, f.b}};
-        for (int k = 0; k < 3; ++k)
-            edges.push_back({std::min(ev[k][0], ev[k][1]), std::max(ev[k][0], ev[k][1]), nt, k + 1});
+        for (int k = 0; k < 3; ++k) {
+            const int x = std::min(ev[k][0], ev[k][1]), y = std::max(ev[k][0], ev[k][1]);
+            std::size_t h = (static_cast<std::size_t>(x) * 73856093u ^ static_cast<std::size_t>(y) * 19349663u) & mask;
+            for (;; h = (h + 1) & mask) {
+                EdgeRef& e = table[h];
+                if (e.x < 0) {
+                    e = {x, y, nt, k + 1};
+                    break;
+                }
+                if (e.x == x && e.y == y) {
+                    if (e.tet < 0) throw std::runtime_error("Delaunay cavity boundary is not closed");
+                    tets_[static_cast<std::size_t>(e.tet)].n[static_cast<std::size_t>(e.face)] = nt;
+                    tt.n[static_cast<std::size_t>(k + 1)] = e.tet;
+                    e.tet = -1;  // paired
+                    ++paired;
+                    break;
+                }
+            }
+        }
         for (int v : tt.v) vTet_[static_cast<std::size_t>(v)] = nt;
     }
-    std::sort(edges.begin(), edges.end(),
-              [](const EdgeRef& l, const EdgeRef& r) { return l.x != r.x ? l.x < r.x : l.y < r.y; });
-    for (std::size_t k = 0; k + 1 < edges.size(); k += 2) {
-        const EdgeRef& l = edges[k];
-        const EdgeRef& r = edges[k + 1];
-        if (l.x != r.x || l.y != r.y) throw std::runtime_error("Delaunay cavity boundary is not closed");
-        tets_[static_cast<std::size_t>(l.tet)].n[static_cast<std::size_t>(l.face)] = r.tet;
-        tets_[static_cast<std::size_t>(r.tet)].n[static_cast<std::size_t>(r.face)] = l.tet;
-    }
+    if (2 * paired != faces.size() * 3) throw std::runtime_error("Delaunay cavity boundary is not closed");
     if (firstNew < 0) throw std::runtime_error("Delaunay insertion produced no tetrahedra");
     last_ = firstNew;
 }

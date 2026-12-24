@@ -1,0 +1,1 @@
+- OpenFOAM 13 `multicomponentFluid` cases with clouds predict `alphat` at the start of the step (as the fluid module does) instead of after the turbulence update, and a steady cloud's `patchInjection` no longer asks for `duration`. `verticalChannelLTS`'s gas phase now matches OpenFOAM 13 to round-off up to the first cloud solve.

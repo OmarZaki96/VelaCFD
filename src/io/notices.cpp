@@ -363,6 +363,7 @@ bool knownLibraries(const Entry& e) {
                                                     "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
+                                                    "specieTransfer",  // OpenFOAM 13 membrane conditions
                                                     "liquidPropertiesFvPatchFields",
                                                     "atmosphericModels",
                                                     "incompressibleTurbulenceModels",
@@ -380,7 +381,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking, bool meshToMesh) {
+                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -409,6 +410,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
+        if (!fo.parcelClouds.empty() && control.getOrDefault<std::string>("solver", "") != "fluid")
+            refuse("fvModels", fo.source + ": " + fo.parcelClouds.front() +
+                                   " (parcelCloud) is supported only with the fluid solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "
@@ -458,12 +462,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // nothing to balance.
         // A refiner kept with a motion (readDynamicMeshDict) is read by
         // solvers that both move and refine meshes.
-        // A solver that swaps meshes but does not refine them takes only the
-        // meshToMesh topology changer.
-        const Dictionary* topo = d.findDict("topoChanger");
-        const bool meshSwap = meshToMesh && topo && topo->getOrDefault<std::string>("type", "") == "meshToMesh";
-        const bool movingRefiner =
-            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && (refiningMesh || meshSwap);
+        // The meshToMesh topology changer: the solver refuses it where it
+        // does not swap meshes.
+        std::string topoType;
+        if (const Dictionary* topo = d.findDict("topoChanger")) topo->readIfPresent("type", topoType);
+        const bool movingRefiner = d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh &&
+                                   (refiningMesh || topoType == "meshToMesh");
         const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();

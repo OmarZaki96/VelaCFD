@@ -66,7 +66,10 @@ moves through it. Supported:
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
-  quadrilaterals) models, with `fixedValue` or `normal` sizes and
+  quadrilaterals; v2412's `velocityType` `fixedValue` (`U0`), `patchValue`
+  (the carrier's value on the injection face) or `zeroGradient` (its value
+  in the face's cell); in a v2412 case the random point on a face triangle
+  draws its two numbers in v2412's order) models, with `fixedValue` or `normal` sizes and
   `parcelBasisType fixed`, `number` or `mass`. The models run in
   dictionary order and draw from the cloud's random numbers (OpenFOAM's
   generator, seed 0, on the host, in OpenFOAM's order). Parcels are placed
@@ -210,7 +213,32 @@ v2412, every parcel's number uses the carrier density, velocity and
 viscosity left in the evolve's tracking data, which are those of the last
 parcel moved, not its own (with collisions: the last parcel moved in the
 last move-collide sub-cycle's linear track). Thermo, reacting, spray and
-MPPIC clouds refuse them for now. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+MPPIC clouds refuse them for now. Thermo, reacting and spray clouds use
+v2412's thermo forms: `ReynoldsNumber` with the parcel's surface values
+(the trackingData's temperature, density and heat capacity, the viscosity
+and conductivity in the parcel's cell), `NusseltNumber` (RanzMarshall) and
+`HeatTransferCoeff` (`Nu kappas/d`), and, in reacting and spray clouds,
+`WeberNumber` with the carrier interpolated at the parcel and the liquids'
+surface tension (`tests/lagrangian/spray_numbers_v2412_validation.sh`).
+Multiphase and heterogeneous clouds refuse them.
+
+The v2412 `patchInteractionFields` cloud function writes
+`<cloud>:<name>:mass` and `<cloud>:<name>:count`, the parcels' mass
+(`nParticle` times the parcel mass) and number hitting each boundary face,
+at write times. As in v2412, `resetMode` zeroes only the internal field, so
+the hits accumulate in every mode. `particleHistogram` (on `patches`; its
+`faceZones` form is refused) bins the diameters of the first
+`maxStoredParcels` parcels hitting each patch between writes into `nBins`
+bins of [`min`, `max`], weighted by `nParticle`, with a running total, in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.dat`.
+`particleZoneInfo` (`writer vtk`) records every parcel that moves in its
+`cellZone`: as in v2412, the first sub-step there sets `time0` (the time
+value plus the sub-step), `d0` and `mass0`, and every later one adds its
+time to `age` and replaces the position, `d` and `mass`. At write times it
+writes `particles.dat` and `zoneParticles.vtp` in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/` and keeps the list in
+the cloud's OutputProperties, from which a restart continues. Steady
+clouds, decomposed runs, other writers and `formatOptions` are refused. `tests/lagrangian/cloud_functions_v2412_validation.sh`
 compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
@@ -821,7 +849,8 @@ parcel state):
   their number at a random angle in the cone), as in hotBoxes;
 - `coneNozzleInjection` (`injectionMethod disc` or `point`, `flowType
   constantVelocity` or `flowRateAndDischarge`),
-  with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,
+  with a `table` flow rate profile, `RosinRammler` (v1912's `d`, or v2412's
+  `lambda` sampled by v2412's formula; or `uniform`, `normal`,
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
   mass, as OpenFOAM. v2412's moving injector: `position` and `direction`
@@ -887,7 +916,64 @@ injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
 
+## OpenFOAM 13 Lagrangian library (kinematicParticleCloud)
+
+OpenFOAM 13's new Lagrangian library (`libLagrangianCloud`, the
+incompressibleFluid TJunction tutorial) runs as the `kinematicParticleCloud`
+function object, with `cloudAge` after it. The cloud reads
+`constant/Lagrangian/<cloud>/{physicalProperties,LagrangianModels}`,
+`system/Lagrangian/<cloud>/{LagrangianSchemes,LagrangianSolution}` and the
+`0/Lagrangian/<cloud>/{U,d}` fields, and writes cell, face, faceTri,
+coordinates, U, d and age to `<time>/Lagrangian/<cloud>` after each write
+time's step, as OpenFOAM 13 does. Supported: `patchInjection` with a
+`numberRate` Function1 (OpenFOAM 13's random streams and patch area search),
+`SchillerNaumannDrag`, `linear` tracking with `maxTimeStepFraction`,
+`maxCellLengthScaleFraction` and `nCorrectors`, Euler ddt, implicit
+`Sp(D,U)`, `cell` or `cellPoint` interpolation of the carrier velocity,
+`escapeVelocity` and `reboundVelocity` (e, mu) conditions, U sources
+`carrier` and `uniformFixedValue`, d sources `distribution` and
+`uniformFixedValue`. Anything else is refused by name, as are decomposed
+runs, moving meshes, compressible or field-viscosity carriers and restarts
+from written particles. The `LagrangianDistribution` (PDF and CDF of d, U
+or age at the write times) and `cloudSurfaceDistribution` (the same of the
+particles injected on or crossing a patch, summed over the run) function
+objects write OpenFOAM 13's raw `.xy` files, with optional scalar weight
+fields; `faceZone` and `faceSet` selections and restarts of
+cloudSurfaceDistribution are refused. The full TJunction tutorial runs with
+`-strict`.
+
+### Coupled parcel cloud (parcelCloud fvModel)
+
+The same library's coupled parcel cloud, `#includeModel
+parcelCloud(name=<cloud>)` in `constant/fvModels` (the fluid/stackPlume
+tutorial), runs in a single-region transient `fluid` case. The cloud moves
+at the start of each time step (the first PIMPLE iteration, before the
+continuity equation) and its momentum source enters the carrier's momentum
+equation through cellPoint accumulation. As in OpenFOAM 13 with
+`outerCorrectors off`, the source reaches only the first PIMPLE iteration:
+the cloud clears its carrier equations at the start of every iteration and
+moves only in the first. Beyond the function-object cloud it supports the
+`number` field with a `flowRateNumber` source (`massFlowRate` or
+`volumetricFlowRate`, any `uniformSize`), the `rho` field
+(uniform), `distributionDiameter` with a `normal` distribution, the
+`gravity` and `turbulentDispersion` models (`Cmu`, `maxDiscreteEddies`),
+explicit `Sp(D,Uc)`, `stickVelocity` walls and patch-group entries in the
+field files, and writes number, rho, fractionTurb, tTurb and Uturb as well.
+It needs `accumulationSchemes` cellPoint, `outerCorrectors off` and
+`nCorrectors 0`; a multi-region, steady, moving-mesh, decomposed or
+multicomponent case is refused by name. The full stackPlume tutorial runs
+with `-strict`; with upwind convection and tight solvers its flow and
+particles match OpenFOAM 13 to 1e-11 after 4 steps.
+
 ## Validation
+
+`tests/lagrangian/foundation_stack_plume_cloud_validation.sh <build-dir>`
+(about 4 s) runs the parcelCloud fvModel on the foundationStackPlumeFlow
+gate's 9-block stackPlume flow, with the stack's mass flow rate raised to
+4 kg/s so that the momentum source shows, for 10 steps with
+nOuterCorrectors 1 (all fields) and 2 (U); the flow and every particle field
+match stored OpenFOAM 13 results to 1e-13 (cell, face and tet labels
+exactly), and a run with 4.4 kg/s must fail.
 
 `tests/lagrangian/kinematic_validation.sh <build-dir>` runs OpenFOAM v1912
 and VelaCFD on the hopperInitialState tutorial (3300 parcels) with the

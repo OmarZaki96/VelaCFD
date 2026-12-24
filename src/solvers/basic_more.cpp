@@ -110,7 +110,10 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log, 
         DT_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, DTdata_));
         DTfromFile_ = true;
     } else {
-        const std::string file = case_.constantDir() + "/transportProperties";
+        // OpenFOAM 13's legacy laplacianFoam reads DT from physicalProperties.
+        std::string file = case_.constantDir() + "/transportProperties";
+        if (!io::fileExists(file) && io::fileExists(case_.constantDir() + "/physicalProperties"))
+            file = case_.constantDir() + "/physicalProperties";
         if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
         io::ParseOptions po;
         po.caseDir = caseDir;

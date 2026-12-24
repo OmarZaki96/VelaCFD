@@ -1,0 +1,1 @@
+- The `cellCoBlended` interpolation scheme (`cellCoBlended <Co1> <scheme1> <Co2> <scheme2>`), as OpenFOAM 13 defines it: scheme1 below the cell Courant number Co1, scheme2 above Co2, and a linear blend between them. Gate `foundationCellCoBlended`.

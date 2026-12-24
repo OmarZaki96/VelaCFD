@@ -17,6 +17,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -83,6 +84,7 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     // is corrected after the start-up: v1912 calls neither
     // incompressibleTwoPhaseMixture::correct() nor interface.correct().
     mixtureEnabled_ = false;
+    v2412_ = !io::foundationDialect() && io::v2412Dialect();
     const fv::FvContext& ctx = *ctx_;
 
     // rho: read if present, else alpha1 rho1 + alpha2 rho2 (initFields).
@@ -177,7 +179,36 @@ const fv::volScalarField* InterCondensatingEvaporatingSolver::findExtraScalarFie
     return InterSolver::findExtraScalarField(name);
 }
 
+void InterCondensatingEvaporatingSolver::mDotFields(fv::volScalarField& c, fv::volScalarField& e) const {
+    // mDotC = coeffC rho2 clamp(alpha2) max(TSat - T, 0), mDotE = coeffE rho1
+    // clamp(alpha1) max(T - TSat, 0), boundary values from the boundary
+    // fields.
+    const scalar kc = coeffC_ * rho2_, ke = coeffE_ * rho1_, Ts = TSat_;
+    for (int part = 0; part < 2; ++part) {
+        const bool cells = part == 0;
+        const label n = cells ? ctx_->nCells() : ctx_->nBoundaryFaces();
+        const scalar* a1 = cells ? alpha1_->internal().data() : alpha1_->boundary().data();
+        const scalar* a2 = cells ? alpha2_->internal().data() : alpha2_->boundary().data();
+        const scalar* Tc = cells ? T_->internal().data() : T_->boundary().data();
+        scalar* co = cells ? c.internal().data() : c.boundary().data();
+        scalar* eo = cells ? e.internal().data() : e.boundary().data();
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                co[i] = (kc * limit01(a2[i])) * maxS(Ts - Tc[i], scalar(0));
+                eo[i] = (ke * limit01(a1[i])) * maxS(Tc[i] - Ts, scalar(0));
+            });
+    }
+}
+
 void InterCondensatingEvaporatingSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    if (v2412_) {
+        // v2412's constant model writes mDotC and mDotE at write times.
+        fv::volScalarField c(*ctx_, "mDotC", scalar(0), "calculated");
+        fv::volScalarField e(*ctx_, "mDotE", scalar(0), "calculated");
+        mDotFields(c, e);
+        data.push_back(toFieldData(c, dimensions(1, -3, -1), "calculated"));
+        data.push_back(toFieldData(e, dimensions(1, -3, -1), "calculated"));
+    }
     data.push_back(toFieldData(*alpha1_, alpha1data_));
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     data.push_back(toFieldData(*T_, Tdata_));
@@ -190,7 +221,10 @@ void InterCondensatingEvaporatingSolver::extraWriteData(std::vector<io::FieldDat
 // ============================================================== mixture
 
 void InterCondensatingEvaporatingSolver::correctMixture() {
-    if (mixtureEnabled_) InterSolver::correctMixture();
+    if (mixtureEnabled_)
+        InterSolver::correctMixture();
+    else if (v2412_)
+        correctInterface();  // v2412: interface.correct() after alphaEqnSubCycle
 }
 
 // ============================================================== phase change
@@ -203,7 +237,7 @@ void InterCondensatingEvaporatingSolver::mDotAlphal(Array<scalar>& c, Array<scal
     v = Array<scalar>(nc);
     scalar* co = c.data();
     scalar* vo = v.data();
-    const scalar* T0 = T0_.data();
+    const scalar* T0 = v2412_ ? T_->internal().data() : T0_.data();
     const scalar kc = coeffC_ * rho2_, kv = (-coeffE_) * rho1_, Ts = TSat_;
     parallel_for(
         nc, VELA_LAMBDA(label i) {
@@ -220,7 +254,7 @@ void InterCondensatingEvaporatingSolver::mDot(Array<scalar>& c, Array<scalar>& v
     v = Array<scalar>(nc);
     scalar* co = c.data();
     scalar* vo = v.data();
-    const scalar* T0 = T0_.data();
+    const scalar* T0 = v2412_ ? T_->internal().data() : T0_.data();
     const scalar* a1 = alpha1_->internal().data();
     const scalar* a2 = alpha2_->internal().data();
     const scalar kc = coeffC_ * rho2_, kv = coeffE_ * rho1_, Ts = TSat_;
@@ -353,9 +387,17 @@ void InterCondensatingEvaporatingSolver::solveT(bool finalIter) {
         kappaEff_->updateGhosts();
     }
 
-    // rhoCpPhi = interpolate(cp) rhoPhi.
-    fv::surfaceScalarField rhoCpPhi(ctx, "(interpolate(cp)*rhoPhi)", scalar(0));
-    {
+    // rhoCpPhi = interpolate(cp) rhoPhi (v2412: rhoPhi (Cp1 - Cp2) + phi
+    // rho2 Cp2).
+    fv::surfaceScalarField rhoCpPhi(ctx, v2412_ ? "rhoCpPhi" : "(interpolate(cp)*rhoPhi)", scalar(0));
+    if (v2412_) {
+        scalar* o = rhoCpPhi.values().data();
+        const scalar* rp = rhoPhi_->values().data();
+        const scalar* ph = phi_->values().data();
+        const scalar dCp = Cp1_ - Cp2_, r2 = rho2_, Cp2 = Cp2_;
+        parallel_for(
+            nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? rp[f] * dCp + ph[f] * r2 * Cp2 : scalar(0); });
+    } else {
         const auto cpf = fv::fvc::interpolate(cp);
         scalar* o = rhoCpPhi.values().data();
         const scalar* c = cpf.values().data();
@@ -375,9 +417,9 @@ void InterCondensatingEvaporatingSolver::solveT(bool finalIter) {
         parallel_for(nc, VELA_LAMBDA(label i) { o[i] = -(rDt * (rc[i] - rc0[i]) + d[i]); });
     }
 
-    // hc (mDotv - mDotc): the latent heat of the phase change.
+    // hc (mDotv - mDotc): the latent heat of the phase change (v1912).
     Array<scalar> hcS(nc);
-    {
+    if (!v2412_) {
         Array<scalar> c, vv;
         mDot(c, vv);
         scalar* o = hcS.data();
@@ -412,7 +454,28 @@ void InterCondensatingEvaporatingSolver::solveT(bool finalIter) {
     M += fv::fvm::div(rhoCpPhi, T, ds, dg);
     M.addSp(negContErr);
     M -= fv::fvm::laplacian(*kappaEff_, T, schemes_.laplacian("laplacian(" + kappaEff_->name() + "," + n + ")"), gs);
-    M.addSource(hcS, scalar(-1));
+    if (v2412_) {
+        // mixture->TSource(): fvm::Sp(Vcoeff, T) - Vcoeff TSat + fvm::Sp(Ccoeff,
+        // T) - Ccoeff TSat, Vcoeff = coeffE rho1 alpha1 L pos(T - TSat),
+        // Ccoeff = coeffC rho2 alpha2 L pos(TSat - T), L = Hf2 - Hf1, from
+        // the temperature before this solve.
+        scalar* D = M.ldu().diag().data();
+        scalar* S = M.source().data();
+        const scalar* Tc = T.internal().data();
+        const scalar* a1 = alpha1_->internal().data();
+        const scalar* a2 = alpha2_->internal().data();
+        const scalar ke = coeffE_ * rho1_, kc = coeffC_ * rho2_, L = hc_, Ts = TSat_;
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar V = v.m.V[i];
+                const scalar vc = ((ke * limit01(a1[i])) * L) * (Tc[i] - Ts > 0 ? scalar(1) : scalar(0));
+                const scalar cc = ((kc * limit01(a2[i])) * L) * (Ts - Tc[i] > 0 ? scalar(1) : scalar(0));
+                D[i] += V * vc + V * cc;
+                S[i] += V * (vc * Ts) + V * (cc * Ts);
+            });
+    } else {
+        M.addSource(hcS, scalar(-1));
+    }
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", n, finalIter);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
     logSolve(M.solve(linearSolver(finalIter ? n + "Final" : n)));
@@ -448,7 +511,7 @@ void InterCondensatingEvaporatingSolver::step() {
         storePrevIter();
         // mixture->correct() is empty for the constant model.
         solveAlpha(final);
-        solveRho();
+        if (!v2412_) solveRho();  // v2412 keeps rho = alpha1 rho1 + alpha2 rho2
         continuityError();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);

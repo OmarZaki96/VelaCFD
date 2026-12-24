@@ -41,6 +41,13 @@ std::vector<T> toValues(const std::vector<double>& v) {
     return out;
 }
 
+// Faces of patch i as a volume field's values are written: the stitched
+// faces of a moving couple between regions (the rest are placeholders).
+label volWrittenSize(const fv::FvContext& ctx, std::size_t i) {
+    const Patch& p = ctx.patches()[i];
+    return p.type == "nonConformalMappedWall" ? ctx.mesh().writtenPatchSize(static_cast<label>(i)) : p.size;
+}
+
 template <class T>
 void appendDoubles(std::vector<double>& out, const T& v) {
     constexpr int nc = FieldTraits<T>::nComponents;
@@ -56,7 +63,8 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
-             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic");
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic" ||
+             type == "nonConformalCyclic" || type == "nonConformalError");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -92,6 +100,11 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);
         s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
+        // OpenFOAM v2412's mixed conditions write a `source` entry that no
+        // condition reads back (thermalBaffle1D after createBaffles).
+        if (io::v2412Dialect() && pd.dict.found("valueFraction"))
+            for (const io::Dictionary* d : {&pd.dict, s.dict.get()})
+                if (const io::Entry* e = d->findEntry("source")) e->markUsed();
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
         if (s.type == "mixed" || s.type == "exprMixed" || s.type == "externalCoupled" ||
@@ -149,11 +162,19 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         io::PatchFieldData& pd = out.patches[i];
         const fv::PatchField<T>& pf = field.patchField(static_cast<label>(i));
         if (pd.type.empty()) pd.type = pf.type();
+        // OpenFOAM 13's moving non-conformal couples: the error patches of
+        // a moving wall's velocity are movingWallSlipVelocity.
+        if (patches[i].type == "nonConformalError" && pf.type() != pd.type && !isConstraint(pf.type())) {
+            pd.type = pf.type();
+            pd.dict.setText("type", pf.type());
+            pd.dict.setText("patchType", "nonConformalError");
+        }
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         pd.value.clear();
         if (pd.hasValue) {
-            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+            for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+                appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
         // The plenum state of plenumPressure (v1912 writes it back).
         if constexpr (std::is_same_v<T, scalar>) {
@@ -168,11 +189,12 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
-        // Gradient set by the solver (fixedFluxPressure) is written back.
-        if (pd.type == "fixedFluxPressure" || pd.type == "fixedFluxExtrapolatedPressure" ||
-            pd.type == "constantAlphaContactAngle" || pd.type == "timeVaryingAlphaContactAngle" ||
-            pd.type == "dynamicAlphaContactAngle" || pd.type == "freeSurfaceVelocity" ||
-            (pd.type == "contactAngle" && io::foundationDialect())) {
+        // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
+        // humidityTemperatureCoupledMixed) is written back.
+        if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
+            pd.type == "fixedFluxExtrapolatedPressure" || pd.type == "constantAlphaContactAngle" ||
+            pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle" ||
+            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect())) {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -212,6 +234,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
     out.name = field.name();
     out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
                     : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                    : FieldTraits<T>::nComponents == 9 ? "volTensorField"
                                                        : "volVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
@@ -231,7 +254,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         if (pd.hasValue) {
-            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+            for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+                appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
         out.patches.push_back(std::move(pd));
     }
@@ -247,10 +271,10 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
         if (patches[i].type == "empty") continue;
-        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
         const label pi = static_cast<label>(i);
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(ctx.mesh().writtenPatchSize(pi)));
         for (std::size_t k = 0; k < pv.size(); ++k) {
-            v[patches[i].start + k] = static_cast<scalar>(pv[k]);
+            if (k < static_cast<std::size_t>(patches[i].size)) v[patches[i].start + k] = static_cast<scalar>(pv[k]);
             // Coupled patches: the flux of the coupled (internal) face.
             if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = static_cast<scalar>(pv[k]);
         }
@@ -273,10 +297,10 @@ std::vector<Vec3> readSurfaceVectorValues(const fv::FvContext& ctx, const io::Fi
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
         if (patches[i].type == "empty") continue;
-        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
         const label pi = static_cast<label>(i);
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(ctx.mesh().writtenPatchSize(pi)));
         for (std::size_t k = 0; k < pv.size() / 3; ++k) {
-            v[patches[i].start + k] = vec(pv, k);
+            if (k < static_cast<std::size_t>(patches[i].size)) v[patches[i].start + k] = vec(pv, k);
             if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = vec(pv, k);
         }
     }
@@ -308,7 +332,7 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         if (pd.hasValue) {
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
-            for (label k = 0; k < p.size; ++k) appendDoubles(pd.value, v[s0 + k]);
+            for (label k = 0; k < ctx.mesh().writtenPatchSize(pi); ++k) appendDoubles(pd.value, v[s0 + k]);
         }
         out.patches.push_back(std::move(pd));
     }
@@ -401,7 +425,8 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
         if (!pd.hasValue) continue;
         pd.valueUniform = false;
         pd.value.clear();
-        for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
+            appendDoubles(pd.value, b[patches[i].start - nInt + f]);
     }
     return out;
 }
@@ -484,17 +509,29 @@ template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&,
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
                                                const std::string&);
+template io::FieldData toFieldData<Tensor>(const fv::VolField<Tensor>&, const io::DimensionSet&, const std::string&);
 
 void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
     const Array<scalar> saved = p.boundary().clone();
     p.correctBoundaryConditions();
     for (label i = 0; i < p.nPatches(); ++i) {
-        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
-        const label b0 = mp->boundaryStart();
+        fv::PatchField<scalar>& pf = p.patchField(i);
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&pf);
+        // OpenFOAM 13's constrainPressure only sets the fixedFluxPressure
+        // gradients: those patches and zeroGradient ones keep the values
+        // they had (a zeroGradient patch keeps an assigned value, such as
+        // p_rgh = p - rho*gh at the start, until the pressure solution
+        // evaluates it; the non-orthogonal correction's gradient sees it).
+        // Nor does it evaluate a freestreamPressure patch: its file values
+        // stay until the solution (mixed conditions ignore assignment).
+        const bool keep =
+            (mp && fv::isFixedFluxPressure(*mp)) ||
+            (io::foundationDialect() && (pf.type() == "zeroGradient" || pf.type() == "freestreamPressure"));
+        if (!keep || pf.size() == 0) continue;
+        const label b0 = pf.boundaryStart();
         const scalar* sv = saved.data();
         scalar* pb = p.boundary().data();
-        parallel_for(mp->size(), VELA_LAMBDA(label k) { pb[b0 + k] = sv[b0 + k]; });
+        parallel_for(pf.size(), VELA_LAMBDA(label k) { pb[b0 + k] = sv[b0 + k]; });
     }
 }
 

@@ -1,0 +1,31 @@
+<?xml version='1.0'?>
+<!-- time='0.006' -->
+<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>
+  <PolyData>
+    <FieldData>
+      <DataArray type='Float32' Name='TimeValue' NumberOfTuples='1' format='binary'>
+BAAAAAAAAACmm8Q7
+      </DataArray>
+    </FieldData>
+    <Piece NumberOfPoints='28' NumberOfPolys='15'>
+      <Points>
+        <DataArray type='Float32' Name='Points' NumberOfComponents='3' format='binary'>
+UAEAAAAAAAAQV/w+e4isPQAAAAAQV/w+e4isPc3MzD0VNN4+vUF+Ps3MzD0VNN4+vUF+PgAAAAAEEaU+CK3DPs3MzD0EEaU+CK3DPgAAAAB0vi8+TXLwPs3MzD10vi8+TXLwPgAAAAClToEjAAAAP83MzD0yMQ0kAAAAPwAAAAAQV/w+e4isPc3MTD4VNN4+vUF+Ps3MTD4EEaU+CK3DPs3MTD50vi8+TXLwPs3MTD6lToEjAAAAP83MTD4QV/w+e4isPZqZmT4VNN4+vUF+PpqZmT4EEaU+CK3DPpqZmT50vi8+TXLwPpqZmT4yMQ0kAAAAP5qZmT4AAAA/AAAAAAAAAAAAAAA/AAAAAM3MzD0QV/w+e4isPc3MzD0QV/w+e4isPQAAAAAAAAA/AAAAAM3MTD4QV/w+e4isPc3MTD4AAAA/AAAAAJqZmT4QV/w+e4isPZqZmT4=
+        </DataArray>
+      </Points>
+      <Polys>
+        <DataArray type='Int32' Name='connectivity' format='binary'>
+wAMAAAAAAAAAAAAAAQAAAAIAAAADAAAAAwAAAAIAAAAEAAAABQAAAAUAAAAEAAAABgAAAAcAAAAHAAAABgAAAAgAAAAJAAAAAQAAAAoAAAALAAAAAgAAAAIAAAALAAAADAAAAAQAAAAEAAAADAAAAA0AAAAGAAAABgAAAA0AAAAOAAAACAAAAAoAAAAPAAAAEAAAAAsAAAALAAAAEAAAABEAAAAMAAAADAAAABEAAAASAAAADQAAAA0AAAASAAAAEwAAAA4AAAAUAAAAFQAAABYAAAAXAAAAFQAAABgAAAAZAAAAFgAAABgAAAAaAAAAGwAAABkAAAA=
+        </DataArray>
+        <DataArray type='Int32' Name='offsets' format='binary'>
+PAAAAAAAAAAEAAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAACQAAAAoAAAALAAAADAAAAA0AAAAOAAAADwAAAA=
+        </DataArray>
+      </Polys>
+      <CellData>
+        <DataArray type='Float32' Name='weightsSum' format='binary'>
+PAAAAAAAAAD9hIA/MoOAP1+BgD+Ff4A//YSAPzKDgD9fgYA/hX+AP/2EgD8yg4A/X4GAP4V/gD8AAIA/AACAPwAAgD8=
+        </DataArray>
+      </CellData>
+    </Piece>
+  </PolyData>
+</VTKFile>

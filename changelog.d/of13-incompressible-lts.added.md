@@ -1,0 +1,1 @@
+- OpenFOAM 13 `incompressibleFluid` cases with local time stepping (`ddtSchemes { default localEuler; }`, such as `pitzDailyLTS`) now run: the per-cell time step from `maxCo`, `maxDeltaT`/`minDeltaT`, `rDeltaTSmoothingCoeff` and `rDeltaTDampingCoeff`, written as `rDeltaT`. Gate `foundationLts`; `pitzDailyLTS` matches OpenFOAM 13 to round-off.

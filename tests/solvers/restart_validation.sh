@@ -31,7 +31,8 @@
 # floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
 # reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns, and
 # the reactingTwoPhaseEulerFoam evaporating column). Step 5
-# also compares the two codes' uninterrupted runs.
+# also compares the two codes' uninterrupted runs. restartPrecision checks
+# the names of the time directories written after a restart.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
 
@@ -620,6 +621,50 @@ if case_on multiphaseBubbleColumnCN; then
     multiphase_bubble_column "$WORK/multiphaseBubbleColumnCN"
     KIND=cn restart_case multiphaseBubbleColumnCN "$WORK/multiphaseBubbleColumnCN" multiphaseEulerFoamShim 0.025 0.05 \
         1e-8 alpha.air alpha.water p_rgh p U.air U.water phi.air phi.water
+fi
+
+# Time names after a restart from a directory written with more digits than
+# timePrecision (1.361537399996853 at precision 6): OpenFOAM v2412 raises
+# the precision to one that names the start directory (17 here: it tries 18
+# down and stops when a lower one gives the same name), so the later
+# directories are 1.3665373999968529, ... (names from v2412's icoFoam on
+# this case; OpenFOAM 13 keeps the lowest precision that names it, 16).
+# OpenFOAM v1912 keeps precision 6 (and then cannot read the fields), so
+# VelaCFD's v1912 forms keep it too: that run is the control, its names must
+# differ.
+if case_on restartPrecision; then
+    c="$WORK/restartPrecision"
+    t0=1.361537399996853
+    rm -rf "$c" "$c.v1912"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+    chmod -R u+w "$c"
+    mv "$c/0" "$c/$t0"
+    fd -entry startFrom -set startTime "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry timePrecision -set 6 "$c/system/controlDict"
+    # (Last: foamDictionary rewrites the file with 6-digit numbers.)
+    sed -i "s/^startTime .*/startTime $t0;/; s/^endTime .*/endTime 1.381537399996853;/" "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "restartPrecision: blockMesh failed"; exit 1; }
+    cp -r "$c" "$c.v1912"
+    (cd "$c" && VELA_OPENFOAM_DIALECT=v2412 "$BUILD/vela" > log.vela 2>&1) || { echo "restartPrecision: vela failed"; exit 1; }
+    (cd "$c.v1912" && "$BUILD/vela" > log.vela 2>&1) || { echo "restartPrecision: vela (v1912) failed"; exit 1; }
+    times() { (cd "$1" && ls -d [0-9]* | sort -g | tr '\n' ' '); }
+    ref="$t0 1.3665373999968529 1.3715373999968528 1.3765373999968527 1.3815373999968525 "
+    got=$(times "$c")
+    control=$(times "$c.v1912")
+    echo "   v2412:   $ref"
+    echo "   VelaCFD: $got"
+    echo "   VelaCFD (v1912 forms): $control"
+    if [ "$got" != "$ref" ]; then
+        echo "restartPrecision: FAILED (time directory names differ from v2412's)"
+        fail=1
+    elif [ "$control" = "$ref" ]; then
+        echo "restartPrecision: control failed: the v1912 forms raised timePrecision too"
+        fail=1
+    else
+        echo "restartPrecision: passed"
+    fi
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

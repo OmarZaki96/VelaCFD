@@ -1,0 +1,93 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solvers
+{
+    "alpha.water.*"
+    {
+        nAlphaCorr      1;
+        nAlphaSubCycles 2;
+        cAlpha          1;
+
+        MULESCorr       no;
+        nLimiterIter    5;
+
+        solver          PBiCGStab; preconditioner DILU;
+        
+        tolerance       1e-14;
+        relTol          0;
+    }
+
+    ".*(rho|rhoFinal)"
+    {
+        solver          diagonal;
+    }
+
+    "pcorr.*"
+    {
+        solver          PCG;
+        preconditioner DIC;
+        tolerance       1e-14;
+        relTol          0;
+        maxIter 5000;
+    }
+
+    p_rgh
+    {
+        solver          PCG; preconditioner DIC; maxIter 5000;
+        tolerance       1e-14;
+        relTol          0;
+        
+    }
+
+    p_rghFinal
+    {
+        solver          PCG;
+        preconditioner DIC;
+        tolerance       1e-14;
+        relTol          0;
+        maxIter 5000;
+    }
+
+    U
+    {
+        solver          PBiCGStab; preconditioner DILU;
+        
+        tolerance       1e-14;
+        relTol          0;
+        nSweeps         1;
+    }
+
+    "(T|k|B|nuTilda).*"
+    {
+        solver          PBiCGStab; preconditioner DILU;
+        
+        tolerance       1e-14;
+        relTol          0;
+    }
+}
+
+PIMPLE
+{
+    momentumPredictor no;
+    transonic       no;
+    nOuterCorrectors 1;
+    nCorrectors     2;
+    nNonOrthogonalCorrectors 0;
+}
+
+
+// ************************************************************************* //
