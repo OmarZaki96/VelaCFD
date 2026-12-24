@@ -241,7 +241,9 @@ std::vector<label> selectPatches(const fv::FvContext& ctx, const std::vector<std
     std::vector<bool> taken(ctx.patches().size(), false);
     for (const std::string& n : names) {
         const bool pattern = n.find_first_of(".*+?[]()|^$\\") != std::string::npos;
-        const auto matches = [&](const std::string& s) { return pattern ? std::regex_match(s, std::regex(n)) : s == n; };
+        const auto matches = [&](const std::string& s) {
+            return pattern ? std::regex_match(s, std::regex(n)) : s == n;
+        };
         bool found = false;
         for (std::size_t i = 0; i < ctx.patches().size(); ++i) {
             if (matches(ctx.patches()[i].name)) {
@@ -826,7 +828,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
                 if (obj.type == "PtLosses") {
                     if (o.findEntry("patches")) {
-                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses", &case_.meshExtras().patches);
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses",
+                                                    &case_.meshExtras().patches);
                     } else {
                         // The patches with a mass flow (non-coupled patches whose
                         // initial flux sums to more than SMALL).
@@ -846,7 +849,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     log_ << "Minimizing " << obj.type << " in patches:\n";
                     for (label p : obj.patches) log_ << "\t " << ctx_->patches()[p].name << "\n";
                 } else if (obj.type == "force" || obj.type == "moment") {
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type,
+                                                &case_.meshExtras().patches);
                     if (obj.patches.empty())
                         throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
                     obj.direction = o.get<Vec3>("direction");
@@ -869,7 +873,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 } else if (obj.type == "partialVolume") {
                     // objectivePartialVolume: (V - V0)/V0 with V = -1/3 sum Sf.Cf
                     // over the patches; V0 given or the initial volume.
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type,
+                                                &case_.meshExtras().patches);
                     std::sort(obj.patches.begin(), obj.patches.end());
                     if (o.findEntry("initialVolume")) {
                         obj.initVol = o.get<scalar>("initialVolume");
@@ -881,7 +886,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     // objectiveFlowRate / objectiveUniformityPatch: patches in
                     // patch order (patchSet sortedToc).
                     if (o.findEntry("patches")) {
-                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type, &case_.meshExtras().patches);
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type,
+                                                    &case_.meshExtras().patches);
                         std::sort(obj.patches.begin(), obj.patches.end());
                     } else if (obj.type == "uniformityPatch") {
                         log_ << "\n--> FOAM Warning : No patches provided to uniformityPatch. Choosing them according "
@@ -903,9 +909,11 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     obj.zoneUVar.assign(obj.patches.size(), 0);
                     obj.patchValues.assign(obj.patches.size(), 0);
                 } else if (obj.type == "flowRatePartition" && v2412Layout_) {
-                    obj.inletPatches = selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type, &case_.meshExtras().patches);
+                    obj.inletPatches = selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type,
+                                                     &case_.meshExtras().patches);
                     std::sort(obj.inletPatches.begin(), obj.inletPatches.end());
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type, &case_.meshExtras().patches);
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type,
+                                                &case_.meshExtras().patches);
                     std::sort(obj.patches.begin(), obj.patches.end());
                     const char* key = o.findEntry("targetFractions") ? "targetFractions" : "targetPercentages";
                     if (o.findEntry(key))
@@ -1215,7 +1223,8 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
         if (const io::Dictionary* sub = d.findDict("surfaceSensitivities")) sd = sub;
     }
     s.surfacePatches = sd != &d && sd->found("patches")
-                           ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities", &case_.meshExtras().patches)
+                           ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities",
+                                           &case_.meshExtras().patches)
                            : s.patches;
     s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si || s.type == "surface");
     if (s.type == "surface" && d.getOrDefault<bool>("writeGeometricInfo", false))
