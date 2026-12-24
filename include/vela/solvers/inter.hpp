@@ -90,6 +90,8 @@ public:
     virtual double extraMaxDeltaTFactor() const { return 1e300; }
     // Further lines logged after the interface Courant number.
     virtual void logAlphaCourantExtras() {}
+    // Called on every step of a refining mesh before the mesh update.
+    virtual void beforeMeshRefinement() {}
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).

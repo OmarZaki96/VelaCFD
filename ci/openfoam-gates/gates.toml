@@ -1470,7 +1470,7 @@ name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_v2412_validation.sh"
-estimate = 3
+estimate = 6
 
 [[gate]]
 name = "icoReactingMultiphase"
