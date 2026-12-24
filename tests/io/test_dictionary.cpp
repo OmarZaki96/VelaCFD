@@ -238,6 +238,15 @@ boundaryField
     CHECK(probe.get<std::string>("type") == "probes" && probe.get<std::string>("field") == "U");
     CHECK(probe.get<int>("interval") == 5 && probe.lookupStream("fields").size() == 4);
     CHECK(fn.subDict("Q").get<std::string>("type") == "Q" && fn.subDict("Q").get<std::string>("field") == "U");
+    // A relative "$<file>!<keyword>" in the template is from the template's
+    // directory (OpenFOAM 13 cylinder: forceCoeffsIncompressible's
+    // magUInf $../0/U!Uinlet).
+    std::filesystem::create_directories(tmp / "case/0");
+    writeText(tmp / "case/0/Uref", "Uinlet 3;\n");
+    writeText(tmp / "case/system/myForce", "myForce { type probes; magUInf $../0/Uref!Uinlet; }\n");
+    writeText(tmp / "case/system/funcs2", "functions\n{\n    #includeFunc myForce\n}\n");
+    CHECK(readDictionary(tmp / "case/system/funcs2", po).subDict("functions").subDict("myForce").get<int>("magUInf") ==
+          3);
     const Dictionary& bf = d.subDict("boundaryField");
     CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
     CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");

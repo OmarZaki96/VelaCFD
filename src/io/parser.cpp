@@ -1667,7 +1667,8 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
         std::string resolved;
-        Lexer sub(readFileContents(file, &resolved), resolved);
+        std::string content = readFileContents(file, &resolved);  // (before resolved is copied)
+        Lexer sub(std::move(content), resolved);
         FileHeader h;
         readHeader(sub, h);
         Dictionary other;
@@ -1966,7 +1967,8 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
         Parser p(opts_, depth_ + 1);
         if (!path.empty()) {
             std::string resolved;
-            Lexer sub(readFileContents(path, &resolved), resolved);
+            std::string content = readFileContents(path, &resolved);  // (before resolved is copied)
+            Lexer sub(std::move(content), resolved);
             FileHeader h;
             readHeader(sub, h);
             p.parseEntries(sub, file, fs::path(resolved).parent_path().string(), 0);
