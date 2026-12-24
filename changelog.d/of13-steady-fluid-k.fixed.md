@@ -1,0 +1,1 @@
+- OpenFOAM 13 steady `fluid` cases: the energy equation takes `fvc::div(phi, K)` of the K that the momentum predictor has just set, as OpenFOAM 13 does. Since the steady buoyant and multi-region forms it used the K of the previous pressure correction, so the temperature of aerofoilNACA0012Steady never changed. The foundationFluidRAS gate gains a steady channel case.

@@ -355,6 +355,9 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     void storeDivRhoU();
+    // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
+    // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
+    fv::volScalarField meshPressureWork13();
     // Compressible CorrectPhi: correctUphiBCs with rho, then
     // ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr) = divrhoU.
     void correctPhiAfterMotion() override;

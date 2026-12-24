@@ -1,0 +1,1 @@
+- `#include`, `#includeIfPresent` and `#sinclude` inside a value (OpenFOAM 13 engine2Valve2D: `times ( #include "$FOAM_CASE/constant/meshTimes" );`) put the file's tokens in place, as OpenFOAM does; they were refused as an unexpected directive.

@@ -643,7 +643,7 @@ void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = activ
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
-           t == "processorCyclic";
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -662,6 +662,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedFilmPressure (OpenFOAM Foundation film regions)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
+            "movingMappedWallVelocity (OpenFOAM Foundation foamMultiRun)",
             "rotatingWallVelocity",
             "translatingWallVelocity",
             "fixedShearStress",
@@ -848,6 +849,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
+    // OpenFOAM 13's nonConformalError patches: no faces here (the uncovered
+    // area stays on the original patch). A zero gradient condition, as
+    // OpenFOAM 13's: it does not fix the level of a pressure.
+    if (p.type == "nonConformalError") {
+        spec.type = "nonConformalError";
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
+    }
     if (p.type == "wedge") {
         if constexpr (std::is_same_v<T, SymmTensorGrad>) {
             // Gradients of symmTensors (linearUpwind on a stress) are only read on
@@ -935,6 +943,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "fixedValue" || t == "movingWallVelocity") {
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+    }
+    // OpenFOAM 13 movingMappedWallVelocity: a fixed value the moving-mesh
+    // solver sets from the neighbour region's wall motion.
+    if (t == "movingMappedWallVelocity") {
+        if constexpr (FieldTraits<T>::nComponents != 3) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+        }
     }
     if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     if (t == "uniformFixedValue") {

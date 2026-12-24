@@ -145,6 +145,14 @@ public:
     label coupledFace(label patchi, label i) const {
         return nPolyInternalFaces() + couplings_.patchGhostStart[patchi] + i;
     }
+    // Faces of patch `patchi` as its face fields are written: the patch
+    // size, or the stitched faces of an OpenFOAM 13 nonConformalCyclic
+    // patch (which has no poly faces).
+    label writtenPatchSize(label patchi) const {
+        if (!couplings_.stitchedPatchSize.empty() && couplings_.stitchedPatchSize[patchi] >= 0)
+            return couplings_.stitchedPatchSize[patchi];
+        return patches_[patchi].size;
+    }
     // Host copy of the geometry in this face numbering (cell arrays without
     // ghosts), kept for I/O, diagnostics and tests.
     // (A moving mesh's geometry is computed on the device; this copy comes

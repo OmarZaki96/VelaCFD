@@ -1,0 +1,1 @@
+- OpenFOAM 13 `correctMeshPhi yes` on moving non-conformal couples in `incompressibleFluid`: the mesh flux of the cells at the couples is corrected after each stitch (the `MeshPhi` solve and the sweep back onto the coupled faces), as OpenFOAM 13 does. Serial runs; the gate `foundationNonConformal` gains a rotating case with a non-concentric rotor interface.

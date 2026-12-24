@@ -20,6 +20,12 @@
 # leaves out (the wall pressure there before the first corrector differs).
 # Must-fail control: `cycle` -> `repeat` (no swap at 2 ms).
 #
+# Case "fluid": the same cone in the compressible `fluid` solver (perfect
+# gas at 1e5 Pa, the cone wall heated to 320 K), compared after the first
+# swap (U p T rho at 1.5 ms, 1e-9): the swap maps e, psi, mu and alpha as
+# fields and rebuilds rhoUf from rho*U, as OpenFOAM 13 does. Must-fail
+# control: cone wall 320 K -> 321 K.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (OpenFOAM 13 runs on VelaCFD's blockMesh output).
 #
@@ -182,6 +188,50 @@ prepare() {  # dir: VelaCFD's meshes (the start mesh and the stored ones)
     done
 }
 
+toFluid() {  # dir [wall temperature]: the compressible `fluid` variant
+    python3 - "$1" "${2:-320}" <<'PYEOF'
+import sys
+
+case, tw = sys.argv[1], sys.argv[2]
+
+
+def sub(path, old, new):
+    with open(case + "/" + path) as f:
+        s = f.read()
+    assert old in s, (path, old)
+    with open(case + "/" + path, "w") as f:
+        f.write(s.replace(old, new))
+
+
+sub("system/controlDict", "solver incompressibleFluid;", "solver fluid;")
+with open(case + "/constant/physicalProperties", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class dictionary; object physicalProperties; }\n"
+            "thermoType { type hePsiThermo; mixture pureMixture; transport const; thermo hConst; "
+            "equationOfState perfectGas; specie specie; energy sensibleInternalEnergy; }\n"
+            "mixture { specie { molWeight 28.9; } thermodynamics { Cp 1007; Hf 0; } "
+            "transport { mu 1.8e-05; Pr 0.7; } }\n")
+with open(case + "/0/p") as f:
+    t = f.read()
+t = t.replace("object p;", "object T;").replace("[0 2 -2 0 0 0 0]", "[0 0 0 1 0 0 0]")
+t = t.replace("uniform 0;\nboundaryField", "uniform 300;\nboundaryField")
+t = t.replace("type totalPressure; p0 uniform 0;", "type inletOutlet; inletValue uniform 300; value uniform 300;")
+t = t.replace("movingWall { type zeroGradient; }", "movingWall { type fixedValue; value uniform %s; }" % tw)
+with open(case + "/0/T", "w") as f:
+    f.write(t)
+sub("0/p", "[0 2 -2 0 0 0 0]", "[1 -1 -2 0 0 0 0]")
+sub("0/p", "internalField uniform 0;", "internalField uniform 1e5;")
+sub("0/p", "p0 uniform 0;", "p0 uniform 1e5;")
+sub("system/fvSchemes", "div((nuEff*dev2(T(grad(U))))) Gauss linear;",
+    "div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; div(phi,e) Gauss linearUpwind grad(e); "
+    "div(phi,K) Gauss linear; div(phi,(p|rho)) Gauss linear;")
+sub("system/fvSolution", '"U(Final)?"', '"(U|e)(Final)?"')
+sub("system/fvSolution", "solvers\n{", 'solvers\n{\n    "rho.*" { solver diagonal; }')
+PYEOF
+}
+
+FLUID_T=0.0015
+FLUID_FIELDS="U p T rho"
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" cycle
@@ -192,6 +242,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in $FIELDS; do gzip -9 -n -c "$WORK/ref/$t/$f" > "$REF/$t/$f.gz"; done
     done
     grep "^Mapping to mesh time" "$WORK/ref/log.foamRun" > "$REF/swaps.txt"
+    setUp "$WORK/reffluid" cycle
+    toFluid "$WORK/reffluid"
+    prepare "$WORK/reffluid"
+    (cd "$WORK/reffluid" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fluid)"; exit 1; }
+    mkdir -p "$REF/fluid/$FLUID_T"
+    for f in $FLUID_FIELDS; do gzip -9 -n -c "$WORK/reffluid/$FLUID_T/$f" > "$REF/fluid/$FLUID_T/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -235,6 +291,30 @@ if compareAll "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the backward swaps"; fail=1
 else
     echo "PASS must-fail control (cycle -> repeat)"
+fi
+
+mkdir -p "$WORK/reference/fluid/$FLUID_T"
+for f in $FLUID_FIELDS; do gunzip -c "$REF/fluid/$FLUID_T/$f.gz" > "$WORK/reference/fluid/$FLUID_T/$f"; done
+for v in fluid fluidControl; do
+    setUp "$WORK/$v" cycle
+    if [ "$v" = fluid ]; then toFluid "$WORK/$v"; else toFluid "$WORK/$v" 321; fi
+    prepare "$WORK/$v"
+    sed -i "s/^endTime .*/endTime $FLUID_T;/" "$WORK/$v/system/controlDict"
+    (cd "$WORK/$v" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$WORK/$v/log.vela"; exit 1; }
+done
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$WORK/fluid/$FLUID_T" "$WORK/reference/fluid/$FLUID_T" "$TIGHT" $FLUID_FIELDS; then
+    echo "PASS meshToMesh moving cone (fluid)"
+else
+    echo "FAIL meshToMesh moving cone (fluid)"; fail=1
+fi
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$WORK/fluidControl/$FLUID_T" "$WORK/reference/fluid/$FLUID_T" "$TIGHT" $FLUID_FIELDS \
+    > "$WORK/fluidControl/compare.log" 2>&1; then
+    cat "$WORK/fluidControl/compare.log"
+    echo "must-fail control PASSED: the fluid comparison cannot see the wall temperature"; fail=1
+else
+    echo "PASS must-fail control (fluid, wall 320 K -> 321 K)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation meshToMesh validation: PASS" ||

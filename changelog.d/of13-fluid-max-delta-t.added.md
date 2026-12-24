@@ -1,0 +1,1 @@
+- OpenFOAM 13's `fluidMaxDeltaT` function object (XiFluid/engine2Valve2D): the adjustable time step is limited by maxCo and maxDeltaT given as Function1s of (crank-angle) time; the time steps match OpenFOAM 13's (gate `foundationMultiValveEngine` case "maxDeltaT").

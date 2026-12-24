@@ -1449,6 +1449,9 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         const fv::PatchField<T>& pf = f.patchField(i);
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || !d.patches[i].hasValue) continue;
         const std::vector<double> v = d.patchValues(static_cast<std::size_t>(i), static_cast<std::size_t>(pf.size()));
+        // A patch the new mesh's stitch filled (a nonConformalError patch,
+        // stored with no faces) keeps the values the stitch gave it.
+        if (v.size() < static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1 : 3)) continue;
         for (label k = 0; k < pf.size(); ++k) {
             if constexpr (std::is_same_v<T, scalar>) {
                 b[pf.boundaryStart() + k] = static_cast<scalar>(v[k]);
@@ -1541,7 +1544,8 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         }
     }
     restoreOldTimeLevels(st->oldTimeLevels);
-    if (st->meshToMesh && Uf_.size() == ctx_->view().m.nFaces) {
+    // (A compressible solver made rhoUf from the mapped rhoU.)
+    if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
         // (its mapped boundary values).
         const fv::FvView v = ctx_->view();
