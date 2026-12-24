@@ -844,14 +844,26 @@ along `direction`). OpenFOAM 13's `pressureInletOutletVelocity`
 OpenFOAM 13. `CrankNicolson ocCoeff <Function1>` (a ramped off-centring
 coefficient) is evaluated at the current time. The wave and waveSubSurface
 tutorials match OpenFOAM 13 to 1e-12 (gate of13Waves). The `waveForcing`
-fvModel (incompressibleVoF, static meshes, a fixed `lambda`) forces the
-liquid fraction and velocity toward the waves' level-set cell fraction and
-velocity, with the phase-fraction sources in the MULES step and
-`scale (ddt(rho) + div(rhoPhi))` in the momentum equation; the
-forcedUpstreamWave tutorial matches OpenFOAM 13 to 1e-12. Not implemented
-yet: `lambdaCoeff` (a forcing rate from the wave speed), waveForcing on
-moving meshes, `writeForceFields` and the `interfaceHeight` function
-object.
+fvModel (incompressibleVoF) forces the liquid fraction and velocity toward
+the waves' level-set cell fraction and velocity, with the phase-fraction
+sources in the MULES step and `scale (ddt(rho) + div(rhoPhi))` in the
+momentum equation; the forcedUpstreamWave tutorial matches OpenFOAM 13 to
+1e-12. `lambdaCoeff` (a forcing rate from the wave speed) and waveForcing
+on moving meshes follow OpenFOAM 13 too (gate of13FloatingBody).
+`writeForceFields` (waveForcing, isotropicDamping and verticalDamping)
+writes `<type>:scale` and `<type>:forceCoeff` once, in the start time
+directory, as OpenFOAM 13 does.
+
+The `interfaceHeight` function object follows OpenFOAM 13 (serial runs):
+at each location, a lineCellFace set along gravity through the whole mesh
+(from `location + gHat |bounds|` to `location - gHat |bounds|`), and the
+trapezoidal integral of alpha along it (`interpolationScheme` cellPoint,
+the default, or cell) gives the interface height above the boundary and
+above the location (`liquid false` integrates `1 - alpha`).
+`postProcessing/<name>/<start time>/height.dat` and `position.dat` are
+written at the start and at every write, in OpenFOAM 13's layout (gate
+foundationInterfaceHeight; the wave tutorial's files are identical to
+OpenFOAM 13's at the first writes).
 
 ### incompressibleVoF tutorials (OpenFOAM 13)
 

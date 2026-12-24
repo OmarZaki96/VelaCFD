@@ -987,6 +987,31 @@ private:
     std::vector<Set> sets_;
 };
 
+// interfaceHeight in OpenFOAM 13's form: at each location, a lineCellFace
+// set along gravity through the whole mesh; the integral of alpha
+// (cellPoint by default) along it gives the interface height above the
+// boundary (hB) and above the location (hL), and the interface position.
+// postProcessing/<name>/<start>/height.dat and position.dat, written at the
+// start and at every write.
+class InterfaceHeightOF13 : public FunctionObject {
+public:
+    InterfaceHeightOF13(Host& host, std::string name, const io::Dictionary& dict);
+    ~InterfaceHeightOF13() override;
+    std::string type() const override { return "interfaceHeight"; }
+    void execute() override {}
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    struct Cache;
+    std::string alpha_, interp_;
+    bool liquid_ = true;
+    std::vector<Vec3> locations_;
+    Vec3 g_{};
+    std::unique_ptr<DatFile> height_, position_;
+    std::unique_ptr<Cache> cache_;
+};
+
 // streamlines in OpenFOAM 13's form: particles seeded on a set are tracked
 // forward and/or backward through the tetrahedral decomposition along the
 // cellPoint-interpolated velocity, sampling the fields at every step, and
