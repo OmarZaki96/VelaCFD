@@ -27,6 +27,8 @@
 #     EulerImplicit run checks to round-off.
 #   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
+#   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
+#     radiation fvModel, 3 steps, to 1e-9 (G compared too).
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -46,6 +48,7 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_CHEMISTRY13_TOL:-1e-9}
 ODE_TOL=${VELA_CHEMISTRY13_ODE_TOL:-1e-4}
 NAMES="U p T H2 O2 H O OH HO2 H2O H2O2"
+namesOf() { if [ "$1" = radiation ]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -187,6 +190,25 @@ EOF
         { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     fi
+    if [ "${6:-}" = radiation ]; then
+        # P1 radiation through OpenFOAM 13's radiation fvModel (a case
+        # without the fvModel does not radiate, whatever radiationProperties
+        # says).
+        { header dictionary fvModels; echo 'radiation { type radiation; libs ("libradiationModels.so"); }'
+        } > "$c/constant/fvModels"
+        { header dictionary radiationProperties
+          echo 'radiationModel P1;'
+          echo 'solverFreq 1;'
+          echo 'absorptionEmissionModel constant;'
+          echo 'constantCoeffs { absorptivity 0.5; emissivity 0.5; E 0; }'
+          echo 'scatterModel none;'
+          echo 'sootModel none;'
+        } > "$c/constant/radiationProperties"
+        local g='type MarshakRadiation; T T; emissivityMode lookup; emissivity uniform 1; value uniform 0;'
+        scalarField "$c" G 0 "$g" "$g" "$g" '[1 0 -3 0 0 0 0]'
+        sed -i 's/^    "p(Final)?".*/&\n    "G(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }/' \
+            "$c/system/fvSolution"
+    fi
     species "$c" H2 0.02 0.1 0
     species "$c" O2 0.22 0 0.23
     species "$c" N2 0.76 0.9 0.77
@@ -204,7 +226,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -213,7 +235,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setUp "$WORK/ref-$name" "$solver" "$end" "$steps" "" "$mode"
         (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed"; exit 1; }
-        for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$name/$end/$f" > "$DATA/$name/$f.gz"; done
+        for f in $(namesOf "$name"); do gzip -9 -n -c "$WORK/ref-$name/$end/$f" > "$DATA/$name/$f.gz"; done
     done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
@@ -227,7 +249,7 @@ runVela() {  # dir
 reference() {  # name end -> dir
     local r="$WORK/reference/$1/$2"
     rm -rf "$WORK/reference/$1"; mkdir -p "$r"
-    for f in $NAMES; do gunzip -c "$DATA/$1/$f.gz" > "$r/$f"; done
+    for f in $(namesOf "$1"); do gunzip -c "$DATA/$1/$f.gz" > "$r/$f"; done
     echo "$r"
 }
 
@@ -276,7 +298,7 @@ PY
     fi
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$WORK/$name/$end" "$r" "$tol" $NAMES; then
+    if python3 "$FIELDS" "$WORK/$name/$end" "$r" "$tol" $(namesOf "$name"); then
         echo "PASS $name"
     else
         echo "FAIL $name"; fail=1

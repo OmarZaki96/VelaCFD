@@ -477,6 +477,13 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
         const std::string t = pf.type();
         if (t != "MarshakRadiation" && t != "MarshakRadiationFixedTemperature") continue;
         const std::string& pname = patches[static_cast<std::size_t>(i)].name;
+        // The wall temperature's field name (OpenFOAM 13 and v2412 read it,
+        // default T; v1912 always takes T).
+        if (const io::Entry* te = Gdata_.patches[static_cast<std::size_t>(i)].dict.findEntry("T")) {
+            te->markUsed();
+            const std::string tn = Gdata_.patches[static_cast<std::size_t>(i)].dict.get<std::string>("T");
+            if (tn != "T") io::refuse("radiation", "G, patch " + pname + ": " + t + " T " + tn + " (T is supported)");
+        }
         Wall w;
         w.patch = i;
         const io::Dictionary* pd =
