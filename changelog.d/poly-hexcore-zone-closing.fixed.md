@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: an open zone surface ending on walls (membrane) no longer leaks between its two sides, and a closed zone's faces are exactly the surface's (no slivers off it on cube planes).

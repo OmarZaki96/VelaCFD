@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "tri_surface_io.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -25,7 +26,9 @@ struct SurfaceOverride {
 // The mesh that `vela polyHexcoreMesh` writes for `dict` (a
 // polyHexcoreMeshDict), with geometries named in `surfaces` taken from
 // there. Box sides of the same name are one patch.
+// `zones`: where the cellZones and faceZones of zone surfaces go (none
+// without zone surfaces); may be null.
 PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& dict,
-                              const std::map<std::string, SurfaceOverride>* surfaces);
+                              const std::map<std::string, SurfaceOverride>* surfaces, io::MeshExtras* zones = nullptr);
 
 }  // namespace vela::utilities
