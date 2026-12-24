@@ -134,6 +134,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
                       d.layerChanges = movingMesh;
+                      // OpenFOAM 13 compressibleVoF: fvMeshStitcher at each move.
+                      d.stitchMovingCouples = movingMesh;
                       return d;
                   }()),
       dym_(movingMesh) {
@@ -1966,6 +1968,9 @@ void CompressibleInterSolver::boundPressure() {
     // min)) pos0(-p), min) per cell, and max(p_b, p_P pos0(-p_b), min) on
     // the boundary faces (forced, ==).
     fv::volScalarField& p = *pStatic_;
+    // The coupled faces' neighbour values (patchNeighbourField) are this
+    // solve's: the ghosts are refreshed first.
+    if (p.context().nGhosts() > 0) p.updateGhosts();
     const fv::FvView v = p.context().view();
     const label nc = v.m.nCells, nb = v.nActiveBoundaryFaces;
     scalar* pi = p.internal().data();

@@ -214,6 +214,8 @@ protected:
         bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
+        // OpenFOAM 13 non-conformal couples are stitched again at each move.
+        bool stitchMovingCouples = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};

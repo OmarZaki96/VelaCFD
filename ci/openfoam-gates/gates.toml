@@ -885,6 +885,13 @@ script = "tests/multiphase/foundation_compressible_vof_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationBallValve"
+title = "OpenFOAM 13 compressibleVoF ballValve (moving non-conformal couples, cavitation) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_ball_valve_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationVoFCavitation"
 title = "OpenFOAM 13 incompressibleVoF VoFCavitation cases against stored OpenFOAM 13 results"
 shard = "multiphase-a"

@@ -1089,7 +1089,8 @@ void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& 
     // topology changer (meshToMesh) runs: then preSolve stores rhoU = rho*U
     // every step and rhoUf is the interpolate of it.
     std::unique_ptr<fv::volVectorField> rhoU;
-    if (compressible_) {
+    // (compressibleVoF keeps the velocity Uf: re-interpolated from U.)
+    if (momentumUf_) {
         const fv::volScalarField* rho = meshToMesh_ ? ctx_->registry().scalarField("rho") : nullptr;
         if (!rho) return;
         rhoU = std::make_unique<fv::volVectorField>(*ctx_, "rhoU", Vec3{}, "calculated");

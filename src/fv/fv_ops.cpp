@@ -931,7 +931,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // tr(vf) by default (limitFuncs::magSqr).
         auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
         magSqrField(vf, l);
-        const auto g = fvc::grad(l, gs);
+        // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
+        // itself: the scheme of grad(magSqr(U)) (the default, usually), not
+        // grad(U)'s.
+        const FvSchemes* sc = ctx.registry().schemes();
+        const auto g = fvc::grad(l, sc ? sc->grad("grad(" + l.name() + ")") : gs);
         tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else {
         throw std::runtime_error("TVD schemes are implemented for scalar, vector and symmTensor fields");

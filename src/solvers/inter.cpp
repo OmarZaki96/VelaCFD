@@ -224,6 +224,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
           s.movingMesh = d.movingMesh;
           s.refiningMesh = d.refiningMesh;
           s.layerChanges = d.layerChanges;
+          s.stitchMovingCouples = d.stitchMovingCouples;
           s.region = d.region;
           return s;
       }()),
