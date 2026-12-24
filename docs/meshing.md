@@ -245,10 +245,40 @@ copy keeps the same patch, as snappyHexMesh does (opposite_walls' plates,
 the end of injectorPipe's air pipe inside the main pipe). A part whose free
 edges all lie on the domain's sides or on other surfaces (terrain, an inlet
 disc meeting a pipe wall) still bounds the fluid, and so does a nearly
-closed body with a small gap in its triangulation (motorBike's parts). The
+closed body with a small gap in its triangulation (motorBike's parts, see
+below). A sheet joined to a body along edges shared by three or more
+triangles (cpuCabinet's fan shroud on the cabinet wall) is a part of its
+own here, so it becomes a baffle without the body. The
 area check counts a baffle's area once, as it may be wetted on one side
 only, and leaves out triangles lying on the domain's sides (a car's bottom
 on the ground is wetted by nothing).
+
+Surface repair (CAD exports): on reading, corners closer than 1e-6 of the
+surface's size are merged (float32 STL round-off, solids exported one by
+one), triangles that collapse are dropped, and a corner lying on another
+triangle's free edge (a T-junction, one side of a seam split finer) splits
+that edge, so the surface is watertight where it was meant to be. The log
+says how much was repaired.
+
+Holes in closed bodies: a free-edge loop inside the domain and on no other
+surface, whose rim triangles face roughly the way the loop does (at least
+0.3 on average: the hole continues the surface around it), is closed with
+a fan of triangles when the part's holes are short against its size
+(total length below the square root of its area). Without this the
+inside/outside test leaks through the hole and the whole body vanishes
+(sphere_gapClosure, motorBike_leakDetection's rider). Loops on the domain's
+sides or on another surface stay open (tyres cut flat on the ground), and
+so does the open end of a duct (walls along the loop's normal: a fan
+shroud). The log reports `Gaps closed: N holes`. Bigger holes make the part
+a baffle, wetted inside and out.
+
+Robustness check (2026-12-24): 37 surfaces that no tutorial meshes
+with poly-hexcore (v1912 and v2412 tutorial geometry such as NACA4412,
+bendJunction, cpuCabinet, rigidBodyHull, sphere_with_hole, plus a sphere
+with flipped, duplicated, inverted, unwelded, overlapping, cracked, holed
+and T-junction triangles): all mesh; the ones short of area are parts
+thinner than their cells (fsi-bridge1's 1 cm girder plates, the hull's
+propeller at the hull's cell size), which the area warning names.
 
 Thin sheets: a zero-thickness part given as a surface and its reversed
 copy (coincident triangles with opposite normals, as motorBike's fairing,

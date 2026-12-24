@@ -83,6 +83,228 @@ const io::Dictionary* findMatching(const io::Dictionary* d, const std::string& k
     return nullptr;
 }
 
+// Surface repair for CAD exports: corners closer than tol (1e-6 of the
+// surface's size: float32 STL round-off, solids exported one by one) are
+// merged, triangles that collapse are dropped, and a corner lying on another
+// triangle's free edge (a T-junction where one side of a seam was split
+// finer) splits that edge. The surface is then watertight where it was only
+// meant to be. Returns {points merged, triangles dropped, edges split}.
+std::array<std::size_t, 3> repairSurface(TriSurfaceData& s) {
+    std::array<std::size_t, 3> stats{0, 0, 0};
+    if (s.points.empty()) return stats;
+    std::array<double, 3> lo = s.points[0], hi = s.points[0];
+    for (const auto& p : s.points)
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], p[k]);
+            hi[k] = std::max(hi[k], p[k]);
+        }
+    double diag = 0;
+    for (int k = 0; k < 3; ++k) diag += (hi[k] - lo[k]) * (hi[k] - lo[k]);
+    const double tol = 1e-6 * std::sqrt(diag);
+    if (!(tol > 0)) return stats;
+    using Key = std::array<long long, 3>;
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const {
+            return static_cast<std::size_t>(k[0] * 73856093LL ^ k[1] * 19349663LL ^ k[2] * 83492791LL);
+        }
+    };
+    auto keyOf = [&](const std::array<double, 3>& p) {
+        return Key{static_cast<long long>(std::floor((p[0] - lo[0]) / tol)),
+                   static_cast<long long>(std::floor((p[1] - lo[1]) / tol)),
+                   static_cast<long long>(std::floor((p[2] - lo[2]) / tol))};
+    };
+    auto dist2 = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        double d = 0;
+        for (int k = 0; k < 3; ++k) d += (a[k] - b[k]) * (a[k] - b[k]);
+        return d;
+    };
+    // Merge: each point to the first earlier point within tol (in point order).
+    std::vector<int> rep(s.points.size());
+    {
+        std::unordered_map<Key, std::vector<int>, KeyHash> grid;
+        for (std::size_t i = 0; i < s.points.size(); ++i) {
+            const Key c = keyOf(s.points[i]);
+            int found = -1;
+            for (long long dx = -1; dx <= 1 && found < 0; ++dx)
+                for (long long dy = -1; dy <= 1 && found < 0; ++dy)
+                    for (long long dz = -1; dz <= 1 && found < 0; ++dz) {
+                        const auto it = grid.find(Key{c[0] + dx, c[1] + dy, c[2] + dz});
+                        if (it == grid.end()) continue;
+                        for (int j : it->second)
+                            if (dist2(s.points[i], s.points[static_cast<std::size_t>(j)]) <= tol * tol &&
+                                (found < 0 || j < found))
+                                found = j;
+                    }
+            if (found >= 0 && s.points[static_cast<std::size_t>(found)] != s.points[i]) ++stats[0];
+            if (found >= 0) {
+                rep[i] = found;
+            } else {
+                rep[i] = static_cast<int>(i);
+                grid[c].push_back(static_cast<int>(i));
+            }
+        }
+    }
+    std::vector<std::array<int, 3>> faces;
+    std::vector<int> region;
+    for (std::size_t f = 0; f < s.faces.size(); ++f) {
+        std::array<int, 3> t;
+        for (int k = 0; k < 3; ++k)
+            t[static_cast<std::size_t>(k)] = rep[static_cast<std::size_t>(s.faces[f][static_cast<std::size_t>(k)])];
+        if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) {
+            ++stats[1];
+            continue;
+        }
+        faces.push_back(t);
+        region.push_back(f < s.region.size() ? s.region[f] : 0);
+    }
+    // T-junctions: corners of free edges lying inside another free edge.
+    for (int pass = 0; pass < 4; ++pass) {
+        std::map<std::pair<int, int>, std::vector<std::size_t>> edges;
+        for (std::size_t f = 0; f < faces.size(); ++f)
+            for (int k = 0; k < 3; ++k) {
+                const int a = faces[f][static_cast<std::size_t>(k)],
+                          b = faces[f][static_cast<std::size_t>((k + 1) % 3)];
+                edges[std::minmax(a, b)].push_back(f);
+            }
+        std::unordered_map<Key, std::vector<int>, KeyHash> freeCorners;
+        std::vector<std::pair<int, int>> freeEdges;
+        double maxLen = 0;
+        for (const auto& [e, fs] : edges) {
+            if (fs.size() != 1) continue;
+            freeEdges.push_back(e);
+            maxLen = std::max(maxLen, std::sqrt(dist2(s.points[static_cast<std::size_t>(e.first)],
+                                                      s.points[static_cast<std::size_t>(e.second)])));
+        }
+        if (freeEdges.empty()) break;
+        // Corners binned at the longest free edge's length / 4 (bounded).
+        const double cell = std::max(tol, std::min(maxLen, std::sqrt(diag)) / 4);
+        auto cKey = [&](const std::array<double, 3>& p) {
+            return Key{static_cast<long long>(std::floor((p[0] - lo[0]) / cell)),
+                       static_cast<long long>(std::floor((p[1] - lo[1]) / cell)),
+                       static_cast<long long>(std::floor((p[2] - lo[2]) / cell))};
+        };
+        {
+            std::set<int> seen;
+            for (const auto& e : freeEdges)
+                for (int v : {e.first, e.second})
+                    if (seen.insert(v).second) freeCorners[cKey(s.points[static_cast<std::size_t>(v)])].push_back(v);
+        }
+        std::map<std::size_t, std::vector<std::pair<int, std::vector<int>>>> splits;  // face -> (edge start, corners)
+        for (const auto& e : freeEdges) {
+            const auto& A = s.points[static_cast<std::size_t>(e.first)];
+            const auto& B = s.points[static_cast<std::size_t>(e.second)];
+            std::array<double, 3> d;
+            for (int k = 0; k < 3; ++k)
+                d[static_cast<std::size_t>(k)] = B[static_cast<std::size_t>(k)] - A[static_cast<std::size_t>(k)];
+            const double L2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (!(L2 > 0)) continue;
+            Key klo = cKey(A), khi = cKey(B);
+            for (int k = 0; k < 3; ++k)
+                if (klo[static_cast<std::size_t>(k)] > khi[static_cast<std::size_t>(k)])
+                    std::swap(klo[static_cast<std::size_t>(k)], khi[static_cast<std::size_t>(k)]);
+            std::vector<std::pair<double, int>> on;
+            for (long long x = klo[0] - 1; x <= khi[0] + 1; ++x)
+                for (long long y = klo[1] - 1; y <= khi[1] + 1; ++y)
+                    for (long long z = klo[2] - 1; z <= khi[2] + 1; ++z) {
+                        const auto it = freeCorners.find(Key{x, y, z});
+                        if (it == freeCorners.end()) continue;
+                        for (int v : it->second) {
+                            if (v == e.first || v == e.second) continue;
+                            const auto& P = s.points[static_cast<std::size_t>(v)];
+                            double t = 0;
+                            for (int k = 0; k < 3; ++k)
+                                t += (P[static_cast<std::size_t>(k)] - A[static_cast<std::size_t>(k)]) *
+                                     d[static_cast<std::size_t>(k)];
+                            t /= L2;
+                            if (t <= 1e-9 || t >= 1 - 1e-9) continue;
+                            std::array<double, 3> q;
+                            for (int k = 0; k < 3; ++k)
+                                q[static_cast<std::size_t>(k)] =
+                                    A[static_cast<std::size_t>(k)] + t * d[static_cast<std::size_t>(k)];
+                            if (dist2(P, q) <= tol * tol) on.emplace_back(t, v);
+                        }
+                    }
+            if (on.empty()) continue;
+            std::sort(on.begin(), on.end());
+            const std::size_t f = edges.at(e)[0];
+            // The edge as it runs in its face.
+            int start = e.first;
+            for (int k = 0; k < 3; ++k)
+                if (faces[f][static_cast<std::size_t>(k)] == e.second &&
+                    faces[f][static_cast<std::size_t>((k + 1) % 3)] == e.first)
+                    start = e.second;
+            std::vector<int> vs;
+            for (const auto& [t, v] : on) vs.push_back(v);
+            if (start == e.second) std::reverse(vs.begin(), vs.end());
+            splits[f].emplace_back(start, vs);
+        }
+        if (splits.empty()) break;
+        std::vector<std::array<int, 3>> nf;
+        std::vector<int> nr;
+        for (std::size_t f = 0; f < faces.size(); ++f) {
+            const auto it = splits.find(f);
+            if (it == splits.end()) {
+                nf.push_back(faces[f]);
+                nr.push_back(region[f]);
+                continue;
+            }
+            // The face's corners with the split points inserted along its
+            // edges, fanned from its centre-most corner: a polygon whose
+            // corners all lie on the triangle, fanned from a corner with no
+            // inserted points next to it where there is one.
+            std::vector<int> poly;
+            for (int k = 0; k < 3; ++k) {
+                const int a = faces[f][static_cast<std::size_t>(k)];
+                poly.push_back(a);
+                for (const auto& [st, vs] : it->second)
+                    if (st == a) poly.insert(poly.end(), vs.begin(), vs.end());
+            }
+            // Fanned from the corner with no split on its two edges (all
+            // splits on the opposite edge), else from a new centre point.
+            std::size_t apex = poly.size();
+            {
+                std::size_t idx = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const int a = faces[f][static_cast<std::size_t>(k)];
+                    while (poly[idx] != a) ++idx;
+                    const int prev = faces[f][static_cast<std::size_t>((k + 2) % 3)];
+                    std::size_t score = 0;
+                    for (const auto& [st, vs] : it->second)
+                        if (st == a || st == prev) score += vs.size();
+                    if (score == 0) apex = idx;
+                }
+            }
+            const std::size_t n = poly.size();
+            if (apex < n) {
+                for (std::size_t j = 1; j + 1 < n; ++j) {
+                    nf.push_back({poly[apex], poly[(apex + j) % n], poly[(apex + j + 1) % n]});
+                    nr.push_back(region[f]);
+                }
+            } else {
+                std::array<double, 3> c{0, 0, 0};
+                for (int k = 0; k < 3; ++k)
+                    for (int q = 0; q < 3; ++q)
+                        c[static_cast<std::size_t>(q)] +=
+                            s.points[static_cast<std::size_t>(faces[f][static_cast<std::size_t>(k)])]
+                                    [static_cast<std::size_t>(q)] /
+                            3;
+                const int ci = static_cast<int>(s.points.size());
+                s.points.push_back(c);
+                for (std::size_t j = 0; j < n; ++j) {
+                    nf.push_back({poly[j], poly[(j + 1) % n], ci});
+                    nr.push_back(region[f]);
+                }
+            }
+            stats[2] += it->second.size();
+        }
+        faces.swap(nf);
+        region.swap(nr);
+    }
+    s.faces.swap(faces);
+    if (!s.region.empty()) s.region.swap(region);
+    return stats;
+}
+
 // Analytic geometry as a triangulation whose edges are at most `edge`
 // long (curved shapes) or exact (boxes): sphere/searchableSphere, box/
 // searchableBox, cylinder/searchableCylinder, and
@@ -3719,6 +3941,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (ext == ".gz") ext = fs::path(file.stem()).extension().string();
                 for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 s = ext == ".obj" ? readObjSurface(raw, e->keyword(), kTool) : readStlSurface(raw, e->keyword(), kTool);
+                const auto fixed = repairSurface(s);
+                if (fixed[0] + fixed[1] + fixed[2])
+                    std::cout << "Surface " << e->keyword() << " repaired: " << fixed[0]
+                              << " corners merged (closer than 1e-6 of its size), " << fixed[1]
+                              << " collapsed triangles dropped, " << fixed[2] << " T-junction edges split\n";
             }
             const std::size_t nRegions = std::max<std::size_t>(1, s.regionNames.size());
             std::vector<int> regionPatch(nRegions);
@@ -3854,6 +4081,190 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             const D3 n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
             surfaceArea0.emplace_back(c, 0.5 * std::sqrt(dot(n, n)));
             surfaceArea0Patch.push_back(t.patch);
+        }
+        // Gaps in closed bodies: a surface part (triangles joined by shared
+        // edges) whose free edges are short against its size (a missing
+        // triangle, a crack between two solids of one STL) is a closed body
+        // with a hole in its triangulation. Its free edges, where they form
+        // loops away from other surfaces and the domain's box, are closed
+        // with fans, so the body counts as closed (else the inside/outside
+        // parity leaks through the hole and the body vanishes). Filler
+        // triangles are not in the area check.
+        if (!background && domD.found("min") && domD.found("max")) {
+            const D3 bl = getPoint(domD, "min"), bh = getPoint(domD, "max");
+            double ext = 0;
+            for (int k = 0; k < 3; ++k) ext = std::max(ext, bh[k] - bl[k]);
+            const double touch = 1e-4 * ext;
+            std::map<int, std::vector<std::size_t>> bySurface;
+            for (std::size_t t = 0; t < tris.size(); ++t)
+                if (tris[t].surface >= 0 && !tris[t].zone) bySurface[tris[t].surface].push_back(t);
+            D3 glo{1e300, 1e300, 1e300}, ghi{-1e300, -1e300, -1e300};
+            for (const Triangle& t : tris)
+                for (int k = 0; k < 3; ++k) {
+                    glo[k] = std::min(glo[k], t.lo[k]);
+                    ghi[k] = std::max(ghi[k], t.hi[k]);
+                }
+            std::unique_ptr<TriangleGrid> allGrid;
+            const std::size_t nTris0 = tris.size();
+            std::size_t nLoops = 0, nParts = 0;
+            for (const auto& bs : bySurface) {
+                const int sid = bs.first;
+                const std::vector<std::size_t>& ts = bs.second;
+                // Edges as they appear in their triangles (a -> b).
+                std::map<std::pair<D3, D3>, std::vector<std::size_t>> edges;  // sorted key -> triangles (local)
+                for (std::size_t i = 0; i < ts.size(); ++i)
+                    for (int k = 0; k < 3; ++k)
+                        edges[std::minmax(tris[ts[i]].p[k], tris[ts[i]].p[(k + 1) % 3])].push_back(i);
+                std::vector<std::size_t> parent(ts.size());
+                for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
+                auto root = [&](std::size_t i) {
+                    while (parent[i] != i) i = parent[i] = parent[parent[i]];
+                    return i;
+                };
+                for (const auto& [e, us] : edges)
+                    for (std::size_t j = 1; j < us.size(); ++j) parent[root(us[j])] = root(us[0]);
+                struct PartInfo {
+                    double area = 0;
+                    bool ok = true;
+                    std::vector<std::pair<D3, D3>> free;  // directed as in the triangle
+                    std::vector<std::size_t> owner;       // local triangle of each free edge
+                };
+                std::map<std::size_t, PartInfo> parts;
+                for (std::size_t i = 0; i < ts.size(); ++i) {
+                    const Triangle& t = tris[ts[i]];
+                    const D3 n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+                    parts[root(i)].area += 0.5 * std::sqrt(dot(n, n));
+                }
+                for (const auto& [e, us] : edges) {
+                    PartInfo& pi = parts[root(us[0])];
+                    // Edges on more than two triangles (solids of one STL
+                    // touching) do not bound a hole.
+                    if (us.size() != 1) continue;
+                    const Triangle& t = tris[ts[us[0]]];
+                    for (int k = 0; k < 3; ++k)
+                        if (std::pair<D3, D3>(std::minmax(t.p[k], t.p[(k + 1) % 3])) == e) {
+                            pi.free.emplace_back(t.p[k], t.p[(k + 1) % 3]);
+                            pi.owner.push_back(us[0]);
+                        }
+                }
+                for (auto& kv : parts) {
+                    const std::size_t r = kv.first;
+                    PartInfo& pi = kv.second;
+                    if (pi.free.empty()) continue;
+                    // Loops: one free edge out of and one into every corner.
+                    std::map<D3, std::size_t> out;
+                    std::map<D3, int> in;
+                    for (std::size_t j = 0; j < pi.free.size() && pi.ok; ++j) {
+                        if (!out.emplace(pi.free[j].first, j).second) pi.ok = false;
+                        if (++in[pi.free[j].second] > 1) pi.ok = false;
+                    }
+                    for (const auto& [q, j] : out)
+                        if (!in.count(q)) pi.ok = false;
+                    if (!pi.ok) continue;
+                    // A free edge on the domain's box or another surface is
+                    // closed by it (tyres cut flat on the ground, a pipe whose
+                    // ends are inlet discs).
+                    auto closedByOther = [&](std::size_t j) {
+                        const D3 m = mul(0.5, add(pi.free[j].first, pi.free[j].second));
+                        for (int k = 0; k < 3; ++k)
+                            if (m[k] <= bl[k] + touch || m[k] >= bh[k] - touch) return true;
+                        if (!allGrid) allGrid = std::make_unique<TriangleGrid>(tris, glo, ghi, ext / 64);
+                        std::vector<int> near;
+                        allGrid->query(sub(m, D3{touch, touch, touch}), add(m, D3{touch, touch, touch}), near);
+                        for (int u : near) {
+                            if (static_cast<std::size_t>(u) >= nTris0) continue;
+                            const Triangle& tr = tris[static_cast<std::size_t>(u)];
+                            if (tr.zone) continue;
+                            if (tr.surface == sid) {
+                                // Same surface: only another part counts.
+                                const auto it = std::lower_bound(ts.begin(), ts.end(), static_cast<std::size_t>(u));
+                                if (it != ts.end() && *it == static_cast<std::size_t>(u) &&
+                                    root(static_cast<std::size_t>(it - ts.begin())) == r)
+                                    continue;
+                            }
+                            const D3 d = sub(m, closestOnTriangle(m, tr.p[0], tr.p[1], tr.p[2]));
+                            if (dot(d, d) <= touch * touch) return true;
+                        }
+                        return false;
+                    };
+                    // Holes: loops with no edge closed by something else.
+                    // Loops partly closed by something else (a sheet ending
+                    // on a wall) leave the part alone.
+                    std::vector<std::vector<std::size_t>> holes;
+                    double holeLen = 0;
+                    {
+                        std::vector<char> used(pi.free.size(), 0);
+                        for (std::size_t j0 = 0; j0 < pi.free.size() && pi.ok; ++j0) {
+                            if (used[j0]) continue;
+                            std::vector<std::size_t> loop;
+                            for (std::size_t j = j0; !used[j]; j = out.at(pi.free[j].second)) {
+                                used[j] = 1;
+                                loop.push_back(j);
+                            }
+                            std::size_t nOther = 0;
+                            double len = 0;
+                            for (std::size_t j : loop) {
+                                nOther += closedByOther(j) ? 1 : 0;
+                                const D3 d = sub(pi.free[j].second, pi.free[j].first);
+                                len += std::sqrt(dot(d, d));
+                            }
+                            // A hole continues the surface around it: the
+                            // triangles on its rim face about the way the
+                            // loop does. The open end of a duct (a fan
+                            // shroud) has its walls along the loop's normal:
+                            // left open.
+                            D3 nl{0, 0, 0};
+                            for (std::size_t j : loop) nl = add(nl, cross(pi.free[j].first, pi.free[j].second));
+                            double along = 0;
+                            if (dot(nl, nl) > 0) {
+                                nl = mul(1.0 / std::sqrt(dot(nl, nl)), nl);
+                                for (std::size_t j : loop) {
+                                    const D3 d = sub(pi.free[j].second, pi.free[j].first);
+                                    along += std::sqrt(dot(d, d)) * std::abs(dot(nl, tris[ts[pi.owner[j]]].normal));
+                                }
+                            }
+                            const bool continues = along > 0.3 * len;
+                            if (nOther == 0 && continues) {
+                                holes.push_back(std::move(loop));
+                                holeLen += len;
+                            } else if (nOther != loop.size())
+                                pi.ok = false;
+                        }
+                    }
+                    if (!pi.ok || holes.empty() || !(holeLen < std::sqrt(pi.area))) continue;
+                    for (const std::vector<std::size_t>& loop : holes) {
+                        D3 c{0, 0, 0};
+                        for (std::size_t j : loop) c = add(c, pi.free[j].first);
+                        c = mul(1.0 / static_cast<double>(loop.size()), c);
+                        for (std::size_t j : loop) {
+                            Triangle t = tris[ts[pi.owner[j]]];
+                            // Reversed edge, so the filler faces the way its
+                            // neighbour does.
+                            t.p[0] = pi.free[j].second;
+                            t.p[1] = pi.free[j].first;
+                            t.p[2] = c;
+                            if (loop.size() == 3)
+                                t.p[2] = pi.free[loop[(std::find(loop.begin(), loop.end(), j) - loop.begin() + 2) % 3]]
+                                             .first;
+                            for (int q = 0; q < 3; ++q) {
+                                t.lo[q] = std::min({t.p[0][q], t.p[1][q], t.p[2][q]});
+                                t.hi[q] = std::max({t.p[0][q], t.p[1][q], t.p[2][q]});
+                            }
+                            const D3 nn = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+                            const double mag = std::sqrt(dot(nn, nn));
+                            if (mag <= 0) continue;
+                            t.normal = mul(1.0 / mag, nn);
+                            tris.push_back(t);
+                            if (loop.size() == 3) break;
+                        }
+                        ++nLoops;
+                    }
+                    ++nParts;
+                }
+            }
+            if (nLoops)
+                std::cout << "Gaps closed: " << nLoops << " holes in " << nParts
+                          << " closed parts (free edges shorter than the square root of the part's area)\n";
         }
         // Triangles inside another closed part (a blade's root inside the
         // hub it is pushed into) are wetted by nothing: left out of the
@@ -4323,8 +4734,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     while (parent[i] != i) i = parent[i] = parent[parent[i]];
                     return i;
                 };
+                // Joined across edges of two triangles only: a sheet joined
+                // to a body along an edge of three (a fan shroud on a
+                // cabinet wall) is a part of its own.
                 for (const auto& [e, us] : edges)
-                    for (std::size_t j = 1; j < us.size(); ++j) parent[root(us[j])] = root(us[0]);
+                    if (us.size() == 2) parent[root(us[1])] = root(us[0]);
                 // A free edge counts where it lies inside the domain and on no
                 // other surface (an inlet disc whose rim meets the pipe wall
                 // closes the fluid with it).
@@ -5060,6 +5474,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 std::vector<std::size_t> nbs;
                 std::vector<std::pair<int, D3>> lostHere;
                 std::vector<char> beside(tree.size(), 0);  // 1: beside a kept cube, 2: not
+                std::map<std::array<long long, 3>, bool> memo;
                 std::vector<double> areaHere(patchNames.size(), 0.0), lostAreaHere(patchNames.size(), 0.0);
 #pragma omp for schedule(dynamic, 256)
                 for (long long ti = 0; ti < nTris; ++ti) {
@@ -5087,6 +5502,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     const D3 nrm = cross(sub(tr.p[1], tr.p[0]), sub(tr.p[2], tr.p[0]));
                     const double wSample = 0.5 * std::sqrt(dot(nrm, nrm)) / (0.5 * n * (n + 1));
                     const auto pt = static_cast<std::size_t>(tr.patch);
+                    memo.clear();
                     for (int i = 0; i < n; ++i)
                         for (int j = 0; i + j < n; ++j) {
                             const double u = (i + 1.0 / 3.0) / n, v = (j + 1.0 / 3.0) / n;
@@ -5098,54 +5514,68 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                             const auto l = static_cast<std::size_t>(lq);
                             const int level = tree.leaves()[l].level;
                             if (level >= int(mesher::Octree::kMaxLevel)) continue;
-                            // Next to the fluid: an uncut kept cube beside it.
-                            if (beside[l] == 0) {
-                                bool fluid = false;
-                                for (int d = 0; d < 6 && !fluid; ++d) {
-                                    tree.neighbours(l, d, nbs);
-                                    for (std::size_t m : nbs) fluid = fluid || keep[m];
-                                }
-                                beside[l] = fluid ? 1 : 2;
+                            // Samples closer than a quarter cube on one
+                            // triangle (a long sliver's many) share one test.
+                            const std::array<long long, 3> cellKey{
+                                static_cast<long long>(std::floor((q[0] - tr.p[0][0]) / (0.25 * hTri))),
+                                static_cast<long long>(std::floor((q[1] - tr.p[0][1]) / (0.25 * hTri))),
+                                static_cast<long long>(std::floor((q[2] - tr.p[0][2]) / (0.25 * hTri)))};
+                            auto memoIt = memo.find(cellKey);
+                            if (memoIt == memo.end()) {
+                                const bool thinHere = [&]() {
+                                    // Next to the fluid: an uncut kept cube beside it.
+                                    if (beside[l] == 0) {
+                                        bool fluid = false;
+                                        for (int d = 0; d < 6 && !fluid; ++d) {
+                                            tree.neighbours(l, d, nbs);
+                                            for (std::size_t m : nbs) fluid = fluid || keep[m];
+                                        }
+                                        beside[l] = fluid ? 1 : 2;
+                                    }
+                                    if (beside[l] != 1) return false;
+                                    const double r = 0.5 * tree.cellSize(level);
+                                    const D3 lo{q[0] - r, q[1] - r, q[2] - r}, hi{q[0] + r, q[1] + r, q[2] + r};
+                                    wallGrid.query(lo, hi, near);
+                                    bool covered = false;
+                                    for (int w : near) {
+                                        const Triangle& wt = walls[static_cast<std::size_t>(w)];
+                                        const D3 c = closestOnTriangle(q, wt.p[0], wt.p[1], wt.p[2]);
+                                        if (dot(sub(c, q), sub(c, q)) <= r * r) {
+                                            covered = true;
+                                            break;
+                                        }
+                                    }
+                                    if (covered) return false;
+                                    // Thin only if another part of the surface faces
+                                    // it across, within a cube: a plate thinner than
+                                    // the cubes. A wall lost for another reason (a
+                                    // body filled with fluid through a leak) is not
+                                    // made finer.
+                                    const double h2 = 2 * r;
+                                    const D3 tlo2{q[0] - h2, q[1] - h2, q[2] - h2},
+                                        thi2{q[0] + h2, q[1] + h2, q[2] + h2};
+                                    gridPtr->query(tlo2, thi2, near);
+                                    const double mn = std::sqrt(dot(nrm, nrm));
+                                    bool thin = false;
+                                    for (int w : near) {
+                                        if (w == static_cast<int>(ti)) continue;
+                                        const Triangle& ot = tris[static_cast<std::size_t>(w)];
+                                        const D3 on = cross(sub(ot.p[1], ot.p[0]), sub(ot.p[2], ot.p[0]));
+                                        const double mo = std::sqrt(dot(on, on));
+                                        if (mo <= 0 || std::abs(dot(on, nrm)) < 0.5 * mo * mn) continue;
+                                        const D3 c = closestOnTriangle(q, ot.p[0], ot.p[1], ot.p[2]);
+                                        const D3 d = sub(c, q);
+                                        const double dd = dot(d, d);
+                                        if (dd > h2 * h2 || dd <= 0) continue;
+                                        if (std::abs(dot(d, nrm)) < 0.7 * std::sqrt(dd) * mn) continue;  // across it
+                                        thin = true;
+                                        break;
+                                    }
+                                    return thin;
+                                }();
+                                memoIt = memo.emplace(cellKey, thinHere).first;
                             }
-                            if (beside[l] != 1) continue;
-                            const double r = 0.5 * tree.cellSize(level);
-                            const D3 lo{q[0] - r, q[1] - r, q[2] - r}, hi{q[0] + r, q[1] + r, q[2] + r};
-                            wallGrid.query(lo, hi, near);
-                            bool covered = false;
-                            for (int w : near) {
-                                const Triangle& wt = walls[static_cast<std::size_t>(w)];
-                                const D3 c = closestOnTriangle(q, wt.p[0], wt.p[1], wt.p[2]);
-                                if (dot(sub(c, q), sub(c, q)) <= r * r) {
-                                    covered = true;
-                                    break;
-                                }
-                            }
-                            if (covered) continue;
-                            // Thin only if another part of the surface faces
-                            // it across, within a cube: a plate thinner than
-                            // the cubes. A wall lost for another reason (a
-                            // body filled with fluid through a leak) is not
-                            // made finer.
-                            const double h2 = 2 * r;
-                            const D3 tlo2{q[0] - h2, q[1] - h2, q[2] - h2}, thi2{q[0] + h2, q[1] + h2, q[2] + h2};
-                            gridPtr->query(tlo2, thi2, near);
-                            const double mn = std::sqrt(dot(nrm, nrm));
-                            bool thin = false;
-                            for (int w : near) {
-                                if (w == static_cast<int>(ti)) continue;
-                                const Triangle& ot = tris[static_cast<std::size_t>(w)];
-                                const D3 on = cross(sub(ot.p[1], ot.p[0]), sub(ot.p[2], ot.p[0]));
-                                const double mo = std::sqrt(dot(on, on));
-                                if (mo <= 0 || std::abs(dot(on, nrm)) < 0.5 * mo * mn) continue;
-                                const D3 c = closestOnTriangle(q, ot.p[0], ot.p[1], ot.p[2]);
-                                const D3 d = sub(c, q);
-                                const double dd = dot(d, d);
-                                if (dd > h2 * h2 || dd <= 0) continue;
-                                if (std::abs(dot(d, nrm)) < 0.7 * std::sqrt(dd) * mn) continue;  // across it
-                                thin = true;
-                                break;
-                            }
-                            if (!thin) continue;
+                            if (!memoIt->second) continue;
                             lostAreaHere[pt] += wSample;
                             lostHere.emplace_back(tr.patch, q);
                         }
