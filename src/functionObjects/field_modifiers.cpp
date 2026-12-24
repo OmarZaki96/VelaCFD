@@ -1008,13 +1008,17 @@ void regionBoundary(label nb, const char* wall, scalar* b) {
 
 DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    result_ = dict.getOrDefault<std::string>("result", name_);
+    // The default result name: the object's name in v1912, "regions" in
+    // v2412 (scopedName, without the name prefix unless useNamePrefix).
+    std::string def = name_;
+    if (io::v2412Dialect())
+        def = dict.getOrDefault<bool>("useNamePrefix", false) ? name_ + ":regions" : std::string("regions");
+    result_ = dict.getOrDefault<std::string>("result", def);
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
     field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
-    if (!host.turbulence().lesRegion(field_->internal().data())) {
-        throw std::runtime_error(dict.path() + ": DESModelRegions needs a DES model (found " +
-                                 host.turbulence().type() + ")");
-    }
+    // Without a DES model OpenFOAM keeps the field at 0, writes the file
+    // header and only logs at each execute.
+    noDes_ = !host.turbulence().lesRegion(field_->internal().data());
     // Wall faces (boundary-face flags) for the boundary values.
     const auto& pl = host.context().patches();
     const label nInt = host.context().nInternalFaces();
@@ -1026,9 +1030,24 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
     publish(*field_, &dims_);
     if (log_) host.log() << "DESModelRegions " << name_ << ":\n\n";
+    if (noDes_) writeHeader();
+}
+
+void DESModelRegions::writeHeader() {
+    DatFile& f = file("DESModelRegions");
+    if (headerWritten_) return;
+    f.header("DES model region coverage (% volume)");
+    f.columns({"LES", "RAS"});
+    headerWritten_ = true;
 }
 
 void DESModelRegions::execute() {
+    if (noDes_) {
+        if (log_)
+            host_.log() << "DESModelRegions " << name_
+                        << " execute:\n    No DES turbulence model found in database\n\n";
+        return;
+    }
     // As OpenFOAM v1912: the LES cells' share of the volume, in per cent.
     host_.turbulence().lesRegion(field_->internal().data());
     if (!host_.turbulence().lesRegionBoundary(field_->boundary().data()))
@@ -1051,12 +1070,8 @@ void DESModelRegions::execute() {
         host_.log() << "DESModelRegions " << name_ << " execute:\n    LES = " << host_.num(lesPct)
                     << " % (volume)\n    RAS = " << host_.num(rasPct) << " % (volume)\n\n";
     }
+    writeHeader();
     DatFile& f = file("DESModelRegions");
-    if (!headerWritten_) {
-        f.header("DES model region coverage (% volume)");
-        f.columns({"LES", "RAS"});
-        headerWritten_ = true;
-    }
     // The time as a number, unpadded (v1912).
     f.os() << f.fmt(host_.time());
     f << lesPct << rasPct;

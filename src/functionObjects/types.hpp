@@ -2493,6 +2493,8 @@ private:
     std::vector<scalar> volumes_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    bool noDes_ = false;  // no DES model: the field stays 0, execute only logs
+    void writeHeader();
 };
 
 // fluxSummary: positive, negative, net and absolute flux through faceZones,

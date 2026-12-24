@@ -22,6 +22,9 @@
 # blendingFactor(U) at every step. U, p, nuTilda, nut, fd and
 # blendingFactor(U) must agree within 1e-8 of their largest reference
 # value, and the fd patch values entry by entry.
+# DESModelRegions without a DES model (Smagorinsky): the regions field, the
+# file (header only) and the log line as v2412 writes them; control: the
+# v1912 banner (field named after the object).
 # Must-fail controls: shielding standard (the ZDES terms), and nutLim
 # written `10` (v2412 reads a whole number there as 0, so the GAM limiter
 # is off), must FAIL.
@@ -160,6 +163,19 @@ PY
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { cat "$c/log.blockMesh"; exit 1; }
 }
 
+# noDesCase dir banner: the case with Smagorinsky (no DES model), linear
+# convection and a DESModelRegions function object (default result name).
+noDesCase() {
+    makeCase "$1" ZDES2020 10.0
+    sed -i 's/LESModel SpalartAllmarasDDES/LESModel Smagorinsky/; s/SpalartAllmarasDDESCoeffs { shielding [A-Za-z0-9]*; }//' \
+        "$1/constant/turbulenceProperties"
+    sed -i 's/    turbulenceFields1 .*/    dmr { type DESModelRegions; libs (fieldFunctionObjects); writeControl writeTime; }/; /    blendingFactor1 /d' \
+        "$1/system/controlDict"
+    sed -i 's/div(phi,U) Gauss DEShybrid[^;]*;/div(phi,U) Gauss linear;/' "$1/system/fvSchemes"
+    [ "$2" = v1912 ] && sed -i 's/Version:  v2412/Version:  v1912/' "$1/system/controlDict"
+    return 0
+}
+
 FIELDS_LIST="U p nuTilda nut turbulenceProperties:fd blendingFactor(U)"
 TIMES="0.005 0.01 0.015"
 
@@ -173,6 +189,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         mkdir -p "$REF/$t"
         for f in $FIELDS_LIST; do gzip -9n -c "$WORK/ref/$t/$f" > "$REF/$t/$f.gz"; done
     done
+    noDesCase "$WORK/refnd" v2412
+    (cd "$WORK/refnd" && pimpleFoam > log.pimpleFoam 2>&1) || { tail -30 "$WORK/refnd/log.pimpleFoam"; exit 1; }
+    mkdir -p "$REF/noDES"
+    gzip -9n -c "$WORK/refnd/0.015/regions" > "$REF/noDES/regions.gz"
+    cp "$WORK/refnd/postProcessing/dmr/0/DESModelRegions.dat" "$REF/noDES/"
     echo "reference written to $REF"
     exit 0
 fi
@@ -225,5 +246,24 @@ for ctl in "standard 10.0:shielding standard" "ZDES2020 10:nutLim written 10, wh
         exit 1
     fi
     echo "  detected (as required)"
+done
+# DESModelRegions without a DES model: the field stays 0 (v2412 default
+# name "regions"), the file gets only its header, execute only logs.
+# Control: a v1912 banner names the field after the object (dmr).
+for ban in v2412 v1912; do
+    noDesCase "$WORK/nd$ban" $ban
+    (cd "$WORK/nd$ban" && "$BUILD/vela" -strict -case . > log.vela 2>&1) || { tail -30 "$WORK/nd$ban/log.vela"; exit 1; }
+    ok=1
+    cmp -s <(gunzip -c "$REF/noDES/regions.gz" | sed -n '/^dimensions/,$p') <(sed -n '/^dimensions/,$p' "$WORK/nd$ban/0.015/regions" 2>/dev/null) || ok=0
+    cmp -s "$REF/noDES/DESModelRegions.dat" "$WORK/nd$ban/postProcessing/dmr/0/DESModelRegions.dat" || ok=0
+    grep -q "No DES turbulence model found in database" "$WORK/nd$ban/log.vela" || ok=0
+    if [ $ban = v2412 ]; then
+        [ $ok = 1 ] || { echo "FAIL: zdes2412 (DESModelRegions without a DES model)"; exit 1; }
+        echo "== DESModelRegions without a DES model: regions field, file and log as v2412"
+    else
+        [ $ok = 0 ] || { echo "FAIL: the must-fail control (DESModelRegions, v1912 banner) passed"; exit 1; }
+        echo "== must-fail control (DESModelRegions result name, v1912 banner)"
+        echo "  detected (as required)"
+    fi
 done
 echo "PASS: zdes2412 (and its must-fail controls failed as they should)"
