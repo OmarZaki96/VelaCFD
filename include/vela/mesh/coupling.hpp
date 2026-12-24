@@ -50,11 +50,20 @@ struct Couplings {
     std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+    // Per donor, index into transforms (-1 for none), applied to the
+    // donor's value before the weighting; empty when no donor has one
+    // (OpenFOAM v2412 cyclicPeriodicAMI with a rotational periodic patch:
+    // values of rank > 0 interpolated in cylindrical coordinates).
+    std::vector<label> donorTransform;
 
     // cyclicACMI faces without overlap: their ghost is zero (one donor,
     // weight 0) but the matrix coefficient still goes on the owner's
     // diagonal (OpenFOAM's coupled internalCoeffs).
     std::vector<label> uncoveredGhosts;
+    // Ghosts whose donor weights are not normalised (OpenFOAM v2412
+    // cyclicPeriodicAMI: overlap area over face area): the face's whole
+    // coefficient still goes to the diagonal, shared by w / sum(w).
+    std::vector<label> rawWeightGhosts;
 
     // Per mesh patch, cyclicAMI only: the translation t of the point map
     // x -> R x + t taking the neighbour side's points onto this side (R the

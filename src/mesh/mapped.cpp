@@ -139,7 +139,8 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         PatchMapping& m = p.mapping;
         // Patches sampling another region (multi-region cases) are coupled
         // by the multi-region solver; they have no sample cells here.
-        if (!m.sampleRegion.empty() && m.sampleRegion != thisRegion) {
+        // (Likewise patches sampling another world, v2412 multiWorld.)
+        if ((!m.sampleRegion.empty() && m.sampleRegion != thisRegion) || !m.sampleWorld.empty()) {
             m.sampleCells.clear();
             continue;
         }

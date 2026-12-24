@@ -1,0 +1,26 @@
+<?xml version='1.0'?>
+<!-- amiA-src_constant -->
+<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>
+  <PolyData>
+    <Piece NumberOfPoints='15' NumberOfPolys='8'>
+      <Points>
+        <DataArray type='Float32' Name='Points' NumberOfComponents='3' format='binary'>
+tAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AACAPgAAAAAAAIA/AACAPgAAAD8AAIA/AAAAAAAAAD8AAIA/AAAAPwAAAAAAAIA/AAAAPwAAAD8AAIA/AABAPwAAAAAAAIA/AABAPwAAAD8AAIA/AACAPwAAAAAAAIA/AACAPwAAAD8AAIA/AACAPgAAgD8AAIA/AAAAAAAAgD8AAIA/AAAAPwAAgD8AAIA/AABAPwAAgD8AAIA/AACAPwAAgD8=
+        </DataArray>
+      </Points>
+      <Polys>
+        <DataArray type='Int32' Name='connectivity' format='binary'>
+AAIAAAAAAAAAAAAAAQAAAAIAAAADAAAAAQAAAAQAAAAFAAAAAgAAAAQAAAAGAAAABwAAAAUAAAAGAAAACAAAAAkAAAAHAAAAAwAAAAIAAAAKAAAACwAAAAIAAAAFAAAADAAAAAoAAAAFAAAABwAAAA0AAAAMAAAABwAAAAkAAAAOAAAADQAAAA==
+        </DataArray>
+        <DataArray type='Int32' Name='offsets' format='binary'>
+IAAAAAAAAAAEAAAACAAAAAwAAAAQAAAAFAAAABgAAAAcAAAAIAAAAA==
+        </DataArray>
+      </Polys>
+      <CellData>
+        <DataArray type='Float32' Name='weightsSum' format='binary'>
+IAAAAAAAAAAAAAAAexQuPwAAgD8AAIA/AAAAAHsULj8AAIA/AACAPw==
+        </DataArray>
+      </CellData>
+    </Piece>
+  </PolyData>
+</VTKFile>

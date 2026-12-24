@@ -1,2 +1,0 @@
-- reactingFoam accepts the `radiation` fvOption (OpenFOAM v1912's SandiaD_LTS tutorial): the radiation model's energy source is added to the energy equation. P1 now accepts `greyMeanAbsorptionEmission` (per-cell absorption from CO2/H2O-style species polynomials, emission `EhrrCoeff Qdot`). Validated against OpenFOAM v1912 to about 1e-11 by the new `radiationFvOption` gate.
-- fvOptions read the `libs` entry (VelaCFD has the implementations built in), so `-strict` no longer stops on it.

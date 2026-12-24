@@ -90,8 +90,11 @@ CompressibleMultiphaseInterSolver::CompressibleMultiphaseInterSolver(const std::
     readPhaseFractions();
     initCompressibleFields();
     updateViscosity();
-    createTurbulence();
+    // OpenFOAM 13's compressibleMultiphaseVoF does not validate its momentum
+    // transport model (the first step uses nut as read).
+    createTurbulence(nullptr, !of13_);
     createAlphat();
+    if (of13_) momentumSp_ = &contErr_;
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -103,7 +106,13 @@ CompressibleMultiphaseInterSolver::~CompressibleMultiphaseInterSolver() = defaul
 
 void CompressibleMultiphaseInterSolver::readThermo() {
     log_ << "Constructing multiphaseMixtureThermo\n\n";
-    const std::string file = case_.constantDir() + "/thermophysicalProperties";
+    // OpenFOAM 13 (compressibleMultiphaseVoF) keeps phases and sigmas in
+    // constant/phaseProperties and has no pMin.
+    const bool foundationLayout = io::foundationDialect() &&
+                                  !io::fileExists(case_.constantDir() + "/thermophysicalProperties") &&
+                                  io::fileExists(case_.constantDir() + "/phaseProperties");
+    const std::string file =
+        case_.constantDir() + (foundationLayout ? "/phaseProperties" : "/thermophysicalProperties");
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(file, case_.parseOptions());
@@ -115,7 +124,8 @@ void CompressibleMultiphaseInterSolver::readThermo() {
         ph.name = n;
         phases_.push_back(std::move(ph));
     }
-    pMin_ = plainValue(tp, "pMin");
+    of13_ = foundationLayout;
+    pMin_ = foundationLayout ? std::numeric_limits<scalar>::lowest() : plainValue(tp, "pMin");
     readSigmas(tp, file);
 
     log_ << "Reading field T\n\n";
@@ -146,9 +156,19 @@ void CompressibleMultiphaseInterSolver::readThermo() {
         th->setEnergyFrom(*T_);
         th->correct();
         thermos_.push_back(std::move(th));
-        // dgdt.<phase>: read if present, else zero.
-        const std::string dn = "dgdt." + ph.name;
-        if (case_.hasField(dn, startTimeName_)) {
+        // dgdt.<phase> (OpenFOAM 13: vDot.<phase>, cell values only): read
+        // if present, else zero.
+        const std::string dn = (of13_ ? "vDot." : "dgdt.") + ph.name;
+        if (of13_ && case_.hasField(dn, startTimeName_)) {
+            const io::FieldData fd = case_.readField(dn, startTimeName_);
+            const std::size_t nc = static_cast<std::size_t>(ctx_->nCells());
+            std::vector<scalar> h(nc, fd.internal.empty() ? scalar(0) : scalar(fd.internal[0]));
+            if (!fd.internalUniform)
+                for (std::size_t c = 0; c < nc; ++c) h[c] = static_cast<scalar>(fd.internal[c]);
+            auto g = std::make_unique<fv::volScalarField>(calculated(*ctx_, dn));
+            g->setInternal(Array<scalar>(h));
+            dgdt_.push_back(std::move(g));
+        } else if (case_.hasField(dn, startTimeName_)) {
             dgdt_.push_back(
                 std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, case_.readField(dn, startTimeName_))));
         } else {
@@ -201,7 +221,15 @@ void CompressibleMultiphaseInterSolver::extraWriteData(std::vector<io::FieldData
     data.push_back(toFieldData(*T_, Tdata_));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     for (const auto& th : thermos_) data.push_back(th->TwriteData());
-    for (const auto& g : dgdt_) data.push_back(toFieldData(*g, dimensions(0, 0, -1), "calculated"));
+    for (const auto& g : dgdt_) {
+        io::FieldData d = toFieldData(*g, dimensions(0, 0, -1), "calculated");
+        if (of13_) {
+            // OpenFOAM 13 keeps vDot as a DimensionedField: no boundary.
+            d.className = "volScalarField::Internal";
+            d.patches.clear();
+        }
+        data.push_back(std::move(d));
+    }
 }
 
 // ============================================================== mixture
@@ -241,7 +269,10 @@ void CompressibleMultiphaseInterSolver::correctThermo() {
         th->setEnergyFrom(*T_);
         th->correct();
     }
-    // mu = sum_i alpha_i mu_i
+    mixtureMu();
+}
+
+void CompressibleMultiphaseInterSolver::mixtureMu() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     scalar* mi = mu_->internal().data();
     scalar* mb = mu_->boundary().data();
@@ -304,6 +335,18 @@ void CompressibleMultiphaseInterSolver::solveContinuity() {
         });
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
     log_ << "diagonal:  Solving for rho, Initial residual = 0, Final residual = 0, No Iterations 0\n";
+}
+
+void CompressibleMultiphaseInterSolver::continuityError() {
+    const label nc = ctx_->nCells();
+    const auto d = fv::fvc::div(*rhoPhi_);
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    contErr_ = Array<scalar>(nc);
+    scalar* o = contErr_.data();
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* di = d.internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (r[c] - r0[c]) + di[c]; });
 }
 
 // ============================================================== alpha
@@ -381,6 +424,31 @@ void CompressibleMultiphaseInterSolver::solveAlphas(scalar dt) {
         parallel_for(nc, VELA_LAMBDA(label c) { si[c] += x[c]; });
     }
     logPhaseFractions(sumI);
+    if (of13_) {
+        // OpenFOAM 13: alpha += alpha (1 - sumAlpha) against drift (boundary
+        // faces too, except where a fixed value ignores the assignment).
+        const label nb = ctx.nBoundaryFaces();
+        Array<scalar> sumB(nb);
+        scalar* sb = sumB.data();
+        parallel_for(nb, VELA_LAMBDA(label b) { sb[b] = 0; });
+        for (const Phase& ph : phases_) {
+            const scalar* xb = ph.alpha->boundary().data();
+            parallel_for(nb, VELA_LAMBDA(label b) { sb[b] += xb[b]; });
+        }
+        for (Phase& ph : phases_) {
+            fv::volScalarField& ai = *ph.alpha;
+            if (ph.updatable.size() != nb) ph.updatable = assignableFaces(ai);
+            const scalar* u = ph.updatable.data();
+            scalar* x = ai.internal().data();
+            scalar* xb = ai.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { x[c] += x[c] * (scalar(1) - si[c]); });
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (u[b] != 0) xb[b] += xb[b] * (scalar(1) - sb[b]);
+                });
+            if (ctx.nGhosts() > 0) ai.updateGhosts();
+        }
+    }
     calcAlphas();
 }
 
@@ -462,6 +530,12 @@ void CompressibleMultiphaseInterSolver::solveTemperature(bool finalIter) {
                 S[c] += rDt * r0[c] * t0[c] * V;
             });
     }
+    if (of13_) {
+        // OpenFOAM 13: - fvm::Sp(contErr, T)
+        scalar* D = M.ldu().diag().data();
+        const scalar* ce = contErr_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { D[c] -= v.m.V[c] * ce[c]; });
+    }
     {
         fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, T, schemes_.laplacian("laplacian(alphaEff,T)"), gs);
         M -= L;
@@ -476,10 +550,18 @@ void CompressibleMultiphaseInterSolver::solveTemperature(bool finalIter) {
         const scalar* k0 = KEold_.data();
         const scalar* dk = divK.internal().data();
         const scalar* rc = rCv.data();
+        const scalar* ce = of13_ ? contErr_.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar ddtK = rDt * (r[c] * k[c] - r0[c] * k0[c]);
-                const scalar x = (du[c] + ddtK) + dk[c];
+                scalar x;
+                if (ce) {
+                    // OpenFOAM 13: div(phi, p) + (ddt(rho, K) + div(rhoPhi, K)) - contErr K
+                    x = du[c] + (ddtK + dk[c]);
+                    x = x - ce[c] * k[c];
+                } else {
+                    x = (du[c] + ddtK) + dk[c];
+                }
                 S[c] -= v.m.V[c] * (x * rc[c]);
             });
     }
@@ -488,6 +570,9 @@ void CompressibleMultiphaseInterSolver::solveTemperature(bool finalIter) {
     logSolve(M.solve(linearSolver(finalIter ? "TFinal" : "T")));
     T.correctBoundaryConditions();
     correctThermo();
+    // OpenFOAM 13: mixture.correct() follows, so the pressure corrector
+    // sees rho = sum_i alpha_i rho_i at the new temperature.
+    if (of13_) updateRho();
     profileMark("energy");
 }
 
@@ -502,7 +587,8 @@ void CompressibleMultiphaseInterSolver::phaseCompressibility(label i, Array<scal
     const std::size_t k = static_cast<std::size_t>(i);
     const thermo::FluidThermo& th = *thermos_[k];
     const fv::volScalarField& rho = *th.rhoField();
-    const auto divPhiRho = fv::fvc::div(*phi_, rho, schemes_.div("div(phi,thermo:rho." + phases_[k].name + ")"));
+    const auto divPhiRho = fv::fvc::div(
+        *phi_, rho, schemes_.div("div(phi," + std::string(of13_ ? "rho." : "thermo:rho.") + phases_[k].name + ")"));
     const auto divPhi = fv::fvc::div(*phi_);
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     diag = Array<scalar>(nc);
@@ -554,6 +640,15 @@ void CompressibleMultiphaseInterSolver::correctPressure(fv::fvVectorMatrix& UEqn
     std::vector<Array<scalar>> dc(n), sc(n);
     for (std::size_t k = 0; k < n; ++k) phaseCompressibility(static_cast<label>(k), dc[k], sc[k]);
 
+    // OpenFOAM 13 builds the compressibility matrices (fvm::ddt(p_rgh))
+    // before it stores p_rgh_0, and that updates the conditions that set
+    // their value from U, phi or rho (prghTotalPressure). In the first
+    // corrector of a run the conditions still count as updated from their
+    // construction.
+    if (of13_) {
+        if (of13PrghStarted_) p.correctBoundaryConditions();
+        of13PrghStarted_ = true;
+    }
     // p_rgh as it stands (OpenFOAM's p_rgh_0).
     const Array<scalar> pRgh0 = p.internal().clone();
     const Array<scalar> pRgh0B = p.boundary().clone();
@@ -819,7 +914,17 @@ void CompressibleMultiphaseInterSolver::step() {
         storePrevIter();
         for (std::size_t k = 0; k < phases_.size(); ++k) phases_[k].old = stepOld[k].clone();
         solveMixture();
-        solveContinuity();
+        if (of13_) {
+            // OpenFOAM 13: rho = sum alpha_i rho_i (mixture.correct), its old
+            // level made when first asked for (contErr, the run's first
+            // step), contErr = ddt(rho) + div(rhoPhi).
+            updateRho();
+            mixtureMu();
+            if (first && outer == 1) rho0_ = rho_->internal().clone();
+            continuityError();
+        } else {
+            solveContinuity();
+        }
         updateViscosity();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) {

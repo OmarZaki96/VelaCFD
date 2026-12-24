@@ -21,6 +21,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -55,21 +56,127 @@ SetType setType(const std::string& type, const std::string& where) {
                              " (cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet or pointZoneSet)");
 }
 
-void writeSetFile(const fs::path& dir, const char* cls, const std::string& name, const std::vector<label>& labels,
-                  io::WriteOptions o) {
+void writeSetFile(const fs::path& dir, const std::string& location, const char* cls, const std::string& name,
+                  const std::vector<label>& labels, io::WriteOptions o) {
     o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
     std::error_code ec;
     fs::create_directories(dir, ec);
-    std::string s = io::fileHeader(cls, "constant/polyMesh/sets", name, o);
+    std::string s = io::fileHeader(cls, location, name, o);
+    const std::size_t at = s.size();
     io::appendLabelList(s, labels.data(), labels.size(), o);
+    // UList::writeList: a long list after a blank line, a short one ended
+    // at its bracket.
+    io::foundationListGap(s, at, false);
+    if (labels.size() <= 10 && s.back() == '\n') s.pop_back();
     s += io::fileFooter();
-    io::writeFileContents((dir / name).string(), s, false);
+    io::writeFileContents((dir / name).string(), s, o.compress);  // gzipped with writeCompression on
 }
 
 }  // namespace
 
+// OR-synchronises a face or point set across the faces of cyclic patches
+// (face i of a cyclic with face i of its neighbour). Point sets are only
+// checked: a cyclic point whose partner is not in the set is refused.
+static void syncCyclic(const PolyMesh& mesh, SetKind kind, std::vector<char>& in) {
+    for (const Patch& a : mesh.patches) {
+        if (a.size == 0 || (a.type != "cyclic" && a.type != "cyclicSlip")) continue;
+        const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                     [&](const Patch& p) { return p.name == a.coupling.neighbourPatch; });
+        if (it == mesh.patches.end() || it->size != a.size) continue;
+        for (label i = 0; i < a.size; ++i) {
+            const label fa = a.start + i, fb = it->start + i;
+            if (kind == SetKind::face) {
+                const char v = in[static_cast<std::size_t>(fa)] || in[static_cast<std::size_t>(fb)];
+                in[static_cast<std::size_t>(fa)] = in[static_cast<std::size_t>(fb)] = v;
+                continue;
+            }
+            const label na = mesh.faceSize(fa), nb = mesh.faceSize(fb);
+            if (na != nb) io::refuse("topoSet", "point set across cyclic faces of different sizes");
+            for (label j = 0; j < na; ++j) {
+                const label pa = mesh.face(fa)[j], pb = mesh.face(fb)[(na - j) % na];
+                if (in[static_cast<std::size_t>(pa)] != in[static_cast<std::size_t>(pb)])
+                    io::refuse("topoSet", "point set with a point on cyclic patch " + a.name +
+                                              " whose coupled point is not in the set (OpenFOAM synchronises it)");
+            }
+        }
+    }
+}
+
+// haloToCell: grow (add) or shrink (subtract) the set by the cells on
+// either side of its perimeter faces, `steps` times; new clears the set.
+static void haloToCell(const PolyMesh& mesh, const io::Dictionary& dict, const std::string& action,
+                       std::vector<char>& in) {
+    const bool esi = io::esiVersion() >= 2412;
+    label steps = dict.getOrDefault<label>("steps", 1);
+    if (!esi) steps = std::max<label>(steps, 1);
+    if (action == "new") {
+        std::cout << "    action=new option is not available for haloToCell\n"
+                     "    Cannot create new of halo (needs a starting set)\n";
+        std::fill(in.begin(), in.end(), 0);
+        return;
+    }
+    const bool add = action == "add";
+    std::cout << (add ? "    Adding halo cells to the current set, using "
+                      : "    Removing cells on the perimeter of current set, using ")
+              << steps << " step ...\n";
+    const label nInt = mesh.nInternalFaces();
+    const label nFaces = mesh.nFaces();
+    // Coupled partner of each boundary face (cyclic face i <-> face i of
+    // the neighbour patch); other coupled patches are refused.
+    std::vector<label> partner(static_cast<std::size_t>(nFaces - nInt), -1);
+    for (const Patch& a : mesh.patches) {
+        if (a.size == 0) continue;
+        if (a.type == "cyclic" || a.type == "cyclicSlip") {
+            const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                         [&](const Patch& q) { return q.name == a.coupling.neighbourPatch; });
+            if (it == mesh.patches.end() || it->size != a.size)
+                io::refuse("topoSet", "haloToCell across cyclic patch " + a.name);
+            for (label i = 0; i < a.size; ++i) partner[static_cast<std::size_t>(a.start + i - nInt)] = it->start + i;
+        } else if (a.type == "cyclicAMI" || a.type == "cyclicACMI" || a.type == "processor" ||
+                   a.type == "processorCyclic" || a.type == "nonConformalCyclic") {
+            io::refuse("topoSet", "haloToCell across " + a.type + " patch " + a.name);
+        }
+    }
+    const std::size_t nCells = in.size();
+    std::vector<char> current(in.begin(), in.end());
+    std::vector<char> outside(static_cast<std::size_t>(nFaces)), updates(nCells);
+    for (label step = 0; step < steps; ++step) {
+        // Faces attached once to the set (both sides of a coupled face count).
+        for (label f = 0; f < nFaces; ++f) {
+            const bool o = current[static_cast<std::size_t>(mesh.owner[f])] != 0;
+            bool other = false;
+            if (f < nInt) {
+                other = current[static_cast<std::size_t>(mesh.neighbour[f])] != 0;
+            } else {
+                const label q = partner[static_cast<std::size_t>(f - nInt)];
+                if (q >= 0) other = current[static_cast<std::size_t>(mesh.owner[q])] != 0;
+            }
+            outside[static_cast<std::size_t>(f)] = o != other;
+        }
+        std::fill(updates.begin(), updates.end(), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            if (!outside[static_cast<std::size_t>(f)]) continue;
+            updates[static_cast<std::size_t>(mesh.owner[f])] = 1;
+            if (f < nInt) updates[static_cast<std::size_t>(mesh.neighbour[f])] = 1;
+        }
+        std::size_t nCur = 0, nUp = 0;
+        for (std::size_t c = 0; c < nCells; ++c) {
+            if (add ? current[c] : !current[c]) updates[c] = 0;
+            nCur += current[c] != 0;
+            nUp += updates[c] != 0;
+        }
+        std::cout << (add ? "    Grow " : "    Shrink ") << nCur << " by " << nUp << "\n";
+        for (std::size_t c = 0; c < nCells; ++c)
+            if (updates[c]) current[c] = add ? 1 : 0;
+        if (!esi && nUp == 0) break;
+        for (std::size_t c = 0; c < nCells; ++c)
+            if (updates[c]) in[c] = add ? 1 : 0;
+    }
+}
+
 int runTopoSet(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, region;
+    bool constantTime = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -77,29 +184,57 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
-            } else if (s == "-constant" || s == "-noZero") {
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
+            } else if (s == "-constant") {
+                constantTime = true;
+            } else if (s == "-noZero") {
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela topoSet [-case <dir>] [-dict <file>]\n"
+                std::cout << "Usage: vela topoSet [-case <dir>] [-dict <file>] [-region <name>]\n"
                              "Apply the actions of system/topoSetDict to cell, face and point sets and zones,\n"
                              "as OpenFOAM's topoSet does.\n";
                 return 0;
-            } else if (s == "-region" || s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
+            } else if (s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
                 io::refuse("topoSet", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela topoSet -help)");
             }
         }
         if (dictPath.empty())
-            dictPath = (fs::path(caseDir) / "system" / "topoSetDict").string();
-        else if (fs::path(dictPath).is_relative())
-            dictPath = (fs::path(caseDir) / dictPath).string();
+            dictPath = (fs::path(caseDir) / "system" / region / "topoSetDict").string();
+        else if (fs::path(dictPath).is_relative()) {
+            // OpenFOAM reads -dict <dir>/<name> of a region from
+            // <dir>/<region>/<name> (the IOobject's instance, the region's
+            // directory, the name).
+            fs::path d = fs::path(caseDir) / dictPath;
+            if (fs::is_directory(d)) d /= "topoSetDict";
+            dictPath = (d.parent_path() / region / d.filename()).string();
+        }
         const io::ControlDict control = io::readControlDict(caseDir);
+        const bool esiLog = !io::foundationDialect();
         std::string timeName = "constant";
-        if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
+        if (esiLog) {
+            // timeSelector::selectIfPresent: the run time (the start time,
+            // with or without its directory); -constant selects constant
+            // and every time, the actions repeated per time.
+            if (constantTime && !io::listTimes(caseDir).empty())
+                io::refuse("topoSet", "-constant on a case with time directories (the actions repeat per time)");
+            if (!constantTime) timeName = startTimeOf(control, caseDir).name;
+        } else if (!io::listTimes(caseDir).empty()) {
+            timeName = io::startTimeDir(caseDir, control).name;
+        }
         const io::WriteOptions wo = control.writeOptions();
+        // Info numbers print at the controlDict writePrecision.
+        setFormatNumberPrecision(wo.precision > 0 ? wo.precision : 6);
         const io::Dictionary dict = io::readDictionary(dictPath);
 
-        const std::string pmDir = io::polyMeshDir(caseDir);
+        // -region: constant/<region>/polyMesh, fields in <time>/<region>.
+        // The mesh instance: the latest time up to this one holding
+        // polyMesh/faces, else constant.
+        const std::string pmDir = io::meshInstanceDir(caseDir, region, timeName == "constant" ? "" : timeName);
+        const std::string pmLocation =
+            (fs::path(io::meshInstanceName(caseDir, pmDir)) / region / "polyMesh").generic_string();
+        const std::string setsLocation = pmLocation + "/sets";
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         const MeshGeometry geo = computeGeometry(mesh);
@@ -108,9 +243,25 @@ int runTopoSet(const std::vector<std::string>& argv) {
         ctx.extras = &extras;
         ctx.geometry = &geo;
         ctx.polyMeshDir = pmDir;
-        ctx.timeDir = (fs::path(caseDir) / timeName).string();
+        ctx.timeDir = (fs::path(caseDir) / timeName / region).string();
         const fs::path setsDir = fs::path(pmDir) / "sets";
 
+        if (esiLog && io::esiVersion() >= 2412)
+            for (const Patch& p : mesh.patches)
+                if (p.type == "cyclicACMI" && p.size > 0)
+                    io::refuse("topoSet",
+                               "cyclicACMI patch " + p.name + " (v2412 logs the ACMI coverage when it reads the mesh)");
+        if (esiLog) {
+            std::cout << "Create time\n\n";
+            printOptimisationSwitches(control, "topoSet");
+            std::cout << "Create polyMesh " << (region.empty() ? std::string() : region + " ")
+                      << "for time = " << timeName << "\n\n";
+            // v1912 names the dictionary topoSetDict whatever -dict says.
+            std::cout << "Reading "
+                      << (io::esiVersion() >= 2412 ? fs::path(dictPath).filename().string()
+                                                   : std::string("topoSetDict"))
+                      << "\n\n";
+        }
         std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
         const io::TokenList& toks = dict.lookupStream("actions");
         // The actions: a list of dictionaries.
@@ -121,6 +272,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
             if (i >= toks.size() || !toks[i].isPunct('('))
                 throw std::runtime_error(dictPath + ": actions must be a list of dictionaries");
             for (++i; i < toks.size() && !toks[i].isPunct(')');) {
+                // (v2412 also reads a named dictionary, "heater { ... }".)
+                if (toks[i].isWord() && i + 1 < toks.size() && toks[i + 1].isPunct('{')) ++i;
                 if (!toks[i].isPunct('{')) throw std::runtime_error(dictPath + ": actions: expected '{'");
                 std::string body;
                 int depth = 0;
@@ -157,8 +310,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     std::cout << "Removing file \"" << fs::absolute(setsDir / name).lexically_normal().string()
                               << "\"\n";
                 if (st.zone && zoneIt != zones.end()) {
+                    if (io::esiVersion() >= 2412)
+                        std::cout << "Removing zone " << name << " at index " << (zoneIt - zones.begin()) << "\n";
                     zones.erase(zoneIt);
-                    io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo);
+                    io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo,
+                                   pmLocation);
                 }
                 continue;
             }
@@ -179,47 +335,78 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     throw std::runtime_error(where + ": " + type + " " + name + " does not exist (action " + action +
                                              ")");
                 }
-                std::cout << "Read set " << type << " " << name << " with size " << std::count(in.begin(), in.end(), 1)
-                          << "\n";
+                std::cout << "Read set " << type << " " << name << (io::esiVersion() >= 2412 ? " size:" : " with size ")
+                          << std::count(in.begin(), in.end(), 1) << "\n";
             } else {
                 std::cout << "Created " << type << " " << name << "\n";
                 if (action == "clear") std::cout << "    Clearing " << type << "\n";
             }
 
-            if (action == "new" || action == "add" || action == "subtract" || action == "subset") {
+            if (action != "subset" && !st.zone && st.kind == SetKind::cell &&
+                ad.getOrDefault<std::string>("source", "") == "haloToCell") {
+                const io::Dictionary* srcDict = ad.findDict("sourceInfo");
+                std::cout << "    Applying source haloToCell\n";
+                haloToCell(mesh, srcDict ? *srcDict : ad, action, in);
+            } else if (action == "new" || action == "add" || action == "subtract" || action == "subset") {
                 const std::string source = ad.get<std::string>("source");
                 const io::Dictionary* srcDict = ad.findDict("sourceInfo");
                 const io::Dictionary& sd = srcDict ? *srcDict : ad;
                 std::cout << "    Applying source " << source << "\n";
                 std::vector<char> sel(n, 0), selFlip(n, 0);
-                if (st.zone) {
+                // Cell and point zone sets take the plain cell and point
+                // sources too (cellZoneSet::sync takes the set's labels).
+                if (st.zone && (isZoneSource(source) || st.kind == SetKind::face)) {
                     std::vector<std::string> warnings;
                     const std::vector<char> current = action == "new" ? std::vector<char>(n, 0) : in;
                     std::string line = applyZoneSource(source, sd, ctx, st.kind, action == "subtract", current, sel,
                                                        selFlip, &warnings);
+                    if (io::esiVersion() >= 2412) line = esi2412Message(line);
                     std::cout << "    " << line << "\n";
                     for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
                 } else {
                     const SetKind sk = topoSourceKind(source);
-                    if (sk != st.kind)
-                        throw std::runtime_error(where + ": source " + source + " does not make a " + type);
-                    std::string line = applyTopoSource(source, sd, ctx, sel);
+                    // OpenFOAM inserts a source's labels whatever their kind
+                    // (a cell source on a faceSet adds cell labels).
+                    std::string line;
+                    if (sk != st.kind) {
+                        if (st.zone) throw std::runtime_error(where + ": source " + source + " on a " + type);
+                        const std::size_t ns = sk == SetKind::cell   ? static_cast<std::size_t>(mesh.nCells)
+                                               : sk == SetKind::face ? static_cast<std::size_t>(mesh.nFaces())
+                                                                     : static_cast<std::size_t>(mesh.nPoints());
+                        std::vector<char> other(ns, 0);
+                        line = applyTopoSource(source, sd, ctx, other);
+                        for (std::size_t i = 0; i < ns; ++i) {
+                            if (!other[i]) continue;
+                            if (i >= n)
+                                io::refuse("topoSet", where + ": source " + source + " label " + std::to_string(i) +
+                                                          " beyond the " + type + " size");
+                            sel[i] = 1;
+                        }
+                    } else {
+                        line = applyTopoSource(source, sd, ctx, sel);
+                    }
                     if (action == "subtract") line = removingMessage(source, line);
+                    if (io::esiVersion() >= 2412) line = esi2412Message(line);
                     for (std::size_t pos = 0; (pos = line.find('\n', pos)) != std::string::npos; pos += 5)
                         line.replace(pos, 1, "\n    ");
                     std::cout << "    " << line << "\n";
                 }
+                std::cout << takeAfterMessage();
                 if (action == "new") std::fill(in.begin(), in.end(), 0);
                 for (std::size_t i = 0; i < n; ++i) {
                     if (action == "subset") {
                         in[i] = in[i] && sel[i];
                     } else if (action == "subtract") {
                         if (sel[i]) in[i] = 0;
+                        if (source == "planeToFaceZone") flip[i] = selFlip[i];  // re-oriented
                     } else if (sel[i]) {
                         if (!in[i]) flip[i] = selFlip[i];  // zone faces keep their orientation
                         in[i] = 1;
                     }
                 }
+                // faceSet::sync / pointSet::sync: a face or point joins the
+                // set when its cyclic partner is in it.
+                if (!st.zone && st.kind != SetKind::cell) syncCyclic(mesh, st.kind, in);
             } else if (action == "invert") {
                 std::cout << "    Inverting " << type << "\n";
                 for (std::size_t i = 0; i < n; ++i) in[i] = !in[i];
@@ -239,7 +426,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 flipMap.push_back(flip[i] != 0);
             }
             std::cout << "    " << type << " " << name << " now size " << labels.size() << "\n";
-            writeSetFile(setsDir, st.setClass, name, labels, wo);
+            writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
             if (st.zone) {
                 io::Zone z;
                 z.name = name;
@@ -250,10 +437,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     *zoneIt = std::move(z);
                 else
                     zones.push_back(std::move(z));
-                io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo);
+                io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo,
+                               pmLocation);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela topoSet):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

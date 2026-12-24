@@ -59,7 +59,9 @@ def split_item(item):
 
 def function_objects():
     src = (ROOT / "src/functionObjects/function_object.cpp").read_text()
-    return sorted(set(re.findall(r'type == "([A-Za-z0-9_:]+)"', src)), key=str.lower)
+    # runTimePostProcessing is accepted but does nothing (listed as not supported).
+    found = set(re.findall(r'type == "([A-Za-z0-9_:]+)"', src)) - {"runTimePostProcessing"}
+    return sorted(found, key=str.lower)
 
 
 def gates():
@@ -142,7 +144,7 @@ def render(vela):
          "[Migrating from OpenFOAM](migrating-from-openfoam.md#what-happens-with-unsupported-settings).",
          "",
          f"**Coverage of OpenFOAM v1912:** {len(v1912_apps)} of its {len(of_solvers)} solver applications "
-         f"and {len([u for u in util_names if u in of_utils])} of its {len(of_utils)} utilities.",
+         f"and {len([u for u in util_names | app_names if u in of_utils])} of its {len(of_utils)} utilities.",
          "",
          "## Applications",
          "",
@@ -169,7 +171,8 @@ def render(vela):
     L += table([(f"`{u}`", n, gate_links(u, texts, only_utilities) or "")
                 for u, n in sorted(utils, key=lambda x: x[0].lower())],
                ["Utility", "What it does", "Validation against OpenFOAM"])
-    umissing = sorted((x for x in of_utils if x not in util_names), key=str.lower)
+    # moveMesh and the like are v1912 utilities that vela lists as applications.
+    umissing = sorted((x for x in of_utils if x not in util_names | app_names), key=str.lower)
     L += ["", f"### OpenFOAM v1912 utilities not ported yet ({len(umissing)})", "",
           "Use OpenFOAM's own for these: VelaCFD reads and writes the same files.", ""]
     L += columns(umissing)
@@ -200,6 +203,8 @@ def render(vela):
           "not listed is reported as *ignored* and not run. See "
           "[function-objects.md](function-objects.md).", ""]
     L += columns(fos, 3)
+    L += ["", "Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but VelaCFD does not "
+          "render these images and says so in the log; ParaView can make them from the written results."]
     L += ["", "## Discretisation schemes", "", "`fvSchemes` entries. See [numerics.md](numerics.md#schemes-fvschemes).", ""]
     L += table([tuple(x.split(": ", 1)) if ": " in x else (x, "") for x in s.get("Schemes", [])],
                ["Dictionary", "Supported"])

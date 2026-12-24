@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
@@ -89,6 +90,31 @@ public:
     const fv::volScalarField& delta() const { return *delta_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
 
+    // OpenFOAM 13 filmCloudTransfer fvModel (constant/<region>/fvModels):
+    // the parcels a cloud of the neighbouring fluid region gives the film.
+    bool cloudTransfer() const { return cloudTransfer_; }
+    label surfacePatch() const { return surfacePatch_; }
+    // resetFromCloudFields + parcelFromCloud after a cloud evolve: per face
+    // of the surface patch, the mass, momentum and energy the cloud put on
+    // its neighbour face, each divided by that face's area. The film's
+    // sources are then these over VbyA and deltaT, in the surface faces'
+    // cells (alpha, U and he; the normal momentum goes into pe).
+    void setCloudTransfer(const std::vector<scalar>& massByArea, const std::vector<Vec3>& momentumByArea,
+                          const std::vector<scalar>& energyByArea);
+    // The film's p internal field += VbyA (nHat & the momentum source).
+    void addCloudPressure();
+    // filmCloudTransfer ejection (model dripping): correct() after a cloud
+    // evolve (fvModels.correct), and the ejected parcels per face of the
+    // surface patch (mass V deltaT alpha rho rate, diameter, and the face
+    // cell's U, rho, T, Cp) that the cloud takes at its next evolve.
+    bool ejecting() const { return ejection_; }
+    void correctEjection();
+    struct Ejected {
+        std::vector<double> mass, d, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejected ejectedToCloud() const;
+
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -121,12 +147,39 @@ private:
         scalar theta0 = 0, thetaAdv = 0, thetaRec = 0, gTheta = 1;
     };
     std::vector<ContactAngle> contactAngles_;
+    // Device data of contactForce, built on first use: per cell the last
+    // contact-angle face that owns it (-1: none), per such face its angle
+    // coefficients and its edge vectors.
+    struct ContactData {
+        label nCells = -1;
+        Array<label> cellFace;     // per cell: index into the faces below
+        Array<label> face;         // mesh face
+        Array<scalar> coeffs;      // theta0, thetaRec, thetaAdv, gTheta
+        Array<label> edgeOffsets;  // CSR into edges
+        Array<Vec3> edges;
+    };
+    mutable ContactData contact_;
+    // Static boundary masks of faceTerms (alpha zeroGradient 1, symmetry 2)
+    // and correctAlpha (U fixed 1, symmetry 2), built on first use.
+    Array<scalar> alphaSnGradMask_, fixedUMask_;
     scalar maxCo_ = 0;
     double maxDeltaT_ = 1e300;
     bool adjustTimeStep_ = false;
     double cumulativeContErr_ = 0;
     bool thermal_ = false;
     std::function<void()> beforeEnergy_, afterThermo_, beforePe_;
+    bool cloudTransfer_ = false, cloudTransferred_ = false;
+    // Per cell: the cloud's sources over VbyA (to be divided by deltaT).
+    Array<scalar> cloudAlpha_, cloudHe_;
+    Array<Vec3> cloudU_;
+    // dripping: deltaStable, minParticlesPerParcel, the parcel size
+    // distribution; per cell the ejection rate [1/s] and diameter.
+    bool ejection_ = false, correctEjection_ = false;
+    double deltaStable_ = 0;
+    label minParticlesPerParcel_ = 1;
+    lagrangian::Distribution13 dripDist_;
+    Array<scalar> ejRate_;
+    std::vector<double> ejDiameter_, magSfH_;
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.

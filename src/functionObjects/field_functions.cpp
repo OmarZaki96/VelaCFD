@@ -18,6 +18,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -513,6 +514,8 @@ Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& 
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
     : FunctionObject(host, std::move(name), dict), patch_(patch) {
+    if (patch && io::foundationDialect())
+        io::refuse("functionObjects", dict.path() + ": patchProbes in the OpenFOAM 13 form is not supported");
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -613,6 +616,16 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         return;
     }
     locate(false);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 prints no construction lines; a probe outside the mesh
+        // gets a warning there that Vela does not reproduce.
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (!found_[k])
+                io::refuse("functionObjects", dict.path() + ": probe " + std::to_string(k) +
+                                                  " is not inside the mesh (OpenFOAM 13 form not supported)");
+        }
+        return;
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -722,6 +735,29 @@ void Probes::write() {
         DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13: every column left-aligned to writePrecision + 7.
+            if (!headerWritten_[f]) {
+                for (std::size_t k = 0; k < n; ++k) {
+                    os << "# Probe " << k << " (" << fmtG(points_[k].x, P) << " " << fmtG(points_[k].y, P) << " "
+                       << fmtG(points_[k].z, P) << ")\n";
+                }
+                os << padRight("# Time", w);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                os << "\n";
+                headerWritten_[f] = true;
+            }
+            if (mode == 2) continue;
+            os << padRight(fmtG(host_.time(), P), w);
+            for (std::size_t k = 0; k < n; ++k) {
+                const std::string txt =
+                    s ? fmtG(vals[3 * k], P)
+                      : "(" + fmtG(vals[3 * k], P) + " " + fmtG(vals[3 * k + 1], P) + " " + fmtG(vals[3 * k + 2], P) + ")";
+                os << " " << padRight(txt, w);
+            }
+            os << std::endl;
+            continue;
+        }
         if (!headerWritten_[f]) {
             // Locations at writePrecision as OpenFOAM, but with no more digits
             // than single precision holds (0.52 would print as 0.51999998).
@@ -769,14 +805,23 @@ ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::D
     d_ = dict.get<double>("d");
     epsilon_ = dict.get<double>("epsilon");
     radiationField_ = dict.get<std::string>("radiationField");
-    // The ODE solver settings: the bead equation is integrated to round-off
-    // here, so these only bound how far OpenFOAM's result can differ.
-    std::string solver;
-    double tol = 0;
-    dict.readIfPresent("solver", solver);
-    dict.readIfPresent("absTol", tol);
-    dict.readIfPresent("relTol", tol);
-    dict.readIfPresent("maxSteps", tol);
+    // The ODE solver: OpenFOAM's adaptive RKCK45 and rodas23 (the
+    // tutorial's) step for step, so the bead follows OpenFOAM's truncation
+    // error; any other solver integrates to round-off.
+    dict.readIfPresent("solver", ode_.solver);
+    ode_.absTol = dict.getOrDefault<double>("absTol", 1e-15);
+    ode_.relTol = dict.getOrDefault<double>("relTol", 1e-4);
+    ode_.maxSteps = dict.getOrDefault<int>("maxSteps", 10000);
+    ode_.safeScale = dict.getOrDefault<double>("safeScale", 0.9);
+    ode_.alphaInc = dict.getOrDefault<double>("alphaIncrease", 0.2);
+    ode_.alphaDec = dict.getOrDefault<double>("alphaDecrease", 0.25);
+    ode_.minScale = dict.getOrDefault<double>("minScale", 0.2);
+    ode_.maxScale = dict.getOrDefault<double>("maxScale", 10);
+    if (ode_.solver != "RKCK45" && ode_.solver != "rodas23")
+        io::notices().approximated(dict, "solver",
+                                   "ODE solver " + ode_.solver +
+                                       ": the bead equation is integrated to round-off (RKCK45 and rodas23 follow "
+                                       "OpenFOAM step for step)");
     io::notices().ignored(dict, "Tinit", "the bead starts at the fluid temperature (OpenFOAM v1912 ignores Tinit)");
     lastTime_ = host.startTime();
     // Restart: the bead temperatures stored at the start time, else the
@@ -815,6 +860,102 @@ void ThermoCoupleProbes::syncTc() {
     }
 }
 
+// OpenFOAM's ODESolver::solve(xStart, xEnd, y, dxTry) driving
+// adaptiveSolver with RKCK45 or rodas23 (whose Jacobian, as
+// thermoCoupleProbes::jacobian gives it, is dfdy = 0 and "dfdx" = f).
+void ThermoCoupleProbes::solveOde(const std::function<void(const std::vector<double>&, std::vector<double>&)>& f,
+                                  double xStart, double xEnd, double dxTry, std::vector<double>& y) const {
+    const std::size_t n = y.size();
+    const bool rodas = ode_.solver == "rodas23";
+    std::vector<double> dydx0(n), yTemp(n), k1(n), k2(n), k3(n), k4(n), k5(n), k6(n), err(n), tmp(n);
+    const auto normalizeError = [&](const std::vector<double>& y0, const std::vector<double>& y1) {
+        double maxErr = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double tol = ode_.absTol + ode_.relTol * std::max(std::abs(y0[i]), std::abs(y1[i]));
+            maxErr = std::max(maxErr, std::abs(err[i]) / tol);
+        }
+        return maxErr;
+    };
+    // One trial step from (x0, y0) of size dx into y1; returns the error.
+    const auto step = [&](const std::vector<double>& y0, double dx, std::vector<double>& y1) {
+        if (rodas) {
+            const double gamma = 0.5, aii = 1.0 / (gamma * dx);
+            std::vector<double>& dfdx = k4;
+            f(y0, dfdx);
+            for (std::size_t i = 0; i < n; ++i) k1[i] = (dydx0[i] + dx * 0.5 * dfdx[i]) / aii;
+            for (std::size_t i = 0; i < n; ++i) k2[i] = (dydx0[i] + dx * 1.5 * dfdx[i] + 4.0 * k1[i] / dx) / aii;
+            std::vector<double>& dy = k5;
+            for (std::size_t i = 0; i < n; ++i) {
+                dy[i] = 2.0 * k1[i];
+                y1[i] = y0[i] + dy[i];
+            }
+            f(y1, tmp);
+            for (std::size_t i = 0; i < n; ++i) k3[i] = (tmp[i] + (1.0 * k1[i] + -1.0 * k2[i]) / dx) / aii;
+            for (std::size_t i = 0; i < n; ++i) {
+                dy[i] += k3[i];
+                y1[i] = y0[i] + dy[i];
+            }
+            f(y1, tmp);
+            for (std::size_t i = 0; i < n; ++i)
+                err[i] = (tmp[i] + (1.0 * k1[i] + -1.0 * k2[i] + (-8.0 / 3.0) * k3[i]) / dx) / aii;
+            for (std::size_t i = 0; i < n; ++i) y1[i] = y0[i] + dy[i] + err[i];
+            return normalizeError(y0, y1);
+        }
+        const double a21 = 1.0 / 5.0, a31 = 3.0 / 40.0, a32 = 9.0 / 40.0, a41 = 3.0 / 10.0, a42 = -9.0 / 10.0,
+                     a43 = 6.0 / 5.0, a51 = -11.0 / 54.0, a52 = 5.0 / 2.0, a53 = -70.0 / 27.0, a54 = 35.0 / 27.0,
+                     a61 = 1631.0 / 55296.0, a62 = 175.0 / 512.0, a63 = 575.0 / 13824.0, a64 = 44275.0 / 110592.0,
+                     a65 = 253.0 / 4096.0, b1 = 37.0 / 378.0, b3 = 250.0 / 621.0, b4 = 125.0 / 594.0,
+                     b6 = 512.0 / 1771.0, e1 = b1 - 2825.0 / 27648.0, e3 = b3 - 18575.0 / 48384.0,
+                     e4 = b4 - 13525.0 / 55296.0, e5 = -277.00 / 14336.0, e6 = b6 - 0.25;
+        for (std::size_t i = 0; i < n; ++i) yTemp[i] = y0[i] + a21 * dx * dydx0[i];
+        f(yTemp, k2);
+        for (std::size_t i = 0; i < n; ++i) yTemp[i] = y0[i] + dx * (a31 * dydx0[i] + a32 * k2[i]);
+        f(yTemp, k3);
+        for (std::size_t i = 0; i < n; ++i) yTemp[i] = y0[i] + dx * (a41 * dydx0[i] + a42 * k2[i] + a43 * k3[i]);
+        f(yTemp, k4);
+        for (std::size_t i = 0; i < n; ++i)
+            yTemp[i] = y0[i] + dx * (a51 * dydx0[i] + a52 * k2[i] + a53 * k3[i] + a54 * k4[i]);
+        f(yTemp, k5);
+        for (std::size_t i = 0; i < n; ++i)
+            yTemp[i] = y0[i] + dx * (a61 * dydx0[i] + a62 * k2[i] + a63 * k3[i] + a64 * k4[i] + a65 * k5[i]);
+        f(yTemp, k6);
+        for (std::size_t i = 0; i < n; ++i) y1[i] = y0[i] + dx * (b1 * dydx0[i] + b3 * k3[i] + b4 * k4[i] + b6 * k6[i]);
+        for (std::size_t i = 0; i < n; ++i)
+            err[i] = dx * (e1 * dydx0[i] + e3 * k3[i] + e4 * k4[i] + e5 * k5[i] + e6 * k6[i]);
+        return normalizeError(y0, y1);
+    };
+    // adaptiveSolver::solve(x, y, dxTry)
+    std::vector<double> y1(n);
+    const auto adaptive = [&](double& x, double& dxT) {
+        double dx = dxT, e = 0;
+        f(y, dydx0);
+        do {
+            e = step(y, dx, y1);
+            if (e > 1) {
+                const double scale = std::max(ode_.safeScale * std::pow(e, -ode_.alphaDec), ode_.minScale);
+                dx *= scale;
+                if (dx < 1e-300) throw std::runtime_error("function object " + name_ + ": ODE stepsize underflow");
+            }
+        } while (e > 1);
+        x += dx;
+        y = y1;
+        if (e > std::pow(ode_.maxScale / ode_.safeScale, -1.0 / ode_.alphaInc)) {
+            const double scale = ode_.safeScale * std::pow(e, -ode_.alphaInc);
+            dxT = std::min(std::max(scale, ode_.minScale), ode_.maxScale) * dx;
+        } else {
+            dxT = ode_.safeScale * ode_.maxScale * dx;
+        }
+    };
+    double x = xStart, stepTry = dxTry;
+    for (int nStep = 0; nStep < ode_.maxSteps; ++nStep) {
+        if ((x + stepTry - xEnd) * (x + stepTry - xStart) > 0) stepTry = xEnd - x;
+        adaptive(x, stepTry);
+        if ((x - xEnd) * (xEnd - xStart) >= 0) return;
+    }
+    throw std::runtime_error("function object " + name_ + ": ODE integration steps greater than maximum " +
+                             std::to_string(ode_.maxSteps));
+}
+
 void ThermoCoupleProbes::advance() {
     // One time step of bead heating per step in which the object runs, as
     // OpenFOAM v1912: steps where it neither executes nor writes are skipped.
@@ -840,43 +981,70 @@ void ThermoCoupleProbes::advance() {
     for (std::size_t i = 0; i < kCells.size(); ++i) kCells[i] = cpCells[i] * aCells[i];
     for (std::size_t i = 0; i < kBnd.size(); ++i) kBnd[i] = cpBnd[i] * aBnd[i];
     const std::vector<scalar> Cp = sample(cpCells, cpBnd), kap = sample(kCells, kBnd);
-    for (std::size_t k = 0; k < Tc_.size(); ++k) {
+    // OpenFOAM's thermoCoupleProbes::derivatives, operation for operation.
+    const std::size_t n = Tc_.size();
+    std::vector<double> htc(n, 0.0);
+    for (std::size_t k = 0; k < n; ++k) {
         if (cells_[k] < 0) continue;
-        const double cp = Cp[k];
-        const double kappa = kap[k];
-        const double Pr = std::max(1e-150, cp * mu[k] / kappa);
         const double magU = std::sqrt(double(U[k].x) * U[k].x + double(U[k].y) * U[k].y + double(U[k].z) * U[k].z);
-        const double Re = rho[k] * magU * d_ / mu[k];
-        const double Nu = 2 + (0.4 * std::sqrt(Re) + 0.06 * std::pow(Re, 2.0 / 3.0)) * std::pow(Pr, 0.4);
-        const double h = Nu * kappa / d_;
-        const double c = 6 / (d_ * rho_ * Cp_), Tfk = Tf[k], gk = g[k];
-        const auto rate = [&](double Tc) {
-            return c * (epsilon_ * (gk / 4 - kSigmaV1912 * Tc * Tc * Tc * Tc) + h * (Tfk - Tc));
-        };
-        // Adaptive Cash-Karp Runge-Kutta to a tight tolerance.
-        double y = Tc_[k], x = 0, step = dt;
-        while (x < dt) {
-            step = std::min(step, dt - x);
-            const double k1 = rate(y);
-            const double k2 = rate(y + step * (0.2 * k1));
-            const double k3 = rate(y + step * (3.0 / 40 * k1 + 9.0 / 40 * k2));
-            const double k4 = rate(y + step * (0.3 * k1 - 0.9 * k2 + 1.2 * k3));
-            const double k5 = rate(y + step * (-11.0 / 54 * k1 + 2.5 * k2 - 70.0 / 27 * k3 + 35.0 / 27 * k4));
-            const double k6 = rate(y + step * (1631.0 / 55296 * k1 + 175.0 / 512 * k2 + 575.0 / 13824 * k3 +
-                                               44275.0 / 110592 * k4 + 253.0 / 4096 * k5));
-            const double y5 = y + step * (37.0 / 378 * k1 + 250.0 / 621 * k3 + 125.0 / 594 * k4 + 512.0 / 1771 * k6);
-            const double y4 = y + step * (2825.0 / 27648 * k1 + 18575.0 / 48384 * k3 + 13525.0 / 55296 * k4 +
-                                          277.0 / 14336 * k5 + 0.25 * k6);
-            const double err = std::abs(y5 - y4) / (1e-14 + 1e-13 * std::abs(y));
-            if (err <= 1 || step < 1e-14 * dt) {
-                y = y5;
-                x += step;
-                step *= err > 0 ? std::min(4.0, 0.9 * std::pow(err, -0.2)) : 4.0;
-            } else {
-                step *= std::max(0.1, 0.9 * std::pow(err, -0.25));
+        const double Re = double(rho[k]) * magU * d_ / double(mu[k]);
+        const double Pr = std::max(1e-150, double(Cp[k]) * double(mu[k]) / double(kap[k]));
+        const double Nu = 2.0 + (0.4 * std::sqrt(Re) + 0.06 * std::pow(Re, 2.0 / 3.0)) * std::pow(Pr, 0.4);
+        htc[k] = Nu * double(kap[k]) / d_;
+    }
+    const double pi = 3.14159265358979323846;
+    const double area = 4 * pi * ((0.5 * d_) * (0.5 * d_));
+    const double volume = (4.0 / 3.0) * pi * ((0.5 * d_) * (0.5 * d_) * (0.5 * d_));
+    const auto rates = [&](const std::vector<double>& y, std::vector<double>& dydx) {
+        for (std::size_t k = 0; k < n; ++k) {
+            if (cells_[k] < 0) {
+                dydx[k] = 0;
+                continue;
             }
+            const double y2 = y[k] * y[k];
+            dydx[k] = (epsilon_ * (double(g[k]) / 4 - kSigmaV1912 * (y2 * y2)) * area +
+                       htc[k] * (double(Tf[k]) - y[k]) * area) /
+                      (rho_ * Cp_ * volume);
         }
-        Tc_[k] = y;
+    };
+    if (ode_.solver == "RKCK45" || ode_.solver == "rodas23") {
+        // ODESolver::solve(xStart, xEnd, y, dxTry) with dxTry = deltaT.
+        solveOde(rates, t, t + dt, dt, Tc_);
+    } else {
+        for (std::size_t k = 0; k < n; ++k) {
+            if (cells_[k] < 0) continue;
+            std::vector<double> yk(n, 0.0), dk(n, 0.0);
+            const auto rate = [&](double Tc) {
+                yk[k] = Tc;
+                rates(yk, dk);
+                return dk[k];
+            };
+            // Adaptive Cash-Karp Runge-Kutta to a tight tolerance.
+            double y = Tc_[k], x = 0, step = dt;
+            while (x < dt) {
+                step = std::min(step, dt - x);
+                const double k1 = rate(y);
+                const double k2 = rate(y + step * (0.2 * k1));
+                const double k3 = rate(y + step * (3.0 / 40 * k1 + 9.0 / 40 * k2));
+                const double k4 = rate(y + step * (0.3 * k1 - 0.9 * k2 + 1.2 * k3));
+                const double k5 = rate(y + step * (-11.0 / 54 * k1 + 2.5 * k2 - 70.0 / 27 * k3 + 35.0 / 27 * k4));
+                const double k6 = rate(y + step * (1631.0 / 55296 * k1 + 175.0 / 512 * k2 + 575.0 / 13824 * k3 +
+                                                   44275.0 / 110592 * k4 + 253.0 / 4096 * k5));
+                const double y5 =
+                    y + step * (37.0 / 378 * k1 + 250.0 / 621 * k3 + 125.0 / 594 * k4 + 512.0 / 1771 * k6);
+                const double y4 = y + step * (2825.0 / 27648 * k1 + 18575.0 / 48384 * k3 + 13525.0 / 55296 * k4 +
+                                              277.0 / 14336 * k5 + 0.25 * k6);
+                const double err = std::abs(y5 - y4) / (1e-14 + 1e-13 * std::abs(y));
+                if (err <= 1 || step < 1e-14 * dt) {
+                    y = y5;
+                    x += step;
+                    step *= err > 0 ? std::min(4.0, 0.9 * std::pow(err, -0.2)) : 4.0;
+                } else {
+                    step *= std::max(0.1, 0.9 * std::pow(err, -0.25));
+                }
+            }
+            Tc_[k] = y;
+        }
     }
     syncTc();
 }
@@ -997,6 +1165,17 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         patch_ = sel.front();
         region_ = "patch " +
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
+        of13_ = !foundationRegion.empty();
+        if (of13_) {
+            static const std::vector<std::string> ops13 = {"sum",     "sumMag", "average", "areaAverage",
+                                                           "areaIntegrate", "min", "max"};
+            if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
+                io::refuse("surfaceFieldValue",
+                           "OpenFOAM 13 operation " + operation_ +
+                               " (sum, sumMag, average, areaAverage, areaIntegrate, min and max are supported)");
+            for (const char* k : {"weightField", "weightFields", "scaleFactor"})
+                if (dict.found(k)) io::refuse("surfaceFieldValue", std::string("OpenFOAM 13 ") + k);
+        }
     } else {
         region_ = regionType + " " + regionName;
     }
@@ -1143,6 +1322,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         return;
     }
     setPatchFaces();
+    if (of13_) {
+        // OpenFOAM 13 reports the selection when it reads the dictionary.
+        host.log() << "surfaceFieldValue " << name_ << " read:\n    number of faces = " << nFaces_ << "\n";
+        if (nFaces_) host.log() << "    area = " << host.num(area_) << "\n";
+        host.log() << "    operation = " << operation_ << "\n\n";
+        return;
+    }
     if (log_) {
         host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
         if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
@@ -1255,6 +1441,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
+    if (of13_ && nFaces_ == 0) return;  // (OpenFOAM 13 writes nothing then)
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -1385,6 +1572,15 @@ void SurfaceFieldValue::write() {
         for (double& v : o.v) v *= scaleFactor_;
         outs.push_back(o);
     }
+    if (!headerWritten_ && of13_) {
+        file.headerValue("Selection", "patch(" + region_.substr(region_.find(' ') + 1) + ")");
+        file.headerValue("Faces", std::to_string(nFaces_));
+        file.headerValue("Area", file.fmt(area_));
+        std::vector<std::string> cols;
+        for (const auto& o : outs) cols.push_back(o.column);
+        file.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
     if (!headerWritten_) {
         // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
         // default 12), whatever the region type.
@@ -1399,7 +1595,9 @@ void SurfaceFieldValue::write() {
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
-    if (log_) {
+    if (of13_) {
+        log << "surfaceFieldValue " << name_ << " write:\n";
+    } else if (log_) {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
@@ -1431,6 +1629,39 @@ void SurfaceFieldValue::write() {
 
 // ============================================================== fieldAverage
 
+// The exact-window mean of one part (cells or boundary faces) of a field;
+// window holds (cells, boundary) of each stored field, oldest first.
+template <class T>
+void windowExactMean(bool timeBase, double windowLength, const std::deque<double>& windowTimes, const T* x, T* m,
+                     std::size_t size, const std::deque<std::pair<Array<T>, Array<T>>>& window, int part) {
+    const label n = static_cast<label>(size);
+    if (timeBase) {
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = scalar(0) * m[i]; });
+        const T* old = nullptr;
+        std::size_t k = 0;
+        for (const double t : windowTimes) {
+            const T* w = part == 0 ? window[k].first.data() : window[k].second.data();
+            const scalar ts = static_cast<scalar>(t);
+            parallel_for(n, VELA_LAMBDA(label i) { m[i] += ts * w[i]; });
+            if (old) parallel_for(n, VELA_LAMBDA(label i) { m[i] -= ts * old[i]; });
+            old = w;
+            ++k;
+        }
+        const scalar t0 = static_cast<scalar>(windowTimes.front());
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] /= t0; });
+        return;
+    }
+    const label nw = static_cast<label>(windowTimes.size());
+    const T* last = part == 0 ? window.front().first.data() : window.front().second.data();
+    if (nw <= static_cast<label>(std::round(windowLength))) {
+        const scalar beta = scalar(1) / static_cast<scalar>(nw);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = (scalar(1) - beta) * m[i] + beta * x[i]; });
+    } else {
+        const scalar d = static_cast<scalar>(nw - 1);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] += (x[i] - last[i]) / d; });
+    }
+}
+
 FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
@@ -1458,6 +1689,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     // there too.
     dict.findEntry("resetOnStartUp");
     dict.findEntry("resetOnOutput");
+    // v2412: useNamePrefix puts "<name>:" before the mean field names.
+    const bool v2412 = io::v2412Dialect();
+    const bool usePrefix = v2412 && dict.getOrDefault<bool>("useNamePrefix", false);
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
@@ -1469,12 +1703,51 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
-        if (d.found("window")) {
-            io::refuse("fieldAverageWindow",
-                       "functions/" + name_ + "/fields/" + it.field + ": windowed averages are not implemented yet");
-        }
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
+        it.meanName = it.field + "Mean";
+        it.prime2MeanName = it.field + "Prime2Mean";
+        if (d.found("window")) {
+            const std::string where = "functions/" + name_ + "/fields/" + it.field;
+            if (!v2412)
+                io::refuse("fieldAverageWindow",
+                           where + ": windowed averages are implemented in the OpenFOAM v2412 form");
+            it.window = d.get<double>("window");
+            if (it.window > 0) {
+                const std::string wt = d.get<std::string>("windowType");
+                if (wt == "approximate")
+                    it.windowType = Item::Window::approximate;
+                else if (wt == "exact")
+                    it.windowType = Item::Window::exact;
+                else if (wt != "none")
+                    throw std::runtime_error(d.path() + "/windowType: " + wt + " (none, approximate or exact)");
+                if (!it.timeBase && it.windowType != Item::Window::none && static_cast<long long>(it.window) < 1)
+                    throw std::runtime_error(d.path() + "/window: an iteration window must be at least 1");
+            }
+            if (it.window > 0 && it.windowType != Item::Window::none) {
+                const std::string wn = d.getOrDefault<std::string>("windowName", "");
+                if (it.windowType == Item::Window::exact) {
+                    if (d.get<bool>("allowRestart"))
+                        io::refuse("fieldAverageWindow",
+                                   where + ": allowRestart yes (the intermediate window fields are not written)");
+                    if (it.prime2Mean)
+                        io::refuse("fieldAverageWindow", where + ": prime2Mean with an exact window");
+                    if (!subRegion_.empty())
+                        io::refuse("fieldAverageWindow", where + ": an exact window on a subRegion surface");
+                }
+                if (!wn.empty()) {
+                    it.meanName += "_" + wn;
+                    it.prime2MeanName += "_" + wn;
+                }
+            } else {
+                it.window = -1;
+                it.windowType = Item::Window::none;
+            }
+        }
+        if (usePrefix) {
+            it.meanName = name_ + ":" + it.meanName;
+            it.prime2MeanName = name_ + ":" + it.prime2MeanName;
+        }
         if (it.prime2Mean && !subRegion_.empty())
             io::refuse("functionObjects", d.path() + ": fieldAverage prime2Mean on a subRegion surface");
         // Fields of function objects after this one appear at their first
@@ -1504,16 +1777,16 @@ bool FieldAverage::resolve(Item& it) {
     it.resolved = true;
     const fv::FvContext& ctx = host_.context();
     if (it.vector) {
-        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.meanName, Vec3{}, "calculated");
         if (it.prime2Mean) {
             it.vPrime2Diag =
-                std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
-            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+                std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Diag", Vec3{}, "calculated");
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Off", Vec3{}, "calculated");
         }
     } else {
-        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.meanName, scalar(0), "calculated");
         if (it.prime2Mean) {
-            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.prime2MeanName, scalar(0), "calculated");
         }
     }
     return true;
@@ -1579,7 +1852,7 @@ void FieldAverage::writeSurface() const {
         if (!it.resolved) continue;
         const std::size_t nc = it.vector ? 3 : 1, n = it.surfMean.size() / nc;
         std::string out = io::fileHeader(it.vector ? "polySurfaceVectorField" : "polySurfaceScalarField", loc,
-                                         it.field + "Mean", opts);
+                                         it.meanName, opts);
         out += "dimensions      " + dimensionsOf(it.field).toString() + ";\n\n\nvalue           ";
         bool uniform = n > 0;
         for (std::size_t i = nc; uniform && i < it.surfMean.size(); ++i)
@@ -1600,7 +1873,7 @@ void FieldAverage::writeSurface() const {
             out += ";\n";
         }
         out += "\n\n" + io::fileFooter();
-        io::writeFileContents(dir + "/" + it.field + "Mean", out, opts.compress);
+        io::writeFileContents(dir + "/" + it.meanName, out, opts.compress);
     }
 }
 
@@ -1638,8 +1911,16 @@ void FieldAverage::execute() {
         }
         ++it.count;
         it.totalTime += dt;
-        // Weights of the old average and the new value.
-        const double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::exact) {
+            executeWindowExact(it, dt);
+            continue;
+        }
+        // Weights of the old average and the new value (approximate
+        // window: dt/window once the averaging time exceeds the window).
+        const double dtb = it.timeBase ? dt : 1.0;
+        const double Dt = it.timeBase ? it.totalTime : static_cast<double>(it.count);
+        double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::approximate && Dt - dtb >= it.window) beta = dtb / it.window;
         const scalar a = static_cast<scalar>(1 - beta), b = static_cast<scalar>(beta);
         if (it.vector) {
             const fv::volVectorField& x = *vectorField(it.field);
@@ -1656,6 +1937,42 @@ void FieldAverage::execute() {
             averageScalar(x.boundary().size(), a, b, x.boundary().data(), it.sMean->boundary().data(),
                           it.sPrime2 ? it.sPrime2->boundary().data() : nullptr);
         }
+    }
+}
+
+// windowType exact (OpenFOAM v2412 fieldAverageItem): evolve (the times
+// since each stored field grow by dt; fields outside the window are
+// dropped), store the current field, then the mean: base time
+// sum_i t_i (w_i - w_(i-1)) / t_oldest; base iteration the running form
+// (n <= window: beta 1/n, else mean += (x - oldest)/(n - 1)).
+void FieldAverage::executeWindowExact(Item& it, double dt) {
+    for (double& t : it.windowTimes) t += dt;
+    const auto inWindow = [&](double t) {
+        return it.timeBase ? t <= it.window : std::round(t) <= std::round(it.window) + 1;
+    };
+    while (!it.windowTimes.empty() && !inWindow(it.windowTimes.front())) {
+        it.windowTimes.pop_front();
+        if (it.vector)
+            it.windowV.pop_front();
+        else
+            it.windowS.pop_front();
+    }
+    // addToWindow(deltaT), whatever the base (as OpenFOAM).
+    it.windowTimes.push_back(dt);
+    if (it.vector) {
+        const fv::volVectorField& x = *vectorField(it.field);
+        it.windowV.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.vMean->internal().data(),
+                        x.internal().size(), it.windowV, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.vMean->boundary().data(),
+                        x.boundary().size(), it.windowV, 1);
+    } else {
+        const fv::volScalarField& x = *scalarField(it.field);
+        it.windowS.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.sMean->internal().data(),
+                        x.internal().size(), it.windowS, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.sMean->boundary().data(),
+                        x.boundary().size(), it.windowS, 1);
     }
 }
 
@@ -1714,14 +2031,14 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
     for (auto& it : items_) {
         if (!it.resolved) continue;
         if (it.vector) {
-            vectorOf(it.vMean, it.field + "Mean");
+            vectorOf(it.vMean, it.meanName);
             if (it.prime2Mean) {
-                vectorOf(it.vPrime2Diag, it.field + "Prime2MeanDiag");
-                vectorOf(it.vPrime2Off, it.field + "Prime2MeanOff");
+                vectorOf(it.vPrime2Diag, it.prime2MeanName + "Diag");
+                vectorOf(it.vPrime2Off, it.prime2MeanName + "Off");
             }
         } else {
-            scalarOf(it.sMean, it.field + "Mean");
-            if (it.prime2Mean) scalarOf(it.sPrime2, it.field + "Prime2Mean");
+            scalarOf(it.sMean, it.meanName);
+            if (it.prime2Mean) scalarOf(it.sPrime2, it.prime2MeanName);
         }
         if (it.count == 0) continue;
         const io::DimensionSet d = dimensionsOf(it.field);
@@ -1771,7 +2088,7 @@ void FieldAverage::write() {
                     }
                     return r;
                 };
-                d.name = it.field + "Prime2Mean";
+                d.name = it.prime2MeanName;
                 d.className = "volSymmTensorField";
                 d.nComponents = 6;
                 d.internal = merge(d.internal, o.internal);

@@ -338,11 +338,14 @@ public:
     // `extension` is ".dat" for tables; probes write one file per field
     // with no extension.
     // timeDir: the time directory, if not the start time.
+    // open false: nothing is written (writeToFile false).
     DatFile(const Host& host, const std::string& foName, const std::string& fileName,
-            const std::string& extension = ".dat", const std::string& timeDir = "");
+            const std::string& extension = ".dat", const std::string& timeDir = "", bool open = true);
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
+    // The function object's own writePrecision (OpenFOAM writeFile).
+    void setPrecision(int p) { precision_ = std::max(1, p); }
 
     void header(const std::string& text);                            // "# Force"
     void headerValue(const std::string& key, const std::string& v);  // "# CofR        : (...)"
@@ -410,7 +413,9 @@ public:
 protected:
     // Indices of the mesh patches selected by `patches` (names, regular
     // expressions or patch groups). Throws if an entry matches nothing.
-    std::vector<label> selectPatches(const std::vector<std::string>& names) const;
+    // warnMissing: a name matching no patch is OpenFOAM v2412's
+    // polyBoundaryMesh::patchSet warning in the log, not an error.
+    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false) const;
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.
@@ -447,6 +452,8 @@ protected:
     std::string name_;
     io::Dictionary dict_;
     bool log_ = true;
+    // writeToFile (OpenFOAM writeFile): false keeps the tables unwritten.
+    bool toFile_ = true;
     bool nested_ = false;
     std::vector<std::pair<std::string, std::vector<double>>> results_;
     std::map<std::string, std::vector<double>> namedResults_;

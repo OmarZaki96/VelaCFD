@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches-ignore: [website]  # the site branch (Cloudflare Pages) needs no CI; stacked PRs still run
 
 # PR runs are superseded by newer pushes to the same PR. A run on main always
 # finishes once started (a cancelled run shows as "failing" on the README's CI
@@ -39,15 +40,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install OpenMP for clang
         if: matrix.compiler == 'clang'
-        run: sudo apt-get update && sudo apt-get install -y libomp-dev
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y libomp-dev
       - name: Install MPI and Scotch
         # gcc builds run the multi-rank tests and build decomposePar's scotch
         # method; clang builds check that VelaCFD still builds and runs
         # without MPI and Scotch.
         if: matrix.compiler == 'gcc'
-        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libscotch-dev
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y libopenmpi-dev openmpi-bin libscotch-dev
       - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ccache
       # ccache: pull requests start from main's compiler cache; runs on main
       # compile from scratch and save the cache.
       - name: Restore compiler cache (pull requests)
@@ -108,8 +109,8 @@ jobs:
         run: |
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
             cuda-nvcc-${{ matrix.pkg }} cuda-cudart-dev-${{ matrix.pkg }} cuda-cccl-${{ matrix.pkg }} \
             libopenmpi-dev ccache
           CUDA_DIR=/usr/local/cuda-$(echo "${{ matrix.pkg }}" | tr - .)
@@ -160,8 +161,8 @@ jobs:
         run: python3 ci/openfoam-gates/run_gates.py --check
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ccache zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ccache zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
       - name: Restore compiler cache (pull requests)
         if: github.event_name != 'push'
         uses: actions/cache/restore@v4
@@ -219,9 +220,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install OpenFOAM
+        timeout-minutes: 15  # a stuck mirror otherwise holds the runner until the job timeout
         run: |
-          sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - name: Install VTK (vtkOpenFOAMReader check)
         if: matrix.shard == 'heat-a'
@@ -263,18 +265,22 @@ jobs:
           key: of-results-${{ matrix.shard }}-${{ github.run_id }}
 
   openfoam-compat:
-    # The required check: passes only when the build and every gate shard
-    # passed (branch protection requires this name).
+    # The required check: passes only when the build, every gate shard and
+    # every gate job of its own passed (branch protection requires this
+    # name). Every job that needs gates-build must be listed here;
+    # `run_gates.py --check` fails otherwise.
     name: OpenFOAM case compatibility
-    needs: [gates-build, openfoam-gates]
+    needs: [gates-build, openfoam-gates, lagrangian-collisions, lagrangian-dpm, adjoint-optimisation]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Every OpenFOAM gate shard passed
+      - name: Every OpenFOAM gate passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "build: ${{ needs.gates-build.result }}, gate shards: ${{ needs.openfoam-gates.result }}"
-          [ "${{ needs.gates-build.result }}" = success ] && [ "${{ needs.openfoam-gates.result }}" = success ]
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
 
   lagrangian-collisions:
     # Particle collisions (pairCollision) on the hopperInitialState tutorial
@@ -288,9 +294,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install OpenFOAM
+        timeout-minutes: 15  # a stuck mirror otherwise holds the runner until the job timeout
         run: |
-          sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
@@ -344,9 +351,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install OpenFOAM
+        timeout-minutes: 15  # a stuck mirror otherwise holds the runner until the job timeout
         run: |
-          sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
@@ -403,9 +411,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install OpenFOAM
+        timeout-minutes: 15  # a stuck mirror otherwise holds the runner until the job timeout
         run: |
-          sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:

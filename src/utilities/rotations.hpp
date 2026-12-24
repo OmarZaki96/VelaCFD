@@ -93,4 +93,85 @@ inline V3 apply(const T33& r, const V3& p) {
             r[6] * p[0] + r[7] * p[1] + r[8] * p[2]};
 }
 
+// OpenFOAM v2412 (coordinateRotations): axisAngle::rotation(axis, degrees)
+// = identity for |angle| < VSMALL or |axis| < SMALL, else
+// quaternion(normalised axis, deg*M_PI/180.0).R(), term by term.
+inline T33 axisAngle2412(V3 axis, double deg) {
+    const double am = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (std::abs(deg) < 1e-300 || am < 1e-15) return {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const double th = deg * M_PI / 180.0;
+    const double w = std::cos(0.5 * th), sh = std::sin(0.5 * th);
+    const V3 d{axis[0] / am, axis[1] / am, axis[2] / am};
+    const double x = sh * d[0], y = sh * d[1], z = sh * d[2];
+    const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
+    const double txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y, tyz = 2 * y * z, twx = 2 * w * x;
+    return {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
+            tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
+}
+
+// v2412 euler::rotation in degrees: order XYZ (rollPitchYaw) or ZYX
+// (yawPitchRoll), angles multiplied by degToRad() = M_PI/180.0.
+inline T33 euler2412(V3 a, bool xyz) {
+    constexpr double kDeg = M_PI / 180.0;
+    const double a1 = a[0] * kDeg, a2 = a[1] * kDeg, a3 = a[2] * kDeg;
+    const double c1 = std::cos(a1), s1 = std::sin(a1), c2 = std::cos(a2), s2 = std::sin(a2), c3 = std::cos(a3),
+                 s3 = std::sin(a3);
+    if (xyz)
+        return {c2 * c3,
+                -c2 * s3,
+                s2,
+                c1 * s3 + c3 * s1 * s2,
+                c1 * c3 - s1 * s2 * s3,
+                -c2 * s1,
+                s1 * s3 - c1 * c3 * s2,
+                c3 * s1 + c1 * s2 * s3,
+                c1 * c2};
+    return {c1 * c2,
+            c1 * s2 * s3 - c3 * s1,
+            s1 * s3 + c1 * c3 * s2,
+            c2 * s1,
+            c1 * c3 + s1 * s2 * s3,
+            c3 * s1 * s2 - c1 * s3,
+            -s2,
+            c2 * s3,
+            c2 * c3};
+}
+
+// v2412 -cylToCart '((origin) (axis) (direction))': axis and direction
+// normalised (Vector::normalise), then coordinateRotations::axes(axis,
+// direction) in E3_E1 order (columns: direction less its axis part,
+// normalised; axis ^ that; axis normalised again); a point (r, theta
+// [radians], z) goes to R (r cos theta, r sin theta, z) + origin.
+struct CylToCart2412 {
+    T33 R{};
+    V3 origin{};
+    explicit CylToCart2412(const std::array<double, 9>& v) {
+        auto norm = [](V3 a) {
+            const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            if (m < 1e-150) return V3{0, 0, 0};
+            return V3{a[0] / m, a[1] / m, a[2] / m};
+        };
+        origin = {v[0], v[1], v[2]};
+        const V3 a1 = norm({v[3], v[4], v[5]});
+        const double m1 = std::sqrt(a1[0] * a1[0] + a1[1] * a1[1] + a1[2] * a1[2]);
+        if (m1 < 1e-150) throw std::runtime_error("-cylToCart: zero-length axis");
+        const V3 ax1{a1[0] / m1, a1[1] / m1, a1[2] / m1};
+        V3 ax2 = norm({v[6], v[7], v[8]});
+        const double d = ax2[0] * ax1[0] + ax2[1] * ax1[1] + ax2[2] * ax1[2];
+        for (std::size_t k = 0; k < 3; ++k) ax2[k] -= d * ax1[k];
+        const double m2 = std::sqrt(ax2[0] * ax2[0] + ax2[1] * ax2[1] + ax2[2] * ax2[2]);
+        if (m2 < 1e-15) throw std::runtime_error("-cylToCart: axis and direction are co-linear");
+        for (std::size_t k = 0; k < 3; ++k) ax2[k] /= m2;
+        const V3 ax3{ax1[1] * ax2[2] - ax1[2] * ax2[1], ax1[2] * ax2[0] - ax1[0] * ax2[2],
+                     ax1[0] * ax2[1] - ax1[1] * ax2[0]};
+        R = {ax2[0], ax3[0], ax1[0], ax2[1], ax3[1], ax1[1], ax2[2], ax3[2], ax1[2]};
+    }
+    V3 operator()(const V3& p) const {
+        const double l0 = p[0] * std::cos(p[1]), l1 = p[0] * std::sin(p[1]), l2 = p[2];
+        V3 q;
+        for (std::size_t k = 0; k < 3; ++k) q[k] = (R[3 * k] * l0 + R[3 * k + 1] * l1 + R[3 * k + 2] * l2) + origin[k];
+        return q;
+    }
+};
+
 }  // namespace vela::utilities::rotations

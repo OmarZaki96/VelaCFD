@@ -1,0 +1,1 @@
+- Cases with an OpenFOAM v2412 banner: the LES deltas `DeltaOmegaTilde` and `SLADelta`, `useSigma` (with `Cd1Sigma`) for the Spalart-Allmaras and k-omega SST DES/DDES models, SpalartAllmarasIDDES `fe false`, `turbulenceFields`/`DESModelRegions` `LESRegion` of kOmegaSSTDES/DDES and yPlus `writeFields` (the wallMountedHump setups). Gate `les2412`.

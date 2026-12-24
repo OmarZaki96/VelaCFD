@@ -174,6 +174,18 @@ private:
     Array<scalar> nbrPhi_;
 };
 
+// filmPyrolysisVelocityCoupled (fireFoam, a surface film over a pyrolysis
+// region): alpha Us + (1 - alpha) (-phiGas/(rho magSf)) nf from the film's
+// wet fraction and surface velocity and the pyrolysis gas flux.
+class FilmPyrolysisVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FilmPyrolysisVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string phiName_ = "phi", rhoName_ = "rho";
+};
+
 class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
 public:
     PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
@@ -1164,7 +1176,7 @@ public:
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
 
 private:
-    std::string phiName_;
+    std::string phiName_, rhoName_;
 };
 
 // freestreamVelocity: mixed condition blending continuously from fixed value
@@ -1285,7 +1297,10 @@ public:
     // Until its first update in the time loop the snGrad is OpenFOAM's
     // constructor coefficients' (valueFraction 0, refGradient 0): zero,
     // whatever the face values (an explicit laplacian of the first step).
-    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    // In the loop it is the mixed condition's, from the current refValue
+    // and valueFraction: an update changes them before the face values are
+    // evaluated (the gradient of the momentum equation's explicit stress).
+    bool snGradFromValue() const override { return false; }
     void snGrad(const T* internal, T* out) const override;
 
 private:

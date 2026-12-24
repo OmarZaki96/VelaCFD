@@ -349,6 +349,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -623,9 +624,16 @@ private:
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
+    // No rho0 on a reactingMultiphase cloud (v2412): compositionRho.
+    bool rho0FromComposition_ = false;
+    std::vector<thermo::ThermoProperties> carrierPropsHost_;
+    double compositionRho(double p, double T) const;
     label parcelTypeId_ = -1;
     // forces
-    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
+                         // 5 TomiyamaDrag
+    scalar tomiyamaSigma_ = 0;
+    int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
     // InterfaceForce: C and the phase fraction alpha; the cell (and, for
     // cellPoint, point) values of grad(alpha (1 - alpha)).
@@ -708,6 +716,14 @@ private:
         double outerDiameter = 0, innerDiameter = 0, UMag = 0;
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
+        // v2412: position and direction as tables of the time since SOI
+        // (a moving injector), the injector velocity (pos(t) - pos(t0))/(t
+        // - t0) added to each parcel, t0 the previous parcel's time
+        // (written as t0 to the OutputProperties).
+        bool movingPosition = false, movingDirection = false, writeT0 = false;
+        TimeFunction positionF[3], directionF[3];
+        double t0 = 0;
+        D3v Uinjector;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
         // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
         // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
@@ -781,6 +797,7 @@ private:
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void coneNozzleTangents(Injector& in);
     void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
     void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;
     // An injectedParticle cloud (extractEulerianParticles output) of the
@@ -943,6 +960,7 @@ private:
     void captureLastCarrier(label n);
     void dimensionlessNumbers();
     bool voidFraction_ = false, thetaValid_ = false;
+    bool freezeParticles_ = false;  // v2412 FreezeParticles cloud function
     double evolveDeltaT_ = 1;
     Array<scalar> theta_;
     Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
@@ -983,6 +1001,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

@@ -52,6 +52,8 @@ constexpr label kZeroSample = -2;
 struct PatchMapping {
     std::string sampleMode;
     std::string sampleRegion;
+    // OpenFOAM v2412 multi-world coupling: the world sampled (empty: this one).
+    std::string sampleWorld;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
     Vec3 offset{};
@@ -101,7 +103,11 @@ struct Patch {
 // works on the derived FvMesh.
 // Wall patch types (OpenFOAM's wallPolyPatch and the mapped wall derived
 // from it): wall functions and wall distance apply to both.
-inline bool isWallPatchType(const std::string& type) { return type == "wall" || type == "mappedWall"; }
+// OpenFOAM 13's mappedExtrudedWall (the fluid side of an extruded film or
+// solid region) is a wallPolyPatch too.
+inline bool isWallPatchType(const std::string& type) {
+    return type == "wall" || type == "mappedWall" || type == "mappedExtrudedWall";
+}
 
 struct PolyMesh {
     std::vector<Vec3> points;

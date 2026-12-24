@@ -1,1 +1,0 @@
-- The `momentum` function object ignores `origin`/`rotation` when `cylindrical` is false, as v1912 does, so `-strict` no longer refuses XiEngineFoam kivaTest.

@@ -9,7 +9,7 @@ either reported as a notice (*ignored*, *approximated*, *unread*) or stops
 the run with a named `unsupported [...]` error, never skipped silently: see
 [Migrating from OpenFOAM](migrating-from-openfoam.md#what-happens-with-unsupported-settings).
 
-**Coverage of OpenFOAM v1912:** 102 of its 103 solver applications and 142 of its 158 utilities.
+**Coverage of OpenFOAM v1912:** 103 of its 103 solver applications and 154 of its 158 utilities.
 
 ## Applications
 
@@ -20,20 +20,21 @@ fields (`tests/`).
 
 | Application | What it solves | Validation against OpenFOAM |
 |---|---|---|
-| `acousticFoam` | acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412) | [`solvers/acoustic_foam_validation.sh`](../tests/solvers/acoustic_foam_validation.sh) |
-| `adjointOptimisationFoam` | adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities | [`adjoint/adjoint_multipoint_validation.sh`](../tests/adjoint/adjoint_multipoint_validation.sh), [`adjoint/adjoint_optimisation_validation.sh`](../tests/adjoint/adjoint_optimisation_validation.sh), [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) and 2 more |
+| `acousticFoam` | acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412) | [`finiteArea/vibration_shell_validation.sh`](../tests/finiteArea/vibration_shell_validation.sh), [`solvers/acoustic_foam_validation.sh`](../tests/solvers/acoustic_foam_validation.sh) |
+| `adjointOptimisationFoam` | adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities | [`adjoint/adjoint_multipoint_validation.sh`](../tests/adjoint/adjoint_multipoint_validation.sh), [`adjoint/adjoint_optimisation_validation.sh`](../tests/adjoint/adjoint_optimisation_validation.sh), [`adjoint/adjoint_parallel_validation.sh`](../tests/adjoint/adjoint_parallel_validation.sh) and 4 more |
 | `adjointShapeOptimizationFoam` | steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha) | [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `boundaryFoam` | steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar) | [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh), [`solvers/les_tutorials_validation.sh`](../tests/solvers/les_tutorials_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `buoyantBoussinesqPimpleFoam` | transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES) | [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`solvers/restart_validation.sh`](../tests/solvers/restart_validation.sh) |
 | `buoyantBoussinesqSimpleFoam` | steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES) | [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh) |
-| `buoyantPimpleFoam` | transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`functionObjects/hydrostatic_validation.sh`](../tests/functionObjects/hydrostatic_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 5 more |
-| `buoyantSimpleFoam` | steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`heatTransfer/solar_validation.sh`](../tests/heatTransfer/solar_validation.sh) and 2 more |
+| `buoyantPimpleFoam` | transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`functionObjects/hydrostatic_validation.sh`](../tests/functionObjects/hydrostatic_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 6 more |
+| `buoyantSimpleFoam` | steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`heatTransfer/openfoam_validation.sh`](../tests/heatTransfer/openfoam_validation.sh), [`heatTransfer/solar_validation.sh`](../tests/heatTransfer/solar_validation.sh) and 3 more |
+| `cavitatingDyMFoam` | cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh) | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `cavitatingFoam` | transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE | [`multiphase/cavitating_openfoam_validation.sh`](../tests/multiphase/cavitating_openfoam_validation.sh) |
 | `chemFoam` | single-cell chemistry at constant pressure or volume (initialConditions) | [`combustion/chem_validation.sh`](../tests/combustion/chem_validation.sh) |
 | `chtMultiRegionFoam` | transient multi-region conjugate heat transfer (solid regions) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`cht/foundation_multi_run_validation.sh`](../tests/cht/foundation_multi_run_validation.sh), [`solvers/solid_foam_validation.sh`](../tests/solvers/solid_foam_validation.sh) and 1 more |
 | `chtMultiRegionSimpleFoam` | steady multi-region conjugate heat transfer (solid regions) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`solvers/solid_foam_validation.sh`](../tests/solvers/solid_foam_validation.sh) |
 | `chtMultiRegionTwoPhaseEulerFoam` | transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling) | [`cht/two_phase_euler_validation.sh`](../tests/cht/two_phase_euler_validation.sh) |
-| `coalChemistryFoam` | transient compressible reacting flow (hePsiThermo, PaSR) with a coal cloud (evaporation, devolatilisation, char oxidation) and a limestone cloud, both radiating with P1 | [`lagrangian/coal_validation.sh`](../tests/lagrangian/coal_validation.sh), [`lagrangian/simple_coal_validation.sh`](../tests/lagrangian/simple_coal_validation.sh) |
+| `coalChemistryFoam` | transient compressible reacting flow (hePsiThermo, PaSR) with a coal cloud (evaporation, devolatilisation, char oxidation) and a limestone cloud, both radiating with P1 | [`lagrangian/coal_validation.sh`](../tests/lagrangian/coal_validation.sh), [`lagrangian/simple_coal_validation.sh`](../tests/lagrangian/simple_coal_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `coldEngineFoam` | cold-flow engine: compressible PIMPLE on a layered piston mesh | [`combustion/engine_validation.sh`](../tests/combustion/engine_validation.sh) |
 | `compressibleInterDyMFoam` | compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation | [`multiphase/compressible_dym_openfoam_validation.sh`](../tests/multiphase/compressible_dym_openfoam_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `compressibleInterFilmFoam` | compressibleInterFoam with a surface film region (thermoSingleLayer, VoFPatchTransfer) | [`film/inter_film_validation.sh`](../tests/film/inter_film_validation.sh) |
@@ -48,13 +49,13 @@ fields (`tests/`).
 | `dsmcInitialise` | fills a case with dsmc parcels from system/dsmcInitialiseDict (also `vela dsmcInitialise`) | [`lagrangian/dsmc_validation.sh`](../tests/lagrangian/dsmc_validation.sh) |
 | `electrostaticFoam` | electrostatics: electric potential and space-charge density | [`electromagnetics/em_validation.sh`](../tests/electromagnetics/em_validation.sh) |
 | `engineFoam` | sprayFoam in an engine on a layered piston mesh (crank-angle time) | [`lagrangian/engine_validation.sh`](../tests/lagrangian/engine_validation.sh) |
-| `film` | transient liquid film with its energy equation (OpenFOAM 13 film module) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`cht/two_phase_euler_validation.sh`](../tests/cht/two_phase_euler_validation.sh), [`combustion/pyrolysis_validation.sh`](../tests/combustion/pyrolysis_validation.sh) and 10 more |
+| `film` | transient liquid film with its energy equation (OpenFOAM 13 film module) | [`cht/cht_validation.sh`](../tests/cht/cht_validation.sh), [`cht/two_phase_euler_validation.sh`](../tests/cht/two_phase_euler_validation.sh), [`combustion/pyrolysis_validation.sh`](../tests/combustion/pyrolysis_validation.sh) and 13 more |
 | `financialFoam` | Black-Scholes equation for the value V of a commodity | [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `fireFoam` | buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation | [`combustion/fire_validation.sh`](../tests/combustion/fire_validation.sh), [`combustion/pyrolysis_validation.sh`](../tests/combustion/pyrolysis_validation.sh) |
-| `icoFoam` | transient laminar, PISO, constant nu | [`ensemble/ensemble_validation.sh`](../tests/ensemble/ensemble_validation.sh), [`functionObjects/moving_sampling_openfoam_validation.sh`](../tests/functionObjects/moving_sampling_openfoam_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 5 more |
+| `icoFoam` | transient laminar, PISO, constant nu | [`ensemble/ensemble_validation.sh`](../tests/ensemble/ensemble_validation.sh), [`functionObjects/moving_sampling_openfoam_validation.sh`](../tests/functionObjects/moving_sampling_openfoam_validation.sh), [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh) and 6 more |
 | `icoReactingMultiphaseInterFoam` | N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, RAS) | [`multiphase/ico_reacting_multiphase_openfoam_validation.sh`](../tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh) |
 | `icoUncoupledKinematicParcelDyMFoam` | icoUncoupledKinematicParcelFoam on a moving mesh (dynamicMeshDict; -cloud <name>) | [`lagrangian/kinematic_dym_validation.sh`](../tests/lagrangian/kinematic_dym_validation.sh) |
-| `icoUncoupledKinematicParcelFoam` | passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>) | [`lagrangian/collision_validation.sh`](../tests/lagrangian/collision_validation.sh), [`lagrangian/kinematic_dym_validation.sh`](../tests/lagrangian/kinematic_dym_validation.sh), [`lagrangian/kinematic_validation.sh`](../tests/lagrangian/kinematic_validation.sh) and 1 more |
+| `icoUncoupledKinematicParcelFoam` | passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>) | [`io/file_handler_validation.sh`](../tests/io/file_handler_validation.sh), [`lagrangian/cloud_functions_v2412_validation.sh`](../tests/lagrangian/cloud_functions_v2412_validation.sh), [`lagrangian/collision_validation.sh`](../tests/lagrangian/collision_validation.sh) and 3 more |
 | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation, VOF with MULES | [`multiphase/condensating_evaporating_openfoam_validation.sh`](../tests/multiphase/condensating_evaporating_openfoam_validation.sh) |
 | `interFoam` | two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES) | [`compressible/openfoam_validation.sh`](../tests/compressible/openfoam_validation.sh), [`ensemble/ensemble_validation.sh`](../tests/ensemble/ensemble_validation.sh), [`io/foundation_vof_damping_validation.sh`](../tests/io/foundation_vof_damping_validation.sh) and 17 more |
 | `interIsoFoam` | two incompressible immiscible fluids, geometric VOF with isoAdvector (laminar, RAS, LES) | [`multiphase/inter_iso_openfoam_validation.sh`](../tests/multiphase/inter_iso_openfoam_validation.sh), [`multiphase/inter_iso_v2412_validation.sh`](../tests/multiphase/inter_iso_v2412_validation.sh), [`multiphase/inter_mrf_openfoam_validation.sh`](../tests/multiphase/inter_mrf_openfoam_validation.sh) and 2 more |
@@ -62,7 +63,7 @@ fields (`tests/`).
 | `interPhaseChangeDyMFoam` | interPhaseChangeFoam on a moving mesh (dynamicMeshDict motion solvers) | [`multiphase/phase_change_openfoam_validation.sh`](../tests/multiphase/phase_change_openfoam_validation.sh) |
 | `interPhaseChangeFoam` | two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES | [`multiphase/phase_change_openfoam_validation.sh`](../tests/multiphase/phase_change_openfoam_validation.sh) |
 | `isothermalFilm` | transient isothermal liquid film on a film mesh one cell thick (OpenFOAM 13 isothermalFilm module) | [`io/foundation_isothermal_film_validation.sh`](../tests/io/foundation_isothermal_film_validation.sh) |
-| `kinematicParcelFoam` | transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412) | [`lagrangian/kinematic_parcel_validation.sh`](../tests/lagrangian/kinematic_parcel_validation.sh) |
+| `kinematicParcelFoam` | transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412) | [`lagrangian/kinematic_parcel_validation.sh`](../tests/lagrangian/kinematic_parcel_validation.sh), [`lagrangian/moving_injector_v2412_validation.sh`](../tests/lagrangian/moving_injector_v2412_validation.sh), [`lagrangian/particle_drag_v2412_validation.sh`](../tests/lagrangian/particle_drag_v2412_validation.sh) |
 | `laplacianFoam` | diffusion (Laplace equation) of a scalar T | [`parallel/multi_world_validation.sh`](../tests/parallel/multi_world_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `liquidFilmFoam` | finite-area thin liquid film driven by gravity and surface tension | [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh) |
 | `magneticFoam` | magnetic field of permanent magnets (one potential solve) | [`electromagnetics/em_validation.sh`](../tests/electromagnetics/em_validation.sh) |
@@ -70,7 +71,7 @@ fields (`tests/`).
 | `mdFoam` | molecular dynamics of rigid multi-site molecules (the moleculeCloud) | [`lagrangian/md_validation.sh`](../tests/lagrangian/md_validation.sh) |
 | `mdInitialise` | fills the cell zones of a case with molecules from system/mdInitialiseDict (also `vela mdInitialise`) | [`lagrangian/md_validation.sh`](../tests/lagrangian/md_validation.sh) |
 | `mhdFoam` | incompressible laminar magnetohydrodynamics (PISO + magnetic induction) | [`electromagnetics/em_validation.sh`](../tests/electromagnetics/em_validation.sh) |
-| `moveDynamicMesh` | moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted) | [`compressible/openfoam_validation.sh`](../tests/compressible/openfoam_validation.sh), [`solvers/interface_surfactant_validation.sh`](../tests/solvers/interface_surfactant_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
+| `moveDynamicMesh` | moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted) | [`compressible/openfoam_validation.sh`](../tests/compressible/openfoam_validation.sh), [`solvers/foundation_moving_mesh_validation.sh`](../tests/solvers/foundation_moving_mesh_validation.sh), [`solvers/interface_surfactant_validation.sh`](../tests/solvers/interface_surfactant_validation.sh) and 1 more |
 | `moveEngineMesh` | moves the engine mesh of constant/engineGeometry over time, no flow | [`combustion/engine_validation.sh`](../tests/combustion/engine_validation.sh) |
 | `moveMesh` | moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow | [`combustion/pyrolysis_validation.sh`](../tests/combustion/pyrolysis_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `MPPICDyMFoam` | MPPICFoam on a moving mesh (dynamicMeshDict; laminar; -cloud <name>) | [`lagrangian/dpm_dym_validation.sh`](../tests/lagrangian/dpm_dym_validation.sh) |
@@ -90,7 +91,7 @@ fields (`tests/`).
 | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance) | [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `PDRFoam` | premixed combustion with the porosity/distributed resistance obstacle model | [`combustion/pdr_validation.sh`](../tests/combustion/pdr_validation.sh), [`solvers/active_baffle_validation.sh`](../tests/solvers/active_baffle_validation.sh) |
 | `pimpleFoam` | transient incompressible, PIMPLE | [`coded/openfoam_validation.sh`](../tests/coded/openfoam_validation.sh), [`compressible/openfoam_validation.sh`](../tests/compressible/openfoam_validation.sh), [`finiteArea/film_shell_validation.sh`](../tests/finiteArea/film_shell_validation.sh) and 25 more |
-| `pisoFoam` | transient incompressible, PISO (as pimpleFoam with one outer corrector) | [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh), [`solvers/coupled_solver_validation.sh`](../tests/solvers/coupled_solver_validation.sh) and 3 more |
+| `pisoFoam` | transient incompressible, PISO (as pimpleFoam with one outer corrector) | [`functionObjects/openfoam_validation.sh`](../tests/functionObjects/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh), [`solvers/advective_outlet_validation.sh`](../tests/solvers/advective_outlet_validation.sh) and 4 more |
 | `porousSimpleFoam` | steady incompressible, SIMPLE, porosity zones (pressure-explicit) | [`functionObjects/porosity_forces_validation.sh`](../tests/functionObjects/porosity_forces_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `potentialFoam` | potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, -pName) | [`coded/openfoam_validation.sh`](../tests/coded/openfoam_validation.sh), [`lagrangian/simple_coal_validation.sh`](../tests/lagrangian/simple_coal_validation.sh), [`lagrangian/simple_reacting_validation.sh`](../tests/lagrangian/simple_reacting_validation.sh) and 2 more |
 | `potentialFreeSurfaceDyMFoam` | potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh) | [`multiphase/potential_free_surface_dym_openfoam_validation.sh`](../tests/multiphase/potential_free_surface_dym_openfoam_validation.sh) |
@@ -98,7 +99,7 @@ fields (`tests/`).
 | `reactingFoam` | transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry) | [`combustion/isat_validation.sh`](../tests/combustion/isat_validation.sh), [`combustion/radiation_fvoption_validation.sh`](../tests/combustion/radiation_fvoption_validation.sh), [`combustion/reacting_validation.sh`](../tests/combustion/reacting_validation.sh) and 1 more |
 | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels whose components react with the carrier's O2 (MUCSheterogeneousRate, e.g. iron oxide reduction; -cloud <name>) | [`lagrangian/heterogeneous_validation.sh`](../tests/lagrangian/heterogeneous_validation.sh) |
 | `reactingMultiphaseEulerFoam` | compressible phases, reactingEulerFoam's multiphase algorithm with blended drag, virtual mass and heat transfer and surface tension (basicMultiphaseSystem of N pure phases, MRF, laminar) | [`io/foundation_multiphase_euler_validation.sh`](../tests/io/foundation_multiphase_euler_validation.sh), [`multiphase/reacting_multiphase_euler_openfoam_validation.sh`](../tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) and 1 more |
-| `reactingParcelFoam` | transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and evaporation, one- or two-way coupled; -cloud <name>) | [`combustion/reacting_validation.sh`](../tests/combustion/reacting_validation.sh), [`film/film_cloud_validation.sh`](../tests/film/film_cloud_validation.sh), [`film/film_inlet_validation.sh`](../tests/film/film_inlet_validation.sh) and 6 more |
+| `reactingParcelFoam` | transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and evaporation, one- or two-way coupled; -cloud <name>) | [`combustion/reacting_validation.sh`](../tests/combustion/reacting_validation.sh), [`film/film_cloud_validation.sh`](../tests/film/film_cloud_validation.sh), [`film/film_inlet_validation.sh`](../tests/film/film_inlet_validation.sh) and 7 more |
 | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer (basicTwoPhaseSystem, pure phases, laminar) | [`multiphase/reacting_multiphase_euler_openfoam_validation.sh`](../tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh), [`multiphase/reacting_two_phase_euler_openfoam_validation.sh`](../tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) and 1 more |
 | `rhoCentralDyMFoam` | rhoCentralFoam on a moving mesh (dynamicMeshDict) | [`compressible/rho_central_validation.sh`](../tests/compressible/rho_central_validation.sh) |
 | `rhoCentralFoam` | transient compressible, density-based central schemes (laminar, RAS, LES) | [`compressible/rho_central_validation.sh`](../tests/compressible/rho_central_validation.sh), [`io/foundation_shock_fluid_validation.sh`](../tests/io/foundation_shock_fluid_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
@@ -111,7 +112,7 @@ fields (`tests/`).
 | `scalarTransportFoam` | passive scalar transport in a given velocity field | [`io/foundation_fv_models_validation.sh`](../tests/io/foundation_fv_models_validation.sh), [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh), [`solvers/tutorial_variants_validation.sh`](../tests/solvers/tutorial_variants_validation.sh) |
 | `shallowWaterFoam` | transient inviscid shallow-water equations with rotation, PIMPLE | [`solvers/openfoam_validation.sh`](../tests/solvers/openfoam_validation.sh) |
 | `simpleCoalParcelFoam` | steady compressible reacting flow (SIMPLE) with a coal cloud tracked in steady mode (devolatilisation, char oxidation, radiation with P1) | [`lagrangian/simple_coal_validation.sh`](../tests/lagrangian/simple_coal_validation.sh) |
-| `simpleFoam` | steady incompressible, SIMPLE/SIMPLEC | [`coded/openfoam_validation.sh`](../tests/coded/openfoam_validation.sh), [`ensemble/ensemble_validation.sh`](../tests/ensemble/ensemble_validation.sh), [`functionObjects/cylindrical_validation.sh`](../tests/functionObjects/cylindrical_validation.sh) and 17 more |
+| `simpleFoam` | steady incompressible, SIMPLE/SIMPLEC | [`coded/openfoam_validation.sh`](../tests/coded/openfoam_validation.sh), [`ensemble/ensemble_validation.sh`](../tests/ensemble/ensemble_validation.sh), [`functionObjects/cylindrical_validation.sh`](../tests/functionObjects/cylindrical_validation.sh) and 21 more |
 | `simpleReactingParcelFoam` | steady compressible reacting flow (SIMPLE) with one reacting multiphase parcel cloud tracked in steady mode (stochastic turbulent dispersion, heat transfer and evaporation, two-way coupled) | [`lagrangian/simple_coal_validation.sh`](../tests/lagrangian/simple_coal_validation.sh), [`lagrangian/simple_reacting_validation.sh`](../tests/lagrangian/simple_reacting_validation.sh) |
 | `simpleSprayFoam` | steady compressible reacting flow (SIMPLE) with a spray cloud tracked in steady mode (patch or manual injection, evaporation, ReitzDiwakar breakup) | [`lagrangian/simple_reacting_validation.sh`](../tests/lagrangian/simple_reacting_validation.sh) |
 | `solidDisplacementFoam` | small-strain linear-elastic solid displacement, with optional thermal stress | [`stressAnalysis/openfoam_validation.sh`](../tests/stressAnalysis/openfoam_validation.sh) |
@@ -135,7 +136,7 @@ fields (`tests/`).
 | `XiEngineFoam` | XiFoam (premixed combustion) in an engine on a layered piston mesh | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`lagrangian/engine_validation.sh`](../tests/lagrangian/engine_validation.sh) |
 | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo) | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`combustion/xi_validation.sh`](../tests/combustion/xi_validation.sh), [`io/foundation_xifluid_validation.sh`](../tests/io/foundation_xifluid_validation.sh) |
 
-### OpenFOAM v1912 solvers not supported yet (1)
+### OpenFOAM v1912 solvers not supported yet (0)
 
 A case naming one of these stops with `unsupported [application]`. Many are
 variants (`*DyMFoam`) or rarely used; the [roadmap](roadmap.md) says what
@@ -143,7 +144,6 @@ is planned.
 
 | | | | |
 |---|---|---|---|
-| `cavitatingDyMFoam` |  |  |  |
 
 ## Utilities
 
@@ -158,14 +158,17 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `applyBoundaryLayer` | 1/7th power-law boundary layer in U near walls | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `attachMesh` | re-attach a detached interface from polyMesh/meshModifiers | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `autoPatch` | split the boundary into patches at feature edges | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `blockMesh` | create a block-structured mesh (system/blockMeshDict) | [`utilities/create_zones_validation.sh`](../tests/utilities/create_zones_validation.sh), [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) and 24 more |
+| `blockMesh` | create a block-structured mesh (system/blockMeshDict) | [`utilities/create_zones_validation.sh`](../tests/utilities/create_zones_validation.sh), [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) and 33 more |
 | `boxTurb` | divergence-free random turbulence in a box (U, Ek.xy) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `cartesian2DMesh` | 2-D mesh from cfMesh's meshDict, built by the poly-hexcore mesher | [`meshing/cfmesh_validation.sh`](../tests/meshing/cfmesh_validation.sh) |
 | `cfx4ToFoam` | convert a CFX-4 geometry file to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `changeDictionary` | change entries of case files (system/changeDictionaryDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `checkFaMesh` | check the finite-area mesh and report its quality | [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh) |
 | `checkMesh` | check the mesh and report its quality | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/openfoam_compat.sh`](../tests/io/openfoam_compat.sh) |
 | `chemkinToFoam` | convert CHEMKIN III mechanism/thermo files to OpenFOAM format | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `collapseEdges` | collapse small and in-line edges (system/collapseDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `combinePatchFaces` | merge coplanar boundary faces | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `computeSensitivities` | adjoint sensitivities from existing primal and adjoint fields | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `createBaffles` | turn internal faces into baffles (system/createBafflesDict) | [`utilities/create_zones_validation.sh`](../tests/utilities/create_zones_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `createBoxTurb` | isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `createExternalCoupledPatchGeometry` | write the patch geometry of an externalCoupled group | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -173,8 +176,9 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `createZeroDirectory` | 0/ fields from system/caseProperties and OpenFOAM's templates | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `createZones` | generate cell, face and point zones (OpenFOAM 13 system/createZonesDict) | [`utilities/create_zones_validation.sh`](../tests/utilities/create_zones_validation.sh) |
 | `datToFoam` | wedge points of a 2-D structured .dat grid | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `decomposePar` | split a case into processor directories (system/decomposeParDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
+| `decomposePar` | split a case into processor directories (system/decomposeParDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh), [`io/file_handler_validation.sh`](../tests/io/file_handler_validation.sh) and 2 more |
 | `deformedGeom` | move the mesh points by a factor times the velocity | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `delaunayMesh` | tetrahedral mesh inside closed surfaces (VelaCFD) | [`meshing/delaunay_mesh_validation.sh`](../tests/meshing/delaunay_mesh_validation.sh) |
 | `dsmcInitialise` | fill a dsmcFoam case with parcels (system/dsmcInitialiseDict) | [`lagrangian/dsmc_validation.sh`](../tests/lagrangian/dsmc_validation.sh) |
 | `engineCompRatio` | geometric compression ratio of an engine case (Vmax/Vmin) | [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
 | `engineSwirl` | Bessel-function swirl in U (constant/engineGeometry) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
@@ -183,15 +187,16 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `equilibriumFlameT` | equilibrium flame temperature (CO2/H2O dissociation) | [`utilities/thermo_utilities_validation.sh`](../tests/utilities/thermo_utilities_validation.sh) |
 | `extrude2DMesh` | extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `extrudeMesh` | extrude patches of a case into layers of cells (system/extrudeMeshDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `extrudeToRegionMesh` | extrude face zones into a new region mesh (film, baffle layers) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_film_box_validation.sh`](../tests/io/foundation_film_box_validation.sh), [`io/foundation_film_panel_validation.sh`](../tests/io/foundation_film_panel_validation.sh) and 1 more |
+| `extrudeToRegionMesh` | extrude face zones into a new region mesh (film, baffle layers) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_film_box_validation.sh`](../tests/io/foundation_film_box_validation.sh), [`io/foundation_film_clouds_validation.sh`](../tests/io/foundation_film_clouds_validation.sh) and 3 more |
 | `faceAgglomerate` | agglomerate boundary faces for view-factor radiation | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `fireToFoam` | convert an AVL/FIRE polyhedral mesh (.fpma/.fpmb) to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `flattenMesh` | flatten the front and back planes of a 2-D mesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `fluent3DMeshToFoam` | convert a 3-D ASCII Fluent mesh (any cell shape) to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `fluentMeshToFoam` | convert an ASCII Fluent mesh to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `FMSToSurface` | convert a cfMesh FMS surface to OBJ, STL or VTK (v2412) | [`meshing/cfmesh_validation.sh`](../tests/meshing/cfmesh_validation.sh) |
 | `foamDataToFluent` | write fields as Fluent data files | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `foamDictionary` | print, query and change entries of a dictionary file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh), [`io/foundation_film_box_validation.sh`](../tests/io/foundation_film_box_validation.sh) and 4 more |
-| `foamFormatConvert` | rewrite mesh and field files in the controlDict write format | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/openfoam_compat.sh`](../tests/io/openfoam_compat.sh) |
+| `foamDictionary` | print, query and change entries of a dictionary file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh), [`io/foundation_film_box_validation.sh`](../tests/io/foundation_film_box_validation.sh) and 6 more |
+| `foamFormatConvert` | rewrite mesh and field files in the controlDict write format | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/file_handler_validation.sh`](../tests/io/file_handler_validation.sh), [`io/openfoam_compat.sh`](../tests/io/openfoam_compat.sh) |
 | `foamHelp` | list supported boundary conditions, function objects, solvers | [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
 | `foamListRegions` | list the regions of constant/regionProperties | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `foamListTimes` | list (or remove) the time directories of a case | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -205,12 +210,17 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `foamToTetDualMesh` | copy vol fields onto a tetDualMesh's points (pointDualAddressing) | [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
 | `foamToVTK` | write the mesh and fields as VTK files for ParaView | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `foamUpgradeCyclics` | split old-style cyclic patches (mesh and fields) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
+| `foamyHexMesh` | 3-D conformal Voronoi mesher (system/foamyHexMeshDict), Vela's own algorithm | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `foamyQuadMesh` | 2-D conformal Voronoi mesher (system/foamyQuadMeshDict), Vela's own algorithm | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `gambitToFoam` | convert a GAMBIT neutral file to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `gmshToFoam` | convert a Gmsh .msh mesh to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `ideasUnvToFoam` | convert an I-DEAS universal (.unv) mesh to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `insideCells` | cellSet of the cells inside a closed surface | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `kivaToFoam` | convert a KIVA-3V grid (otape17) to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
-| `lumpedPointZones /` | lumpedPointForces / lumpedPointMovement lumped point motion: zones, forces, response files or slave |  |
+| `lumpedPointForces` | lumped point motion: the forces on each point | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
+| `lumpedPointMovement` | lumped point motion: the response file or slave mode | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
+| `lumpedPointZones` | lumped point motion: the zones of each point (constant/lumpedPointMovement) | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
+| `makeFaMesh` | finite-area mesh (constant/faMesh) from system/faMeshDefinition | [`finiteArea/film_shell_validation.sh`](../tests/finiteArea/film_shell_validation.sh), [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh), [`finiteArea/vibration_shell_validation.sh`](../tests/finiteArea/vibration_shell_validation.sh) and 2 more |
 | `mapFields` | map the fields of another case onto this case's mesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `mapFieldsPar` | map fields conservatively (overlap volumes and areas) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `mdInitialise` | fill an mdFoam case with molecules (system/mdInitialiseDict) | [`lagrangian/md_validation.sh`](../tests/lagrangian/md_validation.sh) |
@@ -236,21 +246,21 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `postChannel` | channel-flow statistics averaged over the mesh layers | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `postProcess` | run function objects (-func/-funcs) on existing time directories | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `profilingSummary` | summarize processors' profiling as (max avg min) values | [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
-| `reconstructPar` | join processor directories back into the case | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
+| `reconstructPar` | join processor directories back into the case | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/file_handler_validation.sh`](../tests/io/file_handler_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `reconstructParMesh` | join processor meshes by matching their processor faces | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `redistributePar` | decompose or reconstruct a case as redistributePar does | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `redistributePar` | decompose or reconstruct a case as redistributePar does | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/redistribute_par_validation.sh`](../tests/parallel/redistribute_par_validation.sh) |
 | `refineHexMesh` | refine the cells of a cellSet 2x2x2 (hexRef8) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `refinementLevel` | refinement levels of a refined cartesian mesh from cell volumes | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `refineMesh` | split cells of a cellSet in chosen directions (system/refineMeshDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `refineWallLayer` | split the cells next to patches at a fraction of their edges | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `removeFaces` | remove the faces of a faceSet by merging the cells on both sides | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `renumberMesh` | renumber the cells to reduce the bandwidth | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `renumberMesh` | renumber the cells to reduce the bandwidth | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/redistribute_par_validation.sh`](../tests/parallel/redistribute_par_validation.sh) |
 | `rotateMesh` | rotate the mesh and its vector/tensor fields from one vector onto another | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `selectCells` | cellSets of cells cut by, inside or outside a surface (selectCellsDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `setAlphaField` | set a volume fraction from a plane, sphere, cylinder or sine wave | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `setExprBoundaryFields` | set patch entries from expressions (setExprBoundaryFieldsDict) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `setExprFields` | set fields from expressions (setExprFieldsDict) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
-| `setFields` | set field values in cell and face regions (system/setFieldsDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_fluid_validation.sh`](../tests/io/foundation_fluid_validation.sh), [`io/foundation_multiphase_euler_validation.sh`](../tests/io/foundation_multiphase_euler_validation.sh) and 3 more |
+| `setFields` | set field values in cell and face regions (system/setFieldsDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_fluid_validation.sh`](../tests/io/foundation_fluid_validation.sh), [`io/foundation_multiphase_euler_validation.sh`](../tests/io/foundation_multiphase_euler_validation.sh) and 5 more |
 | `setSet` | run batch commands on cell, face and point sets and zones | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `setsToZones` | make zones from the sets of the same name (constant/polyMesh/sets) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `singleCellMesh` | the mesh as one cell (region singleCell) with averaged fields | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -258,7 +268,7 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `snappyHexMesh` | castellate a hex mesh with refinement regions (first stage) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `splitCells` | split cells whose faces meet at more than a feature angle | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `splitMesh` | detach a faceSet into a master/slave patch pair (attachDetach) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `splitMeshRegions` | split the mesh into one region per cell zone | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `splitMeshRegions` | split the mesh into one region per cell zone | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_reverse_burner_validation.sh`](../tests/io/foundation_reverse_burner_validation.sh) |
 | `star4ToFoam` | convert a STAR-CD/PROSTAR v4 mesh to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `steadyParticleTracks` | write sampled parcel tracks per time to VTK/<time>/particleTracks.vtk | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `stitchMesh` | couple patch pairs into internal faces (perfect, integral, partial) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -278,7 +288,7 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `surfaceMeshConvert` | convert a polygon surface (scale, triangulate) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceMeshExport` | surfMesh to an OBJ/STL file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceMeshExtract` | write patches and faceZones as a surface file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `surfaceMeshImport OBJ/STL` | surface into <time>/surfaces/<name>/surfMesh |  |
+| `surfaceMeshImport` | OBJ/STL surface into <time>/surfaces/<name>/surfMesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceMeshInfo` | points, faces and area of a surface (OBJ or STL) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceOrient` | orient surface triangles consistently about a point | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfacePatch` | split surface regions at feature edges (surfacePatchDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -289,8 +299,10 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `surfaceSplitByTopology` | split baffle and multiply connected parts off a surface | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceSplitNonManifolds` | split edges with four faces by duplicating points | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceSubset` | faces of a surface picked by a surfaceSubsetDict | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `surfaceToFMS` | convert an STL surface to cfMesh's FMS format (v2412) | [`meshing/cfmesh_validation.sh`](../tests/meshing/cfmesh_validation.sh) |
 | `surfaceToPatch` | give boundary faces the patch of the nearest surface region | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceTransformPoints` | translate, rotate and scale the points of a surface | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `surfaceWrap` | wrap messy CAD surfaces into one closed surface (VelaCFD) | [`meshing/surface_wrap_validation.sh`](../tests/meshing/surface_wrap_validation.sh) |
 | `temporalInterpolate` | write fields at times between the saved times | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `tetgenToFoam` | convert TetGen .node/.ele/.face files to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `topoSet` | make cell, face and point sets and zones (system/topoSetDict) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/foundation_fv_models_validation.sh`](../tests/io/foundation_fv_models_validation.sh) and 1 more |
@@ -298,23 +310,22 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `viewFactorsGen` | view factors between agglomerated faces (radiation) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `vtkUnstructuredToFoam` | convert a legacy ASCII VTK unstructured grid to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `wallFunctionTable` | u+ against Re table for tabulated wall functions | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
+| `writeActiveDesignVariables` | write the active design variables of the boxes | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `writeMeshObj` | write the mesh as OBJ files (points, edges, centres, patches) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
+| `writeMorpherCPs` | write the control points of volumetric B-spline boxes | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `zipUpMesh` | close cells with hanging vertices | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 
-### OpenFOAM v1912 utilities not ported yet (16)
+### OpenFOAM v1912 utilities not ported yet (4)
 
 Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 | | | | |
 |---|---|---|---|
-| `checkFaMesh` | `computeSensitivities` | `cumulativeDisplacement` | `foamToSurface` |
-| `lumpedPointForces` | `lumpedPointMovement` | `lumpedPointZones` | `makeFaMesh` |
-| `moveDynamicMesh` | `moveEngineMesh` | `moveMesh` | `snappyRefineMesh` |
-| `surfaceBooleanFeatures` | `surfaceMeshImport` | `writeActiveDesignVariables` | `writeMorpherCPs` |
+| `cumulativeDisplacement` | `foamToSurface` | `snappyRefineMesh` | `surfaceBooleanFeatures` |
 
 ## Boundary conditions
 
-180 types. Patch field types (`type` in `0/` files). An unknown type stops the run with the list of supported ones. See [numerics.md](numerics.md#boundary-conditions).
+182 types. Patch field types (`type` in `0/` files). An unknown type stops the run with the list of supported ones. See [numerics.md](numerics.md#boundary-conditions).
 
 | Type | Notes |
 |---|---|
@@ -350,6 +361,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `epsilonWallFunction` | wall functions as their base types |
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |
+| `externalTemperature` | OpenFOAM Foundation multi-region cases |
 | `externalWallHeatFluxTemperature` | multi-region cases |
 | `extrapolatedCalculated` |  |
 | `fan` |  |
@@ -358,6 +370,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `filmContactAngle` | OpenFOAM Foundation isothermalFilm |
 | `filmHeightInletVelocity` | surface-film region inlets |
 | `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
+| `filmPyrolysisVelocityCoupled` | fireFoam with a surface film over a pyrolysis region |
 | `filmSurfaceVelocity` | OpenFOAM Foundation film regions |
 | `fixedFluxExtrapolatedPressure` |  |
 | `fixedFluxPressure` |  |
@@ -490,6 +503,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `variableHeightFlowRate` |  |
 | `variableHeightFlowRateInletVelocity` |  |
 | `velocityFilmShell` | OpenFOAM v2412 kinematicThinFilm |
+| `vibrationShell` | OpenFOAM v2412 KirchhoffShell |
 | `wallHeatTransfer` |  |
 | `waveAlpha` | interFoam family; constant/waveProperties |
 | `waveSurfacePressure` | potentialFreeSurfaceFoam |
@@ -511,7 +525,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 ## fvOptions sources and constraints
 
-36 types. `constant/fvOptions` and `system/fvOptions` types. Unsupported types or settings stop with `unsupported [fvOptions]`. See [fv-options.md](fv-options.md).
+37 types. `constant/fvOptions` and `system/fvOptions` types. Unsupported types or settings stop with `unsupported [fvOptions]`. See [fv-options.md](fv-options.md).
 
 | Type | Notes |
 |---|---|
@@ -543,6 +557,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `symmTensorSemiImplicitSource` |  |
 | `tabulatedAccelerationSource` |  |
 | `tabulatedHeatTransfer` |  |
+| `topOSource` |  |
 | `variableHeatTransfer` |  |
 | `vectorCodedSource` |  |
 | `vectorFixedValueConstraint` |  |
@@ -554,46 +569,49 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 ## Function objects
 
-106 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
+110 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
 
 | | | |
 |---|---|---|
-| `abort` | `add` | `AMIWeights` |
-| `blendingFactor` | `cloudInfo` | `coded` |
-| `columnAverage` | `components` | `continuityError` |
-| `CourantNo` | `Curle` | `cylindrical` |
-| `dataCloud` | `ddt` | `ddt2` |
-| `derivedFields` | `DESModelRegions` | `div` |
-| `dsmcFields` | `energySpectrum` | `energyTransport` |
-| `ensightWrite` | `enstrophy` | `externalCoupled` |
-| `extractEulerianParticles` | `fieldAverage` | `fieldCoordinateSystemTransform` |
-| `fieldExtents` | `fieldMinMax` | `fieldValueDelta` |
-| `flowType` | `flux` | `fluxSummary` |
-| `forceCoeffs` | `forces` | `grad` |
+| `abort` | `add` | `adjustTimeStepToChemistry` |
+| `AMIWeights` | `blendingFactor` | `cloudInfo` |
+| `coded` | `columnAverage` | `components` |
+| `continuityError` | `CourantNo` | `Curle` |
+| `cylindrical` | `dataCloud` | `ddt` |
+| `ddt2` | `derivedFields` | `DESModelRegions` |
+| `div` | `dsmcFields` | `electricPotential` |
+| `energySpectrum` | `energyTransport` | `ensightWrite` |
+| `enstrophy` | `externalCoupled` | `extractEulerianParticles` |
+| `fieldAverage` | `fieldCoordinateSystemTransform` | `fieldExtents` |
+| `fieldMinMax` | `fieldValueDelta` | `flowType` |
+| `flux` | `fluxSummary` | `forceCoeffs` |
+| `forces` | `grad` | `graphFunctionObject` |
 | `heatTransferCoeff` | `histogram` | `hydrostaticPressure` |
 | `icoUncoupledKinematicCloud` | `Lambda2` | `lambVector` |
 | `limitFields` | `MachNo` | `mag` |
 | `magSqr` | `mapFields` | `momentum` |
-| `nearWallFields` | `particleDistribution` | `patchProbes` |
-| `PecletNo` | `phaseForces` | `pointHistory` |
-| `pressure` | `probes` | `processorField` |
-| `proudmanAcousticPower` | `psiReactionThermoMoleFractions` | `psiSpecieReactionRates` |
-| `Q` | `randomise` | `readFields` |
-| `reference` | `regionSizeDistribution` | `removeRegisteredObject` |
-| `residuals` | `rhoReactionThermoMoleFractions` | `rhoSpecieReactionRates` |
-| `runTimeControl` | `scalarTransport` | `setFlow` |
-| `sets` | `setTimeStep` | `sixDoFRigidBodyState` |
-| `sizeDistribution` | `solverInfo` | `stabilityBlendingFactor` |
-| `streamFunction` | `streamLine` | `subtract` |
-| `surfaceDistance` | `surfaceFieldValue` | `surfaceInterpolate` |
-| `surfaces` | `systemCall` | `thermoCoupleProbes` |
-| `timeActivatedFileUpdate` | `timeInfo` | `turbulenceFields` |
-| `valueAverage` | `volFieldValue` | `vorticity` |
-| `vtkCloud` | `vtkWrite` | `wallBoundedStreamLine` |
-| `wallHeatFlux` | `wallShearStress` | `writeCellCentres` |
-| `writeCellVolumes` | `writeDictionary` | `writeFreeSurface` |
-| `writeObjects` | `XiReactionRate` | `yPlus` |
-| `zeroGradient` |  |  |
+| `multiFieldValue` | `nearWallFields` | `particleDistribution` |
+| `patchProbes` | `PecletNo` | `phaseForces` |
+| `pointHistory` | `pressure` | `probes` |
+| `processorField` | `proudmanAcousticPower` | `psiReactionThermoMoleFractions` |
+| `psiSpecieReactionRates` | `Q` | `randomise` |
+| `readFields` | `reference` | `regionSizeDistribution` |
+| `removeRegisteredObject` | `residuals` | `rhoReactionThermoMoleFractions` |
+| `rhoSpecieReactionRates` | `runTimeControl` | `scalarTransport` |
+| `setFlow` | `sets` | `setTimeStep` |
+| `sixDoFRigidBodyState` | `sizeDistribution` | `solverInfo` |
+| `stabilityBlendingFactor` | `streamFunction` | `streamLine` |
+| `subtract` | `surfaceDistance` | `surfaceFieldValue` |
+| `surfaceInterpolate` | `surfaces` | `systemCall` |
+| `thermoCoupleProbes` | `timeActivatedFileUpdate` | `timeInfo` |
+| `turbulenceFields` | `valueAverage` | `volFieldValue` |
+| `vorticity` | `vtkCloud` | `vtkWrite` |
+| `wallBoundedStreamLine` | `wallHeatFlux` | `wallShearStress` |
+| `writeCellCentres` | `writeCellVolumes` | `writeDictionary` |
+| `writeFreeSurface` | `writeObjects` | `XiReactionRate` |
+| `yPlus` | `zeroGradient` |  |
+
+Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but VelaCFD does not render these images and says so in the log; ParaView can make them from the written results.
 
 ## Discretisation schemes
 

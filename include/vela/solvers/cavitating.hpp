@@ -23,7 +23,8 @@ namespace vela::solvers {
 
 class CavitatingSolver : public InterSolver {
 public:
-    CavitatingSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: cavitatingDyMFoam (dynamicMeshDict with a motion solver).
+    CavitatingSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~CavitatingSolver() override;
 
     int run() override;
@@ -70,9 +71,23 @@ private:
     // pressure equation of the run: in that time step it is p as the first
     // corrector's assignment left it, not the step's starting p.
     bool pOldAtFirstUse_ = true;
+    // Moving mesh: p (cells, boundary) before the first pressure equation's
+    // assignment from rho, the reference of the mesh-motion term in that
+    // first time step.
+    Array<scalar> pRef_, pRefB_;
+    bool pRefActive_ = false;
+    bool vapourNoticed_ = false;  // moving mesh: the vapour-edge notice was given
     // Chung and Wallis do not create psi's old level in their constructor
     // (linear does): the first pressure equation creates it.
     bool psiOldAtFirstUse_ = false;
+    bool dym_ = false;
+    bool alphavOldAtFirstUse_ = false;
+};
+
+// cavitatingDyMFoam: cavitatingFoam on a moving mesh.
+class CavitatingDyMSolver : public CavitatingSolver {
+public:
+    CavitatingDyMSolver(const std::string& caseDir, std::ostream& log) : CavitatingSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

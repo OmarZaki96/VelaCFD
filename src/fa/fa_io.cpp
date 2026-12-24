@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -125,6 +126,12 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
         } else if (pd.type == "fixedValue") {
             pf.kind = BcKind::FixedValue;
             pf.value = entry("value");
+        } else if (pd.type == "clampedPlate") {
+            // Read without its value: the patch-internal values.
+            if constexpr (!std::is_same_v<T, double>)
+                io::refuse("finiteArea", path + ": patch " + patch.name + ": clampedPlate on a vector field");
+            pf.kind = BcKind::ClampedPlate;
+            pf.value = pif();
         } else if (pd.type == "calculated") {
             pf.kind = BcKind::Calculated;
             pf.value = entry("value");
@@ -186,8 +193,9 @@ io::FieldData areaFieldData(const AreaField<T>& f) {
         pd.name = f.mesh->patches[p].name;
         pd.type = pf.type;
         pd.dict = pf.writeDict;
-        pd.hasValue = pf.kind == BcKind::FixedValue || pf.kind == BcKind::Calculated || pf.kind == BcKind::Mixed ||
-                      pf.kind == BcKind::InletOutlet || pf.kind == BcKind::Processor;
+        pd.hasValue = pf.kind == BcKind::FixedValue || pf.kind == BcKind::ClampedPlate ||
+                      pf.kind == BcKind::Calculated || pf.kind == BcKind::Mixed || pf.kind == BcKind::InletOutlet ||
+                      pf.kind == BcKind::Processor;
         if (pd.hasValue) pd.value = flatten(pf.value, pd.valueUniform);
         fd.patches.push_back(std::move(pd));
     }

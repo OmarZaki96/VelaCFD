@@ -10,6 +10,11 @@
 // model (sigma.<phase> transported with alphaRhoPhi, optionally stabilised
 // where the phase vanishes by a symmTensorPhaseLimitStabilization option).
 // With laminar phases the energy equation's alphaEff is the mixture's.
+// OpenFOAM 13's compressibleVoF (constant/momentumTransport.<phase>, the
+// phaseLimitStabilisation fvModel) differs in the Stokes stress (its
+// linearViscousStress interpolates alpha rho nu and dev2(T(grad(U))) apart),
+// in the order of the Maxwell relaxation and stabilisation products and in
+// the sigma solver's name ("sigma").
 #include <stdexcept>
 #include <string>
 
@@ -30,6 +35,7 @@ struct CompressibleInterSolver::PhaseTransport {
     std::string file;
     bool maxwell = false;
     scalar nuM = 0, lambda = 1;
+    bool foundation = false;  // OpenFOAM 13 forms
     io::FieldData sigmaData;
     std::unique_ptr<fv::VolField<SymmTensor>> sigma;
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi;
@@ -81,13 +87,16 @@ VELA_HD inline SymmTensor twoSymmT(const Tensor& t) {
 // Stokes: X3 = ((a r) nu) dev2(T(g)), gamma = (a r) nu with nu = m/r.
 // Maxwell: X1 = ((a r) nuM) g, X2 = (a r) sigma, X3 as Stokes, gamma =
 // (a r) (nu + nuM).
-void phaseStressTerms(label n, bool maxwell, scalar nuM, const scalar* a, const scalar* r, const scalar* m,
-                      const Tensor* g, const SymmTensor* s, Tensor* X1, Tensor* X2, Tensor* X3, scalar* gamma) {
+// OpenFOAM 13 Stokes: X3 = dev2(T(g)) (the caller interpolates gamma and X3
+// apart).
+void phaseStressTerms(label n, bool maxwell, bool stokes13, scalar nuM, const scalar* a, const scalar* r,
+                      const scalar* m, const Tensor* g, const SymmTensor* s, Tensor* X1, Tensor* X2, Tensor* X3,
+                      scalar* gamma) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar ar = a[i] * r[i];
             const scalar nu = m[i] / r[i];
-            X3[i] = cDev2T(ar * nu, g[i]);
+            X3[i] = cDev2T(stokes13 ? scalar(1) : ar * nu, g[i]);
             if (maxwell) {
                 X1[i] = (ar * nuM) * g[i];
                 X2[i] = ar * fullT(s[i]);
@@ -115,22 +124,25 @@ void phaseFlux(label nf, const fv::FvView v, bool phase1, const scalar* rf, cons
 // The Maxwell sigma equation's cell terms: Euler ddt(alpha, rho, sigma),
 // Sp(alpha rho rLambda), the stabilisation Sp(max(rA - alpha, 0) rho
 // rate) and the source alpha rho P, P = twoSymm(sigma & g) - nuM rLambda
-// twoSymm(g).
-void maxwellCellTerms(label nc, const fv::FvView v, scalar rDt, scalar rLambda, scalar nuMrL, bool stab, scalar rA,
-                      scalar rate, const scalar* a, const scalar* r, const scalar* a0, const scalar* r0,
+// twoSymm(g). OpenFOAM 13 (f13): Sp((alpha rho)/lambda) and
+// Sp(max(rA - alpha, 0) (rho rate)).
+void maxwellCellTerms(label nc, const fv::FvView v, scalar rDt, scalar lambda, scalar nuMrL, bool stab, scalar rA,
+                      scalar rate, bool f13, const scalar* a, const scalar* r, const scalar* a0, const scalar* r0,
                       const SymmTensor* s0, const SymmTensor* s, const Tensor* g, scalar* D, SymmTensor* S) {
+    const scalar rLambda = scalar(1) / lambda;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = v.m.V[c];
             const scalar ar = a[c] * r[c];
             D[c] += rDt * a[c] * r[c] * V;
             S[c] += (rDt * a0[c] * r0[c]) * s0[c] * v.m.V0[c];
-            D[c] += V * (ar * rLambda);
+            D[c] += V * (f13 ? ar / lambda : ar * rLambda);
             const SymmTensor P = twoSymmT(dotST(s[c], g[c])) - nuMrL * twoSymmT(g[c]);
             S[c] += V * (ar * P);
             if (stab) {
                 const scalar d = rA - a[c];
-                D[c] += V * ((d > 0 ? d : scalar(0)) * r[c] * rate);
+                const scalar dp = d > 0 ? d : scalar(0);
+                D[c] += V * (f13 ? dp * (r[c] * rate) : dp * r[c] * rate);
             }
         });
 }
@@ -159,7 +171,8 @@ void CompressibleInterSolver::readPhaseTransport() {
         auto pt = std::make_shared<PhaseTransport>();
         pt->phase = i + 1;
         pt->name = phases[i];
-        pt->file = case_.constantDir() + "/turbulenceProperties." + pt->name;
+        pt->foundation = foundationVoF_;
+        pt->file = case_.constantDir() + (pt->foundation ? "/momentumTransport." : "/turbulenceProperties.") + pt->name;
         if (!io::fileExists(pt->file))
             throw std::runtime_error(pt->file + " not found (simulationType twoPhaseTransport)");
         const io::TurbulenceProperties tp = io::readTurbulencePropertiesFile(pt->file, case_.dir());
@@ -188,11 +201,16 @@ void CompressibleInterSolver::readPhaseTransport() {
     log_ << "\n";
     // Phase stress terms: Gauss linear (OpenFOAM reads each from divSchemes).
     for (const auto& pt : phaseTransport_) {
-        const std::string ar = "(alpha." + pt->name + "*thermo:rho." + pt->name + ")";
+        // OpenFOAM 13 names the thermo fields rho.<phase> and mu.<phase>.
+        const std::string th = pt->foundation ? "" : "thermo:";
+        const std::string ar = "(alpha." + pt->name + "*" + th + "rho." + pt->name + ")";
         std::vector<std::string> keys;
         if (pt->maxwell) {
-            keys = {"div(((" + ar + "*nuM)*grad(U)))", "div((" + ar + "*sigma." + pt->name + "))",
-                    "div(((" + ar + "*(thermo:mu." + pt->name + "|thermo:rho." + pt->name + "))*dev2(T(grad(U)))))"};
+            keys = {
+                "div(((" + ar + "*nuM)*grad(U)))", "div((" + ar + "*sigma." + pt->name + "))",
+                "div(((" + ar + "*(" + th + "mu." + pt->name + "|" + th + "rho." + pt->name + "))*dev2(T(grad(U)))))"};
+        } else if (pt->foundation) {
+            // OpenFOAM 13's linearViscousStress takes the divergence of a face field.
         } else {
             keys = {"div(((" + ar + "*nuEff." + pt->name + ")*dev2(T(grad(U)))))"};
         }
@@ -260,30 +278,37 @@ bool CompressibleInterSolver::addPhaseStresses(fv::fvVectorMatrix& UEqn, const f
         fv::volScalarField gamma(ctx, "gamma." + pt->name, scalar(0), "calculated");
         const SymmTensor* si = pt->maxwell ? pt->sigma->internal().data() : nullptr;
         const SymmTensor* sb = pt->maxwell ? pt->sigma->boundary().data() : nullptr;
-        phaseStressTerms(nc, pt->maxwell, pt->nuM, a.internal().data(), r.internal().data(), m.internal().data(),
-                         gradU.internal().data(), si, X1.internal().data(), X2.internal().data(), X3.internal().data(),
-                         gamma.internal().data());
-        phaseStressTerms(nb, pt->maxwell, pt->nuM, a.boundary().data(), r.boundary().data(), m.boundary().data(),
-                         gradU.boundary().data(), sb, X1.boundary().data(), X2.boundary().data(), X3.boundary().data(),
-                         gamma.boundary().data());
+        const bool stokes13 = pt->foundation && !pt->maxwell;
+        phaseStressTerms(nc, pt->maxwell, stokes13, pt->nuM, a.internal().data(), r.internal().data(),
+                         m.internal().data(), gradU.internal().data(), si, X1.internal().data(), X2.internal().data(),
+                         X3.internal().data(), gamma.internal().data());
+        phaseStressTerms(nb, pt->maxwell, stokes13, pt->nuM, a.boundary().data(), r.boundary().data(),
+                         m.boundary().data(), gradU.boundary().data(), sb, X1.boundary().data(), X2.boundary().data(),
+                         X3.boundary().data(), gamma.boundary().data());
         if (ctx.nGhosts() > 0) {
             X1.updateGhosts();
             X2.updateGhosts();
             X3.updateGhosts();
             gamma.updateGhosts();
         }
-        const auto d3 = fv::fvc::div(X3);
         fv::fvVectorMatrix L =
             -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gamma.name() + ",U)"), gs);
         if (pt->maxwell) {
             // fvc::div(X1) + fvc::div(X2) - fvc::div(X3) - fvm::laplacian(gamma, U)
             const auto d1 = fv::fvc::div(X1);
             const auto d2 = fv::fvc::div(X2);
+            const auto d3 = fv::fvc::div(X3);
             Array<Vec3> F(nc);
             maxwellForce(nc, d1.internal().data(), d2.internal().data(), d3.internal().data(), F.data());
             L.addSource(F, -1);
+        } else if (stokes13) {
+            // OpenFOAM 13: divc(-interpolate(gamma) (Sf & interpolate(X3)))
+            // - fvm::laplacian(interpolate(gamma), U)
+            const auto d3 = fv::fvc::div(gamma, X3);
+            L.addSource(d3.internal(), 1);
         } else {
             // - fvc::div(X3) - fvm::laplacian(gamma, U)
+            const auto d3 = fv::fvc::div(X3);
             L.addSource(d3.internal(), 1);
         }
         if (!sum)
@@ -316,13 +341,16 @@ void CompressibleInterSolver::correctPhaseTransport(bool finalIter) {
         const scalar rLambda = scalar(1) / pt->lambda;
         const fv::PhaseLimitStabilization* st =
             pt->stabilisation && pt->stabilisation->isActive() ? pt->stabilisation : nullptr;
-        maxwellCellTerms(nc, v, scalar(1) / static_cast<scalar>(time_->deltaT()), rLambda, pt->nuM * rLambda,
-                         st != nullptr, st ? st->residualAlpha() : scalar(0), rLambda, a.internal().data(),
-                         r.internal().data(), a0.data(), r0.data(), sigma.oldTime().data(), sigma.internal().data(),
-                         gradU.internal().data(), eqn.ldu().diag().data(), eqn.source().data());
+        maxwellCellTerms(nc, v, scalar(1) / static_cast<scalar>(time_->deltaT()), pt->lambda, pt->nuM * rLambda,
+                         st != nullptr, st ? st->residualAlpha() : scalar(0), rLambda, pt->foundation,
+                         a.internal().data(), r.internal().data(), a0.data(), r0.data(), sigma.oldTime().data(),
+                         sigma.internal().data(), gradU.internal().data(), eqn.ldu().diag().data(),
+                         eqn.source().data());
         const double relax = fv::relaxFactor(case_.fvSolution(), "equations", n, finalIter);
         if (relax > 0) eqn.relax(static_cast<scalar>(relax));
-        logSolve(eqn.solve(linearSolver(finalIter ? n + "Final" : n)));
+        // OpenFOAM 13's Maxwell::correct solves with the name "sigma".
+        const std::string sn = pt->foundation ? std::string("sigma") : n;
+        logSolve(eqn.solve(linearSolver(finalIter ? sn + "Final" : sn)));
     }
 }
 

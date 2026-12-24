@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/core/memory.hpp"
+#include "vela/core/platform.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +21,7 @@
 #include "vela/core/host_parallel.hpp"
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
+#include "vela/core/platform.hpp"
 #endif
 
 #if defined(_OPENMP)
@@ -191,7 +193,7 @@ void* allocateImpl(std::size_t bytes) {
             return p;
         }
     }
-    void* p = std::aligned_alloc(256, rounded);
+    void* p = platform::alignedAlloc(256, rounded);
     if (!p) throw std::bad_alloc();
     if (cached) cpuCache().sizeOf[p] = rounded;
     if (poison) std::memset(p, 0xff, rounded);
@@ -225,7 +227,7 @@ void deallocateImpl(void* ptr) noexcept {
             c.sizeOf.erase(it);
         }
     }
-    std::free(ptr);
+    platform::alignedFree(ptr);
 #endif
 }
 

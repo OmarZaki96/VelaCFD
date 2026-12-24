@@ -46,7 +46,7 @@ import tarfile
 import tempfile
 import time
 
-SCHEMA = "2"  # 2: directories (empty ones too) are part of the key and the result
+SCHEMA = "3"  # 2: directories (empty ones too) are part of the key and the result; 3: logs left out
 SKIP_APPS = {"paraFoam"}  # scripts, not solvers
 INCLUDE_RE = re.compile(rb'#include\s+"([^"]*)"')
 UNCACHEABLE_RE = re.compile(rb"externalCoupled|commsDir|clockTime|cpuTime")
@@ -74,6 +74,14 @@ def install(shim_dir):
             os.remove(link)
         os.symlink(me, link)
     print(f"of_cache: {len(real)} OpenFOAM solvers shimmed in {shim_dir}")
+    # A restored cache carries the tally of the job that recorded it; start
+    # this job's tally afresh so `stats` reports this job alone.
+    cache = os.environ.get("VELA_OF_CACHE_DIR", "")
+    if cache:
+        try:
+            os.remove(os.path.join(cache, "stats.log"))
+        except OSError:
+            pass
 
 
 def case_dir(args):
@@ -83,20 +91,37 @@ def case_dir(args):
     return os.getcwd()
 
 
+# Bytes that differ between two runs of the same case and that no solver
+# reads: the logs of earlier steps (log.blockMesh: date, host, PID, times)
+# and the date line of the OBJ files surfaceFeatureExtract writes. Keeping
+# them in the key made nearly every OpenFOAM run miss the cache.
+OBJ_DATE_RE = re.compile(rb"^# Wavefront OBJ file written [^\n]*\n", re.M)
+
+
+def is_log(name):
+    return name.startswith("log.") or name == "log"
+
+
 def scan(root):
     """{relative path: sha256} of every file under root (symlinks followed),
     and {relative path: "dir"} of every directory below root, so that cases
-    differing only by an (empty) directory get different keys."""
+    differing only by an (empty) directory get different keys. Log files are
+    left out and OBJ date lines ignored (see OBJ_DATE_RE)."""
     out = {}
     for d, dirs, files in os.walk(root, followlinks=True):
         dirs.sort()
         for sub in dirs:
             out[os.path.relpath(os.path.join(d, sub), root) + os.sep] = "dir"
         for f in sorted(files):
+            if is_log(f):
+                continue
             p = os.path.join(d, f)
             try:
                 with open(p, "rb") as fh:
-                    out[os.path.relpath(p, root)] = hashlib.sha256(fh.read()).hexdigest()
+                    data = fh.read()
+                if f.endswith(".obj"):
+                    data = OBJ_DATE_RE.sub(b"", data, count=1)
+                out[os.path.relpath(p, root)] = hashlib.sha256(data).hexdigest()
             except OSError:
                 pass
     return out

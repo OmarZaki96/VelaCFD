@@ -1,1 +1,0 @@
-- Cloud summaries print the `Injector :` block (0 parcels added, 0 mass introduced) when `injectionModels` is empty, as OpenFOAM v1912 does.

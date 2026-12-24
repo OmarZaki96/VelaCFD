@@ -1,1 +1,0 @@
-- OpenFOAM 13 non-conformal couples (`nonConformalCyclic`) run as cyclicAMI pairs of their original patches (approximated), with the `movingWallSlipVelocity` condition, the `cylindrical` function object and `#includeFunc fieldAverage(...)`; mixerVessel2D now runs.

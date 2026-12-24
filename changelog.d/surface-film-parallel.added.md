@@ -1,2 +1,0 @@
-- Surface films (kinematicSingleLayer, thermoSingleLayer with evaporation) run in decomposed (`-parallel`) cases, with the film region decomposed on its own (`decomposePar -region wallFilmRegion`, any split): the film is coupled to gas faces on other processors, its contact angle force crosses processor faces as OpenFOAM v1912 does, and its summaries are reduced over the processors. New parallel gate cases filmPanel and filmEvap.
-- The contact angle force of a film accepts a `fixedValue` angle distribution.

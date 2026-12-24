@@ -1,0 +1,74 @@
+Create mesh for time = constant
+
+Check mesh...
+
+Time = constant
+
+Mesh stats 
+    points:           156
+    internal points:  0
+    faces:            257
+    internal faces:   103
+    cells:            60
+    faces per cell:   6
+    boundary patches: 4
+    point zones:      0
+    face zones:       0
+    cell zones:       0
+
+Overall number of cells of each type:
+    hexahedra:     60
+    prisms:        0
+    wedges:        0
+    pyramids:      0
+    tet wedges:    0
+    tetrahedra:    0
+    polyhedra:     0
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+    Upper triangular ordering OK.
+    Face vertices OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points     Surface topology
+    inlet               5        12       ok (non-closed singly connected)  
+    outlet              5        12       ok (non-closed singly connected)  
+    walls               24       52       ok (non-closed singly connected)  
+    frontAndBack        120      156      ok (non-closed singly connected)  
+    ".*"                154      156      ok (closed singly connected)      
+
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking basic pointZone addressing...
+    No pointZones found.
+
+Checking geometry...
+    Overall domain bounding box (0 0 0) (3 1 0.13)
+    Mesh has 0 geometric (non-empty/wedge) directions (0 0 0)
+    Mesh has 0 solution (non-empty) directions (0 0 0)
+ ***Number of edges not aligned with or perpendicular to non-empty directions: 120
+  <<Writing 77 points on non-aligned edges to set nonAlignedEdges
+    Boundary openness (4.58303e-19 4.04571e-18 5.25942e-17) OK.
+    Max cell openness = 1.52839e-16 OK.
+    Max aspect ratio = -1 OK.
+    Minimum face area = 0.02. Maximum face area = 0.0500227.  Face area magnitudes OK.
+    Min volume = 0.00500625. Max volume = 0.00629375.  Total volume = 0.3225.  Cell volumes OK.
+    Mesh non-orthogonality Max: 0.824058 average: 0.359927
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 0.0267167 OK.
+    Coupled point location match (average 0) OK.
+
+Failed 1 mesh checks.
+
+End
+

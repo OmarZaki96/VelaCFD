@@ -133,7 +133,10 @@ int runSetsToZones(const std::vector<std::string>& argv) {
             FoamHashOrder h(names.size());
             for (const auto& n : names)
                 if (cls[n] == c) h.insert(n);
-            return h.keys();
+            std::vector<std::string> k = h.keys();
+            // (v2412 walks IOobjectList::csorted: by name.)
+            if (!io::foundationDialect() && io::esiVersion() >= 2412) std::sort(k.begin(), k.end());
+            return k;
         };
         auto sortedLabels = [&](const std::string& name) {
             std::vector<label> l = io::readSetLabels((setsDir / name).string());

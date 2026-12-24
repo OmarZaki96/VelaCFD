@@ -105,7 +105,9 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     readMultiphase();
     initMultiphaseFields();
     startTimeIndex_ = time_->timeIndex();
-    createTurbulence();
+    // OpenFOAM 13's incompressibleMultiphaseVoF never validates its
+    // momentum transport model: the first step uses nut as read.
+    createTurbulence(nullptr, !io::foundationDialect());
     setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
@@ -188,7 +190,14 @@ void MultiphaseInterSolver::readMultiphaseControls() {
     const std::string alphaKey = "alpha";
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaKey);
     const bool foundation = io::foundationDialect();
-    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    if (const io::Entry* e = ad.findEntry("nAlphaSubCycles");
+        foundation && e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isNumber())) {
+        // OpenFOAM 13: a Function1 of the interface Courant number.
+        nAlphaSubCyclesFn_ = fv::Function1<scalar>::New("nAlphaSubCycles", ad);
+        nAlphaSubCycles_ = 1;
+    } else {
+        nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    }
     cAlpha_ = foundation ? ad.getOrDefault<scalar>("cAlpha", 0) : ad.get<scalar>("cAlpha");
     // OpenFOAM Foundation's alpha nCorrectors (io::Case gives it as
     // nAlphaCorr) has no v1912 multiphaseInterFoam counterpart.
@@ -202,7 +211,9 @@ void MultiphaseInterSolver::readMultiphaseControls() {
     for (Phase& ph : phases_) {
         const std::string key = "alpha." + ph.name;
         const io::Dictionary& d = io::solverDict(case_.fvSolution(), key);
-        ph.mules = fv::mules::readControls(d, false);
+        // OpenFOAM 13's incompressibleMultiphaseVoF limits every phase with
+        // the MULES controls of solverDict(alpha) and its own limiter.
+        ph.mules = foundation ? fv::mules::readFoundationControls(ad) : fv::mules::readControls(d, false);
         // Explicit MULES solves no linear system.
         for (const io::Entry* e : d.entries())
             for (const char* k :
@@ -210,7 +221,8 @@ void MultiphaseInterSolver::readMultiphaseControls() {
                 if (e->keyword() == k) e->markUsed();
     }
     const io::Dictionary* pimple = case_.fvSolution().findDict(algorithm_);
-    if (nAlphaSubCycles_ > 1 && pimple && pimple->getOrDefault<label>("nOuterCorrectors", 1) > 1)
+    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) && pimple &&
+        pimple->getOrDefault<label>("nOuterCorrectors", 1) > 1)
         io::refuse("multiphaseInterFoamSubCycles",
                    "alpha sub-cycles (nAlphaSubCycles > 1) together with nOuterCorrectors > 1 in "
                    "multiphaseInterFoam cases are not implemented yet");
@@ -569,6 +581,7 @@ fv::surfaceScalarField MultiphaseInterSolver::pRghFaceForce() const {
 void MultiphaseInterSolver::solveMixture() {
     // multiphaseMixture::solve. The phases' Newtonian viscosity models need
     // no correction.
+    updateAlphaSubCycles();
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const label nf = ctx_->nFaces();
     if (nAlphaSubCycles_ > 1) {

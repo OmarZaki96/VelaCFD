@@ -1,0 +1,1 @@
+- Numbers written as `-0` (no decimal point) are read as `0`, as OpenFOAM reads them (as a label), so meshes and fields copied from such files no longer keep a negative zero.
