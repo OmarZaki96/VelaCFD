@@ -151,6 +151,28 @@ label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
 
+// Face-area-weighted AMI weights of the target faces onto each source face
+// (OpenFOAM faceAreaWeightAMI with requireMatch: the overlap areas, each
+// face's normalised by their sum), found by brute force over bounding boxes.
+// CSR: offsets (src.size() + 1 entries), faces (target indices), weights.
+// A source face that overlaps no target face has no entries.
+struct FaceAreaWeights {
+    std::vector<label> offsets, faces;
+    std::vector<double> weights;
+};
+// requireMatch false: the overlaps over the source face's own area instead
+// (uncovered parts then lower the weights). maxDistance2 > 0 skips target
+// faces whose centre lies that far (squared, along the source normal) from
+// the source face's plane; minCosAngle > -1 those whose normal, reversed,
+// makes a smaller cosine with the source normal (OpenFOAM advancingFrontAMI).
+struct FaceAreaWeightControls {
+    bool requireMatch = true;
+    double maxDistance2 = -1;
+    double minCosAngle = -1;
+};
+FaceAreaWeights faceAreaWeights(const std::vector<std::vector<Vec3>>& src, const std::vector<std::vector<Vec3>>& tgt,
+                                const FaceAreaWeightControls& controls = {});
+
 // Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
 Tensor rotationAbout(const Vec3& axis, scalar angle);
 // Smallest rotation turning unit vector a onto unit vector b (OpenFOAM

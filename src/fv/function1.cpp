@@ -851,7 +851,7 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if constexpr (FieldTraits<T>::nComponents == 1 || FieldTraits<T>::nComponents == 3) {
             coded::Source src;
             src.kind = coded::Source::Kind::function1;
-            if (!coeffs.readIfPresent("name", src.name)) fail(owner, key, "coded needs name");
+            if (!coeffs.readIfPresent("name", src.name)) src.name = key;  // v2412: the entry name
             src.fieldType = FieldTraits<T>::nComponents == 1 ? "scalar" : "vector";
             src.code = coded::codeEntry(coeffs, "code");
             src.codeInclude = coded::codeEntry(coeffs, "codeInclude");

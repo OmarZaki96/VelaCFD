@@ -222,6 +222,10 @@ public:
     // geometry (weights, delta coefficients) is kept, as OpenFOAM's
     // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
     void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
+    // Replaces the volumes and centres of the given cells, on the device and
+    // in the host geometry (static meshes; the ghost centres are kept), as
+    // OpenFOAM's cyclicACMIPolyPatch does after rescaling its faces.
+    void setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V, const std::vector<Vec3>& C);
     // Replaces the delta coefficients (deltaCoeffs and nonOrthDeltaCoeffs)
     // of faces start .. start+values.size()-1, on the device only (OpenFOAM
     // 13's filmFvPatch, whose deltaCoeffs follow the film thickness).

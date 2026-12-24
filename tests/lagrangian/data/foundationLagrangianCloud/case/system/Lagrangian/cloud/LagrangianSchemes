@@ -1,0 +1,13 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      LagrangianSchemes;
+}
+
+tracking linear;
+ddtSchemes { default Euler; }
+SpSchemes { default none; Sp(D,U) implicit; }
+averagingSchemes {}
+interpolationSchemes { default cell; Uc cellPoint; }
+accumulationSchemes {}

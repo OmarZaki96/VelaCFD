@@ -71,6 +71,16 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
 // from the unscaled face geometry; empty without cyclicACMI patches.
 // Implemented with the AMI weights (coupling.cpp).
 std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const MeshGeometry& faceGeometry);
+// A cyclicACMI `scale` (OpenFOAM v2412: the overlap scaled in time) is
+// refused unless the solver rescales the faces at every time step
+// (fv::AcmiScaling); set before the mesh is built.
+void allowAcmiScale(bool on);
+bool acmiScaleAllowed();
+// The overlap mask of each face of cyclicACMI patch `patchIndex` (the AMI
+// coverage clamped to [tolerance, 1 - tolerance]), from the unscaled face
+// geometry `faceGeometry`; and the tolerance.
+std::vector<scalar> acmiOverlapMask(const PolyMesh& mesh, const MeshGeometry& faceGeometry, label patchIndex);
+scalar acmiMaskTolerance();
 
 // Basic quality metrics, a subset of OpenFOAM's checkMesh.
 struct MeshQuality {

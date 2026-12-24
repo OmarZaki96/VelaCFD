@@ -54,6 +54,34 @@ private:
     Array<scalar> diluValues_;
 };
 
+// OpenFOAM's DIC/DILU in natural (face) order: rD[u] -= upper*lower/rD[l]
+// over the faces, then forward and backward substitutions face by face
+// (DILU's forward sweep in neighbour order, OpenFOAM's losort). Strictly
+// sequential: one thread, on the GPU too. Used only to finish solves that
+// the multicolour factorisation cannot converge (SolverControls::
+// gamgFallback); fvSolution names "DIC" and "DILU" select the multicolour
+// one.
+class SequentialDILUPreconditioner final : public Preconditioner {
+public:
+    // `symmetric` (DIC): the forward sweep in face order, as OpenFOAM's DIC;
+    // otherwise (DILU) in neighbour order. Same answer, other round-off.
+    explicit SequentialDILUPreconditioner(bool symmetric) : symmetric_(symmetric) {}
+    void update(const LduMatrix& A) override;
+    void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
+    std::vector<const void*> graphKey() const override;
+    // Public only because it holds a device lambda (nvcc refuses them in
+    // private member functions); not part of the interface.
+    void sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const;
+
+private:
+    const LduMatrix* A_ = nullptr;
+    Array<scalar> rD_;
+    Array<label> losort_;
+    std::uint64_t losortFor_ = 0;
+    bool symmetric_;
+};
+
 // OpenFOAM's DIC/DILU in its natural (face) order, on the host: rD[u] -=
 // upper lower / rD[l] over the faces, then sequential forward and backward
 // substitutions over the faces, as OpenFOAM's DICPreconditioner and

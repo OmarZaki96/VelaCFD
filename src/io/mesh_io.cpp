@@ -127,6 +127,8 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
+    c.hasScale = d.found("scale");
+    if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);
     d.readIfPresent("periodicPatch", c.periodicPatch);
     d.readIfPresent("originalPatch", c.originalPatch);
     d.readIfPresent("matchTolerance", c.matchTolerance);
@@ -171,8 +173,17 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
         return;
     }
     d.readIfPresent("sampleMode", m.sampleMode);
+    if (m.sampleMode == "nearestPatchFaceAMI") {
+        d.readIfPresent("AMIMethod", m.amiMethod);
+        d.readIfPresent("requireMatch", m.amiRequireMatch);
+        d.readIfPresent("lowWeightCorrection", m.amiLowWeightCorrection);
+        if (!d.readIfPresent("reverseTarget", m.amiReverse)) d.readIfPresent("flipNormals", m.amiReverse);
+        d.readIfPresent("maxDistance2", m.amiMaxDistance2);
+        d.readIfPresent("minCosAngle", m.amiMinCosAngle);
+    }
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("sampleWorld", m.sampleWorld);
+    d.readIfPresent("sampleDatabase", m.sampleDatabase);
     d.readIfPresent("samplePatch", m.samplePatch);
     d.readIfPresent("offset", m.offset);
     d.readIfPresent("distance", m.distance);

@@ -1,0 +1,1 @@
+- Decomposed runs now support `humidityTemperatureCoupledMixed` walls (OpenFOAM v2412's windshieldCondensation box matches on 2 and 4 processors, also when the two sides of the wall are on different processors).

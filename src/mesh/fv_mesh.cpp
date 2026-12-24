@@ -381,6 +381,26 @@ void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     magSf_.assign(magSf);
 }
 
+void FvMesh::setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V,
+                             const std::vector<Vec3>& C) {
+    if (cells.empty()) return;
+    if (moving_ || deviceGeometry_)
+        throw std::runtime_error("FvMesh::setCellGeometry: the mesh moves (its geometry is rebuilt each step)");
+    if (geometryStale_) refreshHostGeometry();
+    // The device arrays also hold the ghost cells (kept).
+    std::vector<Vec3> Ch = C_.toHost();
+    std::vector<scalar> Vh = V_.toHost();
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto c = static_cast<std::size_t>(cells[i]);
+        geometry_.cellVolumes.at(c) = V[i];
+        geometry_.cellCentres.at(c) = C[i];
+        Vh.at(c) = V[i];
+        Ch.at(c) = C[i];
+    }
+    V_.assign(Vh);
+    C_.assign(Ch);
+}
+
 void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
     const label n = values.size();
     if (n == 0) return;

@@ -409,6 +409,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
+        if (!fo.parcelClouds.empty() && control.getOrDefault<std::string>("solver", "") != "fluid")
+            refuse("fvModels", fo.source + ": " + fo.parcelClouds.front() +
+                                   " (parcelCloud) is supported only with the fluid solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "
