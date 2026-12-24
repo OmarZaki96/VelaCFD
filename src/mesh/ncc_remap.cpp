@@ -227,9 +227,9 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     };
     for (const Patch& p : patches) any = any || movingSide(p);
     if (!any) return L;
-    const MeshGeometry& g = mesh.hostGeometry();
-    if (!g.stitch) throw std::logic_error("non-conformal couples: the mesh was not stitched");
-    const ncc::StitchResult& st = *g.stitch;
+    // (|Sf| of the patches' faces alone: the geometry may be on the device)
+    if (!mesh.stitchResult()) throw std::logic_error("non-conformal couples: the mesh was not stitched");
+    const ncc::StitchResult& st = *mesh.stitchResult();
     std::unordered_map<label, std::size_t> changed;
     for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
     for (label pi = 0; pi < np; ++pi) {
@@ -245,8 +245,8 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
             o.patch = oi;
             o.face0 = op.start;
             o.size = op.size;
+            o.magSf = mesh.magSfAt(op.start, op.size);
             for (label i = 0; i < op.size; ++i) {
-                o.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]));
                 const auto it = changed.find(origPolyStart + i);
                 if (it == changed.end()) throw std::logic_error("non-conformal couples: original face not stitched");
                 const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
@@ -263,8 +263,7 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
                 throw std::runtime_error("nonConformalCyclic patch " + p.name + ": no nonConformalError patch on " +
                                          op.name);
             o.error0 = patches[static_cast<std::size_t>(o.errorPatch)].start;
-            for (label k = 0; k < 2 * op.size; ++k)
-                o.errorMagSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(o.error0 + k)]));
+            o.errorMagSf = mesh.magSfAt(o.error0, 2 * op.size);
             origOfPatch[static_cast<std::size_t>(oi)] = static_cast<label>(L.origs.size());
             L.origs.push_back(std::move(o));
         }
@@ -275,17 +274,15 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
         s.orig = origOfPatch[static_cast<std::size_t>(oi)];
         if (mapped) {
             s.ghost0 = p.start;
-            for (label k = 0; k < s.nActive; ++k) {
+            for (label k = 0; k < s.nActive; ++k)
                 s.origFace.push_back(mesh.polyFaces()[static_cast<std::size_t>(p.start + k)] - origPolyStart);
-                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(p.start + k)]));
-            }
+            s.magSf = mesh.magSfAt(p.start, s.nActive);
         } else {
             const label gs = cp.patchGhostStart[static_cast<std::size_t>(pi)];
             s.ghost0 = nPI + gs;
-            for (label k = 0; k < s.nActive; ++k) {
+            for (label k = 0; k < s.nActive; ++k)
                 s.origFace.push_back(cp.ghostFace[static_cast<std::size_t>(gs + k)] - origPolyStart);
-                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(s.ghost0 + k)]));
-            }
+            s.magSf = mesh.magSfAt(s.ghost0, s.nActive);
         }
         if (p.type == "nonConformalProcessorCyclic") {
             // Its couple patch (referPatch) and that patch's neighbour.

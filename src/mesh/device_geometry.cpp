@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "vela/core/exec.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
@@ -50,8 +51,19 @@ bool DeviceGeometry::matches(const PolyMesh& mesh) const {
 }
 
 void DeviceGeometry::compute(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, bool foundation) {
-    p0_.assign(p0);
+    // The step's start points are usually those of the last call (a second
+    // move in the step) or its moved points (the next step): no upload then.
+    auto same = [](const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+        return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), sizeof(Vec3) * a.size()) == 0);
+    };
+    if (same(p0, hp1_) && p1_.size() == static_cast<label>(p0.size())) {
+        std::swap(p0_, p1_);
+    } else if (!same(p0, hp0_) || p0_.size() != static_cast<label>(p0.size())) {
+        p0_.assign(p0);
+    }
+    hp0_ = p0;
     p1_.assign(p1);
+    hp1_ = p1;
     const label* off = faceOff_.data();
     const label* fv = faceVerts_.data();
     const Vec3* q0 = p0_.data();
@@ -161,6 +173,101 @@ void DeviceGeometry::assemble(const FvArrays& a) const {
         });
 }
 
+void DeviceGeometry::setPolyFaces(const std::vector<label>& faces, const std::vector<Vec3>& Sf,
+                                  const std::vector<Vec3>& Cf) {
+    const label n = static_cast<label>(faces.size());
+    if (n == 0) return;
+    Array<label> f;
+    f.assign(faces);
+    Array<Vec3> a, c;
+    a.assign(Sf);
+    c.assign(Cf);
+    const label* pf = f.data();
+    const Vec3* pa = a.data();
+    const Vec3* pc = c.data();
+    Vec3* dSf = Sf_.data();
+    Vec3* dCf = Cf_.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            dSf[pf[i]] = pa[i];
+            dCf[pf[i]] = pc[i];
+        });
+}
+
+void DeviceGeometry::applyOverrides(const FaceOverrides& o, const FvArrays& a) {
+    const label n = static_cast<label>(o.faces.size());
+    if (n == 0) return;
+    Array<label> f;
+    f.assign(o.faces);
+    Array<int> k;
+    k.assign(o.kinds);
+    Array<Vec3> sa, ca;
+    sa.assign(o.Sf);
+    ca.assign(o.Cf);
+    const label nPI = a.nInternalFaces - a.nGhosts;
+    const label* pf = f.data();
+    const int* pk = k.data();
+    const Vec3* ps = sa.data();
+    const Vec3* pc = ca.data();
+    const label* own = a.owner;
+    const scalar* cw = a.coupledWeight;
+    const Vec3* cd = a.coupledDelta;
+    const Vec3* C = a.C;
+    Vec3* Sf = a.Sf;
+    Vec3* Cf = a.Cf;
+    scalar* magSf = a.magSf;
+    scalar* w = a.weights;
+    scalar* dc = a.deltaCoeffs;
+    scalar* ndc = a.nonOrthDeltaCoeffs;
+    scalar* sv = a.sweptVolumes;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label fi = pf[i];
+            const int kind = pk[i];
+            const label g = fi - nPI;
+            const geom::FaceCoeffs r = geom::faceCoeffs(kind, ps[i], pc[i], C[own[fi]], Vec3{},
+                                                        kind == 1 ? cw[g] : scalar(0), kind == 1 ? cd[g] : Vec3{});
+            Sf[fi] = ps[i];
+            Cf[fi] = pc[i];
+            magSf[fi] = r.magSf;
+            w[fi] = r.weight;
+            dc[fi] = r.deltaCoeff;
+            ndc[fi] = r.nonOrthDeltaCoeff;
+            if (kind == 3) sv[fi] = 0;
+        });
+}
+
+void DeviceGeometry::gatherInto(const Array<label>& faces, const Array<label>& cells, MeshGeometry& g) const {
+    const label nf = faces.size(), nc = cells.size();
+    g.faceAreas.resize(static_cast<std::size_t>(nF_));
+    g.faceCentres.resize(static_cast<std::size_t>(nF_));
+    g.cellCentres.resize(static_cast<std::size_t>(nC_));
+    g.cellVolumes.resize(static_cast<std::size_t>(nC_));
+    Array<Vec3> a(nf), c(nf), cc(nc);
+    const label* pf = faces.data();
+    const label* pc = cells.data();
+    const Vec3* sSf = Sf_.data();
+    const Vec3* sCf = Cf_.data();
+    const Vec3* sC = C_.data();
+    Vec3* pa = a.data();
+    Vec3* pcf = c.data();
+    Vec3* pcc = cc.data();
+    if (nf > 0)
+        parallel_for(
+            nf, VELA_LAMBDA(label i) {
+                pa[i] = sSf[pf[i]];
+                pcf[i] = sCf[pf[i]];
+            });
+    if (nc > 0) parallel_for(nc, VELA_LAMBDA(label i) { pcc[i] = sC[pc[i]]; });
+    const std::vector<label> hf = faces.toHost(), hc = cells.toHost();
+    const std::vector<Vec3> ha = a.toHost(), hcf = c.toHost(), hcc = cc.toHost();
+    for (label i = 0; i < nf; ++i) {
+        g.faceAreas[static_cast<std::size_t>(hf[i])] = ha[i];
+        g.faceCentres[static_cast<std::size_t>(hf[i])] = hcf[i];
+    }
+    for (label i = 0; i < nc; ++i) g.cellCentres[static_cast<std::size_t>(hc[i])] = hcc[i];
+}
+
 MeshGeometry DeviceGeometry::toHost() const {
     MeshGeometry g;
     g.faceCentres = Cf_.toHost();
@@ -168,6 +275,26 @@ MeshGeometry DeviceGeometry::toHost() const {
     g.cellCentres = C_.toHost();
     g.cellVolumes = V_.toHost();
     return g;
+}
+
+void scatterFaceAreas(Vec3* Sf, scalar* magSf, const std::vector<label>& faces, const std::vector<Vec3>& areas,
+                      const std::vector<scalar>& mags) {
+    const label n = static_cast<label>(faces.size());
+    if (n == 0) return;
+    Array<label> f;
+    f.assign(faces);
+    Array<Vec3> a;
+    a.assign(areas);
+    Array<scalar> m;
+    m.assign(mags);
+    const label* pf = f.data();
+    const Vec3* pa = a.data();
+    const scalar* pm = m.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            Sf[pf[i]] = pa[i];
+            magSf[pf[i]] = pm[i];
+        });
 }
 
 void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magnitudes) {

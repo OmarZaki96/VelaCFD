@@ -66,7 +66,7 @@ std::uint64_t nextGeometryVersion() {
 }
 }  // namespace
 
-void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
+void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble) {
     geometryVersion_ = nextGeometryVersion();
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -194,6 +194,12 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         }
     }
 
+    if (deviceAssemble) {
+        if (nM > 0 || boundaryCoupling_)
+            throw std::logic_error("FvMesh::build: device assembly with couples between regions or boundary couplings");
+        buildOnDevice(mesh, sameTopology, nPI, nG, nE);
+        return;
+    }
     // Geometry in FvMesh numbering (cell arrays without ghosts).
     MeshGeometry pg = std::move(geometry_);
     geometry_.cellCentres = pg.cellCentres;
@@ -330,42 +336,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             bk[static_cast<std::size_t>(f - nInternalFaces_)] = nf - d * ndc[f];
     });
 
-    if (!sameTopology) {
-        polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
-        static std::atomic<std::uint64_t> versions{0};
-        topologyVersion_ = ++versions;
-        // Cell -> faces CSR, faces of each cell in increasing face order.
-        // Faces of empty patches are left out: they carry no flux and every
-        // consumer weighted them by zero (FvView::boundaryActive), so dropping
-        // them only saves work (2D cases have about as many empty faces as
-        // internal ones). The boundary copies of coupled faces are left out
-        // the same way; ghost cells have no face lists.
-        std::vector<char> listed(nFaces_, 1);
-        for (label pi = 0; pi < static_cast<label>(patches_.size()); ++pi) {
-            const Patch& p = patches_[pi];
-            if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
-            for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
-        }
-        for (std::size_t gi = 0; gi < cp.ghostPlaceholder.size(); ++gi)
-            if (cp.ghostPlaceholder[gi]) listed[nPI + static_cast<label>(gi)] = 0;
-        std::vector<label> offsets(nCells_ + 1, 0);
-        for (label f = 0; f < nFaces_; ++f) {
-            if (listed[f]) ++offsets[owner[f] + 1];
-        }
-        for (label f = 0; f < nPI; ++f) ++offsets[neighbour[f] + 1];
-        for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
-        std::vector<label> cellFaces(offsets.back());
-        std::vector<label> fill(offsets.begin(), offsets.end() - 1);
-        for (label f = 0; f < nFaces_; ++f) {
-            if (!listed[f]) continue;
-            cellFaces[fill[owner[f]]++] = f;
-            if (f < nPI) cellFaces[fill[neighbour[f]]++] = f;
-        }
-        owner_.assign(owner);
-        neighbour_.assign(neighbour);
-        cellFaceOffsets_.assign(offsets);
-        cellFaces_.assign(cellFaces);
-    }
+    if (!sameTopology) uploadTopology(owner, neighbour, nPI);
     Sf_.assign(g.faceAreas);
     Cf_.assign(g.faceCentres);
     C_.assign(C);
@@ -378,16 +349,64 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     uploadCouplings();
 }
 
+// The face cells and the cell -> faces CSR of a new topology (or new
+// coupled faces).
+void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI) {
+    const Couplings& cp = couplings_;
+    polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
+    static std::atomic<std::uint64_t> versions{0};
+    topologyVersion_ = ++versions;
+    // Cell -> faces CSR, faces of each cell in increasing face order.
+    // Faces of empty patches are left out: they carry no flux and every
+    // consumer weighted them by zero (FvView::boundaryActive), so dropping
+    // them only saves work (2D cases have about as many empty faces as
+    // internal ones). The boundary copies of coupled faces are left out
+    // the same way; ghost cells have no face lists.
+    std::vector<char> listed(nFaces_, 1);
+    for (label pi = 0; pi < static_cast<label>(patches_.size()); ++pi) {
+        const Patch& p = patches_[pi];
+        if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
+        for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
+    }
+    for (std::size_t gi = 0; gi < cp.ghostPlaceholder.size(); ++gi)
+        if (cp.ghostPlaceholder[gi]) listed[nPI + static_cast<label>(gi)] = 0;
+    std::vector<label> offsets(nCells_ + 1, 0);
+    for (label f = 0; f < nFaces_; ++f) {
+        if (listed[f]) ++offsets[owner[f] + 1];
+    }
+    for (label f = 0; f < nPI; ++f) ++offsets[neighbour[f] + 1];
+    for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
+    std::vector<label> cellFaces(offsets.back());
+    std::vector<label> fill(offsets.begin(), offsets.end() - 1);
+    for (label f = 0; f < nFaces_; ++f) {
+        if (!listed[f]) continue;
+        cellFaces[fill[owner[f]]++] = f;
+        if (f < nPI) cellFaces[fill[neighbour[f]]++] = f;
+    }
+    owner_.assign(owner);
+    neighbour_.assign(neighbour);
+    cellFaceOffsets_.assign(offsets);
+    cellFaces_.assign(cellFaces);
+}
+
 void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     if (faces.empty()) return;
-    if (geometryStale_) refreshHostGeometry();
-    std::vector<scalar> magSf = magSf_.toHost();
-    for (const auto& [f, s] : faces) {
-        geometry_.faceAreas.at(f) = s;
-        magSf.at(f) = mag(s);
+    // Only these faces change: set on the device (and in the host copy when
+    // it is current).
+    std::vector<label> f;
+    std::vector<Vec3> a;
+    std::vector<scalar> m;
+    f.reserve(faces.size());
+    a.reserve(faces.size());
+    m.reserve(faces.size());
+    for (const auto& [fi, s] : faces) {
+        if (fi < 0 || fi >= nFaces_) throw std::out_of_range("FvMesh::setFaceAreas: face out of range");
+        if (!geometryStale_) geometry_.faceAreas.at(fi) = s;
+        f.push_back(fi);
+        a.push_back(s);
+        m.push_back(mag(s));
     }
-    Sf_.assign(geometry_.faceAreas);
-    magSf_.assign(magSf);
+    scatterFaceAreas(Sf_.data(), magSf_.data(), f, a, m);
 }
 
 void FvMesh::setCellGeometry(const std::vector<label>& cells, const std::vector<scalar>& V,
@@ -493,6 +512,208 @@ void scaleSplitAmiSweptVolumes(const PolyMesh& m, std::vector<scalar>& sv) {
     }
 }
 
+// FvMesh::build's face and cell arrays from deviceGeometry_ (its last
+// compute, with the stitched poly faces set): the same numbering and
+// formulas, with only the faces that have their own geometry (the stitched
+// ghost faces and the error faces) computed on the host.
+void FvMesh::buildOnDevice(const PolyMesh& mesh, bool sameTopology, label nPI, label nG, label nE) {
+    const Couplings& cp = couplings_;
+    const std::vector<label>& polyFace = polyFace_;
+    DeviceGeometry::FaceOverrides ov;
+    if (!cp.ghostOwnGeometry.empty())
+        for (label gi = 0; gi < std::min(nG, static_cast<label>(cp.ghostOwnGeometry.size())); ++gi)
+            if (cp.ghostOwnGeometry[gi]) {
+                ov.faces.push_back(nPI + gi);
+                ov.kinds.push_back(1);
+                ov.Sf.push_back(cp.ghostSf[gi]);
+                ov.Cf.push_back(cp.ghostCf[gi]);
+            }
+    if (nE > 0) {
+        if (!geometry_.stitch) throw std::logic_error("nonConformalError faces: the mesh was not stitched");
+        const ncc::StitchResult& st = *geometry_.stitch;
+        std::unordered_map<label, std::size_t> changed;
+        for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
+        const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+        for (label k = 0; k < nE; ++k) {
+            const label f = errorStart_ + k;
+            const auto it = changed.find(polyFace[f]);
+            if (it == changed.end()) throw std::logic_error("nonConformalError faces: original face not stitched");
+            const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
+            const Vec3 Sf(scalar(a.x), scalar(a.y), scalar(a.z));
+            ov.faces.push_back(f);
+            ov.kinds.push_back(3);
+            ov.Sf.push_back(Sf * ((k % 2 == 0 ? rootVSmall : -rootVSmall) / mag(Sf)));
+            ov.Cf.push_back(Vec3(scalar(c.x), scalar(c.y), scalar(c.z)));
+        }
+    }
+    if (!sameTopology) {
+        std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);
+        for (label f = 0; f < nFaces_; ++f) owner[f] = mesh.owner[polyFace[f]];
+        for (label f = 0; f < nPI; ++f) neighbour[f] = mesh.neighbour[f];
+        for (label gi = 0; gi < nG; ++gi) neighbour[nPI + gi] = nCells_ + gi;
+        uploadTopology(owner, neighbour, nPI);
+    }
+    if (polyFaceDev_.size() != nFaces_) polyFaceDev_.assign(polyFace_);
+    if (nG > 0) {
+        coupledWeightDev_.assign(cp.weight);
+        coupledDeltaDev_.assign(cp.delta);
+        std::vector<label> gvc(static_cast<std::size_t>(nG));
+        for (label g = 0; g < nG; ++g) {
+            const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
+            gvc[g] = d1 > d0 ? cp.donorCells[d0] : mesh.owner[polyFace_[nPI + g]];
+        }
+        ghostVolumeCellDev_.assign(gvc);
+    }
+    auto sized = [](auto& a, label n) {
+        if (a.size() != n) a = std::remove_reference_t<decltype(a)>(n);
+    };
+    sized(Sf_, nFaces_);
+    sized(Cf_, nFaces_);
+    sized(magSf_, nFaces_);
+    sized(weights_, nFaces_);
+    sized(deltaCoeffs_, nFaces_);
+    sized(nonOrthDeltaCoeffs_, nFaces_);
+    sized(sweptVolumes_, nFaces_);
+    sized(C_, nCells_ + nG);
+    sized(V_, nCells_ + nG);
+    DeviceGeometry::FvArrays a;
+    a.nCells = nCells_;
+    a.nGhosts = nG;
+    a.nFaces = nFaces_;
+    a.nInternalFaces = nInternalFaces_;
+    a.polyFace = polyFaceDev_.data();
+    a.owner = owner_.data();
+    a.neighbour = neighbour_.data();
+    a.coupledWeight = coupledWeightDev_.data();
+    a.coupledDelta = coupledDeltaDev_.data();
+    a.ghostVolumeCell = ghostVolumeCellDev_.data();
+    a.Sf = Sf_.data();
+    a.Cf = Cf_.data();
+    a.C = C_.data();
+    a.V = V_.data();
+    a.magSf = magSf_.data();
+    a.weights = weights_.data();
+    a.deltaCoeffs = deltaCoeffs_.data();
+    a.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
+    a.sweptVolumes = sweptVolumes_.data();
+    deviceGeometry_->assemble(a);
+    DeviceGeometry::applyOverrides(ov, a);
+    uploadCouplings();
+    // The host arrays are FvMesh-numbered again on request (the stitch
+    // result stays).
+    geometry_.faceAreas.clear();
+    geometry_.faceCentres.clear();
+    geometry_.cellCentres.clear();
+    geometry_.cellVolumes.clear();
+    geometryStale_ = true;
+}
+
+// Moving OpenFOAM 13 non-conformal couples with the geometry on the
+// backend: the poly geometry computed there, stitched on the host (which
+// downloads it), the stitched faces set, and the FvMesh arrays assembled
+// there (buildOnDevice). Serial runs without couples between regions,
+// cyclicACMI or boundary couplings; otherwise false (the host path).
+bool FvMesh::moveStitchedOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints,
+                                  const Couplings* couplings) {
+    bool ncc = false;
+    for (const Patch& p : moved.patches) {
+        if (p.type == "nonConformalMappedWall" || p.type == "nonConformalProcessorCyclic") return false;
+        if (p.type == "nonConformalCyclic") ncc = true;
+    }
+    if (!ncc || couplings || parallel::nRanks() > 1) return false;
+    static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");
+    if (!deviceGeometry_ || !deviceGeometry_->matches(moved)) {
+        deviceGeometry_ = std::make_unique<DeviceGeometry>(moved);
+        // Only couples (no other coupled patches): the stitch and the
+        // couplings read the original patches' faces and their cells.
+        stitchPartial_ = true;
+        std::vector<label> faces, cells;
+        stitchFaceMask_.assign(static_cast<std::size_t>(moved.nFaces()), 0);
+        auto patchOf = [&](const std::string& name) -> const Patch* {
+            for (const Patch& q : moved.patches)
+                if (q.name == name) return &q;
+            return nullptr;
+        };
+        for (const Patch& p : moved.patches) {
+            if (p.type == "nonConformalCyclic") {
+                const Patch* op = patchOf(p.coupling.originalPatch);
+                if (!op) {
+                    stitchPartial_ = false;
+                    break;
+                }
+                for (label i = 0; i < op->size; ++i) {
+                    const label f = op->start + i;
+                    if (stitchFaceMask_[static_cast<std::size_t>(f)]) continue;
+                    stitchFaceMask_[static_cast<std::size_t>(f)] = 1;
+                    faces.push_back(f);
+                    cells.push_back(moved.owner[static_cast<std::size_t>(f)]);
+                }
+            } else if (isCoupledPatchType(p.type)) {
+                stitchPartial_ = false;
+            }
+        }
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        // The stitch also corrects the other faces of those cells (those
+        // sharing an edge with an original face); a face it changes outside
+        // these switches to the whole geometry.
+        {
+            std::vector<char> inCell(static_cast<std::size_t>(moved.nCells), 0);
+            for (label c : cells) inCell[static_cast<std::size_t>(c)] = 1;
+            for (label f = 0; f < moved.nFaces(); ++f) {
+                const bool o = inCell[static_cast<std::size_t>(moved.owner[f])] != 0;
+                const bool n = f < moved.nInternalFaces() && inCell[static_cast<std::size_t>(moved.neighbour[f])] != 0;
+                if ((o || n) && !stitchFaceMask_[static_cast<std::size_t>(f)]) {
+                    stitchFaceMask_[static_cast<std::size_t>(f)] = 1;
+                    faces.push_back(f);
+                }
+            }
+        }
+        stitchFacesDev_.assign(faces);
+        stitchCellsDev_.assign(cells);
+        stitchGeometry_ = MeshGeometry{};
+    }
+    deviceGeometry_->compute(oldPoints, moved.points, foundationGeometry());
+    if (check) checkDeviceGeometry(moved, oldPoints, *deviceGeometry_);
+    bool partial = stitchPartial_;
+    if (partial) {
+        stitchGeometry_.stitch.reset();
+        deviceGeometry_->gatherInto(stitchFacesDev_, stitchCellsDev_, stitchGeometry_);
+        stitchNonConformalCouples(moved, stitchGeometry_);
+        if (stitchGeometry_.stitch)
+            for (int f : stitchGeometry_.stitch->changedFaces)
+                if (!stitchFaceMask_[static_cast<std::size_t>(f)]) partial = false;
+        if (!partial) stitchPartial_ = false;  // (from now on, the whole geometry)
+    }
+    MeshGeometry whole;
+    if (!partial) {
+        whole = deviceGeometry_->toHost();
+        stitchNonConformalCouples(moved, whole);
+    }
+    MeshGeometry& sg = partial ? stitchGeometry_ : whole;
+    geometry_ = MeshGeometry{};
+    geometry_.stitch = sg.stitch;
+    if (sg.stitch) {
+        const ncc::StitchResult& st = *sg.stitch;
+        std::vector<label> faces(st.changedFaces.begin(), st.changedFaces.end());
+        std::vector<Vec3> Sf, Cf;
+        Sf.reserve(faces.size());
+        Cf.reserve(faces.size());
+        for (label f : faces) {
+            Sf.push_back(sg.faceAreas[static_cast<std::size_t>(f)]);
+            Cf.push_back(sg.faceCentres[static_cast<std::size_t>(f)]);
+        }
+        deviceGeometry_->setPolyFaces(faces, Sf, Cf);
+    }
+    const std::vector<label> ghostFaces = std::move(couplings_.ghostFace);
+    const label nGhosts = couplings_.nGhosts;
+    couplings_ = buildCouplings(moved, sg);
+    if (couplings_.nGhosts != nGhosts)
+        throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
+    build(moved, couplings_.ghostFace == ghostFaces, true);
+    return true;
+}
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {
@@ -541,6 +762,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         return p.type == "cyclicACMI" || !p.coupling.amiFaceAreas.empty();
     });
     if (!hostOnly && !acmi && !boundaryCoupling_ && moveOnDevice(moved, oldPoints, couplings)) return;
+    if (!hostOnly && !acmi && !boundaryCoupling_ && moveStitchedOnDevice(moved, oldPoints, couplings)) return;
 
     std::vector<scalar> sv;
     bool sameTopology = false;
@@ -667,6 +889,30 @@ std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {
         parallel_for(n, VELA_LAMBDA(label i) { o[i] = C[idx[i]]; });
     }
     return out.toHost();
+}
+
+std::vector<scalar> FvMesh::magSfAt(label start, label n) const {
+    if (start < 0 || n < 0 || start + n > nFaces_) throw std::out_of_range("FvMesh::magSfAt: faces out of range");
+    std::vector<scalar> m(static_cast<std::size_t>(n));
+    if (n == 0) return m;
+    if (!geometryStale_) {
+        for (label i = 0; i < n; ++i) m[static_cast<std::size_t>(i)] = mag(geometry_.faceAreas[start + i]);
+    } else {
+        mem::copyBackendToHost(m.data(), magSf_.data() + start, sizeof(scalar) * static_cast<std::size_t>(n));
+    }
+    return m;
+}
+
+std::vector<Vec3> FvMesh::faceAreasAt(label start, label n) const {
+    if (start < 0 || n < 0 || start + n > nFaces_) throw std::out_of_range("FvMesh::faceAreasAt: faces out of range");
+    std::vector<Vec3> a(static_cast<std::size_t>(n));
+    if (n == 0) return a;
+    if (!geometryStale_) {
+        std::copy(geometry_.faceAreas.begin() + start, geometry_.faceAreas.begin() + start + n, a.begin());
+    } else {
+        mem::copyBackendToHost(a.data(), Sf_.data() + start, sizeof(Vec3) * static_cast<std::size_t>(n));
+    }
+    return a;
 }
 
 std::vector<Vec3> FvMesh::cellCentresHost() const {

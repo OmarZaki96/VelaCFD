@@ -409,14 +409,18 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
         // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
         if (auto* ws = dynamic_cast<fv::MovingWallSlipVelocityPatchField*>(&U.patchField(i))) {
             any = true;
-            const MeshGeometry& g = mesh_->hostGeometry();
-            const std::vector<scalar> mph = ddtMeshPhi().toHost();
-            const label s0 = ws->start();
-            std::vector<Vec3> nUn(static_cast<std::size_t>(ws->size()));
-            for (label k = 0; k < ws->size(); ++k) {
-                const label f = s0 + k;
-                const scalar magSf = mag(g.faceAreas[f]);
-                nUn[k] = g.faceAreas[f] / magSf * (mph[f] / (magSf + kVSmallMotion));
+            // (the patch's faces alone from the device)
+            const label s0 = ws->start(), n = ws->size();
+            const std::vector<Vec3> Sf = mesh_->faceAreasAt(s0, n);
+            std::vector<scalar> mph(static_cast<std::size_t>(n));
+            if (n > 0)
+                mem::copyBackendToHost(mph.data(), ddtMeshPhi().data() + s0,
+                                       sizeof(scalar) * static_cast<std::size_t>(n));
+            std::vector<Vec3> nUn(static_cast<std::size_t>(n));
+            for (label k = 0; k < n; ++k) {
+                const scalar magSf = mag(Sf[static_cast<std::size_t>(k)]);
+                nUn[k] = Sf[static_cast<std::size_t>(k)] / magSf *
+                         (mph[static_cast<std::size_t>(k)] / (magSf + kVSmallMotion));
             }
             ws->setNormalVelocity(nUn);
             continue;
@@ -485,8 +489,12 @@ bool IncompressibleSolver::stitchedOriginalPatch(label i) const {
 // normal and the mesh flux are the stitched face's.
 void IncompressibleSolver::stitchedWallVelocity(label i, double dt, Array<Vec3>& up) {
     const Patch& patch = ctx_->patches()[static_cast<std::size_t>(i)];
-    const MeshGeometry& g = mesh_->hostGeometry();
-    const std::vector<scalar> mph = ddtMeshPhi().toHost();
+    // (the patch's faces alone from the device)
+    const std::vector<Vec3> Sf = mesh_->faceAreasAt(patch.start, patch.size);
+    std::vector<scalar> mph(static_cast<std::size_t>(patch.size));
+    if (patch.size > 0)
+        mem::copyBackendToHost(mph.data(), ddtMeshPhi().data() + patch.start,
+                               sizeof(scalar) * static_cast<std::size_t>(patch.size));
     const std::vector<label>& polyFace = mesh_->polyFaces();
     const PolyMesh& pm = *movedMesh_;
     const bool foundation = foundationGeometry();
@@ -498,9 +506,9 @@ void IncompressibleSolver::stitchedWallVelocity(label i, double dt, Array<Vec3>&
         geom::faceCentreAndArea(pm.face(pf), pm.faceSize(pf), pm.points.data(), foundation, c1, a);
         geom::faceCentreAndArea(pm.face(pf), pm.faceSize(pf), stepStartPoints_.data(), foundation, c0, a);
         const Vec3 Uc = (c1 - c0) / static_cast<scalar>(dt);
-        const scalar magSf = mag(g.faceAreas[f]);
-        const Vec3 nf = g.faceAreas[f] / magSf;
-        const scalar Un = mph[f] / (magSf + kVSmallMotion);
+        const scalar magSf = mag(Sf[static_cast<std::size_t>(k)]);
+        const Vec3 nf = Sf[static_cast<std::size_t>(k)] / magSf;
+        const scalar Un = mph[static_cast<std::size_t>(k)] / (magSf + kVSmallMotion);
         u[static_cast<std::size_t>(k)] = Uc + nf * (Un - dot(nf, Uc));
     }
     up.assign(u);
