@@ -1752,8 +1752,11 @@ void Surfaces::build() {
             // Mesh points in order of first use by the faces.
             const PolyMesh& mesh = host.polyMesh();
             std::vector<label> local(static_cast<std::size_t>(mesh.nPoints()), -1);
+            // The face's points come from the PolyMesh: FvMesh numbers
+            // faces differently on meshes with coupled patches.
+            const std::vector<label>& polyOf = ctx.mesh().polyFaces();
             for (label b : faces) {
-                const label f = mesh.nInternalFaces() + b;  // boundary indices are shared
+                const label f = polyOf[static_cast<std::size_t>(ctx.nInternalFaces() + b)];
                 const label* v = mesh.face(f);
                 for (label i = 0; i < mesh.faceSize(f); ++i) {
                     label& l = local[static_cast<std::size_t>(v[i])];
@@ -1801,6 +1804,10 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     Host& host = host_;
     const PolyMesh& mesh = host.polyMesh();
     const MeshGeometry geo = computeGeometry(mesh);  // PolyMesh numbering
+    // `faces` are FvMesh boundary faces: the PolyMesh face of each.
+    const std::vector<label>& polyOf = host.context().mesh().polyFaces();
+    const label nFvInternal = host.context().nInternalFaces();
+    auto polyFace = [&](label b) { return polyOf[static_cast<std::size_t>(nFvInternal + b)]; };
     const std::string mode = d.getOrDefault<std::string>("offsetMode", "normal");
     scalar distance = 0;
     Vec3 offset{};
@@ -1820,7 +1827,7 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     std::vector<label> cellFaceOff(static_cast<std::size_t>(mesh.nCells) + 1, 0), cellFaceList;
     {
         std::vector<char> want(static_cast<std::size_t>(mesh.nCells), 0);
-        for (label b : faces) want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
+        for (label b : faces) want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(polyFace(b))])] = 1;
         const label nFaces = mesh.nFaces();
         for (label f = 0; f < nFaces; ++f) {
             if (want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
@@ -1843,7 +1850,7 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     std::vector<Vec3> retry;
     std::vector<std::size_t> retryAt;
     for (std::size_t k = 0; k < nf; ++k) {
-        const label f = mesh.nInternalFaces() + faces[k];
+        const label f = polyFace(faces[k]);
         const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
         const Vec3 Cf = geo.faceCentres[static_cast<std::size_t>(f)];
         const Vec3 x = mode == "normal" ? Cf - (distance / mag(Sf)) * Sf : Cf + offset;

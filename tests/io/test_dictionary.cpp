@@ -445,6 +445,46 @@ static void testIncludeFuncConfigFiles() {
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/bad", po); }, "needs point"));
 }
 
+// Without an OpenFOAM 13 etc directory, VelaCFD's built-in configurations
+// stand in for #includeFunc, #includeConstraint, #includeModel and
+// #includeEtc files.
+static void testBuiltinFoundationConfigs() {
+    TempDir tmp("dict_builtin_of13");
+    std::filesystem::create_directories(tmp / "etc");  // an etc directory without caseDicts
+    writeText(tmp / "case/system/functions",
+              "#includeFunc forcesIncompressible(patches=(wall), rhoInf=1, CofR=(0 0 0), pitchAxis=(0 1 0))\n"
+              "#includeFunc writeObjects(kEpsilon:G)\n"
+              "#includeFunc graphUniform(start=(0 0 0), end=(1 0 0), nPoints=5, fields=(U))\n"
+              "#includeFunc cellMax(p)\n"
+              "#includeFunc Qdot\n");
+    writeText(tmp / "case/system/fvConstraints", "#includeConstraint limitTemperature(min=101, max=1000)\n");
+    writeText(tmp / "case/system/myGraph",
+              "start (0 0 0); end (1 0 0); fields (p); axis distance;\n"
+              "#includeEtc \"caseDicts/postProcessing/graphs/graphCell.cfg\"\n");
+    ParseOptions po;
+    po.caseDir = tmp / "case";
+    po.etcDirs = {tmp / "etc"};
+    po.foundation = true;
+    const Dictionary d = readDictionary(tmp / "case/system/functions", po);
+    CHECK(d.size() == 5);
+    const Dictionary& f = d.subDict("forcesIncompressible(patches=(wall),rhoInf=1,CofR=(000),pitchAxis=(010))");
+    CHECK(f.get<std::string>("type") == "forces" && f.get<std::string>("rho") == "rhoInf");
+    CHECK(f.get<double>("rhoInf") == 1 && f.get<std::string>("writeControl") == "timeStep");
+    const Dictionary& w = d.subDict("writeObjects(kEpsilon:G)");
+    CHECK(w.get<std::string>("type") == "writeObjects" && w.get<std::vector<std::string>>("objects") == std::vector<std::string>{"kEpsilon:G"});
+    const Dictionary& g = d.subDict("graphUniform(start=(000),end=(100),nPoints=5,fields=(U))");
+    CHECK(g.get<std::string>("type") == "sets" && g.subDict("sets").subDict("line").get<int>("nPoints") == 5);
+    CHECK(g.subDict("sets").subDict("line").get<std::string>("type") == "lineUniform");
+    const Dictionary& c = d.subDict("cellMax(p)");
+    CHECK(c.get<std::string>("type") == "volFieldValue" && c.get<std::string>("operation") == "max");
+    CHECK(d.subDict("Qdot").get<std::string>("executeControl") == "writeTime");
+    const Dictionary t = readDictionary(tmp / "case/system/fvConstraints", po);
+    const Dictionary& l = t.subDict("limitTemperature");
+    CHECK(l.get<double>("min") == 101 && l.get<double>("max") == 1000 && l.get<std::string>("cellZone") == "all");
+    const Dictionary e = readDictionary(tmp / "case/system/myGraph", po);
+    CHECK(e.get<std::string>("type") == "sets" && e.subDict("sets").subDict("line").get<std::string>("type") == "lineCell");
+}
+
 // keepVariables leaves $variables in values as written.
 static void testKeepVariables() {
     ParseOptions po;
@@ -556,6 +596,7 @@ static void run() {
     testEval();
     testCalcAndTemplates();
     testIncludeFuncConfigFiles();
+    testBuiltinFoundationConfigs();
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();

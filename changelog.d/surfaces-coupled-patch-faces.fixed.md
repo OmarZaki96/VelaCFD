@@ -1,0 +1,1 @@
+- `surfaces` function object: `patch` and `patchInternalField` surfaces on meshes with coupled patches (cyclics, non-conformal couples, processor patches) took the wrong mesh faces and could crash at start-up.
