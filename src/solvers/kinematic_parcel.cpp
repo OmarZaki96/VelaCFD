@@ -121,6 +121,27 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
         if (cloud_->needsPointValues("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
         if (cloud_->needsPointValues("mu")) pointInterp_->interpolate(mu_->internal(), mu_->boundary(), muP_);
     }
+    // v2412 PIMPLE solvePrimaryRegion false: only the cloud is evolved, the
+    // carrier keeps its initial fields (pimpleControl still reads its
+    // controls).
+    {
+        const io::Dictionary& d = dict();
+        solvePrimary_ = d.getOrDefault<bool>("solvePrimaryRegion", true);
+        if (!solvePrimary_) {
+            for (const char* k : {"nOuterCorrectors", "nCorrectors", "nNonOrthogonalCorrectors", "momentumPredictor",
+                                  "turbOnFinalIterOnly", "pRefCell", "pRefValue", "pRefPoint"})
+                if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+            if (const io::Entry* e = case_.fvSolution().findEntry("solvers")) {
+                e->markUsed();
+                if (e->isDict())
+                    for (const io::Entry* sv : e->dict().entries()) {
+                        sv->markUsed();
+                        if (sv->isDict())
+                            for (const io::Entry* x : sv->dict().entries()) x->markUsed();
+                    }
+            }
+        }
+    }
     reportNotices(false);
 }
 
@@ -145,7 +166,7 @@ void KinematicParcelSolver::step() {
     cloud_->evolve(time_->value(), time_->deltaT());
     if (filmPatch_ >= 0) filmAfterEvolve();
     profileMark("cloud");
-    PimpleSolver::step();
+    if (solvePrimary_) PimpleSolver::step();
 }
 
 // SurfaceFilmModel::inject (cacheFilmFields of an area film): the film's

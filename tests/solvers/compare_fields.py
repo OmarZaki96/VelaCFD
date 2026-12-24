@@ -30,6 +30,9 @@ def read_internal(path):
         s = f.read()
     m = re.search(r"internalField\s+(uniform|nonuniform)\s+", s)
     if not m:
+        # A DimensionedField (class volScalarField::Internal): its top-level value.
+        m = re.search(r"^value\s+(uniform|nonuniform)\s+", s, re.M)
+    if not m:
         raise ValueError(f"{path}: no internalField")
     rest = s[m.end():]
     if m.group(1) == "uniform":
@@ -90,6 +93,11 @@ def main():
             B = B * len(A)
         if len(A) != len(B):
             print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
+            ok = False
+            continue
+        bad = sum(1 for v in A + B for x in v if not math.isfinite(x))
+        if bad:
+            print(f"  {name}: {bad} values that are not finite  FAILED")
             ok = False
             continue
         if l2:

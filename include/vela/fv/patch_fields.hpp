@@ -119,6 +119,9 @@ public:
     // Extra entries a condition writes back with the field (its state, as
     // keyword and value text), e.g. syringePressure's ams.
     virtual std::vector<std::pair<std::string, std::string>> stateEntries() const { return {}; }
+    // Entries of the field file a condition does not write back (defaults
+    // OpenFOAM leaves out).
+    virtual std::vector<std::string> droppedEntries() const { return {}; }
     // True for conditions whose updateCoeffs() ends by evaluating the patch
     // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
     // updated flag, so the next correctBoundaryConditions() updates again
@@ -412,6 +415,12 @@ inline const char* radCoupledTemperatureType() { return "compressible::turbulent
 inline const char* humidityCoupledTemperatureType() { return "humidityTemperatureCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
+// OpenFOAM 13's externalTemperature: the same wall with OpenFOAM 13's
+// coefficients (heat fluxes and a heat transfer coefficient together).
+inline const char* foundationExternalTemperatureType() { return "externalTemperature"; }
+inline bool isExternalWallTemperatureType(const std::string& t) {
+    return t == externalWallTemperatureType() || t == foundationExternalTemperatureType();
+}
 // lumpedMassWallTemperature (multi-region cases update its wall temperature).
 inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
 // The two-phase form of chtMultiRegionTwoPhaseEulerFoam (a solid against

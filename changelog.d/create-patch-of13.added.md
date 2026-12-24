@@ -1,0 +1,1 @@
+- `vela createPatch` on OpenFOAM 13 cases follows OpenFOAM 13: `patches` as a dictionary, faces from zone generators (`constructFrom zone`), no `pointSync`, overwrite by default with `-noOverwrite`, and its log; `vela createZones` gains the `patch` and `normal` face generators (gate `createPatch13`).

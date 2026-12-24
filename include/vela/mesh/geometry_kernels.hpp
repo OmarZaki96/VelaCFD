@@ -101,11 +101,33 @@ VELA_HD inline scalar triangleSweptVolume(const Vec3& a, const Vec3& b, const Ve
 
 // The decomposition point of a face: the area-weighted centre of the
 // triangles (point, next point, point average), as v1912 face::centre.
-VELA_HD inline Vec3 decompositionCentre(const label* v, label n, const Vec3* p) {
+VELA_HD inline Vec3 decompositionCentre(const label* v, label n, const Vec3* p, bool foundation) {
     if (n == 3) return scalar(1.0 / 3.0) * (p[v[0]] + p[v[1]] + p[v[2]]);
     Vec3 mid{};
     for (label k = 0; k < n; ++k) mid += p[v[k]];
     mid /= scalar(n);
+    if (foundation) {
+        // OpenFOAM 13's face::centre: weights projected on the face normal
+        // (they differ on the non-planar faces of a deforming mesh).
+        Vec3 sumN{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = p[v[k]];
+            const Vec3& r = p[v[(k + 1) % n]];
+            sumN += cross(r - q, mid - q);
+        }
+        const scalar magN = mag(sumN);
+        const Vec3 hat = magN > vSmall ? sumN / magN : Vec3{};
+        scalar sumAn = 0;
+        Vec3 sumAnc{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = p[v[k]];
+            const Vec3& r = p[v[(k + 1) % n]];
+            const scalar an = dot(cross(r - q, mid - q), hat);
+            sumAn += an;
+            sumAnc += an * (q + r + mid);
+        }
+        return sumAn > vSmall ? ((scalar(1) / scalar(3)) * sumAnc) / sumAn : mid;
+    }
     scalar sumA = 0;
     Vec3 sumAc{};
     for (label k = 0; k < n; ++k) {
@@ -121,9 +143,9 @@ VELA_HD inline Vec3 decompositionCentre(const label* v, label n, const Vec3* p) 
 
 // Volume swept by the face with n points v moving from points p0 to p1:
 // triangles from its decomposition centre to its edges, the centre last.
-VELA_HD inline scalar faceSweptVolume(const label* v, label n, const Vec3* p0, const Vec3* p1) {
-    const Vec3 c0 = decompositionCentre(v, n, p0);
-    const Vec3 c1 = decompositionCentre(v, n, p1);
+VELA_HD inline scalar faceSweptVolume(const label* v, label n, const Vec3* p0, const Vec3* p1, bool foundation) {
+    const Vec3 c0 = decompositionCentre(v, n, p0, foundation);
+    const Vec3 c1 = decompositionCentre(v, n, p1, foundation);
     scalar s = 0;
     for (label k = 0; k < n; ++k) {
         const label a = v[k], b = v[(k + 1) % n];

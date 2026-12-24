@@ -25,76 +25,10 @@ VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
 VELA_HD inline scalar limit01(scalar a) { return minS(maxS(a, scalar(0)), scalar(1)); }
 
-// A plain or dimensioned entry: "x 1;", "x [dims] 1;" or "x x [dims] 1;".
-double entryValue(const io::Dictionary& d, const std::string& key) {
-    const io::Entry* e = d.findEntry(key);
-    if (!e || !e->isStream()) throw std::runtime_error(d.sourceName() + ": " + key + " not found");
-    const io::TokenList& t = e->stream();
-    for (auto it = t.rbegin(); it != t.rend(); ++it) {
-        if (it->isNumber()) return it->number();
-        if (it->isPunct(']')) break;
-    }
-    throw std::runtime_error(d.sourceName() + ": cannot read a value for " + key);
-}
-
 }  // namespace
 
 void CompressibleInterSolver::readCavitation(const std::vector<std::pair<std::string, std::string>>& models) {
-    if (models.empty()) return;
-    if (models.size() > 1)
-        io::refuse("VoFCavitation", "more than one compressible::VoFCavitation fvModel is not supported");
-    const auto& [name, file] = models.front();
-    static thread_local io::Dictionary fd;  // kept alive for the unread-keyword scan
-    fd = io::readDictionary(file, case_.parseOptions());
-    const io::Dictionary& d = fd.subDict(name);
-    const std::string model = d.get<std::string>("model");
-    const io::Dictionary* cp = d.findDict(model + "Coeffs");
-    const io::Dictionary& c = cp ? *cp : d;
-    Cavitation& cav = cavitation_;
-    const std::string liquid = c.get<std::string>("liquid");
-    if (liquid == phase1_)
-        cav.liquid2 = false;
-    else if (liquid == phase2_)
-        cav.liquid2 = true;
-    else
-        throw std::runtime_error(file + ": " + name + ": liquid " + liquid + " is not one of the phases " + phase1_ +
-                                 " and " + phase2_);
-    // saturationPressureModel::New("pSat", dict): a number is constantPressure.
-    const io::Entry* ps = c.findEntry("pSat");
-    if (!ps || ps->isDict() || ps->stream().empty() || !ps->stream()[0].isNumber())
-        io::refuse("VoFCavitation", file + ": " + name +
-                                        ": only a constant saturation pressure (pSat <value>;) is implemented");
-    cav.pSat = static_cast<scalar>(entryValue(c, "pSat"));
-    const double pi = 3.14159265358979323846;
-    if (model == "SchnerrSauer") {
-        cav.model = 2;
-        const double n = entryValue(c, "n"), dNuc = entryValue(c, "dNuc");
-        cav.Cv = static_cast<scalar>(entryValue(c, "Cv"));
-        cav.Cc = static_cast<scalar>(entryValue(c, "Cc"));
-        // alphaNuc = Vnuc/(1 + Vnuc), Vnuc = n pi dNuc^3/6; rRb's factor
-        // (4 pi n)/3 is kept in n.
-        const double vNuc = ((n * pi) * (dNuc * (dNuc * dNuc))) / 6;
-        cav.alphaNuc = static_cast<scalar>(1 + vNuc / (1 + vNuc));  // 1 + alphaNuc
-        cav.n = static_cast<scalar>(((4 * pi) * n) / 3);
-    } else if (model == "Kunz" || model == "Merkle") {
-        cav.model = model == "Kunz" ? 0 : 1;
-        const double UInf = entryValue(c, "UInf"), tInf = entryValue(c, "tInf");
-        const double Cc = entryValue(c, "Cc"), Cv = entryValue(c, "Cv");
-        cav.Cc = static_cast<scalar>(Cc);
-        cav.Cv = static_cast<scalar>(Cv);
-        cav.tInf = static_cast<scalar>(tInf);
-        cav.UInf = static_cast<scalar>(UInf * UInf);  // sqr(UInf)
-        // Merkle: mcCoeff = Cc/(0.5 sqr(UInf) tInf); UInf keeps 0.5 sqr(UInf) tInf.
-        if (cav.model == 1) {
-            const double k = (0.5 * (UInf * UInf)) * tInf;
-            cav.mcMerkle = static_cast<scalar>(Cc / k);
-            cav.UInf = static_cast<scalar>(k);
-        }
-    } else {
-        io::refuse("VoFCavitation", file + ": " + name + ": cavitation model " + model +
-                                        " is not implemented (Kunz, Merkle, SchnerrSauer)");
-    }
-    log_ << "Selecting cavitation model " << model << "\n";
+    readVoFCavitation(models, cavitation_);
 }
 
 void CompressibleInterSolver::cavitationRates(bool pressure, Array<scalar>& m1, Array<scalar>& m2) const {

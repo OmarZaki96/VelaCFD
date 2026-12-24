@@ -446,10 +446,27 @@ VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scala
 VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
                                            scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
                                            bool grav, const Vec3& g, int integ, bool iface = false, scalar ifaceC = 0,
-                                           const Vec3& gradAlpha = Vec3{}) {
+                                           const Vec3& gradAlpha = Vec3{}, scalar tomSigma = 0, int tomCont = 0) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+    } else if (dragModel == 5) {
+        // TomiyamaDrag (v2412): CdRe by contamination, at least the Eotvos
+        // limit Re 8/3 Eo/(Eo + 4); Eo with the gravity along the parcel's
+        // own velocity.
+        const scalar f = scalar(1) + scalar(0.15) * std::pow(Re, scalar(0.687));
+        scalar cdre = tomCont == 0   ? (scalar(16) * f < scalar(48) ? scalar(16) * f : scalar(48))
+                      : tomCont == 1 ? (scalar(24) * f < scalar(72) ? scalar(24) * f : scalar(72))
+                                     : scalar(24) * f;
+        const scalar magU = std::sqrt(dotOF(Up, Up));
+        const Vec3 dir = Up / (magU > kRootVSmallS ? magU : kRootVSmallS);
+        const scalar gd = dotOF(g, dir);
+        const scalar dr = rhoP - rhoc;
+        const scalar Eo =
+            (gd < 0 ? -gd : gd) * (dr < 0 ? -dr : dr) * (d * d) / (tomSigma > kRootVSmallS ? tomSigma : kRootVSmallS);
+        const scalar lim = Re * scalar(8) / scalar(3) * Eo / (Eo + scalar(4));
+        if (lim > cdre) cdre = lim;
+        Sp = Sp + mass * scalar(0.75) * muc * cdre / (rhoP * (d * d));
     } else if (dragModel >= 2) {
         scalar f;
         if (dragModel == 2 && ac < scalar(0.8)) {
@@ -494,6 +511,10 @@ struct ReactingKernel {
     PhaseChangeSettings pcs;
     double TMin = 200, TMax = 5000, pMin = 1000, minParcelMass = 1e-15;
     bool constantVolume = false, heatTransfer = false;
+    // volumeUpdateMethod updateRhoAndVol (OpenFOAM v2412).
+    bool updateRhoAndVol = false;
+    // The carrier density field (liquidEvapFuchsKnudsen: thermo.rho()).
+    const scalar* rhoCell = nullptr;
     int integT = 0;
     int nY = 0, idG = -1, idL = -1, idS = -1;
     int offG = 0, offL = 0, offS = 0, nG = 0, nL = 0, nS = 0;
@@ -903,18 +924,29 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     // Phase change of the liquid phase.
     const double YPhase = double(Y[K.idL]);
     double dMassPC[thermo::kMaxLiquids] = {};
-    if (K.pcs.model != 0 && !(YPhase < kThermoSmall)) {
+    // liquidEvapFuchsKnudsen (v2412) also condenses onto a dry parcel.
+    const bool fk = K.pcs.model == 3;
+    if (K.pcs.model != 0 && (fk || !(YPhase < kThermoSmall))) {
         double Yl[thermo::kMaxLiquids], X[thermo::kMaxLiquids];
         for (int i = 0; i < K.nL; ++i) Yl[i] = YL[i];
         liq.X(Yl, X);
-        const double Tvap = liq.Tpt(X);
+        const double Tvap = fk ? 0.0 : liq.Tpt(X);
         if (!(T0 < Tvap)) {
             const double TMaxPC = liq.pvInvert(pc, X);
             const double Tdash = T0 < TMaxPC ? T0 : TMaxPC;
             const double Tsdash = sv.Ts < TMaxPC ? sv.Ts : TMaxPC;
             CarrierCell gas = K.gas;
             gas.cell = cell;
-            phaseChangeCalculate(K.pcs, liq, gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            if (fk) {
+                const int lid = K.pcs.liqId[0], sid = K.pcs.solId;
+                const double liqMass = YPhase * double(YL[lid]) * mass0;
+                const double solMass = double(Y[K.idS]) * double(YS[sid]) * mass0;
+                phaseChangeFuchsKnudsen(K.pcs, liq.p[lid], K.sol[sid].W, gas, double(K.rhoCell[cell]), dt, Res,
+                                        sv.mus / sv.rhos, double(rhoP), d0, Tdash, Tsdash, pc, liqMass, solMass,
+                                        dMassPC);
+            } else {
+                phaseChangeCalculate(K.pcs, liq, gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            }
             double tot = 0;
             for (int i = 0; i < K.nL; ++i) {
                 const double cap = mass0 * YPhase * Yl[i];
@@ -1083,7 +1115,19 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         const double Yt = (y[0] + y[1]) + y[2];
         for (int j = 0; j < 3; ++j) Y[j] = scalar(y[j] / Yt);
     }
-    if (K.constantVolume)
+    if (K.updateRhoAndVol) {
+        // ReactingMultiphaseParcel::updatedDeltaVolume (v2412: its solid
+        // term adds the solid MASS change, as v2412 does).
+        double dVol = 0;
+        for (int i = 0; i < K.nG; ++i) dVol -= dMassDV[i] / double(K.gas.sp[K.gidG[i]].rho(scalar(pc), scalar(T0)));
+        for (int i = 0; i < K.nL; ++i) dVol -= dMassPC[i] / liq.p[i].rho(T0);
+        double sumSolid = 0;
+        for (int i = 0; i < K.nS; ++i) sumSolid += dMassSRSolid[i];
+        dVol += sumSolid;
+        const double rho1 = mass1 / (pi / 6.0 * (d0 * d0 * d0) + dVol);
+        rhoP = scalar(rho1);
+        d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
+    } else if (K.constantVolume)
         rhoP = scalar(mass1 / (pi / 6.0 * (d0 * d0 * d0)));
     else
         d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
@@ -2292,6 +2336,52 @@ KinematicCloud::SprayLiquid KinematicCloud::sprayLiquid(double pc, double T) con
     return r;
 }
 
+// CompositionModel::rho (v2412): the components' densities weighted by
+// their mole fractions in the initial composition.
+double KinematicCloud::compositionRho(double p, double T) const {
+    const ReactingSettings& r = reacting_;
+    const std::vector<double>& YMix = r.YMixture0;
+    double X[3][kMaxSrcM] = {};
+    std::size_t n[3] = {0, 0, 0};
+    double WInv = 0;
+    const int ids[3] = {r.idGas, r.idLiquid, r.idSolid};
+    for (int k = 0; k < 3; ++k) {
+        const int id = ids[k];
+        if (id < 0) continue;
+        const CompositionPhase& ph = r.phases[static_cast<std::size_t>(id)];
+        n[k] = ph.names.size();
+        for (std::size_t i = 0; i < n[k]; ++i) {
+            double W;
+            if (k == 0)
+                W = double(carrierPropsHost_[static_cast<std::size_t>(ph.carrierIds[i])].W);
+            else if (k == 1)
+                W = r.liquids.liquids[i].W;
+            else
+                W = r.solids[i].W;
+            X[k][i] = YMix[static_cast<std::size_t>(id)] * ph.Y0[i] / W;
+            WInv += X[k][i];
+        }
+    }
+    for (int k = 0; k < 3; ++k)
+        for (std::size_t i = 0; i < n[k]; ++i) X[k][i] /= (WInv + kThermoRootVSmall);
+    double rho = 0;
+    for (int k = 0; k < 3; ++k) {
+        if (ids[k] < 0) continue;
+        const CompositionPhase& ph = r.phases[static_cast<std::size_t>(ids[k])];
+        for (std::size_t i = 0; i < n[k]; ++i) {
+            double rhoi;
+            if (k == 0)
+                rhoi = double(carrierPropsHost_[static_cast<std::size_t>(ph.carrierIds[i])].rho(scalar(p), scalar(T)));
+            else if (k == 1)
+                rhoi = r.liquids.liquids[i].rho(T);
+            else
+                rhoi = r.solids[i].rho;
+            rho += X[k][i] * rhoi;
+        }
+    }
+    return rho;
+}
+
 void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
                                       const Array<scalar>* p, const std::vector<std::string>& species,
                                       const std::vector<thermo::ThermoProperties>& speciesProps,
@@ -2305,6 +2395,7 @@ void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar
     nCarrier_ = static_cast<int>(species.size());
     carrierNames_ = species;
     carrierProps_.assign(speciesProps);
+    carrierPropsHost_ = speciesProps;
     carrierYFields_ = Y;
     carrierYPtrs_.clear();
     for (const Array<scalar>* a : Y) carrierYPtrs_.push_back(a->data());
@@ -2514,7 +2605,10 @@ void KinematicCloud::readProperties() {
     }
     {
         const io::Dictionary& cp = dict.subDict("constantProperties");
-        rho0_ = static_cast<scalar>(cp.get<double>("rho0"));
+        // v2412 ReactingMultiphaseCloud: without rho0 the parcel density
+        // comes from the composition (CompositionModel::rho) at injection.
+        rho0FromComposition_ = reacting_.kind == CloudKind::reactingMultiphase && !cp.found("rho0");
+        rho0_ = rho0FromComposition_ ? scalar(-1) : static_cast<scalar>(cp.get<double>("rho0"));
         rhoMin_ = static_cast<scalar>(cp.getOrDefault<double>("rhoMin", 1e-15));
         parcelTypeId_ = cp.getOrDefault<label>("parcelTypeId", -1);
         alphaMax_ = static_cast<scalar>(cp.getOrDefault<double>("alphaMax", 1.0));
@@ -2530,10 +2624,28 @@ void KinematicCloud::readProperties() {
             if (k == "ErgunWenYuDrag") model = 2;
             if (k == "WenYuDrag") model = 3;
             if (k == "PlessisMasliyahDrag") model = 4;
+            if (k == "TomiyamaDrag") model = 5;
             if (model) {
                 if (dragModel_) refuse("particleForces", rel + ": more than one drag force is not supported yet");
                 dragModel_ = model;
-                if (model >= 2) alphacName_ = pf.subDict(k).get<std::string>("alphac");
+                if (model == 5) {
+                    // v2412 TomiyamaDrag: sigma and contamination pure,
+                    // slight or full.
+                    if (reacting_.kind != CloudKind::kinematic || mppicCloud_)
+                        refuse("particleForces", rel + ": TomiyamaDrag is supported for kinematic clouds only");
+                    const io::Dictionary& td = pf.subDict(k);
+                    tomiyamaSigma_ = static_cast<scalar>(td.get<double>("sigma"));
+                    const std::string ct = td.get<std::string>("contamination");
+                    if (ct == "pure")
+                        tomiyamaContamination_ = 0;
+                    else if (ct == "slight")
+                        tomiyamaContamination_ = 1;
+                    else if (ct == "full")
+                        tomiyamaContamination_ = 2;
+                    else
+                        refuse("particleForces", rel + ": TomiyamaDrag contamination " + ct + " (pure, slight, full)");
+                } else if (model >= 2)
+                    alphacName_ = pf.subDict(k).get<std::string>("alphac");
             } else if (k == "gravity") {
                 gravity_ = true;
             } else if (k == "interface") {
@@ -2547,7 +2659,7 @@ void KinematicCloud::readProperties() {
             } else {
                 refuse("particleForces", rel + ": particle force " + k +
                                              " is not supported yet (sphereDrag, ErgunWenYuDrag, WenYuDrag, "
-                                             "PlessisMasliyahDrag, gravity, interface)");
+                                             "PlessisMasliyahDrag, TomiyamaDrag, gravity, interface)");
             }
         }
     }
@@ -2785,6 +2897,15 @@ void KinematicCloud::readProperties() {
             if (type == "facePostProcessing" && transient_ && !mppicCloud_ && !colliding_ &&
                 reacting_.kind != CloudKind::heterogeneous) {
                 readFacePostProcessing(name, *fd);
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (type == "FreezeParticles" && transient_) {
+                // v2412 FreezeParticles: every parcel is made inactive
+                // before each evolve's injection (so a parcel moves only in
+                // the step that injects it; inactive parcels keep their
+                // place but their velocity is still solved).
+                freezeParticles_ = true;
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
@@ -3167,6 +3288,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.pMin = r.pMin;
         RK.minParcelMass = r.minParcelMass;
         RK.constantVolume = r.constantVolume;
+        RK.updateRhoAndVol = r.updateRhoAndVol;
+        RK.rhoCell = rho_->data();
         RK.heatTransfer = r.heatTransfer;
         RK.integT = r.integT;
         RK.nY = r.nY();
@@ -3394,6 +3517,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const scalar* mp = muP_ ? muP_->data() : nullptr;
     const int iR = interpRho_, iU = interpU_, iM = interpMu_, integ = integration_;
     const int dragModel = dragModel_;
+    const scalar tomSigma = tomiyamaSigma_;
+    const int tomCont = tomiyamaContamination_;
     const bool grav = gravity_;
     const bool iface = interface_;
     const scalar ifaceC = interfaceC_;
@@ -3996,7 +4121,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                     gap[tri[2]] * y.d;
                             const VelocityUpdate vu = calcVelocity(
                                 Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
-                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA);
+                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA, tomSigma, tomCont);
                             const Vec3 deltaU = vu.deltaU;
                             const Vec3 ancp = vu.ancp;
                             const scalar Sp = vu.Sp;
@@ -5395,6 +5520,35 @@ std::vector<label> KinematicCloud::findOwnedCells(std::vector<Vec3>& positions) 
     return cells;
 }
 
+// ConeNozzleInjection: direction_.normalise(), then a tangent from random
+// vectors (x, y, z drawn in order) until it is not parallel to the
+// direction (at construction, or per parcel for a direction table).
+void KinematicCloud::coneNozzleTangents(Injector& in) {
+    D3v& n = in.direction;
+    {
+        const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+        if (m < 1e-150)
+            n = D3v{};
+        else
+            n = D3v{n.x / m, n.y / m, n.z / m};
+    }
+    D3v tangent;
+    double magT = 0;
+    while (magT < 1e-15) {
+        // globalSample01<vector>: the master's x, y, z.
+        D3v v;
+        v.x = globalSample01();
+        v.y = globalSample01();
+        v.z = globalSample01();
+        const double vd = v.x * n.x + v.y * n.y + v.z * n.z;
+        tangent = D3v{v.x - vd * n.x, v.y - vd * n.y, v.z - vd * n.z};
+        magT = std::sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z);
+    }
+    in.tanVec1 = D3v{tangent.x / magT, tangent.y / magT, tangent.z / magT};
+    const D3v& t1 = in.tanVec1;
+    in.tanVec2 = D3v{n.y * t1.z - n.z * t1.y, n.z * t1.x - n.x * t1.z, n.x * t1.y - n.y * t1.x};
+}
+
 void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d) {
     const std::string where = rel + ": " + in.name;
     const std::string im = d.get<std::string>("injectionMethod");
@@ -5424,38 +5578,45 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
     in.flowRateProfile = readTimeFunction(d, "flowRateProfile", where, case_.userTimeScale());
     in.thetaInner = readTimeFunction(d, "thetaInner", where, case_.userTimeScale());
     in.thetaOuter = readTimeFunction(d, "thetaOuter", where, case_.userTimeScale());
-    {
-        const Vec3 p = d.get<Vec3>("position"), dir = d.get<Vec3>("direction");
-        in.position = D3v{double(p.x), double(p.y), double(p.z)};
-        in.direction = D3v{double(dir.x), double(dir.y), double(dir.z)};
-    }
-    // direction_.normalise(), then a tangent from random vectors (x, y, z
-    // drawn in order) until it is not parallel to the direction.
-    D3v& n = in.direction;
-    {
-        const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-        if (m < 1e-150)
-            n = D3v{};
-        else
-            n = D3v{n.x / m, n.y / m, n.z / m};
-    }
-    D3v tangent;
-    double magT = 0;
-    while (magT < 1e-15) {
-        // globalSample01<vector>: the master's x, y, z.
-        D3v v;
-        v.x = globalSample01();
-        v.y = globalSample01();
-        v.z = globalSample01();
-        const double vd = v.x * n.x + v.y * n.y + v.z * n.z;
-        tangent = D3v{v.x - vd * n.x, v.y - vd * n.y, v.z - vd * n.z};
-        magT = std::sqrt(tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z);
-    }
-    in.tanVec1 = D3v{tangent.x / magT, tangent.y / magT, tangent.z / magT};
-    const D3v& t1 = in.tanVec1;
-    in.tanVec2 = D3v{n.y * t1.z - n.z * t1.y, n.z * t1.x - n.x * t1.z, n.x * t1.y - n.y * t1.x};
+    // position and direction: a vector, `constant <vector>` or (v2412) a
+    // `table` of (time vector) pairs (a moving injector).
+    auto vectorFunction = [&](const std::string& key, TimeFunction(&f)[3], D3v& v) {
+        std::vector<std::string> w;
+        for (const io::Token& t : d.lookupStream(key)) w.push_back(io::toString(io::TokenList{t}));
+        if (w.empty() || w[0] != "table") {
+            std::vector<double> num;
+            for (const std::string& x : w)
+                if (x != "(" && x != ")" && x != "constant") num.push_back(std::stod(x));
+            if (num.size() != 3) throw std::runtime_error(where + ": " + key + ": a vector expected");
+            v = D3v{num[0], num[1], num[2]};
+            return false;
+        }
+        if (d.found("outOfBounds") && d.get<std::string>("outOfBounds") != "clamp")
+            refuse("outOfBounds", where + ": table outOfBounds other than clamp is not supported yet");
+        if (d.found("interpolationScheme") && d.get<std::string>("interpolationScheme") != "linear")
+            refuse("interpolationScheme", where + ": table interpolation other than linear is not supported yet");
+        std::vector<double> num;
+        for (std::size_t k = 1; k < w.size(); ++k)
+            if (w[k] != "(" && w[k] != ")") num.push_back(std::stod(w[k]));
+        if (num.empty() || num.size() % 4)
+            throw std::runtime_error(where + ": " + key + ": a table of (time (x y z)) entries expected");
+        const double us = case_.userTimeScale();
+        for (int c = 0; c < 3; ++c) f[c].table = true;
+        for (std::size_t k = 0; k < num.size(); k += 4)
+            for (int c = 0; c < 3; ++c) {
+                f[c].x.push_back(us != 1 ? num[k] / us : num[k]);
+                f[c].y.push_back(num[k + 1 + static_cast<std::size_t>(c)]);
+            }
+        return true;
+    };
+    in.movingPosition = vectorFunction("position", in.positionF, in.position);
+    in.movingDirection = vectorFunction("direction", in.directionF, in.direction);
+    in.writeT0 = in.movingPosition || in.movingDirection || io::v2412Dialect();
+    if (in.movingPosition && in.injectionMethod == 1)
+        refuse("injectionMethod", where + ": a moving disc injector (position table) is not supported yet");
+    if (!in.movingDirection) coneNozzleTangents(in);
     in.volumeTotal = in.flowRateProfile.integrate(0.0, in.duration);
-    if (in.injectionMethod == 0) {
+    if (in.injectionMethod == 0 && !in.movingPosition) {
         Vec3 p{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
                static_cast<scalar>(in.position.z)};
         std::vector<Vec3> ps{p};
@@ -5711,8 +5872,16 @@ KinematicCloud::InjectedCloud KinematicCloud::readInjectedCloud(const std::strin
         for (std::size_t k = 0; k < n; ++k) {
             const Vec3 x{static_cast<scalar>(pc[4 * k]), static_cast<scalar>(pc[4 * k + 1]),
                          static_cast<scalar>(pc[4 * k + 2])};
-            const auto c = static_cast<label>(pc[4 * k + 3]);
-            if (c < 0 || c >= nCells)
+            auto c = static_cast<label>(pc[4 * k + 3]);
+            // particle::locate: cell -1 (extractEulerianParticles writes
+            // its positions without cells) is found with cellTree().findInside.
+            if (c < 0) {
+                c = mesh_.findCell(x, false);
+                if (c < 0)
+                    throw std::runtime_error(pf + ": particle " + std::to_string(k) +
+                                             ": cell not found for its position");
+            }
+            if (c >= nCells)
                 throw std::runtime_error(pf + ": particle " + std::to_string(k) + ": no cell " + std::to_string(c));
             P[k] = position(view, locateFromCellCentre(mesh_, view, x, c));
         }
@@ -5788,7 +5957,8 @@ void KinematicCloud::readInjectedParticles(Injector& in, const std::string& rel,
             in.diameters.push_back(dd[k]);
             in.ipU.push_back(Vec3{static_cast<scalar>(U[3 * k]), static_cast<scalar>(U[3 * k + 1]),
                                   static_cast<scalar>(U[3 * k + 2])});
-            const double vol = dd[k] * dd[k] * dd[k] * 3.14159265358979323846 / 16.0;
+            // A sphere's volume: v2412 pi/6, v1912 pi/16.
+            const double vol = dd[k] * dd[k] * dd[k] * 3.14159265358979323846 / (io::v2412Dialect() ? 6.0 : 16.0);
             in.ipVolume.push_back(vol);
             sumVolume += vol;
         }
@@ -5826,6 +5996,7 @@ void KinematicCloud::readInjectedParticles(Injector& in, const std::string& rel,
     in.ipVolume = std::move(volume);
     if (nRejected > 0) log_ << "    " << nRejected << " particles ignored, out of bounds\n";
     in.duration = in.ipTime.empty() ? 0.0 : *std::max_element(in.ipTime.begin(), in.ipTime.end());
+    if (rho0FromComposition_) refuse("rho0", rel + ": injectedParticleInjection needs rho0");
     in.massTotal = in.volumeTotal * double(rho0_);
 }
 
@@ -5901,7 +6072,8 @@ void KinematicCloud::readInjectedParticleDistribution(Injector& in, const std::s
             dMin = std::min(dMin, ic.d[k]);
             dMax = std::max(dMax, ic.d[k]);
         }
-        const double volume = sumPow3 * 3.14159265358979323846 / 16.0;  // v1912's
+        // v2412 pi/6 (a sphere's volume), v1912 pi/16.
+        const double volume = sumPow3 * 3.14159265358979323846 / (io::v2412Dialect() ? 6.0 : 16.0);
         sumVolume += volume;
         tg.flowRate = volume / dTime;
         // distributionModels::general from the samples: bins of binWidth,
@@ -6798,13 +6970,17 @@ void KinematicCloud::inject(double time, double deltaT) {
         const label* dn = DN.data();
         const TrackMeshView mv = mesh_.view();
         label* failed = failed_.data();
+        const bool v2412Locate = io::v2412Dialect();
         parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
         parallel_for(
             nNew, VELA_LAMBDA(label i) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                track(mv, s, px[i] - position(mv, s), 0, ok);
+                if (v2412Locate)
+                    locateV2412(mv, s, px[i], s.cell, ok);
+                else
+                    track(mv, s, px[i] - position(mv, s), 0, ok);
                 if (!ok || onFace(s)) failed[0] = 1;
                 ps[i] = s;
             });
@@ -7071,16 +7247,41 @@ void KinematicCloud::inject(double time, double deltaT) {
                     if (cell < 0) continue;  // another processor's
                 } else if (in.type == 2) {
                     // ConeNozzleInjection::setPositionAndCell
+                    const double tn = timeInj - in.SOI;
+                    if (in.movingDirection) {
+                        in.direction =
+                            D3v{in.directionF[0].value(tn), in.directionF[1].value(tn), in.directionF[2].value(tn)};
+                        coneNozzleTangents(in);
+                    }
                     const double beta = 2.0 * pi * globalSample01();
                     const double cb = std::cos(beta), sb = std::sin(beta);
                     coneNormal = D3v{in.tanVec1.x * cb + in.tanVec2.x * sb, in.tanVec1.y * cb + in.tanVec2.y * sb,
                                      in.tanVec1.z * cb + in.tanVec2.z * sb};
-                    if (in.injectionMethod == 0) {
+                    if (in.movingPosition) {
+                        // v2412: the injector's place at this parcel's time,
+                        // and its velocity since the previous parcel.
+                        const D3v pn{in.positionF[0].value(tn), in.positionF[1].value(tn), in.positionF[2].value(tn)};
+                        const D3v p0{in.positionF[0].value(in.t0), in.positionF[1].value(in.t0),
+                                     in.positionF[2].value(in.t0)};
+                        const double dtn = tn - in.t0;
+                        if (dtn > 0) in.Uinjector = D3v{(pn.x - p0.x) / dtn, (pn.y - p0.y) / dtn, (pn.z - p0.z) / dtn};
+                        in.t0 = tn;
+                        p = Vec3{static_cast<scalar>(pn.x), static_cast<scalar>(pn.y), static_cast<scalar>(pn.z)};
+                        std::vector<Vec3> ps{p};
+                        cell = findOwnedCells(ps)[0];
+                        p = ps[0];
+                        if (cell == -2)
+                            throw std::runtime_error("cloud " + name_ + ": injector " + in.name +
+                                                     ": cannot find the parcel injection cell");
+                        if (cell < 0) continue;  // another processor's
+                    } else if (in.injectionMethod == 0) {
+                        in.t0 = tn;
                         p = Vec3{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
                                  static_cast<scalar>(in.position.z)};
                         cell = in.injectorCell;
                         if (cell < 0) continue;  // another processor's
                     } else {
+                        in.t0 = tn;
                         const double frac = globalSample01();
                         const double dr = in.outerDiameter - in.innerDiameter;
                         const double r = 0.5 * (in.innerDiameter + frac * dr);
@@ -7108,6 +7309,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // setParcelThermoProperties: the density (spray parcels:
                 // the liquids' at the cell pressure and T0).
                 double rhoP = rho0_;
+                if (rho0FromComposition_) {
+                    if (pHost.empty()) pHost = pc_->toHost();
+                    rhoP = compositionRho(double(pHost[static_cast<std::size_t>(cell)]), reacting_.T0);
+                }
                 SprayLiquid sl{};
                 if (reacting_.spray) {
                     if (pHost.empty()) pHost = pc_->toHost();
@@ -7144,8 +7349,13 @@ void KinematicCloud::inject(double time, double deltaT) {
                         const double massFlowRate = in.massTotal * in.flowRateProfile.value(t) / in.volumeTotal;
                         Umag = massFlowRate / (rhoP * in.Cd.value(t) * (Ao - Ai));
                     }
-                    U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
-                             static_cast<scalar>(Umag * dv.z)};
+                    if (in.movingPosition)
+                        U = Vec3{static_cast<scalar>(Umag * dv.x + in.Uinjector.x),
+                                 static_cast<scalar>(Umag * dv.y + in.Uinjector.y),
+                                 static_cast<scalar>(Umag * dv.z + in.Uinjector.z)};
+                    else
+                        U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
+                                 static_cast<scalar>(Umag * dv.z)};
                     dk = sampleSize(in);
                 } else if (in.type == 3) {
                     // ConeInjection::setProperties: the angle from the axis
@@ -7487,6 +7697,10 @@ void KinematicCloud::injectSteady(double time) {
             // setParcelThermoProperties (spray parcels: the liquids'
             // density at the cell pressure and T0), then setProperties.
             double rhoP = rho0_;
+            if (rho0FromComposition_) {
+                if (pHost.empty()) pHost = pc_->toHost();
+                rhoP = compositionRho(double(pHost[static_cast<std::size_t>(cell)]), reacting_.T0);
+            }
             SprayLiquid sl{};
             if (reacting_.spray) {
                 if (pHost.empty()) pHost = pc_->toHost();
@@ -7780,6 +7994,13 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     if (film_.interaction >= 0 && film_.patch < 0)
         throw std::logic_error("cloud " + name_ + ": thermoSurfaceFilm without a surface film region");
+    if (freezeParticles_) {
+        const label n = parcels_.size();
+        if (n > 0) {
+            label* act = parcels_.active.data();
+            parallel_for(n, VELA_LAMBDA(label i) { act[i] = 0; });
+        }
+    }
     zoneTime_ = time;
     inject(time, deltaT);
     if (!collision_) {
@@ -10483,6 +10704,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 }
                 for (const Injector& in : injectors_) {
                     entry(in.name, in.volumeTotal, in.massInjected, in.nInjections, in.parcelsAddedTotal, in.timeStep0);
+                    if (in.type == 2 && in.writeT0) os << "        t0              " << fmt(in.t0, prec) << ";\n";
                     if (in.type == 4) {
                         // InjectedParticleInjection::info: the particle lists,
                         // written as v1912 writes a dictionary entry made from
@@ -11009,6 +11231,7 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                     in.nInjections = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
                     in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
                     in.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
+                    if (in.type == 2) in.t0 = m->getOrDefault<double>("t0", 0.0);
                 }
         if (const io::Dictionary* sf = op.findDict("surfaceFilmModel"))
             if (const io::Dictionary* t = sf->findDict(film_.model)) {

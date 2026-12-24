@@ -98,7 +98,8 @@ TriSurfaceData mergeStl(const std::vector<std::array<D3, 3>>& tris, std::vector<
 
 }  // namespace
 
-TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* kTool) {
+TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* kTool, bool longDouble,
+                              bool sortByRegion) {
     TriSurfaceData s;
     std::map<std::string, int> names;
     int cur = -1;
@@ -113,9 +114,8 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
             for (int k = 0; k < 3; ++k) {
                 const char* b = t[static_cast<std::size_t>(k) + 1].c_str();
                 char* end = nullptr;
-                const long double v = std::strtold(b, &end);
+                c[k] = longDouble ? static_cast<double>(std::strtold(b, &end)) : std::strtod(b, &end);
                 if (end == b || *end != '\0') io::refuse(kTool, file + ": cannot read vertex coordinate " + b);
-                c[k] = static_cast<double>(v);
             }
             s.points.push_back({c[0], c[1], c[2]});
         } else if (t[0] == "g") {
@@ -126,8 +126,6 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
                 s.regionNames.push_back(nm);
             }
             cur = it->second;
-        } else if (t[0] == "o") {
-            continue;
         } else if (t[0] == "f") {
             std::vector<int> vs;
             for (std::size_t k = 1; k < t.size(); ++k) {
@@ -154,10 +152,11 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
                 s.faces.push_back({vs[0], vs[k], vs[k + 1]});
                 s.region.push_back(cur);
             }
-        } else {
-            io::refuse(kTool, file + ": OBJ record '" + t[0] + "' is not supported");
         }
+        // (Other records - vn, vt, l, s, usemtl, ... - are skipped, as by
+        // every OpenFOAM OBJ reader.)
     }
+    if (!sortByRegion) return s;
     // Faces stably sorted by region.
     std::vector<std::size_t> order(s.faces.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -450,12 +449,13 @@ void writeStlBinary(const TriSurfaceData& s, const std::string& path) {
 // line.
 struct ItemWriter {
     std::ostringstream& os;
+    int perLine = 6;
     int n = 0;
     template <class T>
     void put(T v) {
         if (n) os << ' ';
         os << v;
-        if (++n == 6) {
+        if (++n == perLine) {
             os << '\n';
             n = 0;
         }
@@ -466,13 +466,13 @@ struct ItemWriter {
     }
 };
 
-void writeVtk(const TriSurfaceData& s, const std::string& path, int prec) {
+void writeVtk(const TriSurfaceData& s, const std::string& path, int prec, int perLine) {
     const std::vector<Zone> zones = zonesOf(s);
     std::ostringstream os;
     os.precision(prec);
     os << "# vtk DataFile Version 2.0\nsurface written " << dateTime() << "\nASCII\nDATASET POLYDATA\n\n";
     os << "POINTS " << s.points.size() << " float\n";
-    ItemWriter w{os};
+    ItemWriter w{os, perLine};
     for (const P3& p : s.points)
         for (double c : p) w.put(static_cast<float>(c));
     w.flush();
@@ -520,7 +520,7 @@ TriSurfaceData readTriSurface(const std::string& in, const char* tool) {
 
 std::string surfaceExt(const std::string& path) { return extOfPath(path); }
 
-void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision) {
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision, int vtkPerLine) {
     const std::string ext = extOfPath(path);
     if (ext == "obj")
         writeObj(s, path, precision);
@@ -529,7 +529,7 @@ void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sort
     else if (ext == "stlb")
         writeStlBinary(s, path);
     else if (ext == "vtk")
-        writeVtk(s, path, precision);
+        writeVtk(s, path, precision, vtkPerLine);
     else
         throw std::runtime_error("cannot write surface format ." + ext);
 }

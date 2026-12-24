@@ -16,6 +16,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
@@ -24,6 +25,12 @@
 namespace vela::functionObjects {
 
 namespace {
+
+Vec3 sumOf(const std::vector<Vec3>& v) {
+    Vec3 s{};
+    for (const Vec3& x : v) s += x;
+    return s;
+}
 
 // binData with one bin is the plain total; read its keys.
 void markBinData(const io::Dictionary& bd) {
@@ -256,7 +263,10 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         rhoInf_ = dict.get<scalar>("rhoInf");
     }
     if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
-    if (dict.found("CofR")) {
+    v2412_ = io::v2412Dialect();
+    if (v2412_) {
+        readCoordinateSystem2412(dict);
+    } else if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
     } else if (dict.found("origin")) {
         CofR_ = dict.get<Vec3>("origin");
@@ -272,7 +282,9 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         // v1912 adds no porous force with directForceDensity.
         porosity_ = false;
     }
-    if (const io::Dictionary* bd = dict.findDict("binData")) {
+    if (v2412_ && dict.found("binData")) {
+        io::notices().ignored(dict, "binData", "OpenFOAM v2412 forces have no bins (see binField)");
+    } else if (const io::Dictionary* bd = dict.findDict("binData")) {
         nBin_ = bd->get<label>("nBin");
         if (nBin_ < 0) throw std::runtime_error(bd->path() + "/nBin: must be zero or greater");
         if (nBin_ == 0) nBin_ = 1;
@@ -306,6 +318,26 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         // OpenFOAM v1912 reads pitchAxis but uses liftDir x dragDir.
         dict.findEntry("pitchAxis");
         sideDir_ = cross(liftDir_, dragDir_);
+        if (v2412_) {
+            // The coordinate system's axes: e1 drag, e2 side, e3 lift.
+            dragDir_ = axes_[0];
+            sideDir_ = axes_[1];
+            liftDir_ = axes_[2];
+            static const char* sorted[12] = {"Cd",      "Cd(f)",  "Cd(r)", "Cl", "Cl(f)", "Cl(r)",
+                                             "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"};
+            if (!dict.found("coefficients")) {
+                for (bool& a : coeffActive_) a = true;
+            } else {
+                for (const std::string& c : dict.get<std::vector<std::string>>("coefficients")) {
+                    const auto it =
+                        std::find_if(std::begin(sorted), std::end(sorted), [&](const char* n) { return c == n; });
+                    if (it == std::end(sorted)) {
+                        throw std::runtime_error(dict.path() + "/coefficients: unknown coefficient type " + c);
+                    }
+                    coeffActive_[it - std::begin(sorted)] = true;
+                }
+            }
+        }
     }
 
     setFaces();
@@ -331,7 +363,105 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         }
     }
     if (writeFields_) host.log() << "    Fields will be written\n";
+    if (v2412_ && coeffs_) {
+        host.log() << "    magUInf: " << host.num(magUInf_) << "\n    lRef   : " << host.num(lRef_)
+                   << "\n    Aref   : " << host.num(Aref_) << "\n    rhoInf : " << host.num(rhoInf_) << "\n";
+        static const char* desc[12] = {"Drag force",       "Drag force front", "Drag force rear",  "Lift force",
+                                       "Lift force front", "Lift force rear",  "Pitch moment",     "Roll moment",
+                                       "Yaw moment",       "Side force",       "Side force front", "Side force rear"};
+        static const char* names[12] = {"Cd",      "Cd(f)",  "Cd(r)", "Cl", "Cl(f)", "Cl(r)",
+                                        "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"};
+        host.log() << (dict.found("coefficients") ? "    Selecting coefficients:\n"
+                                                  : "    Selecting all coefficients\n");
+        // v2412 lists the selection in the order given (all: sorted).
+        if (dict.found("coefficients")) {
+            for (const std::string& c : dict.get<std::vector<std::string>>("coefficients"))
+                for (int i = 0; i < 12; ++i)
+                    if (c == names[i]) host.log() << "    - " << desc[i] << ": " << names[i] << "\n";
+        } else {
+            for (int i = 0; i < 12; ++i) host.log() << "    - " << desc[i] << ": " << names[i] << "\n";
+        }
+        host.log() << "\n";
+    }
     host.log() << "\n";
+}
+
+// OpenFOAM v2412 forces::setCoordinateSystem: a coordinateSystem
+// dictionary; else CofR with the axes e3 = liftDir and e1 = dragDir
+// (forceCoeffs) or z and x (forces); else a cartesian system read from the
+// function object's own entries. The axes are coordinateRotations::axes:
+// the first given axis normalised, the second less its part along the
+// first, normalised, the third their cross product in order.
+void Forces::readCoordinateSystem2412(const io::Dictionary& dict) {
+    const auto axesRotation = [&](const Vec3& a1, const Vec3& a2, int order, const std::string& where) {
+        const scalar m1 = mag(a1);
+        if (m1 < scalar(1e-150)) throw std::runtime_error(where + ": dominant coordinate axis cannot have zero length");
+        const Vec3 ax1 = a1 / m1;
+        Vec3 ax2 = a2;
+        ax2 -= dot(ax2, ax1) * ax1;
+        const scalar m2 = mag(ax2);
+        if (m2 < scalar(1e-15)) throw std::runtime_error(where + ": the two axes are co-linear");
+        ax2 /= m2;
+        const Vec3 ax3 = cross(ax1, ax2);
+        if (order == 0) {  // E1_E2
+            axes_[0] = ax1;
+            axes_[1] = ax2;
+            axes_[2] = ax3;
+        } else if (order == 1) {  // E2_E3
+            axes_[0] = ax3;
+            axes_[1] = ax1;
+            axes_[2] = ax2;
+        } else {  // E3_E1
+            axes_[0] = ax2;
+            axes_[1] = ax3;
+            axes_[2] = ax1;
+        }
+    };
+    const auto readRotation = [&](const io::Dictionary& cs) {
+        const io::Dictionary* rd = cs.findDict("rotation");
+        if (!rd) rd = cs.findDict("coordinateRotation");
+        if (!rd) rd = &cs;
+        const std::string type = rd->getOrDefault<std::string>("type", "axes");
+        if (type == "none") return;
+        if (type != "axes" && type != "axesRotation") {
+            io::refuse("coordinateSystem", rd->path() + ": rotation type " + type + " (axes or none are supported)");
+        }
+        if (rd->found("e1") && rd->found("e2")) {
+            axesRotation(rd->get<Vec3>("e1"), rd->get<Vec3>("e2"), 0, rd->path());
+        } else if (rd->found("e2") && rd->found("e3")) {
+            axesRotation(rd->get<Vec3>("e2"), rd->get<Vec3>("e3"), 1, rd->path());
+        } else if (rd->found("e3") && rd->found("e1")) {
+            axesRotation(rd->get<Vec3>("e3"), rd->get<Vec3>("e1"), 2, rd->path());
+        } else if (rd->found("axis") && rd->found("direction")) {
+            axesRotation(rd->get<Vec3>("axis"), rd->get<Vec3>("direction"), 2, rd->path());
+        } else if (rd != &cs) {
+            throw std::runtime_error(rd->path() + ": two of e1, e2, e3 (or axis and direction) are needed");
+        }
+    };
+    if (const io::Dictionary* cs = dict.findDict("coordinateSystem")) {
+        const std::string type = cs->getOrDefault<std::string>("type", "cartesian");
+        if (type != "cartesian" && type != "coordinateSystem") {
+            io::refuse("coordinateSystem",
+                       cs->path() + ": coordinate system type " + type + " (cartesian is supported)");
+        }
+        CofR_ = cs->found("origin") ? cs->get<Vec3>("origin") : Vec3{};
+        readRotation(*cs);
+    } else if (dict.found("CofR")) {
+        CofR_ = dict.get<Vec3>("CofR");
+        const Vec3 e3 = coeffs_ ? dict.get<Vec3>("liftDir") : Vec3{0, 0, 1};
+        const Vec3 e1 = coeffs_ ? dict.get<Vec3>("dragDir") : Vec3{1, 0, 0};
+        axesRotation(e3, e1, 2, dict.path());
+    } else {
+        CofR_ = dict.found("origin") ? dict.get<Vec3>("origin") : Vec3{};
+        readRotation(dict);
+    }
+}
+
+// coordinateSystem::localVector of a cartesian system: R^T & v.
+Vec3 Forces::local(const Vec3& v) const {
+    return Vec3{axes_[0].x * v.x + axes_[0].y * v.y + axes_[0].z * v.z,
+                axes_[1].x * v.x + axes_[1].y * v.y + axes_[1].z * v.z,
+                axes_[2].x * v.x + axes_[2].y * v.y + axes_[2].z * v.z};
 }
 
 void Forces::setFaces() {
@@ -602,6 +732,10 @@ void Forces::execute() {
         momentField_->setInternal(fieldMomentCells_);
         momentField_->boundary().assign(fieldMomentFaces_);
     }
+    if (v2412_) {
+        logForces2412();
+        return;
+    }
     if (coeffs_) {
         writeCoefficients();
     } else {
@@ -609,15 +743,143 @@ void Forces::execute() {
     }
 }
 
-namespace {
-
-Vec3 sumOf(const std::vector<Vec3>& v) {
-    Vec3 s{};
-    for (const Vec3& x : v) s += x;
-    return s;
+// The coefficients in v2412's sorted order, each (pressure, viscous,
+// internal) from the local force and moment sums (forceCoeffs::coeffDesc).
+void Forces::coefficients2412(Vec3 out[12]) const {
+    const scalar pDyn = scalar(0.5) * rhoInf_ * (magUInf_ * magUInf_);
+    const scalar small = static_cast<scalar>(1e-15);
+    const scalar fScale = scalar(1) / (Aref_ * pDyn + small);
+    const scalar mScale = scalar(1) / (Aref_ * pDyn * lRef_ + small);
+    const Vec3 Fp = fScale * local(sumOf(force_[0])), Fv = fScale * local(sumOf(force_[1])),
+               Fi = fScale * local(sumOf(force_[2]));
+    const Vec3 Mp = mScale * local(sumOf(moment_[0])), Mv = mScale * local(sumOf(moment_[1])),
+               Mi = mScale * local(sumOf(moment_[2]));
+    const auto cmp = [](const Vec3& v, int c) { return c == 0 ? v.x : c == 1 ? v.y : v.z; };
+    const auto f = [&](int c) { return Vec3(cmp(Fp, c), cmp(Fv, c), cmp(Fi, c)); };
+    const auto m = [&](int c) { return Vec3(cmp(Mp, c), cmp(Mv, c), cmp(Mi, c)); };
+    const scalar h = scalar(0.5);
+    out[0] = f(0);              // Cd
+    out[1] = h * f(0) + m(0);   // Cd(f)
+    out[2] = h * f(0) - m(0);   // Cd(r)
+    out[3] = f(2);              // Cl
+    out[4] = h * f(2) + m(1);   // Cl(f)
+    out[5] = h * f(2) - m(1);   // Cl(r)
+    out[6] = m(1);              // CmPitch
+    out[7] = m(0);              // CmRoll
+    out[8] = m(2);              // CmYaw
+    out[9] = f(1);              // Cs
+    out[10] = h * f(1) + m(2);  // Cs(f)
+    out[11] = h * f(1) - m(2);  // Cs(r)
 }
 
-}  // namespace
+// v2412 execute: the log and the results; the files are written by write().
+void Forces::logForces2412() {
+    std::ostream& log = host_.log();
+    if (coeffs_) {
+        static const char* names[12] = {"Cd",      "Cd(f)",  "Cd(r)", "Cl", "Cl(f)", "Cl(r)",
+                                        "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"};
+        Vec3 c[12];
+        coefficients2412(c);
+        if (log_) log << "forceCoeffs " << name_ << " write:\n    Coefficient\tTotal\tPressure\tViscous\tInternal\n";
+        for (int i = 0; i < 12; ++i) {
+            const scalar tot = c[i].x + c[i].y + c[i].z;
+            if (log_ && coeffActive_[i]) {
+                log << "    " << names[i] << ":\t" << host_.num(tot) << "\t" << host_.num(c[i].x) << "\t"
+                    << host_.num(c[i].y) << "\t" << host_.num(c[i].z) << "\n";
+            }
+            const std::string n = names[i];
+            namedResults_[n] = {static_cast<double>(tot)};
+            namedResults_[n + "Pressure"] = {static_cast<double>(c[i].x)};
+            namedResults_[n + "Viscous"] = {static_cast<double>(c[i].y)};
+            namedResults_[n + "Internal"] = {static_cast<double>(c[i].z)};
+        }
+        if (log_) log << "\n";
+        return;
+    }
+    const Vec3 fp = local(sumOf(force_[0])), fv = local(sumOf(force_[1])), fi = local(sumOf(force_[2]));
+    const Vec3 mp = local(sumOf(moment_[0])), mv = local(sumOf(moment_[1])), mi = local(sumOf(moment_[2]));
+    const auto put = [&](const char* n, const Vec3& v) {
+        namedResults_[n] = {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
+    };
+    put("pressureForce", fp);
+    put("viscousForce", fv);
+    put("internalForce", fi);
+    put("pressureMoment", mp);
+    put("viscousMoment", mv);
+    put("internalMoment", mi);
+    if (!log_) return;
+    log << "forces " << name_ << " write:\n";
+    const auto block = [&](const char* what, const Vec3& p, const Vec3& v, const Vec3& i) {
+        log << "    Sum of " << what << "\n        Total    : " << vec(host_, p + v + i)
+            << "\n        Pressure : " << vec(host_, p) << "\n        Viscous  : " << vec(host_, v) << "\n";
+        if (porosity_) log << "        Porous   : " << vec(host_, i) << "\n";
+    };
+    block("forces", fp, fv, fi);
+    block("moments", mp, mv, mi);
+}
+
+// v2412 write: force.dat and moment.dat (local components, each value
+// written " x y z") or coefficient.dat (the selected coefficients' totals).
+void Forces::writeForces2412() {
+    if (log_)
+        host_.log() << (coeffs_ ? "    writing force and moment coefficient files.\n"
+                                : "    writing force and moment files.\n");
+    if (coeffs_) {
+        static const char* names[12] = {"Cd",      "Cd(f)",  "Cd(r)", "Cl", "Cl(f)", "Cl(r)",
+                                        "CmPitch", "CmRoll", "CmYaw", "Cs", "Cs(f)", "Cs(r)"};
+        DatFile& f = file("coefficient");
+        if (!headerWritten_[0]) {
+            f.header("Force and moment coefficients");
+            f.headerValue("dragDir", f.fmt(axes_[0]));
+            f.headerValue("sideDir", f.fmt(axes_[1]));
+            f.headerValue("liftDir", f.fmt(axes_[2]));
+            f.headerValue("rollAxis", f.fmt(axes_[0]));
+            f.headerValue("pitchAxis", f.fmt(axes_[1]));
+            f.headerValue("yawAxis", f.fmt(axes_[2]));
+            f.headerValue("magUInf", f.fmt(magUInf_));
+            f.headerValue("lRef", f.fmt(lRef_));
+            f.headerValue("Aref", f.fmt(Aref_));
+            f.headerValue("CofR", f.fmt(CofR_));
+            f.os() << "#\n";
+            std::vector<std::string> cols;
+            for (int i = 0; i < 12; ++i)
+                if (coeffActive_[i]) cols.push_back(names[i]);
+            f.columns(cols);
+            headerWritten_[0] = true;
+        }
+        Vec3 c[12];
+        coefficients2412(c);
+        f.time(host_.timeName());
+        for (int i = 0; i < 12; ++i)
+            if (coeffActive_[i]) f << c[i].x + c[i].y + c[i].z;
+        f.endRow();
+        if (log_) host_.log() << "\n";
+        return;
+    }
+    const char* names[2] = {"force", "moment"};
+    for (int k = 0; k < 2; ++k) {
+        const std::vector<Vec3>* fm = k == 0 ? force_ : moment_;
+        const Vec3 p = local(sumOf(fm[0])), v = local(sumOf(fm[1])), i = local(sumOf(fm[2]));
+        DatFile& f = file(names[k]);
+        if (!headerWritten_[k]) {
+            f.header(k == 0 ? "Force" : "Moment");
+            f.headerValue("CofR", f.fmt(CofR_));
+            f.os() << "#\n";
+            f.os() << "# " << std::string("Time") + std::string(static_cast<std::size_t>(f.width() - 6), ' ')
+                   << "\ttotal_x total_y total_z\tpressure_x pressure_y pressure_z\tviscous_x viscous_y viscous_z";
+            if (porosity_) f.os() << "\tporous_x porous_y porous_z";
+            f.os() << "\n";
+            headerWritten_[k] = true;
+        }
+        f.time(host_.timeName());
+        const auto put = [&](const Vec3& x) { f.os() << ' ' << f.fmt(x.x) << ' ' << f.fmt(x.y) << ' ' << f.fmt(x.z); };
+        put(p + v + i);
+        put(p);
+        put(v);
+        if (porosity_) put(i);
+        f.endRow();
+    }
+}
 
 void Forces::writeForces() {
     std::ostream& log = host_.log();
@@ -890,6 +1152,10 @@ io::FieldData Forces::vectorFieldData(const std::string& name, const std::vector
 // (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff,
 // the force and moment over Aref pDyn and Aref lRef pDyn.
 void Forces::write() {
+    if (v2412_) {
+        writeForces2412();
+        if (log_ && !coeffs_) host_.log() << "\n";
+    }
     if (!writeFields_ || fieldForceCells_.empty()) return;
     if (!coeffs_) {
         writeField(

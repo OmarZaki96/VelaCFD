@@ -297,14 +297,23 @@ void addConvectionCorrection(FaMatrix<P3>& a, const EdgeField<double>& phi, Area
         }
     }
     a.addSu(edgeIntegrate(m, corr));
-    // fam::div of a vector: M -= n*(n & v) with the explicit divergence
-    // v = facDiv(phi, psi) = edgeIntegrate(phi*interpolate(psi)): the
-    // surface-normal part of the convection leaves the equation.
-    EdgeField<P3> fl(rot.size());
-    for (std::size_t e = 0; e < rot.size(); ++e) fl[e] = phi[e] * rot[e];
+}
+
+void addNormalConvection(FaMatrix<double>&, const EdgeField<double>&, AreaField<double>&, const std::vector<double>&) {}
+
+void addNormalConvection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaField<P3>& psi,
+                         const std::vector<double>& w) {
+    // fam::div for vectors (famDiv.C): M -= n*(n & facDiv(phi, psi)), the
+    // normal part of the explicit divergence edgeIntegrate(phi interpolate(psi)).
+    const FaMesh& m = *psi.mesh;
+    const EdgeField<P3> pe = interpolate(psi, w);
+    EdgeField<P3> fl(pe.size());
+    for (std::size_t e = 0; e < pe.size(); ++e) fl[e] = phi[e] * pe[e];
     const std::vector<P3> v = edgeIntegrate(m, fl);
-    for (std::size_t i = 0; i < a.source.size(); ++i)
-        a.source[i] = a.source[i] + m.S[i] * (m.Nf[i] * dot(m.Nf[i], v[i]));
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        const P3& n = m.Nf[i];
+        a.source[i] = a.source[i] + m.S[i] * (n * dot(n, v[i]));
+    }
 }
 
 FaMatrix<double> famLaplacian(const EdgeField<double>& gamma, AreaField<double>& psi, bool corrected) {
@@ -364,6 +373,19 @@ private:
     std::vector<std::size_t> edges_;
 };
 
+}  // namespace
+
+struct FaMesh::SolveCache {
+    const FaMesh* mesh = nullptr;
+    label nFaces = 0;
+    std::vector<label> owner, neighbour;
+    std::shared_ptr<const linalg::HaloExchange> halo;
+    std::vector<std::size_t> haloEdges;  // the processor edges, in edge order
+    std::unique_ptr<linalg::LduAddressing> addr;
+};
+
+namespace {
+
 // `iface`: per processor edge (in edge order), the coefficient of the
 // neighbour's value in the owner face's row.
 linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& diag, const std::vector<double>& upper,
@@ -371,24 +393,39 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
                                    const std::vector<double>& b, const linalg::SolverControls& controls,
                                    const std::string& name, const std::vector<double>& iface = {},
                                    bool sumAMinusInterfaces = false) {
-    const std::vector<label> own(m.owner.begin(), m.owner.begin() + m.nInternalEdges());
-    std::unique_ptr<linalg::LduAddressing> addrPtr;
-    std::shared_ptr<FaProcessorHalo> halo;
-    if (m.hasProcessorPatches()) {
-        halo = std::make_shared<FaProcessorHalo>(m);
-        linalg::InterfaceAddressing ia;
-        ia.nCoeffs = static_cast<label>(halo->edges().size());
-        for (std::size_t k = 0; k < halo->edges().size(); ++k) {
-            ia.coeff.push_back(static_cast<label>(k));
-            ia.row.push_back(m.owner[halo->edges()[k]]);
-            ia.col.push_back(m.nFaces() + static_cast<label>(k));
+    // The addressing (and processor halo) is built once per mesh and kept
+    // while the mesh's edges stay the same.
+    std::shared_ptr<FaMesh::SolveCache>& cache = m.solveCache();
+    const auto ni = static_cast<std::ptrdiff_t>(m.nInternalEdges());
+    if (!cache || cache->mesh != &m || cache->nFaces != m.nFaces() ||
+        cache->owner.size() != static_cast<std::size_t>(ni) ||
+        !std::equal(cache->owner.begin(), cache->owner.end(), m.owner.begin()) || cache->neighbour != m.neighbour) {
+        auto c = std::make_shared<FaMesh::SolveCache>();
+        c->mesh = &m;
+        c->nFaces = m.nFaces();
+        c->owner.assign(m.owner.begin(), m.owner.begin() + ni);
+        c->neighbour = m.neighbour;
+        if (m.hasProcessorPatches()) {
+            auto h = std::make_shared<FaProcessorHalo>(m);
+            c->haloEdges = h->edges();
+            c->halo = h;
+            linalg::InterfaceAddressing ia;
+            ia.nCoeffs = static_cast<label>(c->haloEdges.size());
+            for (std::size_t k = 0; k < c->haloEdges.size(); ++k) {
+                ia.coeff.push_back(static_cast<label>(k));
+                ia.row.push_back(m.owner[c->haloEdges[k]]);
+                ia.col.push_back(m.nFaces() + static_cast<label>(k));
+            }
+            c->addr = std::make_unique<linalg::LduAddressing>(m.nFaces(), c->owner, c->neighbour, std::move(ia));
+            c->addr->setHaloExchange(c->halo);
+        } else {
+            c->addr = std::make_unique<linalg::LduAddressing>(m.nFaces(), c->owner, c->neighbour);
         }
-        addrPtr = std::make_unique<linalg::LduAddressing>(m.nFaces(), own, m.neighbour, std::move(ia));
-        addrPtr->setHaloExchange(halo);
-    } else {
-        addrPtr = std::make_unique<linalg::LduAddressing>(m.nFaces(), own, m.neighbour);
+        cache = std::move(c);
     }
-    const linalg::LduAddressing& addr = *addrPtr;
+    const bool halo = cache->halo != nullptr;
+    const std::vector<std::size_t>& haloEdges = cache->haloEdges;
+    const linalg::LduAddressing& addr = *cache->addr;
     linalg::LduMatrix A(addr);
     auto put = [](Span<scalar> dst, const std::vector<double>& src) {
         std::vector<scalar> s(src.begin(), src.end());
@@ -397,7 +434,7 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
     put(A.diag(), diag);
     std::vector<double> up = upper, lo = lower;
     if (halo) {
-        for (std::size_t k = 0; k < halo->edges().size(); ++k) {
+        for (std::size_t k = 0; k < haloEdges.size(); ++k) {
             up.push_back(iface[k]);
             lo.push_back(iface[k]);
         }
@@ -411,8 +448,8 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
     Array<scalar> sumAIface;
     if (sumAMinusInterfaces && halo) {
         std::vector<scalar> sh(static_cast<std::size_t>(m.nFaces()), 0);
-        for (std::size_t k = 0; k < halo->edges().size(); ++k)
-            sh[static_cast<std::size_t>(m.owner[halo->edges()[k]])] -= static_cast<scalar>(iface[k]);
+        for (std::size_t k = 0; k < haloEdges.size(); ++k)
+            sh[static_cast<std::size_t>(m.owner[haloEdges[k]])] -= static_cast<scalar>(iface[k]);
         sumAIface = Array<scalar>(sh);
         A.setSumAInterfaces(sumAIface.data());
     }

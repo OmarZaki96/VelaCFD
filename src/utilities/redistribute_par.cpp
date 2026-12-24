@@ -221,9 +221,94 @@ const std::map<std::string, LibForm>& libraryForms() {
     return forms;
 }
 
+// OpenFOAM v2412's written forms where they differ from v1912's: the
+// wall functions write their blending and their coefficients only when they
+// differ from the defaults (wallFunctionCoefficients, wallFunctionBlenders).
+const std::map<std::string, LibForm>& libraryForms2412() {
+    static const LibKey T{"type"}, V{"value"};
+    const auto sd = [](const char* key, const char* def) { return LibKey{key, def, false, false, true, true}; };
+    static const LibKey blending{"blending", "stepwise"};
+    static const std::map<std::string, LibForm> forms = {
+        {"nutkWallFunction", {T, {"U"}, sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), blending, V}},
+        {"epsilonWallFunction",
+         {T,
+          blending,
+          {"lowReCorrection", "0", false, true, true},
+          sd("Cmu", "0.09"),
+          sd("kappa", "0.41"),
+          sd("E", "9.8"),
+          V}},
+        {"omegaWallFunction",
+         {T, blending, sd("beta1", "0.075"), sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
+        // (thermoTools: Prt, kappa, E only when they differ.)
+        {"compressible::alphatWallFunction", {T, sd("Prt", "0.85"), V}},
+        {"compressible::alphatJayatillekeWallFunction", {T, sd("Prt", "0.85"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
+        // Read: refValue 0, refGradient 0, valueFraction 1; mixed::write
+        // (its source 0 too), then the names and alphaMin if different.
+        {"permeableAlphaPressureInletOutletVelocity",
+         {T,
+          {"refValue", "@zero", true},
+          {"refGradient", "@zero", true},
+          {"valueFraction", "@one", true},
+          {"source", "@zero", true},
+          V,
+          {"phi", "phi", false, false, true},
+          {"rho", "rho", false, false, true},
+          {"alpha", "none", false, false, true},
+          sd("alphaMin", "1")}},
+        // Read: refValue 1, refGradient 0, valueFraction 0; then the p
+        // PatchFunction1 ("uniform v" written "constant v").
+        {"prghPermeableAlphaTotalPressure",
+         {T,
+          {"refValue", "@one", true},
+          {"refGradient", "@zero", true},
+          {"valueFraction", "@zero", true},
+          {"source", "@zero", true},
+          V,
+          {"phi", "phi", false, false, true},
+          {"rho", "rho", false, false, true},
+          {"U", "U", false, false, true},
+          {"alpha", "none", false, false, true},
+          sd("alphaMin", "1"),
+          {"p", "@patchFunction1"}}},
+    };
+    static const std::map<std::string, LibForm> withAbl = [] {
+        // atmBoundaryLayer::write: initABL (off once evaluated), kappa, Cmu,
+        // C1, C2, the Function1s flowDir, zDir, Uref, Zref and the
+        // PatchFunction1s z0, d; after phi (if not phi), before the value.
+        std::map<std::string, LibForm> m = forms;
+        const LibForm abl = {T,
+                             {"phi", "phi", false, false, true},
+                             {"initABL", "0", true},
+                             {"kappa", "0.41", false, false, false, true},
+                             {"Cmu", "0.09", false, false, false, true},
+                             {"C1", "0", false, false, false, true},
+                             {"C2", "1", false, false, false, true},
+                             {"flowDir", "@function1:3"},
+                             {"zDir", "@function1:3"},
+                             {"Uref", "@function1:1"},
+                             {"Zref", "@function1:1"},
+                             {"z0", "@patchFunction1"},
+                             {"d", "@patchFunction1"},
+                             V};
+        for (const char* t : {"atmBoundaryLayerInletVelocity", "atmBoundaryLayerInletK", "atmBoundaryLayerInletEpsilon",
+                              "atmBoundaryLayerInletOmega"})
+            m[t] = abl;
+        return m;
+    }();
+    return withAbl;
+}
+
 void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
                  const io::WriteOptions& wo, const std::string& where, const char* tool = kTool) {
-    const auto& forms = libraryForms();
+    const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    const auto& forms = esi24 && libraryForms2412().count(pd.type) ? libraryForms2412() : libraryForms();
+    if (esi24 && libraryForms2412().count(pd.type)) {
+        // (wallFunctionBlenders: n only with binomial blending.)
+        const std::string b = pd.dict.getOrDefault<std::string>("blending", "stepwise");
+        if (b != "stepwise" && b != "max" && b != "exponential" && b != "tanh")
+            io::refuse(tool, where + ": " + pd.type + " blending " + b);
+    }
     std::string formName = pd.type;
     if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
         // writeEntryIfDifferent("T") comes after the value.
@@ -277,11 +362,37 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             continue;
         }
         const io::Entry* e = pd.dict.findEntry(key, false, false);
+        if (k.def && std::string(k.def).rfind("@function1:", 0) == 0) {
+            writeFunction1(pd.dict, key, std::string(k.def).back() - '0', out, tool, where, &wo);
+            continue;
+        }
+        if (k.def && std::string(k.def) == "@patchFunction1") {
+            // A uniform PatchFunction1 (ConstantField): "constant v".
+            const io::TokenList* ts = e && e->isStream() ? &e->stream() : nullptr;
+            const bool plain = ts && ts->size() == 1 && (*ts)[0].isNumber();
+            if (!plain && (!ts || ts->size() != 2 || !((*ts)[0].isWord("uniform") || (*ts)[0].isWord("constant")) ||
+                           !(*ts)[1].isNumber()))
+                io::refuse(tool, where + ": " + pd.type + " " + key + " other than a uniform scalar");
+            std::string t = "constant ";
+            io::appendScalar(t, (*ts)[plain ? 0 : 1].number(), wo.precision);
+            out.setText(key, t);
+            continue;
+        }
         if (!e) {
             if (k.def && !k.ifDifferent) out.setText(key, k.def);
             continue;
         }
         if (k.ifDifferent && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == k.def) continue;
+        // (writeEntryIfDifferent compares values: numbers and switches.)
+        if (k.ifDifferent && k.scalar && e->isStream() && e->stream().size() == 1 && e->stream()[0].isNumber() &&
+            e->stream()[0].number() == std::stod(k.def))
+            continue;
+        if (k.ifDifferent && k.boolean && e->isStream() && e->stream().size() == 1) {
+            const std::string w =
+                e->stream()[0].isNumber() ? (e->stream()[0].number() != 0 ? "1" : "0") : e->stream()[0].text;
+            const bool on = w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+            if ((on ? "1" : "0") == std::string(k.def)) continue;
+        }
         if (k.scalar) {
             const io::TokenList& ts = e->stream();
             if (ts.size() != 1 || !ts[0].isNumber()) io::refuse(tool, where + ": " + key + " is not a number");

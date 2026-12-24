@@ -61,7 +61,8 @@ moves through it. Supported:
   `poissonsRatio` are only used by collision models);
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
-  carrier volume fraction `alphac` of DPMFoam), and `gravity`;
+  carrier volume fraction `alphac` of DPMFoam), `TomiyamaDrag` (v2412,
+  kinematic clouds), and `gravity`;
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
@@ -560,7 +561,17 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 - `heatTransferModel RanzMarshall` (with or without `BirdCorrection`), Euler or
   analytical integration of `T`;
 - `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
-  `enthalpyTransfer latentHeat` or `enthalpyDifference`;
+  `enthalpyTransfer latentHeat` or `enthalpyDifference`; OpenFOAM v2412's
+  `liquidEvapFuchsKnudsen` (evaporation and condensation of a `(liquid
+  solid)` `solution`: `gamma`, `alpham`, `activityCoefficient Hoff` with
+  `ic`; it also runs on a parcel without liquid, and condensation is not
+  limited);
+- OpenFOAM v2412's `volumeUpdateMethod constantRho`, `constantVolume` or
+  `updateRhoAndVol` (the volume changes by each phase's mass change over
+  its density; the solid term adds the solid mass change, as v2412 does),
+  and no `rho0`: the parcel density is then the composition's
+  (`CompositionModel::rho`, the components' densities weighted by their
+  mole fractions, solids with `W`) at `T0` and the cell pressure;
 - carrier `T`, `Cp`, `kappa`, `p`, `rho` and `thermo:mu` interpolated with
   `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes;
 - two-way coupling (`coupled yes`): each parcel's evaporated mass (per
@@ -827,7 +838,13 @@ parcel state):
   `lambda` sampled by v2412's formula; or `uniform`, `normal`,
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
-  mass, as OpenFOAM;
+  mass, as OpenFOAM. v2412's moving injector: `position` and `direction`
+  as `table`s of the time since SOI (point injectors); each parcel is
+  placed at the table's position at its injection time and gets the
+  injector velocity (position(t) - position(t0))/(t - t0) since the
+  previous parcel, a direction table gets new tangents per parcel, and
+  `t0` is written to the OutputProperties (movingInjectorBox matches
+  v2412);
 - `injectedParticleInjection` (`cloud`, `positionOffset`,
   `ignoreOutOfBounds`; parcel basis `fixed`): replays an injectedParticle
   cloud (the output of the `extractEulerianParticles` function object, in

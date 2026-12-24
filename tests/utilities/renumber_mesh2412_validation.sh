@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# OpenFOAM v2412's renumberMesh (its log: mesh size, "Before/After
+# renumbering" without " :", "Using renumber-method: CuthillMcKee
+# [default]", "Reading fields" with the field names per class, "Reading
+# hexRef8 data", the timings; v2412's Cuthill-McKee, which queues the
+# neighbours by ascending degree; hexRef8 files rewritten in v2412 form;
+# the v2412 written forms of the patch types it constructs) against the
+# files and logs v2412 wrote for the same synthetic cases (stored gzipped
+# in tests/utilities/data/renumberMesh2412; CI has no v2412). Cases from
+# make_decompose_par2412_cases.py, meshed by `vela blockMesh` and given
+# synthetic hexRef8 data (add_hex_levels.py):
+#   overwrite  "cyclic", -overwrite (fields, cyclics, a cellZone, hexRef8)
+#   newTime    "cyclic", written to the next time
+#   region     "region", -region fluid -overwrite
+#   noFields   "zones" (binary), -overwrite -no-fields
+#
+# Every file of the case (from its FoamFile line on) and the log from
+# "Create time" on (the timing values masked) must be identical.
+# Must-fail control: the cases with one vertex of "cyclic" moved by 0.01
+# must FAIL. MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/renumber_mesh2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "renumber_mesh2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: renumber_mesh2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/renumberMesh2412"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+RENUMBER=("$BUILD/vela" renumberMesh)
+[ "${MAKE_REFERENCE:-}" = 1 ] && RENUMBER=(renumberMesh)
+
+STEPS="overwrite newTime region noFields"
+
+prepare() {  # generated cases dir, case name, copy -> meshed copy
+    local c=$3
+    rm -rf "$c" && cp -r "$1/$2" "$c"
+    rm -rf "$c/0/finite-area" "$c/system/finite-area"
+    # (renumberMesh v2412 reads system/fvSchemes in full.)
+    for f in $(find "$c/system" -name fvSchemes); do
+        cat >> "$f" << 'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    done
+    local blockArgs=() pm=constant/polyMesh
+    if [ -f "$c/blockArgs" ]; then
+        read -r -a blockArgs < "$c/blockArgs"
+        pm=constant/${blockArgs[1]}/polyMesh
+    fi
+    (cd "$c" && "$BUILD/vela" blockMesh "${blockArgs[@]}" > log.blockMesh 2>&1 &&
+        { [ ! -f post.py ] || python3 post.py; })
+    # hexRef8 data (ASCII meshes only).
+    grep -q "format *ascii" "$c/$pm/owner" && python3 "$HERE/add_hex_levels.py" "$c/$pm"
+    rm -f "$c/args" "$c/blockArgs" "$c/faMesh" "$c/post.py"
+}
+
+logBody() {  # log -> the log from "Create time" on, timings masked
+    sed -n '/^Create time/,$p' "$1" | sed -E \
+        -e '/^    (read mesh|read fields|decompose|cell-cells|renumber|write) *: /s/: .*/: T/' \
+        -e 's/^TotalTime = .*/TotalTime = T/' -e 's/^ExecutionTime = .*/ExecutionTime = T/'
+}
+
+run() {  # generated cases dir, out dir
+    local g=$1 o=$2 s c
+    mkdir -p "$o"
+    for s in $STEPS; do
+        c=$o/$s.case
+        case $s in
+            overwrite) prepare "$g" cyclic "$c"; args=(-overwrite) ;;
+            newTime) prepare "$g" cyclic "$c"; args=() ;;
+            region) prepare "$g" region "$c"; args=(-region fluid -overwrite) ;;
+            noFields) prepare "$g" zones "$c"; args=(-overwrite -no-fields) ;;
+        esac
+        (cd "$c" && "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
+        python3 "$HERE/case_bundle.py" "$c" "$o/$s" .
+        logBody "$c/log.renumberMesh" > "$o/$s.log"
+    done
+}
+
+rm -rf "$WORK/cases" "$WORK/control"
+python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases" > /dev/null
+python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51 > /dev/null
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v renumberMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    run "$WORK/cases" "$WORK/out"
+    rm -rf "${REF:?}" && mkdir -p "$REF"
+    for s in $STEPS; do
+        gzip -9n -c "$WORK/out/$s" > "$REF/$s.gz"
+        gzip -9n -c "$WORK/out/$s.log" > "$REF/$s.log.gz"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # out dir -> 0 when every step matches
+    local r=0 s x
+    for s in $STEPS; do
+        for x in "$s" "$s.log"; do
+            if [ -f "$1/$x" ] && cmp -s <(gunzip -c "$REF/$x.gz") "$1/$x"; then
+                echo "  $x identical"
+            else
+                echo "  $x differs from v2412's"; r=1
+            fi
+        done
+    done
+    return $r
+}
+
+fail=0
+run "$WORK/cases" "$WORK/out" || { echo "vela failed"; tail -n 5 "$WORK"/out/*.case/log.renumberMesh; exit 1; }
+if compare "$WORK/out"; then echo "PASS cases"; else echo "FAIL cases"; fail=1; fi
+
+echo "== must-fail control (one vertex of \"cyclic\" moved by 0.01)"
+run "$WORK/control" "$WORK/out-control" > /dev/null 2>&1 || true
+if compare "$WORK/out-control" > "$WORK/control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the moved vertex"; fail=1
+else
+    echo "PASS must-fail control"
+fi
+
+if [ "$fail" = 0 ]; then echo "== renumberMesh2412 validation: PASS"; else echo "== renumberMesh2412 validation: FAIL"; exit 1; fi

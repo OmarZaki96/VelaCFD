@@ -270,6 +270,21 @@ void viscousDdtMovingKernel(const FvMeshView m, scalar rDt, const scalar* rho, c
         });
 }
 
+// OpenFOAM 13 relaxes the equation of a field when a factor is given for it
+// (fvMatrix::relax; 1 still enforces diagonal dominance), with the field's
+// values when the matrix was built: old, the old time level here (Vela
+// solves for the explicit update's result).
+template <class T>
+void relaxFromOld(const io::Dictionary& fvSolution, fv::FvMatrix<T>& M, fv::VolField<T>& psi, const Array<T>& old,
+                  const std::string& name, bool final) {
+    const double alpha = fv::relaxFactor(fvSolution, "equations", name, final);
+    if (!(alpha > 0)) return;
+    Array<T> now = psi.internal().clone();
+    psi.internal() = old.clone();
+    M.relax(static_cast<scalar>(alpha));
+    psi.internal() = std::move(now);
+}
+
 // source += V*f (an explicit cell field on the right-hand side).
 void addVolumeSourceKernel(const FvMeshView m, const Vec3* f, Vec3* src) {
     parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += m.V[c] * f[c]; });
@@ -320,6 +335,7 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
     dpdt_.reset();  // no dp/dt term (nor its field) in rhoCentralFoam
     foundation_ = io::foundationCompressibleForms();
     lazyK0_ = foundation_;
+    moveKeepsUBoundary_ = foundation_;
     alphatAtPredict_ = foundation_;
     if (io::foundationDialect()) {
         // OpenFOAM Foundation shockFluid runs in foamRun's PIMPLE loop.
@@ -452,6 +468,8 @@ void RhoCentralSolver::reconstruct() {
             .interp;
     };
     const fv::InterpScheme sRho = scheme("rho"), sU = scheme(U_->name()), sT = scheme(thermo_->T().name());
+    if (sRho.skewCorrected || sU.skewCorrected || sT.skewCorrected)
+        io::refuse("interpolationSchemes", "skewCorrected reconstruct schemes");
 
     fv::volScalarField rPsi = calcField(ctx, "rPsi");
     fv::volScalarField c = calcField(ctx, "c");
@@ -680,6 +698,17 @@ void RhoCentralSolver::step() {
     }
 
     if (!foundation_) solveContinuity();
+    // OpenFOAM 13 builds one momentum matrix (and one energy matrix) from
+    // the fields at the start of the corrector: the laplacian's explicit
+    // parts (wedge and symmetry rotations, non-orthogonal correction) see
+    // the old U, and its patches are updated then (a moving wall takes its
+    // new velocity). v1912 assembles after the explicit update.
+    std::unique_ptr<fv::fvVectorMatrix> UVisc;
+    if (foundation_ && !inviscid_) {
+        U.correctFixedValueBoundaries();
+        UVisc = std::make_unique<fv::fvVectorMatrix>(fv::fvm::laplacian(
+            muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"), schemes_.grad("grad(U)")));
+    }
     // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
     {
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
@@ -690,8 +719,10 @@ void RhoCentralSolver::step() {
         rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, U) - fvc::ddt(rho, U) - fvm::laplacian(muEff, U) - fvc::div(tauMC))
-            fv::fvVectorMatrix M = fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"),
-                                                      schemes_.grad("grad(U)"));
+            fv::fvVectorMatrix M =
+                UVisc ? std::move(*UVisc)
+                      : fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"),
+                                           schemes_.grad("grad(U)"));
             M.negate();
             if (moving)
                 viscousDdtMovingKernel<Vec3>(m, rDt, rho.internal().data(), rho0.data(), U.internal().data(), U0.data(),
@@ -701,6 +732,10 @@ void RhoCentralSolver::step() {
                                        M.ldu().diag().data(), M.source().data());
             const fv::volVectorField divTau = foundation_ ? fv::fvc::div(muEff, *tauMC) : fv::fvc::div(*tauMC);
             addVolumeSourceKernel(m, divTau.internal().data(), M.source().data());
+            // OpenFOAM 13 UEqn.relax(): with a factor given (also 1, which
+            // still makes the matrix diagonally dominant, the wedge and
+            // symmetry rotations included), against the U before the step.
+            if (foundation_) relaxFromOld(case_.fvSolution(), M, U, U0, "U", outer + 1 == nOuterCorrectors_);
             logSolve(M.solve(linearSolver(U.name())));
             rhoUKernel(nc, rho.internal().data(), U.internal().data(), rhoU_->internal().data());
             rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
@@ -709,6 +744,16 @@ void RhoCentralSolver::step() {
     }
     // --- energy: solve(ddt(rhoE) + div(phiEp) - div(sigmaDotU))
     {
+        // OpenFOAM 13: the energy laplacian from the old e and thermo (as
+        // the momentum one above).
+        std::unique_ptr<fv::fvScalarMatrix> eVisc;
+        if (foundation_ && !inviscid_) {
+            const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+            thermo_->updateEnergyBoundaries();
+            eVisc = std::make_unique<fv::fvScalarMatrix>(
+                fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
+                                   schemes_.grad("grad(" + e.name() + ")")));
+        }
         std::unique_ptr<Array<scalar>> sumSigma;
         if (!inviscid_) {
             const fv::surfaceScalarField muf = fv::fvc::interpolate(muEff);
@@ -737,13 +782,15 @@ void RhoCentralSolver::step() {
         rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, e) - fvc::ddt(rho, e) - fvm::laplacian(alphaEff, e))
-            const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
-            // The energy patches are updated (with this step's psi) when the
-            // matrix is assembled, as OpenFOAM's updateCoeffs().
-            thermo_->updateEnergyBoundaries();
-            fv::fvScalarMatrix E =
-                fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
-                                   schemes_.grad("grad(" + e.name() + ")"));
+            const auto assemble = [&] {
+                const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+                // The energy patches are updated (with this step's psi) when
+                // the matrix is assembled, as OpenFOAM's updateCoeffs().
+                thermo_->updateEnergyBoundaries();
+                return fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
+                                          schemes_.grad("grad(" + e.name() + ")"));
+            };
+            fv::fvScalarMatrix E = eVisc ? std::move(*eVisc) : assemble();
             E.negate();
             if (moving)
                 viscousDdtMovingKernel<scalar>(m, rDt, rho.internal().data(), rho0.data(), e.internal().data(),
@@ -751,6 +798,7 @@ void RhoCentralSolver::step() {
             else
                 viscousDdtKernel<scalar>(m, rDt, rDtC, rho.internal().data(), rho0.data(), e.internal().data(),
                                          e0.data(), E.ldu().diag().data(), E.source().data());
+            if (foundation_) relaxFromOld(case_.fvSolution(), E, e, e0, e.name(), outer + 1 == nOuterCorrectors_);
             logSolve(E.solve(linearSolver(e.name())));
             thermo_->correct();
             rhoEKernel(nc, rho.internal().data(), e.internal().data(), U.internal().data(), rhoE_->internal().data());
@@ -785,38 +833,46 @@ int RhoCentralSolver::run() {
     // OpenFOAM 13 shockFluid: the Courant number of the fluxes built last
     // (at the start of the previous step's last outer corrector, or from the
     // initial fields) sets the time step; the fluxes are then rebuilt.
-    const bool laggedCo = foundation_ && !dynamicMesh_ && !lts_;
+    // A moving mesh the same: the fluxes built after the last motion.
+    const bool laggedCo = foundation_ && !lts_;
     if (laggedCo) {
         reconstruct();
         scalar mean = 0, co = 0;
         courantNumberCentral(mean, co);
         setDeltaTCentral(co, true);
     }
-    while (time_->running()) {
-        if (laggedCo) {
-            scalar mean = 0, co = 0;
-            courantNumberCentral(mean, co);
-            log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
-            setDeltaTCentral(co);
-        } else if (dynamicMesh_) {
-            setDeltaTCentral(dymCo);
-        } else {
-            reconstruct();
-            profileMark("reconstruction");
-            scalar mean = 0, co = 0;
-            courantNumberCentral(mean, co);
-            log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
-            if (lts_)
-                setRDeltaTCentral();
-            else
+    while (resuming_ || time_->running()) {
+        // Rebuilt on the next mesh (meshToMesh): the time step goes on.
+        const bool resumed = resuming_;
+        resuming_ = false;
+        if (!resumed) {
+            if (laggedCo) {
+                scalar mean = 0, co = 0;
+                courantNumberCentral(mean, co);
+                log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
                 setDeltaTCentral(co);
+            } else if (dynamicMesh_) {
+                setDeltaTCentral(dymCo);
+            } else {
+                reconstruct();
+                profileMark("reconstruction");
+                scalar mean = 0, co = 0;
+                courantNumberCentral(mean, co);
+                log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
+                if (lts_)
+                    setRDeltaTCentral();
+                else
+                    setDeltaTCentral(co);
+            }
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13 swaps meshes before the step (shockFluid preSolve).
+            if (changeMeshToMesh()) return 0;  // rebuilt on the new mesh
         }
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
-        if (laggedCo) {
+        if (laggedCo && !dynamicMesh_) {
             reconstruct();
             profileMark("reconstruction");
         }

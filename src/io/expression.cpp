@@ -30,10 +30,10 @@ struct Val {
 
 class ExprParser {
 public:
-    explicit ExprParser(const std::string& s) : s_(s) {}
+    explicit ExprParser(const std::string& s, const double* arg = nullptr) : s_(s), arg_(arg) {}
 
     Val parse() {
-        const Val v = sum();
+        const Val v = ternary();
         skip();
         if (p_ != s_.size()) fail("unexpected '" + std::string(1, s_[p_]) + "'");
         return v;
@@ -41,6 +41,7 @@ public:
 
 private:
     const std::string& s_;
+    const double* arg_;  // arg() and time() (Function1 expressions), or none
     std::size_t p_ = 0;
 
     [[noreturn]] void fail(const std::string& why) const {
@@ -59,6 +60,74 @@ private:
     }
     void expect(char c) {
         if (!accept(c)) fail(std::string("expected '") + c + "'");
+    }
+
+    // Two-character operator `op` at the current position.
+    bool accept2(const char* op) {
+        skip();
+        if (p_ + 1 < s_.size() && s_[p_] == op[0] && s_[p_ + 1] == op[1]) {
+            p_ += 2;
+            return true;
+        }
+        return false;
+    }
+    bool peek2(const char* op) {
+        skip();
+        return p_ + 1 < s_.size() && s_[p_] == op[0] && s_[p_ + 1] == op[1];
+    }
+    // OpenFOAM's expression grammar (C precedence): logical values are 1
+    // and 0.
+    Val ternary() {
+        const Val c = logicalOr();
+        if (!accept('?')) return c;
+        const Val a = ternary();
+        expect(':');
+        const Val b = ternary();
+        return scalarOf(c, "?:") != 0 ? a : b;
+    }
+    Val logicalOr() {
+        Val v = logicalAnd();
+        while (accept2("||")) {
+            const Val b = logicalAnd();
+            v = (scalarOf(v, "||") != 0 || scalarOf(b, "||") != 0) ? 1.0 : 0.0;
+        }
+        return v;
+    }
+    Val logicalAnd() {
+        Val v = equality();
+        while (accept2("&&")) {
+            const Val b = equality();
+            v = (scalarOf(v, "&&") != 0 && scalarOf(b, "&&") != 0) ? 1.0 : 0.0;
+        }
+        return v;
+    }
+    Val equality() {
+        Val v = relation();
+        for (;;) {
+            if (accept2("==")) {
+                v = scalarOf(v, "==") == scalarOf(relation(), "==") ? 1.0 : 0.0;
+            } else if (accept2("!=")) {
+                v = scalarOf(v, "!=") != scalarOf(relation(), "!=") ? 1.0 : 0.0;
+            } else {
+                return v;
+            }
+        }
+    }
+    Val relation() {
+        Val v = sum();
+        for (;;) {
+            if (accept2("<=")) {
+                v = scalarOf(v, "<=") <= scalarOf(sum(), "<=") ? 1.0 : 0.0;
+            } else if (accept2(">=")) {
+                v = scalarOf(v, ">=") >= scalarOf(sum(), ">=") ? 1.0 : 0.0;
+            } else if (accept('<')) {
+                v = scalarOf(v, "<") < scalarOf(sum(), "<") ? 1.0 : 0.0;
+            } else if (accept('>')) {
+                v = scalarOf(v, ">") > scalarOf(sum(), ">") ? 1.0 : 0.0;
+            } else {
+                return v;
+            }
+        }
     }
 
     Val add(const Val& a, const Val& b, double sign) {
@@ -98,7 +167,7 @@ private:
                 for (int k = 0; k < (v.vec ? 3 : 1); ++k) v.x[k] /= d;
             } else if (accept('%')) {
                 v = std::fmod(scalarOf(v, "%"), scalarOf(unary(), "%"));
-            } else if (accept('&')) {
+            } else if (!peek2("&&") && accept('&')) {
                 const Val b = unary();
                 if (!v.vec || !b.vec) fail("& needs two vectors");
                 v = v.x[0] * b.x[0] + v.x[1] * b.x[1] + v.x[2] * b.x[2];
@@ -110,6 +179,7 @@ private:
     Val unary() {
         if (accept('-')) return mul(-1.0, unary());
         if (accept('+')) return unary();
+        if (!peek2("!=") && accept('!')) return scalarOf(unary(), "!") == 0 ? 1.0 : 0.0;
         return power();
     }
     Val power() {
@@ -127,7 +197,7 @@ private:
         std::vector<Val> a;
         expect('(');
         if (accept(')')) return a;
-        do a.push_back(sum());
+        do a.push_back(ternary());
         while (accept(','));
         expect(')');
         return a;
@@ -138,7 +208,7 @@ private:
         const char c = s_[p_];
         if (c == '(') {
             ++p_;
-            const Val v = sum();
+            const Val v = ternary();
             expect(')');
             return v;
         }
@@ -174,6 +244,7 @@ private:
         for (const Val& v : va) a.push_back(scalarOf(v, (f + "()").c_str()));
         const double pi = 3.14159265358979323846;
         if (f == "pi") return need(0), pi;
+        if (arg_ && (f == "arg" || f == "time")) return need(0), *arg_;
         if (f == "sin") return need(1), std::sin(a[0]);
         if (f == "cos") return need(1), std::cos(a[0]);
         if (f == "tan") return need(1), std::tan(a[0]);
@@ -214,6 +285,11 @@ double evaluateExpression(const std::string& text) {
 
 std::vector<double> evaluateExpressionValue(const std::string& text) {
     const Val v = ExprParser(text).parse();
+    return v.vec ? std::vector<double>{v.x[0], v.x[1], v.x[2]} : std::vector<double>{v.x[0]};
+}
+
+std::vector<double> evaluateExpressionValue(const std::string& text, double arg) {
+    const Val v = ExprParser(text, &arg).parse();
     return v.vec ? std::vector<double>{v.x[0], v.x[1], v.x[2]} : std::vector<double>{v.x[0]};
 }
 

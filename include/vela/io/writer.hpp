@@ -23,6 +23,9 @@ struct WriteOptions {
     // with at least 10 digits from most utilities (blockMesh, createPatch,
     // decomposePar) but at writePrecision from subsetMesh.
     int pointsMinPrecision = 10;
+    // Significant digits of scalars in polyMesh boundary entries (offsets,
+    // transforms); 0 = an OpenFOAM stream's default 6.
+    int boundaryPrecision = 0;
 };
 
 // "FoamFile { ... }" header with a short banner. `location` may be empty.
@@ -46,6 +49,15 @@ void appendScalar(std::string& out, double v, int precision);
 // Lists in OpenFOAM layout "N\n(\n...\n)\n" (ASCII) or "N\n(<bytes>)" (binary).
 // Scalars are written as 64-bit, labels as 32-bit (arch "label=32;scalar=64").
 void appendLabelList(std::string& out, const std::int32_t* v, std::size_t n, const WriteOptions& opts);
+
+// OpenFOAM 13 (foundationDialect) form of a list written alone in a file
+// from `at` on: one more blank line before its long form "N\n(...)", and a
+// binary list ends at its ")". No change in the v1912 dialect.
+void foundationListGap(std::string& s, std::size_t at, bool binary);
+// A labelIOList's whole body as OpenFOAM's UList::writeList lays it out in
+// every dialect: "N{v}" for two or more equal values, short lists inline
+// and ending at their bracket, a blank line before the long form.
+void appendLabelIOList(std::string& out, const std::int32_t* v, std::size_t n, const WriteOptions& opts);
 void appendScalarList(std::string& out, const double* v, std::size_t n, int nComponents, const WriteOptions& opts);
 
 // Render a primitive entry's tokens. List<T> compounds are written in the

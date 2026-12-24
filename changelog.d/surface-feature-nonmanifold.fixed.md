@@ -1,0 +1,1 @@
+- `vela surfaceFeatureExtract` now handles `subsetFeatures { nonManifoldEdges no; }` on surfaces with edges of more than two faces (OpenFOAM's flat-region test, ESI dialects), orders edge faces like OpenFOAM, and prints the `writeObj` component lines and the execution time. The motorBike tutorial now matches v1912 and v2412.

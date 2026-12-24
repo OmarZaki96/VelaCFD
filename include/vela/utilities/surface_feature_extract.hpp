@@ -13,4 +13,7 @@ namespace vela::utilities {
 // Arguments after "surfaceFeatureExtract". Returns the process exit code.
 int runSurfaceFeatureExtract(const std::vector<std::string>& args);
 
+// Arguments after "surfaceFeatures" (OpenFOAM 13, system/surfaceFeaturesDict).
+int runSurfaceFeatures(const std::vector<std::string>& args);
+
 }  // namespace vela::utilities

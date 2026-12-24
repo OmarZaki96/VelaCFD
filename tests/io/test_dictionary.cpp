@@ -218,6 +218,7 @@ boundaryField
     ParseOptions po;
     po.caseDir = tmp / "case";
     po.warnings = &warnings;
+    po.etcDirs = {tmp / "no-etc"};  // no OpenFOAM templates: streamlines is skipped
     const Dictionary d = readDictionary(tmp / "case/system/main", po);
     CHECK(!d.found("FoamFile"));
     CHECK(d.get<int>("commonValue") == 42);
@@ -225,6 +226,18 @@ boundaryField
     CHECK(!d.found("toRemove") && !d.found("alsoRemove"));
     CHECK(d.subDict("nested").found("z") && !d.subDict("nested").found("x"));
     CHECK(warnings.size() == 1 && warnings[0].find("includeFunc") != std::string::npos);
+
+    // OpenFOAM.com #includeFunc: a <case>/system template (entries in a
+    // sub-dictionary of its name), positional arguments set field/fields,
+    // named ones are added; a built-in template when there is no etc.
+    writeText(tmp / "case/system/myProbe", "myProbe { type probes; fields (p); interval 2; }\n");
+    writeText(tmp / "case/system/funcs",
+              "functions\n{\n    #includeFunc myProbe(U, interval=5)\n    #includeFunc \"Q\"\n}\n");
+    const Dictionary fn = readDictionary(tmp / "case/system/funcs", po).subDict("functions");
+    const Dictionary& probe = fn.subDict("myProbe(U,interval=5)");
+    CHECK(probe.get<std::string>("type") == "probes" && probe.get<std::string>("field") == "U");
+    CHECK(probe.get<int>("interval") == 5 && probe.lookupStream("fields").size() == 4);
+    CHECK(fn.subDict("Q").get<std::string>("type") == "Q" && fn.subDict("Q").get<std::string>("field") == "U");
     const Dictionary& bf = d.subDict("boundaryField");
     CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
     CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");
@@ -391,7 +404,8 @@ static void testOpenFoamNumberReading() {
 static void testFoundationUnits() {
     const char* text =
         "nu 1e-05 [m^2/s]; d 2 [mm]; w 60 [rpm]; p 1.5 [bar]; c (1 2 3) [cm]; h 5 [W/m^2/K];"
-        " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;";
+        " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;"
+        " A 6.7e12 [(mol/cm^3)^-0.5/s]; Ea 48.4 [kcal/mol]; W 16 [kg/kmol]; t 2 [hr];";
     const Dictionary ese = parseDictionary(text, "units");
     CHECK(ese.lookupStream("d").size() == 4);  // ESI: the bracket stays as written
     setFoundationDialect(true);
@@ -408,6 +422,11 @@ static void testFoundationUnits() {
     CHECK(d.lookupStream("dims").size() == 9);
     CHECK(d.get<double>("k") == 3000);
     CHECK(d.get<int>("n") == 4);
+    // The mole dimension is in kmol: mol = 1e-3.
+    CHECK(std::abs(d.get<double>("A") / (6.7e12 / std::sqrt(1e3)) - 1) < 1e-14);
+    CHECK(std::abs(d.get<double>("Ea") / (48.4 * 4.184e6) - 1) < 1e-14);
+    CHECK(d.get<double>("W") == 16);
+    CHECK(d.get<double>("t") == 7200);
 }
 
 static void run() {

@@ -472,6 +472,49 @@ void dicSweep(const CycleLevel<V>& L, V* r) {
         });
 }
 
+#if !defined(VELA_ENABLE_CUDA)
+// dicSweep on the CPU: each block one task, its positions in schedule
+// order (a valid substitution order, as the wavefronts), the in-block
+// neighbours from the schedule's compact entry lists with their gathered
+// coefficients (dicSweepShared's data) instead of scanning and filtering
+// every row twice. Same operations in the same order as dicSweep.
+template <class V>
+void dicSweepHost(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* entStart = L.dicEntStart;
+    const label* upperStart = L.dicUpperStart;
+    const label* entPos = L.dicEntPos;
+    const V* coef = L.dicCoef;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_for(
+        L.dicBlocks, VELA_LAMBDA(label j) {
+            const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            const label* bc = cells + lo;
+            for (label p = lo; p < hi; ++p) {
+                V s = 0;
+                for (label k = entStart[p]; k < upperStart[p]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                const label c = cells[p];
+                r[c] -= rD[c] * s;
+            }
+            for (label p = hi - 1; p >= lo; --p) {
+                V s = 0;
+                for (label k = upperStart[p]; k < entStart[p + 1]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                const label c = cells[p];
+                r[c] -= rD[c] * s;
+            }
+            for (label c = lo; c < hi; ++c) x[c] += r[c];
+        });
+}
+#endif
+
 template <class V>
 void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
@@ -614,6 +657,12 @@ void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward, bool fromT
     }
     if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
     for (label s = 0; s < nSweeps; ++s) {
+#if !defined(VELA_ENABLE_CUDA)
+        if (L.dicCoef && L.dicEntStart) {
+            dicSweepHost(L, L.r);
+            continue;
+        }
+#endif
         if (L.dicShared > 0) {
             dicSweepShared(L, L.r);
         } else {
@@ -1211,6 +1260,14 @@ struct GAMGHierarchy::LevelMaps {
     Array<label> haloEntries;
 };
 
+struct GAMGHierarchy::ReuseLevel {
+    // Finer level faces (with level 1's interface entries appended), its
+    // interface row entries, the aggregates and what followed from them.
+    std::vector<label> lower, upper, ifEntry, agg, f2c, cLower, cUpper;
+    label nCoarse = 0;
+    std::shared_ptr<const LevelMaps> maps;
+};
+
 struct GAMGHierarchy::Level {
     // Levels >= 1: their structure and own matrix.
     std::shared_ptr<const LevelMaps> m;
@@ -1406,9 +1463,9 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
     std::vector<scalar> weight;
-    {
+    if (!areaWeights) {
         std::vector<scalar> u(A.upper().size()), l(A.lower().size());
-        // Device -> host copy of coefficient magnitudes.
+        // algebraicPair: device -> host copy of the coefficient magnitudes.
         mem::copyBackendToHost(u.data(), A.upper().data(), sizeof(scalar) * u.size());
         mem::copyBackendToHost(l.data(), A.lower().data(), sizeof(scalar) * l.size());
         weight.resize(fineAddr_->nFaces());  // two-sided faces (interface coefficients follow)
@@ -1432,8 +1489,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         const auto& ent = ad.hostRowEntries();
         const auto& col = ad.hostRowCols();
         const auto& rw = ad.hostRowWeights();
-        std::vector<scalar> u(A.upper().size());
-        mem::copyBackendToHost(u.data(), A.upper().data(), sizeof(scalar) * u.size());
+        std::vector<scalar> u;
+        if (!ifcAreaWeights) {
+            u.resize(A.upper().size());
+            mem::copyBackendToHost(u.data(), A.upper().data(), sizeof(scalar) * u.size());
+        }
         for (label c = 0; c < nFine; ++c) {
             for (label k = off[c]; k < off[c + 1]; ++k) {
                 if (ent[k] < ad.nFaces()) continue;
@@ -1447,6 +1507,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
     }
 
+    std::vector<ReuseLevel> newReuse;
     bool forward = true;
     // Decomposed runs: every process needs the same number of levels (each
     // level's correction scaling is a sum over all of them). A process that
@@ -1499,8 +1560,39 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             }
         }
 
+        // The same finer structure and aggregates as the last agglomeration
+        // at this level: the same coarse faces, addressing and transfer maps.
+        const std::size_t li = levels_.size() - 1;
+        const LduAddressing& faChk = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
+        const ReuseLevel* prev = nullptr;
+        if (!dist::active() && faChk.nHalo() == 0 && li < reuse_.size()) {
+            const ReuseLevel& r = reuse_[li];
+            const bool sameIfc = withIfc ? r.ifEntry == ifEntry : r.ifEntry.empty();
+            if (r.nCoarse == nCoarse && sameIfc && r.agg == agg && r.lower == lower && r.upper == upper) prev = &r;
+        }
         std::vector<label> cLower, cUpper, f2c;
-        coarseFaces(lower, upper, agg, cLower, cUpper, f2c);
+        if (prev) {
+            cLower = prev->cLower;
+            cUpper = prev->cUpper;
+            f2c = prev->f2c;
+        } else {
+            coarseFaces(lower, upper, agg, cLower, cUpper, f2c);
+        }
+        ReuseLevel rec;
+        if (!dist::active()) {
+            if (prev) {
+                rec = std::move(reuse_[li]);
+            } else {
+                rec.lower = lower;
+                rec.upper = upper;
+                if (withIfc) rec.ifEntry = ifEntry;
+                rec.agg = agg;
+                rec.f2c = f2c;
+                rec.cLower = cLower;
+                rec.cUpper = cUpper;
+                rec.nCoarse = nCoarse;
+            }
+        }
         std::vector<label> f2cIfc;
         if (withIfc) {
             f2cIfc.assign(f2c.begin() + nf, f2c.end());
@@ -1511,96 +1603,110 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
 
         auto lev = std::make_unique<Level>();
-        auto maps = std::make_shared<LevelMaps>();
-        // Processor (halo) entries of the finer level: each stays one
-        // coarse interface entry from the coarse cell of its row to the same
-        // halo slot, filled by the coarsened halo exchange (no merging, so
-        // both sides keep the processor-face order).
-        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
-        if (fa.nHalo() > 0) {
-            InterfaceAddressing hifc;
-            std::vector<label> hk;
-            const auto& off = fa.hostRowOffsets();
-            const auto& col = fa.hostRowCols();
-            for (label c = 0; c < nFine; ++c) {
-                for (label k = off[c]; k < off[c + 1]; ++k) {
-                    if (col[k] < nFine) continue;
-                    hifc.coeff.push_back(static_cast<label>(hk.size()));
-                    hifc.row.push_back(agg[c]);
-                    hifc.col.push_back(nCoarse + col[k] - nFine);
-                    hk.push_back(k);
+        if (prev) {
+            lev->m = rec.maps;
+            lev->A = LduMatrix(*rec.maps->addr);
+        } else {
+            auto maps = std::make_shared<LevelMaps>();
+            // Processor (halo) entries of the finer level: each stays one
+            // coarse interface entry from the coarse cell of its row to the same
+            // halo slot, filled by the coarsened halo exchange (no merging, so
+            // both sides keep the processor-face order).
+            const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
+            if (fa.nHalo() > 0) {
+                InterfaceAddressing hifc;
+                std::vector<label> hk;
+                const auto& off = fa.hostRowOffsets();
+                const auto& col = fa.hostRowCols();
+                for (label c = 0; c < nFine; ++c) {
+                    for (label k = off[c]; k < off[c + 1]; ++k) {
+                        if (col[k] < nFine) continue;
+                        hifc.coeff.push_back(static_cast<label>(hk.size()));
+                        hifc.row.push_back(agg[c]);
+                        hifc.col.push_back(nCoarse + col[k] - nFine);
+                        hk.push_back(k);
+                    }
+                }
+                hifc.nCoeffs = static_cast<label>(hk.size());
+                if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
+                auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
+                if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
+                maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
+                maps->addr->setHaloExchange(std::move(ex));
+                maps->haloEntries.assign(hk);
+            } else {
+                maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+            }
+            lev->A = LduMatrix(*maps->addr);
+            lev->m = maps;
+
+            std::vector<label> cells(nFine);
+            for (label c = 0; c < nFine; ++c) cells[c] = c;
+            std::vector<label> off, items;
+            groupBy(nCoarse, agg, cells, off, items);
+            maps->agg.assign(agg);
+            maps->cellOffsets.assign(off);
+            maps->fineCells.assign(items);
+
+            std::vector<label> innerKey, innerItem, faceKey, faceItem;
+            for (label f = 0; f < static_cast<label>(f2c.size()); ++f) {
+                if (f2c[f] == insideAggregate) {
+                    innerKey.push_back(agg[lower[f]]);
+                    innerItem.push_back(f);
+                } else {
+                    const label cf = entryFace(f2c[f]);
+                    faceKey.push_back(cf);
+                    faceItem.push_back(f2c[f] >= 0 ? f : ~f);
                 }
             }
-            hifc.nCoeffs = static_cast<label>(hk.size());
-            if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
-            auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
-            if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
-            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
-            maps->addr->setHaloExchange(std::move(ex));
-            maps->haloEntries.assign(hk);
-        } else {
-            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
-        }
-        lev->A = LduMatrix(*maps->addr);
-        lev->m = maps;
+            groupBy(nCoarse, innerKey, innerItem, off, items);
+            maps->innerOffsets.assign(off);
+            maps->innerFaces.assign(items);
+            groupBy(static_cast<label>(cLower.size()), faceKey, faceItem, off, items);
+            maps->faceOffsets.assign(off);
+            maps->fineFaces.assign(items);
 
-        std::vector<label> cells(nFine);
-        for (label c = 0; c < nFine; ++c) cells[c] = c;
-        std::vector<label> off, items;
-        groupBy(nCoarse, agg, cells, off, items);
-        maps->agg.assign(agg);
-        maps->cellOffsets.assign(off);
-        maps->fineCells.assign(items);
-
-        std::vector<label> innerKey, innerItem, faceKey, faceItem;
-        for (label f = 0; f < static_cast<label>(f2c.size()); ++f) {
-            if (f2c[f] == insideAggregate) {
-                innerKey.push_back(agg[lower[f]]);
-                innerItem.push_back(f);
-            } else {
-                const label cf = entryFace(f2c[f]);
-                faceKey.push_back(cf);
-                faceItem.push_back(f2c[f] >= 0 ? f : ~f);
+            if (withIfc) {
+                std::vector<label> dKey, dItem, fKey, fItem;
+                for (std::size_t i = 0; i < f2cIfc.size(); ++i) {
+                    if (f2cIfc[i] == insideAggregate) {
+                        dKey.push_back(agg[ifRow[i]]);
+                        dItem.push_back(ifEntry[i]);
+                    } else {
+                        const label cf = entryFace(f2cIfc[i]);
+                        fKey.push_back(cf);
+                        // Not flipped: row is the coarse face's owner -> upper.
+                        fItem.push_back(f2cIfc[i] >= 0 ? ifEntry[i] : ~ifEntry[i]);
+                    }
+                }
+                groupBy(nCoarse, dKey, dItem, off, items);
+                maps->ifaceDiagOffsets.assign(off);
+                maps->ifaceDiagEntries.assign(items);
+                groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
+                maps->ifaceFaceOffsets.assign(off);
+                maps->ifaceFaceEntries.assign(items);
             }
+            rec.maps = maps;
         }
-        groupBy(nCoarse, innerKey, innerItem, off, items);
-        maps->innerOffsets.assign(off);
-        maps->innerFaces.assign(items);
-        groupBy(static_cast<label>(cLower.size()), faceKey, faceItem, off, items);
-        maps->faceOffsets.assign(off);
-        maps->fineFaces.assign(items);
-
+        // Coarse face weights for the next level's pairing (faces, then
+        // interface entries, in the order the sums always took).
         std::vector<scalar> cw(cLower.size(), 0);
         for (std::size_t f = 0; f < f2c.size(); ++f) {
             if (f2c[f] != insideAggregate) cw[entryFace(f2c[f])] += weight[f];
         }
         if (withIfc) {
-            std::vector<label> dKey, dItem, fKey, fItem;
             for (std::size_t i = 0; i < f2cIfc.size(); ++i) {
-                if (f2cIfc[i] == insideAggregate) {
-                    dKey.push_back(agg[ifRow[i]]);
-                    dItem.push_back(ifEntry[i]);
-                } else {
-                    const label cf = entryFace(f2cIfc[i]);
-                    fKey.push_back(cf);
-                    // Not flipped: row is the coarse face's owner -> upper.
-                    fItem.push_back(f2cIfc[i] >= 0 ? ifEntry[i] : ~ifEntry[i]);
-                    cw[cf] += ifWeight[i];
-                }
+                if (f2cIfc[i] != insideAggregate) cw[entryFace(f2cIfc[i])] += ifWeight[i];
             }
-            groupBy(nCoarse, dKey, dItem, off, items);
-            maps->ifaceDiagOffsets.assign(off);
-            maps->ifaceDiagEntries.assign(items);
-            groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
-            maps->ifaceFaceOffsets.assign(off);
-            maps->ifaceFaceEntries.assign(items);
         }
+        if (!dist::active()) newReuse.push_back(std::move(rec));
         lower = std::move(cLower);
         upper = std::move(cUpper);
         weight = std::move(cw);
         nFine = nCoarse;
         levels_.push_back(std::move(lev));
     }
+    reuse_ = std::move(newReuse);
     if (shareable && !agglomerated_) {
         auto shared = std::make_shared<std::vector<std::shared_ptr<const LevelMaps>>>();
         for (std::size_t l = 1; l < levels_.size(); ++l) shared->push_back(levels_[l]->m);

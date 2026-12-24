@@ -153,6 +153,7 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+    bool solvePrimary_ = true;  // PIMPLE solvePrimaryRegion (v2412)
     label filmPatch_ = -1;  // the velocityFilmShell patch a kinematicSurfaceFilm couples to
     bool filmAttached_ = false;
     void filmBeforeEvolve();
