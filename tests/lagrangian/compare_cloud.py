@@ -34,10 +34,11 @@ def read_list(path):
         if body[i] == "(":
             j = body.index(")", i)
             rest = body[j + 1:].lstrip()
-            # positions: "(x y z) cell"
+            # positions: "(x y z) cell", or OpenFOAM 13's barycentric
+            # "(a b c d) cell tetFace tetPt"
             k = j + 1
             if path.endswith("positions"):
-                mm = re.match(r"\s*(-?\d+)", body[k:])
+                mm = re.match(r"(?:[ \t]*-?\d+)+", body[k:])
                 k += mm.end()
             items.append(parse_item(body[i:j + 1]))
             i = k

@@ -326,6 +326,12 @@ protected:
     bool foundationVoF_ = false;
     bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
+    // The face value is bounded to [0, 1] only with interfaceCompression
+    // (a plain scheme is OpenFOAM's plain flux).
+    bool foundationClamp_ = false;
+    // OpenFOAM 13 incompressibleDriftFlux: the high-order alpha flux is
+    // flux(phi + phir, alpha) (phir = flux(Udm)), the predictor's phi alone.
+    const fv::surfaceScalarField* foundationPhir_ = nullptr;
     fv::DivScheme foundationAlphaScheme_;
     // OpenFOAM 13 div(phi,alpha) Gauss MPLIC (1) or PLIC <scheme> (2): the
     // base face values (upwind, or <scheme> as above) corrected in the cut

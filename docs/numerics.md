@@ -522,6 +522,12 @@ not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 ignore the switch. Results differ from the default within the solver
 tolerances.
 
+The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
+`smoothSolver` in natural cell order, one cell after another, as OpenFOAM
+does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
+U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
+605 in 20 steps; OpenFOAM 326).
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:

@@ -51,6 +51,7 @@ struct PatchRule {
     int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
     int group = -1;  // statistics entry of the interaction model
+    int recycle = 0;  // RecycleInteraction: 1 + the recyclePatches entry this patch is the outlet of
 };
 
 // A sum kept as OpenFOAM's cloud sub-models keep it: the total at the last
@@ -516,6 +517,9 @@ public:
     void addChildren(ParcelArrays& p, scalar trackTime, bool injection, bool correct);
     // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
+    // Places new parcels (state: their cell's centre) at pos and appends
+    // them (public: it launches device lambdas).
+    void appendNewParcels(HostParcels& hn, const std::vector<Vec3>& pos);
     // SurfaceFilmModel::inject (public: it launches device lambdas).
     void injectFromFilm();
     void halfStep(scalar dt);
@@ -553,6 +557,7 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
+    void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
 
@@ -620,6 +625,8 @@ private:
     std::unique_ptr<PairCollision> collision_;
     const Array<Vec3>* Ub_ = nullptr;
     scalar maxCo_ = 1;
+    // OpenFOAM 13 move-collide sub-cycles: the step fraction a move ends at.
+    scalar sfEnd_ = 1;
     int interpRho_ = 0, interpU_ = 0, interpMu_ = 0;  // 0 cell, 1 cellPoint
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties
@@ -740,6 +747,9 @@ private:
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
+        // OpenFOAM 13: each position located once when the model is built
+        // (ManualInjection::topoChange), in the mesh of that time.
+        std::vector<TrackState> states13;
         std::vector<double> diameters;
         // patchInjection: patchInjectionBase's triangulated patch, a
         // constant flowRateProfile
@@ -820,7 +830,8 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false);
+    void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
     // parcels, random numbers, injector, patch-interaction and phase-change
@@ -864,6 +875,31 @@ private:
     bool cellValueSourceCorrection_ = false;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
+    // MultiInteraction: the sub-models in dictionary order
+    // (standardWallInteraction, recycleInteraction); each reports the
+    // escaped parcels stored at the last write (escapedParcelsW_).
+    bool multiInteraction_ = false;
+    std::vector<std::string> multiModels_;
+    mutable label escapedParcelsW_ = 0;
+    mutable double escapedMassW_ = 0;
+    bool infoWriteTime_ = false;
+    // RecycleInteraction: per recyclePatches entry (outlet, inlet), the
+    // parcels removed at the outlet this step (re-injected at postEvolve)
+    // and the counters.
+    struct RecyclePair {
+        std::string out, in;
+        Injector inlet;  // the inlet patch's patchInjectionBase
+        label nRemoved = 0, nInjected = 0;
+        WriteSum massRemoved, massInjected;
+        // The totals at the last write's info() (OutputProperties).
+        label nRemovedW = 0, nInjectedW = 0;
+        double massRemovedW = 0, massInjectedW = 0;
+    };
+    mutable std::vector<RecyclePair> recycle_;
+    double recycleFraction_ = 1;
+    HostParcels recycled_;
+    std::vector<int> recycledPair_;
+    void recycleParcels();
     // Patch interaction writeToFile: postProcessing/lagrangian/<cloud>/
     // patchInteractionModel/<start time>/<model>.dat, a line per info().
     std::string interactionFile_;
@@ -882,6 +918,21 @@ private:
     const Array<Vec3>* UP_ = nullptr;
     const Array<scalar>* muP_ = nullptr;
     Array<label> failed_;
+    bool predicting_ = false;  // an OpenFOAM 13 MPPIC predictor move
+    // OpenFOAM 13 cloud functions numberFlux/volumeFlux/massFlux (Flux:
+    // the parcels' signed face crossings per unit time, <cloud>:<type>) and
+    // volumeFraction (<cloud>:alpha = the cloud's alpha after the evolve).
+    struct FluxFn {
+        std::string type;  // numberFlux, volumeFlux or massFlux
+        int kind = 0;      // 0 number, 1 volume, 2 mass
+        bool write = true;
+    };
+    std::vector<FluxFn> fluxFns_;
+    Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
+    bool fluxValid_ = false;
+    bool volumeFractionOn_ = false;
+    std::vector<double> volumeFraction_;
+    void finishVolumeFraction();
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

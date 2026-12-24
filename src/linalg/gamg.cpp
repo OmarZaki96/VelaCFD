@@ -472,6 +472,49 @@ void dicSweep(const CycleLevel<V>& L, V* r) {
         });
 }
 
+#if !defined(VELA_ENABLE_CUDA)
+// dicSweep on the CPU: each block one task, its positions in schedule
+// order (a valid substitution order, as the wavefronts), the in-block
+// neighbours from the schedule's compact entry lists with their gathered
+// coefficients (dicSweepShared's data) instead of scanning and filtering
+// every row twice. Same operations in the same order as dicSweep.
+template <class V>
+void dicSweepHost(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* entStart = L.dicEntStart;
+    const label* upperStart = L.dicUpperStart;
+    const label* entPos = L.dicEntPos;
+    const V* coef = L.dicCoef;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_for(
+        L.dicBlocks, VELA_LAMBDA(label j) {
+            const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            const label* bc = cells + lo;
+            for (label p = lo; p < hi; ++p) {
+                V s = 0;
+                for (label k = entStart[p]; k < upperStart[p]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                const label c = cells[p];
+                r[c] -= rD[c] * s;
+            }
+            for (label p = hi - 1; p >= lo; --p) {
+                V s = 0;
+                for (label k = upperStart[p]; k < entStart[p + 1]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                const label c = cells[p];
+                r[c] -= rD[c] * s;
+            }
+            for (label c = lo; c < hi; ++c) x[c] += r[c];
+        });
+}
+#endif
+
 template <class V>
 void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
@@ -614,6 +657,12 @@ void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward, bool fromT
     }
     if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
     for (label s = 0; s < nSweeps; ++s) {
+#if !defined(VELA_ENABLE_CUDA)
+        if (L.dicCoef && L.dicEntStart) {
+            dicSweepHost(L, L.r);
+            continue;
+        }
+#endif
         if (L.dicShared > 0) {
             dicSweepShared(L, L.r);
         } else {
