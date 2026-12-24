@@ -1,0 +1,1 @@
+- `VELA_NATURAL_DIC=1` (CPU builds, opt-in): the `DIC`/`DILU` preconditioners use OpenFOAM's natural-order factorisation instead of the multicolour one, with OpenFOAM's iteration counts; faster on one core and on small or stretched meshes (v2412 adjoint sbend: about 150 instead of 570 PCG iterations per p solve). The default is unchanged.
