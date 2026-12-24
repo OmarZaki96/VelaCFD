@@ -215,7 +215,7 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         makeCase "$c" "$name"
         (cd "$c" && icoUncoupledKinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
         mkdir -p "$REF/$name"
-        report "$c/log.run" > "$REF/$name/report.log"
+        report "$c/log.run" > "$REF/$name/report.txt"
         for t in $TIMES; do
             mkdir -p "$REF/$name/$t"
             for f in positions origId U d age nParticle; do
@@ -267,7 +267,7 @@ compareCase() {  # name dir
     local t ok=0
     echo "-- interaction report (every step)"
     report "$2/log.run" > "$2/report.log"
-    sameText "$REF/$1/report.log" "$2/report.log" 1e-12 || ok=1
+    sameText "$REF/$1/report.txt" "$2/report.log" 1e-12 || ok=1
     for t in $TIMES; do
         python3 "$CLOUD" "$REF/$1/$t" "$2/$t/lagrangian/kinematicCloud" "$TOL" positions,U,d,age,nParticle,origId || ok=1
         echo "-- OutputProperties patchInteractionModel at $t"
