@@ -91,6 +91,9 @@ struct OptionsHost {
         const volScalarField* rho2 = nullptr;
         const volScalarField* mu1 = nullptr;
         const volScalarField* mu2 = nullptr;
+        // incompressibleVoF (OpenFOAM 13 waveForcing): fvc::ddt(rho) +
+        // fvc::div(rhoPhi) on the cells, at the momentum predictor.
+        std::function<Array<scalar>()> continuity = {};
     };
     std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
@@ -268,6 +271,17 @@ public:
     bool handled = false;
 };
 
+// OpenFOAM 13 phase-fraction sources of the VoF solvers (waveForcing): the
+// source S = Su + Sp alpha of one phase fraction, per cell, and the
+// fvModel's correct() at the start of each PIMPLE iteration.
+class VoFPhaseSource {
+public:
+    virtual ~VoFPhaseSource() = default;
+    virtual const std::string& phaseFraction() const = 0;
+    virtual void correctVoF() = 0;
+    virtual void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) = 0;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
@@ -435,6 +449,10 @@ std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name
                                                          const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
                                             const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 isotropicDamping and verticalDamping fvModels (types
+// foundationIsotropicDamping, foundationVerticalDamping).
+std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const std::string& type,
+                                                const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,

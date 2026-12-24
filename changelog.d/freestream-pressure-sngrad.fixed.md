@@ -1,0 +1,3 @@
+- `freestreamPressure`: the normal gradient comes from the condition's coefficients, also after a field relaxation blended its face values, as OpenFOAM (the gradient of p on free-stream patches, e.g. in `momentumError`).
+- `L` and `I` of `turbulenceFields` add SMALL to their denominators, as OpenFOAM.
+- Sampled triSurfaceMesh and distance surfaces read gzipped surface files (`<name>.gz`).

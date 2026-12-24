@@ -488,6 +488,43 @@ x component of the boundary's diagonal coefficients for every component
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
 
+### Stalled DIC/DILU solves
+
+VelaCFD's DIC and DILU preconditioners are multicolour (parallel on a GPU),
+which makes them weaker than OpenFOAM's natural-order factorisations. On
+ordinary meshes that costs a few iterations; on extreme ones (the 0.5 mm,
+strongly sheared ice cells of v2412's `windshieldDefrost`, with a
+conductivity of about 3000) a `PCG`/`PBiCGStab` solve can stop at `maxIter`
+far from the tolerance where OpenFOAM converges. GAMG does not rescue those
+solves either. So when such a solve reaches `maxIter` without converging,
+VelaCFD solves it again from the same initial guess with OpenFOAM's
+sequential DIC/DILU (`sequentialDIC`, `sequentialDILU`, natural face order)
+and the same controls, and reports one `approximated` notice for that
+solver entry. The sequential sweeps run on one thread, so they are slow on
+a GPU, but only for these solves. Solves that converge are unchanged (the
+cost is one copy of the initial guess). `VELA_DIC_SEQUENTIAL_FALLBACK=0`
+turns the fallback off. Coupled solves and GAMG are not affected.
+
+### Choosing OpenFOAM's DILU order (`sequentialDILU`)
+
+`preconditioner sequentialDILU;` (and `sequentialDIC`) can also be set in
+a solver entry, to run OpenFOAM's order for that equation from the start.
+It matters on some steady cases. On the v2412 tutorial
+`heatTransfer/buoyantSimpleFoam/comfortHotRoom`, the first iteration solves
+k and epsilon from residual 1 with one PBiCGStab iteration (relTol 0.1).
+With the multicolour DILU that partial solution differs enough from
+OpenFOAM's to put the run in another steady state (after 3000 iterations, U
+max 1.78 or 0.90 instead of 0.756 and nut up to 16 times OpenFOAM's, with k
+and epsilon residuals stalled near 1e-3). With `sequentialDILU` for k and
+epsilon only, the run reaches v2412's state, as v2412 itself does
+decomposed on 4 ranks (gate `v2412ComfortHotRoom`).
+
+It is not a general switch to OpenFOAM's results. In v1912's
+coalChemistryFoam case with local time stepping (the `coal` gate's `lts`
+case), `sequentialDILU` on the p solve makes the coal cloud's
+devolatilisation leave v1912's at the fourth iteration, while the
+multicolour order matches to 1e-12. The cause is not known yet.
+
 ### Cached gradients (`cache`)
 
 fvSolution's `cache { grad(U); }` (OpenFOAM `solution::cache`) is honoured

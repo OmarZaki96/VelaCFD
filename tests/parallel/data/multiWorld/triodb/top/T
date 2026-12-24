@@ -1,0 +1,97 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "20";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   nonuniform List<scalar> 
+20
+(
+0.60238476671394359
+0.59398261154742615
+0.56912602987005567
+0.54078345169207753
+0.51872006702066442
+0.53305755602151761
+0.52990438275524832
+0.52253935019652675
+0.51372088149060935
+0.50532937332326633
+0.48187629930683967
+0.45250907946100827
+0.41906117392222375
+0.38569837553853786
+0.36671847923771983
+0.49424013945857442
+0.48400705460208981
+0.47327878959371672
+0.46330358786661374
+0.457512853763272
+)
+;
+
+boundaryField
+{
+    top_to_1
+    {
+        sampleMode      nearestPatchFaceAMI;
+        sampleWorld     slab1;
+        sampleRegion    region0;
+        samplePatch     s1_to_top;
+        sampleDatabase  true;
+        AMIMethod       faceAreaWeightAMI;
+        restartUncoveredSourceFace 1;
+        type            mappedMixedField;
+        refValue        nonuniform List<scalar> 5(0.83605252349162151 0.83605252349162151 0.71980098978447637 0.60354945607733124 0.60354945607733124);
+        refGradient     uniform 0;
+        valueFraction   nonuniform List<scalar> 5(0.16666666666666638 0.16666666666666671 0.16666666666666752 0.16666666666666638 0.16666666666666713);
+        source          uniform 0;
+        value           nonuniform List<scalar> 5(0.6413293928435565 0.63432759687145868 0.59423852318912584 0.55124445242295317 0.53285829853010891);
+    }
+    top_to_2
+    {
+        sampleMode      nearestPatchFaceAMI;
+        sampleWorld     slab2;
+        sampleRegion    region0;
+        samplePatch     s2_to_top;
+        sampleDatabase  true;
+        AMIMethod       faceAreaWeightAMI;
+        restartUncoveredSourceFace 1;
+        type            mappedMixedField;
+        refValue        nonuniform List<scalar> 5(0.4389657726565182 0.39306730636266579 0.30127037377496135 0.18623047912200391 0.12871053179552572);
+        refGradient     uniform 0;
+        valueFraction   nonuniform List<scalar> 5(0.23076923076923148 0.23076923076923045 0.23076923076923084 0.23076923076923048 0.23076923076923048);
+        source          uniform 0;
+        value           nonuniform List<scalar> 5(0.47197387007984237 0.43879174720754466 0.39187868158054778 0.33966732251933779 0.31179356828952126);
+    }
+    sides
+    {
+        type            zeroGradient;
+    }
+    lid
+    {
+        type            fixedValue;
+        value           uniform 0.5;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //

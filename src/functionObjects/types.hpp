@@ -20,6 +20,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/lagrangian/cloud13.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -27,6 +28,7 @@
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/external_coupled.hpp"
+#include "zone_sub_mesh.hpp"
 
 namespace vela::utilities {
 struct MeshSubset;
@@ -566,6 +568,69 @@ private:
     std::unique_ptr<fv::volVectorField> curl_;
 };
 
+// momentumError (OpenFOAM v2412): the steady momentum residual
+// div(phi, U) + grad(p) + divDevRhoReff with the case's schemes, where
+// divDevRhoReff = -div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U)
+// (rho = 1 for incompressible solvers). Written as momentError. The cellZones
+// variant (a sub-mesh with nLayers) is refused.
+class MomentumError : public FunctionObject {
+public:
+    MomentumError(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "momentumError"; }
+    void execute() override;
+    void write() override;
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override {
+        err_.reset();
+        sub_.reset();
+    }
+
+    // momentError of U, p and phi on ctx (the base mesh or the sub-mesh).
+    // Public only because it holds device lambdas (nvcc refuses them in
+    // private member functions).
+    std::unique_ptr<fv::volVectorField> compute(const fv::FvContext& ctx, const fv::volVectorField& U,
+                                                const fv::volScalarField& p, const fv::surfaceScalarField& phi,
+                                                const fv::volScalarField& g, const std::string& name) const;
+
+private:
+    std::unique_ptr<fv::volVectorField> err_;
+    // cellZones: the zones' sub-mesh (v2412 zoneSubSet) and momentErrorMap.
+    std::vector<std::string> zones_;
+    label nLayers_ = 0;
+    std::unique_ptr<ZoneSubMesh> sub_;
+};
+
+// exprField (OpenFOAM v2412 fvExpressionField): a cell field from an
+// expression of the run's fields (action new, the default), or an existing
+// field of an earlier exprField set from one where a logical fieldMask
+// holds (action modify). The new field has zeroGradient patches (the
+// expression driver's zero field); `dimensions`
+// replaces the result's dimensions. Evaluated at execute and again at
+// write times, as OpenFOAM.
+class ExprField : public FunctionObject {
+public:
+    ExprField(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "exprField"; }
+    void execute() override;
+    void write() override;
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override {
+        s_.reset();
+        v_.reset();
+        faceCentres_.clear();
+    }
+
+private:
+    void perform();
+    std::string field_, expression_, mask_;
+    bool modify_ = false, none_ = false, hasDims_ = false;
+    io::DimensionSet dims_;
+    std::vector<std::string> variables_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+    std::vector<std::vector<double>> faceCentres_;
+};
+
 // Derived fields, computed at execute times (for the function objects
 // after them) and written at write times (OpenFOAM v1912 field function
 // objects):
@@ -1097,6 +1162,23 @@ private:
     io::DimensionSet dims_;
 };
 
+// filmFlux (v2412): the surface film's mass flux per unit film height,
+// phi/interpolate(V/magSf), registered on the film mesh as `result`
+// (default filmFlux:filmFlux... as v2412 scopedName) and written there.
+// Runs on the film region's host.
+class FilmFlux : public FunctionObject {
+public:
+    FilmFlux(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "filmFlux"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string resultName_;
+    std::unique_ptr<fv::volScalarField> height_;
+    std::unique_ptr<fv::surfaceScalarField> result_;
+};
+
 class ContinuityError : public FunctionObject {
 public:
     ContinuityError(Host& host, std::string name, const io::Dictionary& dict);
@@ -1338,6 +1420,18 @@ private:
     std::vector<double> error_, errorIntegral_;  // residual-mode PID state
     std::unique_ptr<fv::SurfaceField<scalar>> result_;
     long long one_ = 0, zero_ = 0, blended_ = 0;
+};
+
+// syncObjects (OpenFOAM v2412): exchanges the database values of the
+// mappedMixedField conditions with sampleDatabase true between the worlds
+// of a multi-world run, after each time step (a no-op in a single world).
+class SyncObjects : public FunctionObject {
+public:
+    SyncObjects(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "syncObjects"; }
+    void execute() override;
+    void write() override {}
+    bool supportsMeshChange() const override { return true; }
 };
 
 // adjustTimeStepToChemistry (OpenFOAM 13): nothing to run; the solver
@@ -1707,6 +1801,15 @@ class SetTimeStep : public FunctionObject {
 public:
     SetTimeStep(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "setTimeStep"; }
+    void execute() override {}
+};
+
+// setTimeStepFaRegion (v2412): shortens the step so that the finite-area
+// films' Courant number stays below regionFaMaxCo (controlDict).
+class SetTimeStepFaRegion : public FunctionObject {
+public:
+    SetTimeStepFaRegion(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setTimeStepFaRegion"; }
     void execute() override {}
 };
 
@@ -2257,13 +2360,15 @@ public:
     // True if a filter applies; selected() then flags the parcels.
     bool calculate(const lagrangian::KinematicCloud::Objects& o, std::ostream& log, bool doLog);
     const std::vector<char>& selected() const { return selected_; }
+    bool active() const { return dict_ && !dict_->empty(); }
 
 private:
     const io::Dictionary* dict_ = nullptr;
     std::vector<char> selected_;
 };
 
-// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write.
+// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write
+// (of the parcels a v2412 `selection` chooses, when it has one).
 class CloudInfo : public FunctionObject {
 public:
     CloudInfo(Host& host, std::string name, const io::Dictionary& dict);
@@ -2273,6 +2378,7 @@ public:
 
 private:
     std::vector<std::string> clouds_;
+    ParcelSelection selection_;  // v2412 `selection`: totals over chosen parcels
 };
 
 // dataCloud: "x y z value" of one parcel field per cloud and write.
@@ -2345,6 +2451,71 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+};
+
+// OpenFOAM 13's Lagrangian library: the kinematicParticleCloud function
+// object (a one-way cloud moved by the carrier velocity, see
+// vela/lagrangian/cloud13.hpp) and its cloudAge function (the particles'
+// age field). The cloud is solved after each time step and written at the
+// write times.
+class KinematicParticleCloud : public FunctionObject {
+public:
+    KinematicParticleCloud(Host& host, std::string name, const io::Dictionary& dict);
+    ~KinematicParticleCloud() override;
+    std::string type() const override { return "kinematicParticleCloud"; }
+    void execute() override;
+    void write() override;
+    lagrangian::Cloud13& cloud() { return *cloud_; }
+    // The cloud of this name in this run (nullptr if none yet).
+    static KinematicParticleCloud* find(const Host& host, const std::string& name);
+
+private:
+    MeshGeometry geometry_;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
+    std::unique_ptr<lagrangian::Cloud13> cloud_;
+};
+
+class CloudAge : public FunctionObject {
+public:
+    CloudAge(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "cloudAge"; }
+    void execute() override {}
+};
+
+// OpenFOAM 13's LagrangianDistribution (the PDF and CDF of particle fields
+// of a kinematicParticleCloud at the write times) and cloudSurfaceDistribution
+// (the same of the particles crossing a patch, summed over the run),
+// written as raw sets in postProcessing/<name>/<time>/<field>[_<cmpt>].xy.
+class LagrangianDistribution : public FunctionObject {
+public:
+    LagrangianDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "LagrangianDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    KinematicParticleCloud* cloud_ = nullptr;
+    std::vector<std::string> fields_, weightFields_;
+    int nBins_ = 0;
+};
+
+class CloudSurfaceDistribution : public FunctionObject {
+public:
+    CloudSurfaceDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "cloudSurfaceDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    void add(const std::vector<lagrangian::Cloud13::Values>& particles);
+    std::vector<std::string> fields_, weightFields_;
+    int nBins_ = 0;
+    label patch_ = -1;
+    // Per field, per component: the bin sums and the range; per field the
+    // number of samples.
+    std::vector<std::vector<std::vector<scalar>>> sums_;
+    std::vector<std::vector<std::pair<scalar, scalar>>> ranges_;
+    std::vector<long long> nSamples_;
 };
 
 // dsmcFields: at write times, UMean, translationalT, internalT, overallT

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 #include "laser_dtrm.hpp"
@@ -2210,6 +2211,11 @@ private:
     TriangleBVH reflBvh_;
     std::vector<label> shootFaces_;   // boundary faces
     std::vector<int> surfaceOfFace_;  // boundary faces (-1: none)
+    // Decomposed runs: this processor's first boundary face in the global
+    // (rank-ordered) numbering of the searches, and every processor's
+    // surfaceOfFace_ in that numbering.
+    label bOff_ = 0;
+    std::vector<int> surfGlobal_;
     double maxBounding_ = 0;
     std::vector<std::unique_ptr<fv::volScalarField>> qreflective_;
 };
@@ -2218,8 +2224,6 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
                      long long solverFreq, bool embedded)
     : Radiation(solverFreq), ctx_(ctx), log_(log) {
     if (!embedded) log_ << "Selecting radiationModel solarLoad\n";
-    if (parallel::active())
-        io::refuse("radiation", "solarLoad radiation in decomposed runs is not supported yet; run the case serially");
     if (!embedded)
         for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
             const std::string m = dict.getOrDefault<std::string>(key, "none");
@@ -2315,7 +2319,22 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     const auto& patches = ctx.patches();
     const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
     const label nInt = ctx.nInternalFaces();
-    const PolyMesh pm = io::readPolyMesh(c.constantDir() + "/polyMesh", nullptr, false);
+    // Decomposed runs: this processor's mesh. Shading and reflected rays
+    // search the opaque faces of every processor (v2412: a distributed
+    // triangle surface), so the triangles and face data are gathered below
+    // and boundary faces carry global ids (rank order) in the searches.
+    const bool par = parallel::active();
+    const PolyMesh pm = io::readPolyMesh(par ? c.meshDir() : c.constantDir() + "/polyMesh", nullptr, false);
+    if (par) {
+        const std::vector<long long> nBs = parallel::allGather(static_cast<long long>(nB));
+        for (int r = 0; r < parallel::myRank(); ++r) bOff_ += static_cast<label>(nBs[static_cast<std::size_t>(r)]);
+    }
+    struct TriRec {
+        Vec3 a, b, c;
+        label owner;
+        int reflecting;
+    };
+    std::vector<TriRec> triRecs;
     const label pmInt = pm.nInternalFaces();
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
@@ -2375,8 +2394,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
             const label* v = pm.face(pf);
             const auto pt = [&](label j) { return pm.points[static_cast<std::size_t>(v[j % nv])]; };
             const auto add = [&](const Vec3& x, const Vec3& y, const Vec3& z) {
-                bvh_.add(x, y, z, static_cast<label>(b));
-                if (reflecting) reflBvh_.add(x, y, z, static_cast<label>(b));
+                triRecs.push_back({x, y, z, static_cast<label>(b) + bOff_, reflecting ? 1 : 0});
             };
             // Split into triangles as v1912 (largest internal angle first),
             // which decides shadows and reflections on warped faces.
@@ -2394,13 +2412,27 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         }
     }
     (void)pmInt;
+    if (par) {
+        triRecs = parallel::allGathervOf(triRecs);
+        surfGlobal_ = parallel::allGathervOf(surfaceOfFace_);
+    }
+    for (const TriRec& t : triRecs) {
+        bvh_.add(t.a, t.b, t.c, t.owner);
+        if (t.reflecting) reflBvh_.add(t.a, t.b, t.c, t.owner);
+    }
     bvh_.build();
     if (reflect_) reflBvh_.build();
     {
-        Vec3 lo = pm.points.front(), hi = pm.points.front();
+        // The whole mesh's bounding box (v2412 polyMesh::bounds is reduced).
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 lo{big, big, big}, hi{-big, -big, -big};
         for (const Vec3& x : pm.points) {
             lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
             hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+        }
+        if (par) {
+            lo = Vec3{parallel::min(lo.x), parallel::min(lo.y), parallel::min(lo.z)};
+            hi = Vec3{parallel::max(hi.x), parallel::max(hi.y), parallel::max(hi.z)};
         }
         rayStart_ = 0.005 * static_cast<double>(mag(hi - lo));
         maxBounding_ = 5.0 * static_cast<double>(mag(hi - lo));
@@ -2415,6 +2447,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
             if (p.type == "wedge") io::refuse("radiation", "solarLoad reflected rays on a wedge mesh");
             if (p.type == "empty" && p.size > 0) twoD = true;
         }
+        if (par) twoD = parallel::any(twoD);
         const double pi = 3.14159265358979323846;
         const double dPhi = pi / (2.0 * static_cast<double>(nPhi)), dTheta = pi / static_cast<double>(nTheta);
         for (label n = 1; n <= (twoD ? 1 : nTheta); ++n)
@@ -2458,9 +2491,10 @@ void SolarLoad::shade() {
             const std::array<double, 3> o{static_cast<double>(c.x) + rayStart_ * back[0],
                                           static_cast<double>(c.y) + rayStart_ * back[1],
                                           static_cast<double>(c.z) + rayStart_ * back[2]};
-            if (!bvh_.blocked(o, back, static_cast<label>(b))) lit_[b] = 1;
+            if (!bvh_.blocked(o, back, static_cast<label>(b) + bOff_)) lit_[b] = 1;
         }
     }
+    if (parallel::active()) potential = parallel::sum(potential);
     log_ << "Number of 'potential' direct hits : " << potential << "\n";
 }
 
@@ -2496,6 +2530,15 @@ void SolarLoad::reflect(std::vector<std::vector<scalar>>& qref) const {
             if (idx >= 0) used[static_cast<std::size_t>(idx)] = 1;
         }
     }
+    // Decomposed runs: the rays hit faces of any processor (global ids).
+    std::vector<int> faceDirAll;
+    if (parallel::active()) {
+        faceDirAll = parallel::allGathervOf(faceDir);
+        for (int i : faceDirAll)
+            if (i >= 0) used[static_cast<std::size_t>(i)] = 1;
+    }
+    const std::vector<int>& dirOf = parallel::active() ? faceDirAll : faceDir;
+    const std::vector<int>& surfOf = parallel::active() ? surfGlobal_ : surfaceOfFace_;
     for (label b : shootFaces_) {
         const std::size_t bb = static_cast<std::size_t>(b);
         const Surface& s = surfaces_[static_cast<std::size_t>(surfaceOfFace_[bb])];
@@ -2512,8 +2555,8 @@ void SolarLoad::reflect(std::vector<std::vector<scalar>>& qref) const {
                                           static_cast<double>(fc.y) + 0.001 * back[1],
                                           static_cast<double>(fc.z) + 0.001 * back[2]};
             const label h = reflBvh_.nearest(o, back, maxBounding_ - 0.001);
-            if (h < 0 || faceDir[static_cast<std::size_t>(h)] != static_cast<int>(i)) continue;
-            const Surface& hs = surfaces_[static_cast<std::size_t>(surfaceOfFace_[static_cast<std::size_t>(h)])];
+            if (h < 0 || dirOf[static_cast<std::size_t>(h)] != static_cast<int>(i)) continue;
+            const Surface& hs = surfaces_[static_cast<std::size_t>(surfOf[static_cast<std::size_t>(h)])];
             for (std::size_t j = 0; j < nb; ++j)
                 qref[j][bb] += static_cast<scalar>(Edn_ * hs.rSpec[j] * spectral_[j] * s.absorptivity[j] * cosIn);
         }
@@ -2690,7 +2733,12 @@ private:
     io::FieldData qrData_;
     std::unique_ptr<fv::volScalarField> qr_;
     std::vector<Wall> walls_;
-    label n_ = 0;  // coarse faces
+    label n_ = 0;  // coarse faces (this processor's)
+    // Decomposed runs: all processors' coarse faces, numbered in rank order
+    // (OpenFOAM's globalIndex, as globalFaceFaces): this processor's are
+    // off_ .. off_ + n_ - 1 of ng_. The radiosity system is the global one,
+    // assembled and solved on every processor (OpenFOAM: on the master).
+    label off_ = 0, ng_ = 0;
     std::size_t nBands_ = 1;
     std::vector<double> area_;      // per coarse face
     std::vector<double> F_;         // dense view factors (smoothed), row major
@@ -2705,8 +2753,6 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
     : Radiation(solverFreq), thermo_(thermo) {
     sigma_ = static_cast<scalar>(stefanBoltzmann());
     log << "Selecting radiationModel viewFactor\n";
-    if (parallel::active())
-        io::refuse("radiation", "viewFactor radiation in decomposed runs is not supported yet; run the case serially");
     for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
         const std::string m = dict.getOrDefault<std::string>(key, "none");
         if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with viewFactor (none is supported)");
@@ -2736,7 +2782,23 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
     // each face (empty for patches without radiation); coarse faces are
     // numbered patch by patch.
     const std::string dir = c.constantDir();
-    const std::vector<std::vector<double>> agg = readListList(dir + "/finalAgglom");
+    // The agglomeration and view-factor files of this processor's faces
+    // (decomposed: processor<N>/constant/<region>, from faceAgglomerate and
+    // viewFactorsGen run with -parallel).
+    const std::string fdir =
+        parallel::active() ? c.dataDir() + "/constant" + (c.region().empty() ? "" : "/" + c.region()) : dir;
+    // v2412 runs without one (its viewFactorsGen does not agglomerate):
+    // every face is then its own coarse face.
+    std::vector<std::vector<double>> agg;
+    if (!io::fileExists(fdir + "/finalAgglom") && io::v2412Dialect()) {
+        for (const auto& p : ctx.patches()) {
+            std::vector<double> id(static_cast<std::size_t>(p.size));
+            for (std::size_t k = 0; k < id.size(); ++k) id[k] = static_cast<double>(k);
+            agg.push_back(std::move(id));
+        }
+    } else {
+        agg = readListList(fdir + "/finalAgglom");
+    }
     const auto& patches = ctx.patches();
     const label nInt = ctx.nInternalFaces();
     const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
@@ -2775,7 +2837,7 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
         w.bstart = patches[static_cast<std::size_t>(i)].start - nInt;
         const std::vector<double>& a = agg[static_cast<std::size_t>(i)];
         if (static_cast<label>(a.size()) != w.size)
-            throw std::runtime_error(dir + "/finalAgglom: patch " + pname + " has " + std::to_string(a.size()) +
+            throw std::runtime_error(fdir + "/finalAgglom: patch " + pname + " has " + std::to_string(a.size()) +
                                      " entries for " + std::to_string(w.size) + " faces");
         // Emissivity of the wall in each band (constant/boundaryRadiationProperties).
         const io::Dictionary* pd =
@@ -2851,23 +2913,36 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
         }
         walls_.push_back(std::move(w));
     }
-    if (n_ == 0) throw std::runtime_error("viewFactor: no patches in group viewFactorWall");
+    ng_ = n_;
+    if (parallel::active()) {
+        const std::vector<long long> counts = parallel::allGather(static_cast<long long>(n_));
+        ng_ = 0;
+        for (std::size_t r = 0; r < counts.size(); ++r) {
+            if (static_cast<int>(r) == parallel::myRank()) off_ = ng_;
+            ng_ += static_cast<label>(counts[r]);
+        }
+        area_ = parallel::allGathervOf(area_);
+        for (auto& ea : epsArea) ea = parallel::allGathervOf(ea);
+    }
+    if (ng_ == 0) throw std::runtime_error("viewFactor: no patches in group viewFactorWall");
 
-    // View factors of the coarse faces.
-    const std::vector<std::vector<double>> Fr = readListList(dir + "/F");
-    const std::vector<std::vector<double>> cols = readListList(dir + "/globalFaceFaces");
+    // View factors of the coarse faces: this processor's rows, the
+    // columns global (in a decomposed case, each processor's files from
+    // viewFactorsGen -parallel).
+    const std::vector<std::vector<double>> Fr = readListList(fdir + "/F");
+    const std::vector<std::vector<double>> cols = readListList(fdir + "/globalFaceFaces");
     if (static_cast<label>(Fr.size()) != n_ || static_cast<label>(cols.size()) != n_)
-        throw std::runtime_error(dir + "/F: " + std::to_string(Fr.size()) + " rows for " + std::to_string(n_) +
+        throw std::runtime_error(fdir + "/F: " + std::to_string(Fr.size()) + " rows for " + std::to_string(n_) +
                                  " agglomerated faces (rerun faceAgglomerate and viewFactorsGen)");
-    const std::size_t N = static_cast<std::size_t>(n_);
-    F_.assign(N * N, 0.0);
-    for (std::size_t i = 0; i < N; ++i) {
-        if (Fr[i].size() != cols[i].size()) throw std::runtime_error(dir + "/F and globalFaceFaces differ");
+    const std::size_t N = static_cast<std::size_t>(ng_);
+    std::vector<double> rows(static_cast<std::size_t>(n_) * N, 0.0);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
+        if (Fr[i].size() != cols[i].size()) throw std::runtime_error(fdir + "/F and globalFaceFaces differ");
         double sum = 0;
         for (std::size_t k = 0; k < Fr[i].size(); ++k) {
             const std::size_t j = static_cast<std::size_t>(cols[i][k]);
-            if (j >= N) throw std::runtime_error(dir + "/globalFaceFaces: face out of range");
-            F_[i * N + j] += Fr[i][k];
+            if (j >= N) throw std::runtime_error(fdir + "/globalFaceFaces: face out of range");
+            rows[i * N + j] += Fr[i][k];
             sum += Fr[i][k];
         }
         // smoothing: each row is scaled by 1 - (sum - 1)/(sum + 0.001)
@@ -2875,9 +2950,10 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
         // to 1.
         if (smoothing) {
             const double f = 1.0 - (sum - 1.0) / (sum + 0.001);
-            for (std::size_t j = 0; j < N; ++j) F_[i * N + j] *= f;
+            for (std::size_t j = 0; j < N; ++j) rows[i * N + j] *= f;
         }
     }
+    F_ = parallel::active() ? parallel::allGathervOf(rows) : std::move(rows);
     // Radiosity matrix of each band, LU-factorised once (the emissivities
     // do not change). As v1912, constantEmissivity uses band 0's matrix for
     // every band.
@@ -2890,7 +2966,7 @@ ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::s
 
 // (delta_ij - F_ij (1 - e_j))/e_j with partial pivoting.
 ViewFactor::LU ViewFactor::factorise(const std::vector<double>& eps) const {
-    const std::size_t N = static_cast<std::size_t>(n_);
+    const std::size_t N = static_cast<std::size_t>(ng_);
     LU r;
     std::vector<double>& lu = r.a;
     lu.assign(N * N, 0.0);
@@ -2918,7 +2994,7 @@ ViewFactor::LU ViewFactor::factorise(const std::vector<double>& eps) const {
 }
 
 void ViewFactor::solve(const LU& lu, std::vector<double>& b) const {
-    const std::size_t N = static_cast<std::size_t>(n_);
+    const std::size_t N = static_cast<std::size_t>(ng_);
     for (std::size_t k = 0; k < N; ++k) {
         std::swap(b[k], b[lu.piv[k]]);
         for (std::size_t i = k + 1; i < N; ++i) b[i] -= lu.a[i * N + k] * b[k];
@@ -2932,19 +3008,26 @@ void ViewFactor::solve(const LU& lu, std::vector<double>& b) const {
 
 void ViewFactor::calculate(bool /*finalIter*/) {
     if (solar_) solar_->update();
-    const std::size_t N = static_cast<std::size_t>(n_);
+    const std::size_t n = static_cast<std::size_t>(n_), N = static_cast<std::size_t>(ng_),
+                      off = static_cast<std::size_t>(off_);
+    // Area-weighted mean of this processor's coarse faces, then (decomposed)
+    // every processor's in rank order.
+    const auto global = [&](std::vector<double>&& local) {
+        for (std::size_t i = 0; i < n; ++i) local[i] /= area_[off + i];
+        return parallel::active() ? parallel::allGathervOf(local) : std::move(local);
+    };
     // Area-weighted T^4 of the coarse faces.
     const std::vector<scalar> Tb = thermo_.T().boundary().toHost();
-    std::vector<double> T4(N, 0.0);
+    std::vector<double> T4l(n, 0.0);
     std::size_t fa = 0;
     for (const Wall& w : walls_) {
         for (label k = 0; k < w.size; ++k, ++fa) {
             const double T = static_cast<double>(Tb[static_cast<std::size_t>(w.bstart + k)]);
             const double T2 = T * T;
-            T4[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * (T2 * T2);
+            T4l[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * (T2 * T2);
         }
     }
-    for (std::size_t i = 0; i < N; ++i) T4[i] /= area_[i];
+    const std::vector<double> T4 = global(std::move(T4l));
     std::vector<double> emit(N);  // sigma (T_i^4 - sum_j F_ij T_j^4)
     for (std::size_t i = 0; i < N; ++i) {
         double s = 0;
@@ -2958,7 +3041,7 @@ void ViewFactor::calculate(bool /*finalIter*/) {
     for (std::size_t bnd = 0; bnd < nBands_; ++bnd) {
         // External flux of the band: qro plus, with the solar load, the
         // band's direct sunlight.
-        std::vector<double> ho(N, 0.0);
+        std::vector<double> hol(n, 0.0);
         std::vector<scalar> prim, refl;
         if (solar_) prim = solar_->primary(bnd).boundary().toHost();
         if (solar_ && solar_->reflective(bnd)) refl = solar_->reflective(bnd)->boundary().toHost();
@@ -2968,16 +3051,17 @@ void ViewFactor::calculate(bool /*finalIter*/) {
                 double h = qro_[fa];
                 if (solar_) h += static_cast<double>(prim[static_cast<std::size_t>(w.bstart + k)]);
                 if (!refl.empty()) h += static_cast<double>(refl[static_cast<std::size_t>(w.bstart + k)]);
-                ho[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * h;
+                hol[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * h;
             }
-        for (std::size_t i = 0; i < N; ++i) q[i] += ho[i] / area_[i] - emit[i];
+        const std::vector<double> ho = global(std::move(hol));
+        for (std::size_t i = 0; i < N; ++i) q[i] += ho[i] - emit[i];
         solve(lu_[lu_.size() == 1 ? 0 : bnd], q);
     }
     std::vector<scalar> qb = qr_->boundary().toHost();
     for (const Wall& w : walls_)
         for (label k = 0; k < w.size; ++k)
             qb[static_cast<std::size_t>(w.bstart + k)] =
-                static_cast<scalar>(q[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])]);
+                static_cast<scalar>(q[off + static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])]);
     qr_->boundary().assign(qb);
 }
 
