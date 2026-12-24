@@ -694,6 +694,17 @@ const char* builtinFoundationFunction(const std::string& name) {
                "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
                "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
                "        normal $normal;\n    }\n}\n";
+    if (name == "patchSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npatch <patchName>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    patch\n    {\n        type patch;\n"
+               "        interpolate $interpolate;\n        patches ($patch);\n    }\n}\n";
+    if (name == "isoSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\nisoField <isoFieldName>;\nisoValue <isoValue>;\n"
+               "fields (<fieldNames>);\ninterpolate true;\nsurfaces\n{\n    isoSurface\n    {\n"
+               "        type isoSurface;\n        interpolate $interpolate;\n        isoField $isoField;\n"
+               "        isoValue $isoValue;\n    }\n}\n";
     if (name == "reconstruct")
         return "type reconstruct;\nlibs (\"libfieldFunctionObjects.so\");\nfield <fieldName>;\n"
                "executeControl writeTime;\nwriteControl writeTime;\n";

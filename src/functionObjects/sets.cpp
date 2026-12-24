@@ -500,6 +500,43 @@ void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::ve
     if (ids) *ids = std::move(seen);
 }
 
+// A surface from an OpenFOAM 13 cutPolyIsoSurface (cutPlane, isoSurface):
+// its polygons on the cut cells and, with interpolate, the cellPoint weights
+// at each point (in the cell of the first polygon that uses it).
+template <class S>
+void setCut13(S& s, CutPlane13 cut, CellPointInterpolation* cellPoint) {
+    s.cpCell.clear();
+    s.cpP.clear();
+    s.cpW.clear();
+    s.centres.clear();
+    if (s.interpolate) {
+        std::vector<label> pointCell(cut.points.size(), -1);
+        label st = 0;
+        for (std::size_t f = 0; f < cut.offsets.size(); ++f) {
+            for (label q = st; q < cut.offsets[f]; ++q)
+                pointCell[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])] = cut.cells[f];
+            st = cut.offsets[f];
+        }
+        for (std::size_t k = 0; k < cut.points.size(); ++k) {
+            const CellPointInterpolation::Weights w = cellPoint->weights(cut.points[k], pointCell[k]);
+            s.cpCell.push_back(w.cell);
+            for (int i = 0; i < 3; ++i) s.cpP.push_back(w.p[i]);
+            for (int i = 0; i < 4; ++i) s.cpW.push_back(w.w[i]);
+        }
+    }
+    s.faces.assign(cut.cells);
+    label start = 0;
+    for (label end : cut.offsets) {
+        Vec3 c{};
+        for (label q = start; q < end; ++q) c = c + cut.points[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])];
+        s.centres.push_back(c / static_cast<scalar>(end - start));
+        start = end;
+    }
+    s.geomPoints = std::move(cut.points);
+    s.conn = std::move(cut.conn);
+    s.offsets = std::move(cut.offsets);
+}
+
 }  // namespace
 
 // cuttingPlane: the iso-surface of the signed distance to the plane by
@@ -1377,31 +1414,8 @@ void Surfaces::build() {
             if (interpolate) {
                 if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
                 s.interpolate = true;
-                std::vector<label> pointCell(cut.points.size(), -1);
-                label st = 0;
-                for (std::size_t f = 0; f < cut.offsets.size(); ++f) {
-                    for (label q = st; q < cut.offsets[f]; ++q)
-                        pointCell[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])] = cut.cells[f];
-                    st = cut.offsets[f];
-                }
-                for (std::size_t k = 0; k < cut.points.size(); ++k) {
-                    const CellPointInterpolation::Weights w = cellPoint_->weights(cut.points[k], pointCell[k]);
-                    s.cpCell.push_back(w.cell);
-                    for (int i = 0; i < 3; ++i) s.cpP.push_back(w.p[i]);
-                    for (int i = 0; i < 4; ++i) s.cpW.push_back(w.w[i]);
-                }
             }
-            s.faces.assign(cut.cells);
-            label start = 0;
-            for (label end : cut.offsets) {
-                Vec3 c{};
-                for (label q = start; q < end; ++q) c = c + cut.points[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])];
-                s.centres.push_back(c / static_cast<scalar>(end - start));
-                start = end;
-            }
-            s.geomPoints = std::move(cut.points);
-            s.conn = std::move(cut.conn);
-            s.offsets = std::move(cut.offsets);
+            setCut13(s, std::move(cut), cellPoint_.get());
             surfaces_.push_back(std::move(s));
             continue;
         }
@@ -1622,6 +1636,36 @@ void Surfaces::build() {
         }
         if (type == "distanceSurface") {
             buildDistanceSurface(e->keyword(), d);
+            continue;
+        }
+        if (type == "isoSurface" && io::foundationDialect()) {
+            // OpenFOAM 13 sampledSurfaces::isoSurface: cutPolyIsoSurface of
+            // the volPointInterpolation of isoField at every write, as
+            // cutPlane; cellPoint values at the points with interpolate.
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            Surface s;
+            s.name = e->keyword();
+            s.type = type;
+            s.onCells = true;
+            s.iso = true;
+            s.iso13 = true;
+            s.isoField = d.get<std::string>("isoField");
+            if (d.found("isoValues")) {
+                for (double x : d.get<std::vector<double>>("isoValues")) s.isoValues13.push_back(x);
+                if (s.isoValues13.size() != 1)
+                    io::refuse("functionObjects", key + ": isoSurface with " +
+                                                      std::to_string(s.isoValues13.size()) +
+                                                      " isoValues (one value is supported)");
+            } else {
+                s.isoValues13.push_back(d.get<double>("isoValue"));
+            }
+            if (d.found("zone")) s.isoZone13 = d.get<std::string>("zone");
+            s.interpolate = d.getOrDefault<bool>("interpolate", false);
+            if (s.interpolate && scheme != "cellPoint")
+                io::refuse("functionObjects", key + ": isoSurface with interpolationScheme " + scheme +
+                                                  " (cellPoint is supported)");
+            if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            surfaces_.push_back(std::move(s));
             continue;
         }
         if (type == "isoSurface") {
@@ -2663,6 +2707,19 @@ void Surfaces::cutIso(Surface& s) {
         return;
     }
     const PolyMesh& mesh = host_.polyMesh();
+    if (s.iso13) {
+        // OpenFOAM 13: one cutPolyIsoSurface per iso value of the point
+        // values (one value only here).
+        const std::vector<scalar> pv = cellPoint_->pointValues(*f);
+        std::vector<double> alpha(pv.size());
+        for (std::size_t k = 0; k < pv.size(); ++k) alpha[k] = static_cast<double>(pv[k]) - s.isoValues13[0];
+        const std::vector<label>* zone = nullptr;
+        if (!s.isoZone13.empty())
+            for (const auto& z : host_.caseRef().meshExtras().cellZones)
+                if (z.name == s.isoZone13) zone = &z.labels;
+        setCut13(s, cutPlane13(mesh, alpha, zone), cellPoint_.get());
+        return;
+    }
     IsoSurfaceValues v;
     for (scalar x : f->internalToHost()) v.cells.push_back(static_cast<double>(x));
     for (scalar x : f->boundaryToHost()) v.boundary.push_back(static_cast<double>(x));
@@ -3123,8 +3180,10 @@ void Surfaces::write() {
                 }
             }
             if (!parallel::master()) continue;
-            // Scalars, then vectors, each by name (as OpenFOAM v1912).
+            // Scalars, then vectors, each by name (as OpenFOAM v1912;
+            // OpenFOAM 13 keeps the order of the fields list).
             std::vector<VtpArray> arrays = std::move(vtpArrays[i]);
+            const bool listOrder = io::foundationDialect();
             if (!pointMap.empty() && s.interpolate) {
                 // Point values follow their points (inplaceReorder).
                 for (VtpArray& a : arrays) {
@@ -3135,8 +3194,8 @@ void Surfaces::write() {
                     a.values = std::move(v);
                 }
             }
-            std::stable_sort(arrays.begin(), arrays.end(), [](const VtpArray& a, const VtpArray& b) {
-                return a.nc != b.nc ? a.nc < b.nc : a.name < b.name;
+            std::stable_sort(arrays.begin(), arrays.end(), [listOrder](const VtpArray& a, const VtpArray& b) {
+                return a.nc != b.nc ? a.nc < b.nc : !listOrder && a.name < b.name;
             });
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;
             if (s.fmt.kind == Format::Ensight) {

@@ -10,6 +10,14 @@
 # so the cell Courant numbers (0.5 dt sum|phi|/V, here of the mass flux
 # rhoPhi divided by interpolate(rho)) span both blending bounds. The blend
 # moves U by about 0.3 against plain linearUpwind.
+# The case also writes two OpenFOAM 13 surfaces at the start and at the end:
+#   #includeFunc patchSurface(patch="wal.*", fields=(p alpha.water))
+#   #includeFunc isoSurface(isoField=alpha.water, isoValue=0.5, fields=(p))
+# (built-in configurations when no OpenFOAM 13 is installed): the legacy
+# VTK files must match OpenFOAM 13's text, the numbers to 1e-6 of each
+# file's largest value (the surface's points, float digits). isoSurface is
+# OpenFOAM 13's cutPolyIsoSurface of the volPointInterpolation of the iso
+# field; the fields follow the fields list (scalars first).
 # Must-fail control: Co2 0.08 -> 0.09.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -99,6 +107,10 @@ solvers
 PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
 EOF
     } > "$c/system/fvSolution"
+    { header dictionary functions
+      echo '#includeFunc patchSurface(patch="wal.*", fields=(p alpha.water))'
+      echo '#includeFunc isoSurface(isoField=alpha.water, isoValue=0.5, fields=(p))'
+    } > "$c/system/functions"
     { header dictionary setFieldsDict
       cat <<'EOF'
 defaultFieldValues (volScalarFieldValue alpha.water 0);
@@ -129,6 +141,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     rm -rf "${REF:?}"; mkdir -p "$REF"
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    (cd "$WORK/ref" && tar -cf - --sort=name --owner=0 --group=0 --mtime=@0 \
+        $(find postProcessing -path "*/0/*" -o -path "*/$END/*" | grep '\.vtk$' | sort)) | gzip -9 -n > "$REF/surfaces.tar.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -150,6 +164,34 @@ if python3 "$FIELDS" "$WORK/case/$END" "$ref" "$TOL" $NAMES; then
 else
     echo "FAIL cellCoBlended"; fail=1
 fi
+
+# The surfaces.
+pp=$WORK/reference/pp
+rm -rf "${pp:?}"; mkdir -p "$pp"
+tar -xzf "$REF/surfaces.tar.gz" -C "$pp"
+nf=0
+for f in $(cd "$pp" && find postProcessing -type f | sort); do
+    nf=$((nf + 1))
+    if python3 - "$pp/$f" "$WORK/case/$f" <<'PY'
+import re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+try:
+    a, b = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+except OSError:
+    sys.exit(1)
+if num.sub("#", a) != num.sub("#", b):
+    sys.exit(1)
+x = [float(v) for v in num.findall(a)]
+y = [float(v) for v in num.findall(b)]
+m = max([abs(v) for v in x] + [1e-300])
+d = max([abs(p - q) for p, q in zip(x, y)] + [0])
+print("  max |diff| / max |value| = %.3g" % (d / m), end="")
+sys.exit(0 if d <= 1e-6 * m else 1)
+PY
+    then echo "  $f matches OpenFOAM 13"
+    else echo "  $f differs from OpenFOAM 13"; fail=1; fi
+done
+[ "$nf" -ge 4 ] || { echo "only $nf stored surface files"; fail=1; }
 
 setUp "$WORK/control" 0.09
 runVela "$WORK/control"

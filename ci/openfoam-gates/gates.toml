@@ -1425,7 +1425,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationCellCoBlended"
-title = "OpenFOAM 13 cellCoBlended interpolation scheme (incompressibleVoF dam break, Courant-number blend of linearUpwind and upwind) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 cellCoBlended interpolation scheme and patchSurface/isoSurface surfaces (incompressibleVoF dam break) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_cell_co_blended_validation.sh"
 estimate = 1
