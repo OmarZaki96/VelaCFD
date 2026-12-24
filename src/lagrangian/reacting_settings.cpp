@@ -285,7 +285,25 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     } else if (ht != "none") {
         refuse("heatTransferModel", rel + ": heat transfer model " + ht + " (none, RanzMarshall)");
     }
-    if (thermoOnly) return s;
+    if (thermoOnly) {
+        // OpenFOAM 13 (a cloud `type` entry): ThermoParcel::calc sets Cp =
+        // composition().Cp(0, (1), p, T0) after the heat transfer, which
+        // for a solid phase 0 is the carrier's first solid (solids()[0]).
+        if (dict.found("type") && sm.found("compositionModel")) {
+            const std::string cm = sm.get<std::string>("compositionModel");
+            if (cm != "singlePhaseMixture")
+                refuse("compositionModel", rel + ": composition model " + cm + " (singlePhaseMixture)");
+            const std::vector<CompositionPhase> ph = readPhases(sm.subDict("singlePhaseMixtureCoeffs"), rel);
+            ReactingSettings sol;
+            if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, sol, rel);
+            if (ph.empty() || ph[0].type != 2 || sol.solids.empty())
+                refuse("compositionModel", rel +
+                                               ": an OpenFOAM 13 thermoCloud whose first composition phase is "
+                                               "not solid (with carrier solids) is not supported yet");
+            s.thermoCp13 = sol.solids[0].Cp;
+        }
+        return s;
+    }
 
     // Liquids and solids of the carrier thermo.
     if (const io::Dictionary* lq = thermoDict.findDict("liquids")) s.liquids = thermo::readLiquidMixture(*lq);

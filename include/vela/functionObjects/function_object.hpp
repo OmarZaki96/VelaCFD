@@ -111,6 +111,10 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // False when findScalarField's field of that name is one OpenFOAM does
+    // not register (computed on demand): a function object's result of the
+    // same name is then the one other function objects see.
+    virtual bool registersScalarField(const std::string& /*name*/) const { return true; }
     // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
     // or null.
     virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
@@ -122,6 +126,8 @@ public:
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
     // The finite-rate chemistry (reacting solvers with the chemistry on).
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
+    // The specie diffusivity DEff of a multi-component solver (null without).
+    virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
@@ -136,6 +142,9 @@ public:
     // Every time step size the solver sets is replaced by f(time)
     // (setTimeStep).
     virtual void setDeltaTFunction(std::function<double(double)> /*f*/) {}
+    // A function object's adjustTimeStep that may shorten the step the
+    // solver set (after the write-time adjustment): f(deltaT) -> deltaT.
+    virtual void setDeltaTAdjuster(std::function<double(double)> /*f*/) {}
     // The time step of the next step (OpenFOAM's Time::setDeltaT with
     // adjustment to the write times); false where the run cannot change it.
     virtual bool setDeltaT(double /*dt*/) { return false; }
@@ -206,6 +215,13 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
+    // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
+    struct DeviceSymmTensorField {
+        const fv::volVectorField* diag = nullptr;
+        const fv::volVectorField* off = nullptr;
+    };
+    std::map<std::string, DeviceSymmTensorField> functionObjectDeviceSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
@@ -433,7 +449,12 @@ protected:
     // expressions or patch groups). Throws if an entry matches nothing.
     // warnMissing: a name matching no patch is OpenFOAM v2412's
     // polyBoundaryMesh::patchSet warning in the log, not an error.
-    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false) const;
+    // missing: when given, names matching no patch are collected there
+    // (no warning, no error).
+    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false,
+                                     std::vector<std::string>* missing = nullptr) const;
+    // Whether any patch of the mesh is in a group.
+    bool anyPatchGroups() const;
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.

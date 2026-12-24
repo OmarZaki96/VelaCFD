@@ -5,10 +5,10 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -385,7 +385,8 @@ const std::vector<Application> applications = {
     {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
      "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
-     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects "
+     "(-functionObjects), "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
@@ -730,6 +731,20 @@ void printHelp() {
 // select a solver module with `solver`; the Vela application that solves
 // the same equations. Steady modules (ddtSchemes default steadyState) map
 // to the SIMPLE applications.
+// True for an OpenFOAM 13 legacy application's case (laplacianFoam,
+// potentialFoam, ...): its controlDict names no application and no solver,
+// and its FoamFile header has no version entry, which v1912 requires.
+bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) {
+    if (!c.application.empty() || c.dict.findEntry("solver")) return false;
+    std::ifstream in(caseDir + "/system/controlDict");
+    const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::size_t h = s.find("FoamFile");
+    if (h == std::string::npos) return false;
+    const std::size_t open = s.find('{', h), close = s.find('}', h);
+    if (open == std::string::npos || close == std::string::npos || close < open) return false;
+    return s.substr(open, close - open).find("version") == std::string::npos;
+}
+
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -798,10 +813,20 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         try {
             const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
             for (const io::Entry* e : fm.entries())
-                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && !steady &&
-                    type == "heRhoThermo")
-                    return "reactingParcelFoam";
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && type == "heRhoThermo")
+                    return steady ? "simpleReactingParcelFoam" : "reactingParcelFoam";
         } catch (const std::exception&) {
+        }
+        // The single-step combustion models (infinitelyFastChemistry, ...)
+        // with buoyancy (0/p_rgh, OpenFOAM 13's buoyancy::New rule) and
+        // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
+        if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
+            try {
+                const io::Dictionary cp = io::readDictionary(caseDir + "/constant/combustionProperties");
+                const std::string m = cp.getOrDefault<std::string>("combustionModel", "none");
+                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion") return "fireFoam";
+            } catch (const std::exception&) {
+            }
         }
         if (type != "heRhoThermo" || steady) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
@@ -925,12 +950,14 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         if (app.empty()) {
             app = applicationOf(o.caseDir);
-        } else if (app == "dsmcFoam" || app == "dsmcInitialise") {
+        } else if (app == "dsmcFoam" || app == "dsmcInitialise" || app == "mdFoam" || app == "mdEquilibrationFoam") {
             // OpenFOAM 13 keeps these as legacy applications whose
             // controlDicts name no application (v1912's always do).
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
+        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir))) {
+            io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under
@@ -1189,7 +1216,9 @@ int runCase(const apps::Options& o, std::ostream& out) {
                     po.writephi = po.writephi || f == "writephi";
                     po.writePhi = po.writePhi || f == "writePhi";
                     po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
-                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
+                    // (OpenFOAM 13 names it -functionObjects.)
+                    po.withFunctionObjects =
+                        po.withFunctionObjects || f == "withFunctionObjects" || f == "functionObjects";
                 }
                 if (!o.pName.empty()) po.pName = o.pName;
                 if (a.kind == Kind::overPotential)

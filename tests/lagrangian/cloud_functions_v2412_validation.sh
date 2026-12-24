@@ -19,6 +19,9 @@
 # velocities, and the surfaceFieldValue file of an areaAverage over
 # `names (inlet "out.*")`, each number within 1e-10 of the reference
 # (relative; absolute below 1e-14).
+# Also two cloudInfo objects with a v2412 `selection` (all/subset/subtract/
+# ignore on d and |U|; stride/use with an or-test on origId/invert), whose
+# totals are then summed over the chosen parcels.
 # v2412 facts: Re and We of every parcel use the carrier values the
 # evolve's trackingData holds at its end (those of the last parcel moved),
 # not the parcel's own.
@@ -29,6 +32,13 @@
 # data/cloudFunctionsV2412Colliding). The collisions' round-off grows over
 # the ~400 sub-cycles per step, so this case is compared within 1e-7
 # (relative; numbers below 1e-3 compared to 1e-3).
+#
+# The first case also has v2412's patchInteractionFields (resetMode
+# writeTime and none: the parcels' mass and number hitting each boundary
+# face), particleHistogram (the walls' and outlet's hits binned by
+# diameter) and particleZoneInfo (the parcels that moved in cellZone
+# midZone: particles.dat, the decoded zoneParticles.vtp arrays and the
+# state in kinematicCloudOutputProperties).
 #
 # Must-fail control: WeberNumber with sigma 1% larger must FAIL.
 #
@@ -102,7 +112,18 @@ put('system/controlDict', 'dictionary', 'controlDict',
     'functions\n{\n    avgEnds\n    {\n        type surfaceFieldValue;\n        libs (fieldFunctionObjects);\n'
     '        writeControl timeStep;\n        writeInterval 50;\n        log no;\n        writeFields off;\n'
     '        regionType patch;\n        names (inlet "out.*");\n        operation areaAverage;\n'
-    '        fields (U);\n    }\n}\n')
+    '        fields (U);\n    }\n'
+    '    ciSel\n    {\n        type cloudInfo;\n        libs (lagrangianFunctionObjects);\n'
+    '        clouds (kinematicCloud);\n        writeControl timeStep;\n        writeInterval 10;\n'
+    '        selection\n        {\n            all { action all; }\n'
+    '            dRange { action subset; source field; field d; accept (greater 4e-4) and (lessEq 6e-4); }\n'
+    '            slow { action subtract; source field; field U; accept (less 0.8); }\n'
+    '            ign { action ignore; }\n        }\n    }\n'
+    '    ciStride\n    {\n        type cloudInfo;\n        libs (lagrangianFunctionObjects);\n'
+    '        clouds (kinematicCloud);\n        writeControl timeStep;\n        writeInterval 10;\n'
+    '        selection\n        {\n            s { action add; source stride; stride 3; }\n'
+    '            o { action use; source field; field origId; accept (greater 4) or (less 2); }\n'
+    '            inv { action invert; }\n        }\n    }\n}\n')
 put('system/fvSchemes', 'dictionary', 'fvSchemes',
     'ddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\n'
     'laplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\n'
@@ -153,12 +174,25 @@ subModels
 }
 cloudFunctions
 {
-''' + ('' if colliding else '    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }\n') + '''    Re1 { type ReynoldsNumber; }
+''' + ('' if colliding else '    particlePostProcessing1 { type particlePostProcessing; maxStoredParcels 20; patches (outlet walls); }\n'
+       '    interactions1 { type patchInteractionFields; resetMode writeTime; }\n'
+       '    interactions2 { type patchInteractionFields; }\n'
+       '    histogram1 { type particleHistogram; patches (walls outlet); nBins 4; min 0.0004; max 0.0006; maxStoredParcels 15; }\n'
+       '    zone1 { type particleZoneInfo; cellZone midZone; writer vtk; }\n') + '''    Re1 { type ReynoldsNumber; }
     We1 { type WeberNumber; sigma ''' + sigma + '''; }
 }
 ''')
 PY
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $1"; exit 1; }
+    # cellZone midZone (particleZoneInfo): the cells with 0.03 < x < 0.09.
+    python3 - "$1" <<'PY'
+import sys
+cells = [i + 20 * (j + 6 * k) for k in range(3) for j in range(6) for i in range(20) if 3 <= i < 9]
+open(sys.argv[1] + '/constant/polyMesh/cellZones', 'w').write(
+    'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       regIOobject;\n'
+    '    location    "constant/polyMesh";\n    object      cellZones;\n}\n\n1\n(\nmidZone\n{\n    type cellZone;\n'
+    f'cellLabels List<label> {len(cells)}({" ".join(map(str, cells))});\n}}\n)\n')
+PY
 }
 
 # extract <case> <out>: the compared files.
@@ -172,6 +206,37 @@ extract() {
         cp "$f" "$o/post_${t}_$(basename "$f")"
     done
     cp "$c/postProcessing/avgEnds/0/surfaceFieldValue.dat" "$o/surfaceFieldValue.dat"
+    for f in ciSel ciStride; do
+        cp "$c/postProcessing/$f/0/kinematicCloud.dat" "$o/cloudInfo_$f.dat"
+    done
+    for f in "$c"/postProcessing/lagrangian/kinematicCloud/histogram1/*/*.dat; do
+        [ -f "$f" ] || continue
+        t=$(basename "$(dirname "$f")")
+        cp "$f" "$o/histogram_${t}_$(basename "$f")"
+    done
+    for t in 0.1 0.2 0.3; do
+        f=$c/postProcessing/lagrangian/kinematicCloud/zone1/$t
+        [ -f "$f/particles.dat" ] && cp "$f/particles.dat" "$o/zone_${t}_particles.dat"
+        # zoneParticles.vtp: its arrays decoded (binary base64, UInt64 header).
+        [ -f "$f/zoneParticles.vtp" ] && python3 - "$f/zoneParticles.vtp" "$o/zone_${t}_vtp" <<'PY'
+import base64, re, struct, sys
+out = []
+for m in re.finditer(r"<DataArray type='(\w+)' Name='(\w+)'[^>]*>\s*(\S*)\s*</DataArray>", open(sys.argv[1]).read()):
+    raw = base64.b64decode(m.group(3))
+    n = struct.unpack('<Q', raw[:8])[0]
+    fmt = {'Float32': 'f', 'Int32': 'i'}[m.group(1)]
+    vals = struct.unpack('<%d%s' % (n // 4, fmt), raw[8:8 + n])
+    out.append(m.group(2) + ' ' + ' '.join(repr(v) for v in vals))
+open(sys.argv[2], 'w').write('\n'.join(out) + '\n')
+PY
+        f=$c/$t/uniform/lagrangian/kinematicCloud/kinematicCloudOutputProperties
+        if [ -f "$f" ] && grep -q '^cloudFunctionObject' "$f"; then
+            sed -n '/^cloudFunctionObject/,$p' "$f" > "$o/zone_${t}_properties"
+        fi
+        for f in "$c/$t"/kinematicCloud:interactions*; do
+            [ -f "$f" ] && cp "$f" "$o/$(basename "$f" | tr ':' '_')_$t"
+        done
+    done
     for t in 0.1 0.2; do
         for f in Re We U; do cp "$c/$t/lagrangian/kinematicCloud/$f" "$o/${f}_$t"; done
     done
@@ -191,7 +256,10 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
         ok = False
         continue
     a, b = open(os.path.join(ref, f)).read(), open(os.path.join(got, f)).read()
-    if f[0] in 'RWU':  # parcel fields: the list's values (headers differ)
+    if f.startswith('kinematicCloud_'):  # interaction fields: from the dimensions on
+        # (v2412 ends a long list with ")" and ";" on separate lines)
+        a, b = a[a.index('dimensions'):].replace(');', ') ;'), b[b.index('dimensions'):].replace(');', ') ;')
+    elif f[0] in 'RWU':  # parcel fields: the list's values (headers differ)
         a, b = a.split('* //', 1)[-1], b.split('* //', 1)[-1]
         a, b = a[a.index('('):], b[b.index('('):]
     if re.sub(num, 'N', a).split() != re.sub(num, 'N', b).split():

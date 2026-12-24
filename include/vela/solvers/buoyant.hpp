@@ -17,6 +17,23 @@
 
 namespace vela::solvers {
 
+class BuoyantSolver;
+class ExternalCoupled;
+// OpenFOAM 13 externalTemperature walls of a single-region fluid case: the
+// mixed coefficients from the fluid's kappaEff, set before each energy
+// equation as in a region of foamMultiRun (cht_multi_region.cpp).
+class FoundationExternalTemperatures {
+public:
+    explicit FoundationExternalTemperatures(BuoyantSolver& fluid);
+    ~FoundationExternalTemperatures();
+    bool empty() const;
+    void update(double time);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
@@ -104,6 +121,17 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
+    // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
+    // values themselves (one per commsDir and file), before the energy
+    // equation once per time step.
+    std::vector<std::unique_ptr<ExternalCoupled>> conditionCouplings_;
+    long long lastConditionCoupling_ = -1;
+    void setupConditionCouplings();
+
+public:
+    // The wall heat flux alphaEff snGrad(he) on patch patchi.
+    void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
 
 public:  // (it holds an extended device lambda, which nvcc refuses in a protected member)
     // OpenFOAM 13 waveSurfacePressure's zeta (its patch values from the

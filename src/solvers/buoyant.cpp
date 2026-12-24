@@ -21,6 +21,8 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/external_coupled.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
 
@@ -58,13 +60,37 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM 13 externalTemperature is accepted on a single-region fluid
+// while its fields are read (the solver sets the coefficients).
+const std::string& allowSingleRegionExternalTemperature(const std::string& caseDir, const std::string& region) {
+    fv::setSingleRegionExternalTemperatureActive(region.empty() && io::foundationDialect());
+    return caseDir;
+}
+}  // namespace
+
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
     // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
     // single-region mesh, no reactions).
-    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset, false,
+    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm, true, region, !overset,
+                         movingMesh, false, overset, false,
                          algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting, reacting),
       reacting_(reacting) {
+    fv::setSingleRegionExternalTemperatureActive(false);
+    if (region.empty() && io::foundationDialect()) {
+        externalTemperatures_ = std::make_unique<FoundationExternalTemperatures>(*this);
+        if (externalTemperatures_->empty()) externalTemperatures_.reset();
+        setupConditionCouplings();
+        if (externalTemperatures_ || !conditionCouplings_.empty())
+            setBeforeEnergy([this] {
+                if (externalTemperatures_) externalTemperatures_->update(time_->value());
+                if (!conditionCouplings_.empty() && time_->timeIndex() != lastConditionCoupling_) {
+                    lastConditionCoupling_ = time_->timeIndex();
+                    for (auto& c : conditionCouplings_) c->performCoupling(time_->timeIndex());
+                }
+            });
+    }
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_) {
@@ -176,6 +202,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
 }
 
 BuoyantSolver::~BuoyantSolver() {
+    for (auto& c : conditionCouplings_) c->end();
     if (qrRegistered_) ctx_->registry().remove("qr");
     if (zeta_) ctx_->registry().remove("zeta");
 }
@@ -197,6 +224,77 @@ void BuoyantSolver::addWriteData(std::vector<io::FieldData>& data) const {
     if (zeta_)
         data.push_back(zetaFromFile_ ? toFieldData(*zeta_, zetaData_)
                                      : toFieldData(*zeta_, dimensions(0, 1, 0), "calculated"));
+}
+
+namespace {
+void wallHeatFluxKernel(const fv::FvView v, label start, label b0, label n, int mode, const scalar* heI,
+                        const scalar* heB, const scalar* rv, const scalar* rg, const scalar* vf,
+                        const scalar* alphaEffB, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = b0 + k;
+            const scalar hc = heI[v.m.owner[f]];
+            const scalar dc = v.m.deltaCoeffs[f];
+            const scalar sg = mode == 1   ? vf[k] * (rv[k] - hc) * dc + (1 - vf[k]) * rg[k]
+                              : mode == 2 ? rg[k]
+                                          : (heB[b] - hc) * dc;
+            out[k] = alphaEffB[b] * sg;
+        });
+}
+}  // namespace
+
+void BuoyantSolver::wallHeatFlux(label patchi, std::vector<scalar>& q) const {
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(patchi)];
+    const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+    Array<scalar> out(p.size);
+    const fv::PatchField<scalar>& hp = thermo_->he().patchField(patchi);
+    const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&hp);
+    using K = fv::MixedPatchField<scalar>::Kind;
+    const int mode = !mp ? 0 : mp->kind() == K::mixed ? 1 : mp->kind() == K::fixedGradient ? 2 : 0;
+    wallHeatFluxKernel(ctx_->view(), p.start, p.start - ctx_->nInternalFaces(), p.size, mode,
+                       thermo_->he().internal().data(), thermo_->he().boundary().data(),
+                       mode ? mp->refValue().data() : nullptr, mode ? mp->refGrad().data() : nullptr,
+                       mode ? mp->valueFraction().data() : nullptr, alphaEff.boundary().data(), out.data());
+    q = out.toHost();
+}
+
+void BuoyantSolver::setupConditionCouplings() {
+    fv::volScalarField& T = thermo_->T();
+    struct Key {
+        std::string comms, file;
+        bool init = false, log = false;
+        std::vector<label> patches;
+    };
+    std::vector<Key> keys;
+    for (label pi = 0; pi < static_cast<label>(ctx_->patches().size()); ++pi) {
+        const auto* ep = dynamic_cast<const fv::ExternalCoupledMixedPatchField*>(&T.patchField(pi));
+        if (!ep || !ep->temperature() || ep->commsDir().empty()) continue;
+        auto it = std::find_if(keys.begin(), keys.end(),
+                               [&](const Key& k) { return k.comms == ep->commsDir() && k.file == ep->file(); });
+        if (it == keys.end()) {
+            keys.push_back({ep->commsDir(), ep->file(), ep->initByExternal(), ep->logExchange(), {}});
+            it = keys.end() - 1;
+        }
+        it->patches.push_back(pi);
+    }
+    for (const Key& k : keys) {
+        ExternalCoupled::RegionAccess a;
+        a.name = "region0";
+        a.ctx = ctx_.get();
+        a.polyMeshDir = case_.meshDir();
+        a.owner = this;
+        a.field = [](void* owner, const std::string& n) -> fv::volScalarField* {
+            auto* s = static_cast<BuoyantSolver*>(owner);
+            return n == s->thermo().T().name() ? &s->thermo().T() : nullptr;
+        };
+        a.heatFlux = [](void* owner, label patchi, std::vector<scalar>& q) {
+            static_cast<BuoyantSolver*>(owner)->wallHeatFlux(patchi, q);
+        };
+        conditionCouplings_.push_back(std::make_unique<ExternalCoupled>(case_, k.comms, k.file, k.init, k.log, T.name(),
+                                                                        k.patches, a, log_,
+                                                                        std::max(1, case_.control().writePrecision)));
+    }
 }
 
 void CompressibleSolver::pRghFromP() {

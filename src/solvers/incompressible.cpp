@@ -113,6 +113,13 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
         dtFunctionIndex_ = index_;
         dt_ = dtFunction_(t_);
     }
+    if (dtAdjuster_ && adjustToWrite) {
+        const double newDt = dtAdjuster_(dt_);
+        if (index_ != dtAdjusterIndex_ && newDt < dt_) {
+            dtAdjusterIndex_ = index_;
+            dt_ = newDt;
+        }
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -304,9 +311,15 @@ public:
     const fv::surfaceScalarField* findSurfaceField(const std::string& name) const override {
         return s().findExtraSurfaceField(name);
     }
+    bool registersScalarField(const std::string& name) const override {
+        if (s().hasPressure() && name == s().p_->name()) return true;
+        if (s().findExtraScalarField(name)) return true;
+        return s().turbulence_->registersField(name);
+    }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
@@ -318,6 +331,7 @@ public:
     }
     std::string filmRegionName() const override { return s().filmRegionName(); }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    void setDeltaTAdjuster(std::function<double(double)> f) override { s().time_->setDeltaTAdjuster(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;
@@ -1729,6 +1743,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                                             : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
+        // localEuler: the face reciprocal time step interpolate(rDeltaT).
+        const fv::volScalarField* lts =
+            ddtU.kind == fv::DdtScheme::Kind::localEuler ? ctx.registry().scalarField("rDeltaT") : nullptr;
+        const scalar* lri = lts ? lts->internal().data() : nullptr;
+        const scalar* lrb = lts ? lts->boundary().data() : nullptr;
         // Faces of patches where U fixes the value, and cyclicAMI faces,
         // get no correction.
         const Array<scalar> fixMask = ddtCorrBoundaryMask();
@@ -1806,7 +1825,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 }
                 scalar rf = faceValue(v.m, ri, rb, f);
                 if (skr) rf += skr[f];
-                ph[f] += rf * coeff * rDt * phiCorr;
+                const scalar rDtf = lri ? faceValue(v.m, lri, lrb, f) : rDt;
+                ph[f] += rf * coeff * rDtf * phiCorr;
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);

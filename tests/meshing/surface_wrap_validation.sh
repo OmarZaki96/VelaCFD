@@ -65,8 +65,10 @@ awk -v r="$res" 'BEGIN {
     bad = 0
     if (v["edges"] != 0) bad = 1
     if (v["volume"] < 1.596 * 0.99 || v["volume"] > 1.596 * 1.01) bad = 1
+    # The sheet loses up to 5%: its rims, where the two sides held
+    # minThickness apart fold back on each other, are smoothed round.
     split("boxA 5.84 boxB 0.96 holed 3.8425 sheet 2", e, " ")
-    for (i = 1; i < 8; i += 2) { x = v[e[i]] / e[i + 1]; if (x < 0.98 || x > 1.02) bad = 1 }
+    for (i = 1; i < 8; i += 2) { x = v[e[i]] / e[i + 1]; lo = e[i] == "sheet" ? 0.95 : 0.98; if (x < lo || x > 1.02) bad = 1 }
     exit bad }' && ok "closed, volume and areas" || bad "closed, volume or areas off"
 dmax=$(sed -n 's/.*input: max \([^ ]*\) .*/\1/p' "$d/log")
 awk -v x="$dmax" 'BEGIN { exit !(x < 0.024) }' && ok "within 0.6 cube of the input (max $dmax)" || bad "max distance $dmax"

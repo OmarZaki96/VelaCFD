@@ -819,6 +819,10 @@ public:
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
+    // OpenFOAM 13's Cpv(): the cells' Cpv as of the last correct() (the
+    // Foundation thermo stores Cp_ and Cv_ there); empty outside the
+    // Foundation dialect, where Cpv follows the current mass fractions.
+    const Array<scalar>& storedCpv() const { return storedCpv_; }
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
@@ -874,6 +878,7 @@ private:
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
     bool unscaledAlphat_ = false;
+    Array<scalar> storedCpv_;
     // Multi-component mixtures: mass fractions, their file data, the
     // species properties and the device arrays of the Y value pointers.
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;

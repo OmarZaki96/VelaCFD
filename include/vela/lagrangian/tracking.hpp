@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <limits>
+
 // Barycentric particle tracking on the tetrahedral decomposition of a
 // polyhedral mesh, as OpenFOAM v1912's particle class (written from its
 // documented algorithm):
@@ -81,6 +83,10 @@ struct TrackMeshView {
     // move-collide sub-cycles of a colliding cloud) the tets move over the
     // part [spanStart, spanStart + spanScale] of the mesh motion.
     scalar spanStart = 0, spanScale = 1;
+    // OpenFOAM v2412 trackToStationaryTri: no negative-space displacement
+    // factor, muH = 1/detA unless detA <= 0, and a tet face is hit only
+    // where Tx1 < -detA*SMALL (v1912: any normal negative Tx1).
+    bool v2412Hits = false;
     // OpenFOAM 13 (tracking::toStationaryTri): no negative-space factor,
     // displacement components below |det A| machine epsilon are not hits,
     // and a degenerate tet only advances the step fraction.
@@ -221,7 +227,7 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     const Vec3 bd = A_d - A_b;
     const scalar detA = dotOF(ab, crossOF(ac, ad));
     const Vec3 Ta = crossOF(bd, bc), Tb = crossOF(ac, ad), Tc = crossOF(ad, ab), Td = crossOF(ab, ac);
-    const scalar fac = m.of13 || detA >= 0 ? scalar(1) : kNegativeSpaceDisplacementFactor;
+    const scalar fac = (detA >= 0 || m.v2412Hits || m.of13) ? scalar(1) : kNegativeSpaceDisplacementFactor;
     const Vec3 fx1 = fac * x1;
     Bary Tx1;
     Tx1.a = dotOF(fx1, Ta);
@@ -232,13 +238,15 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     constexpr scalar kVSmall13 = std::numeric_limits<scalar>::min();
     constexpr scalar kVGreat13 = std::numeric_limits<scalar>::max() / 10;
     constexpr scalar kSmall13 = std::numeric_limits<scalar>::epsilon();
-    scalar muH = m.of13                               ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
-                 : (std::isnormal(detA) && detA <= 0) ? kTrackVGreat
-                                                      : scalar(1) / detA;
+    scalar muH = m.of13        ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
+                 : m.v2412Hits ? (detA <= 0 ? kTrackVGreat : scalar(1) / detA)
+                               : ((std::isnormal(detA) && detA <= 0) ? kTrackVGreat : scalar(1) / detA);
+    const scalar hitTol = -detA * kTrackSmall;
     for (int i = 0; i < 4; ++i) {
         const scalar t = Tx1[i];
-        const bool hit =
-            m.of13 ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13 : std::isnormal(t) && t < 0;
+        const bool hit = m.of13        ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13
+                         : m.v2412Hits ? t < hitTol
+                                       : std::isnormal(t) && t < 0;
         if (hit) {
             const scalar mu = -y0[i] / t;
             if (0 <= mu && mu < muH) {
@@ -661,6 +669,48 @@ VELA_HD inline void locateInCell(const TrackMeshView& m, TrackState& s, const Ve
     s.face = -1;
     track(m, s, sT, 0, ok);
     if (ok) track(m, s, sN, 0, ok);
+}
+
+// OpenFOAM v2412 particle::locate (a particle constructed from a position
+// and its cell): every tet of the cell in turn (the cell's faces, then the
+// face's tet points 1..n-2) is tracked from the cell centre exactly by the
+// displacement position - centre + (VSMALL, VSMALL, VSMALL); the first tet
+// whose trackToTri ends inside it holds the particle. If none does (the
+// position lies slightly outside the cell) the particle is tracked from the
+// centre through the tet that got the furthest. v1912 tracked from almost
+// the centre of the first tet instead, which can leave the particle on a tet
+// face (its first step after injection is then a near-zero one).
+VELA_HD inline void locateV2412(const TrackMeshView& m, TrackState& s, const Vec3& pos, label cell, bool& ok) {
+    const scalar vsmall = std::numeric_limits<scalar>::digits > 30 ? scalar(1e-300) : scalar(1e-37);
+    const Vec3 c = m.cellCentres[cell];
+    const Vec3 disp{pos.x - c.x + vsmall, pos.y - c.y + vsmall, pos.z - c.z + vsmall};
+    scalar minF = std::numeric_limits<scalar>::max();
+    label minFace = -1, minPt = -1;
+    for (label k = m.cellOffsets[cell]; k < m.cellOffsets[cell + 1]; ++k) {
+        const label f = m.cellFaces[k];
+        const label nf = m.faceOffsets[f + 1] - m.faceOffsets[f];
+        for (label t = 1; t < nf - 1; ++t) {
+            s.cell = cell;
+            s.y = Bary{1, 0, 0, 0};
+            s.tetFace = f;
+            s.tetPt = t;
+            s.face = -1;
+            int tetTri = -1;
+            const scalar fr = trackToTri(m, s, disp, 0, tetTri, ok);
+            if (tetTri == -1) return;
+            if (fr < minF) {
+                minF = fr;
+                minFace = f;
+                minPt = t;
+            }
+        }
+    }
+    s.cell = cell;
+    s.y = Bary{1, 0, 0, 0};
+    s.tetFace = minFace;
+    s.tetPt = minPt;
+    s.face = -1;
+    track(m, s, disp, 0, ok);
 }
 
 // particle::hitCyclicAMIPatch (no transform): the particle moves to the

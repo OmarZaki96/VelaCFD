@@ -42,6 +42,22 @@ private:
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
+// Preconditioned bi-conjugate gradients (asymmetric matrices), as
+// OpenFOAM PBiCG: the transposed system's residual and direction alongside
+// (A^T, the preconditioner's transpose). Matrices with cyclic or processor
+// interfaces (no transposed product here) run PBiCGStab.
+class PBiCG final : public LinearSolver {
+public:
+    explicit PBiCG(SolverControls c);
+    ~PBiCG() override;
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+
+private:
+    std::unique_ptr<Preconditioner> precon_;
+    std::unique_ptr<PBiCGStab> coupled_;
+    Array<scalar> rA_, rT_, wA_, wT_, pA_, pT_;
+};
+
 // OpenFOAM's coupled PBiCCCG (LduMatrix<vector, scalar, scalar>): the
 // components of a vector equation, which share one matrix, solved as one
 // system by preconditioned bi-conjugate gradients. The step lengths are

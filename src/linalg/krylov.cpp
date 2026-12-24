@@ -1500,6 +1500,71 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
 
 namespace vela::linalg {
 
+// ---------------------------------------------------------- PBiCG
+
+PBiCG::PBiCG(SolverControls c) : LinearSolver(std::move(c)) {}
+PBiCG::~PBiCG() = default;
+
+SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    if (A.addressing().hasInterfaces()) {
+        if (!coupled_) coupled_ = std::make_unique<PBiCGStab>(controls_);
+        return coupled_->solve(A, x, b);
+    }
+    const label n = A.nCells();
+    SolverPerformance perf;
+    perf.solverName = controls_.preconditioner + "PBiCG";
+    for (Array<scalar>* a : {&rA_, &rT_, &wA_, &wT_, &pA_, &pT_}) ensureSize(*a, n);
+    Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(), pT = pT_.span();
+    // A x, A^T x; rA = b - A x, rT = b - A^T x
+    A.Amul(wA, cspan(x));
+    A.Tmul(wT, cspan(x));
+    copy(rA, b);
+    axpy(rA, -1, cspan(wA));
+    copy(rT, b);
+    axpy(rT, -1, cspan(wT));
+    const scalar nf = normFactor(A, cspan(x), b, cspan(wA), pA);
+    scalar r0 = sumMag(cspan(rA));
+    globalSumInPlace(&r0);
+    perf.initialResidual = perf.finalResidual = r0 / nf;
+    if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
+        if (!precon_) precon_ = makePreconditioner(controls_, A);
+        precon_->update(A);
+        scalar wArT = scalar(1e20);
+        do {
+            const scalar wArTold = wArT;
+            precon_->precondition(wA, cspan(rA));
+            precon_->preconditionT(wT, cspan(rT));
+            wArT = gdot(cspan(wA), cspan(rT));
+            if (perf.nIterations == 0) {
+                copy(pA, cspan(wA));
+                copy(pT, cspan(wT));
+            } else {
+                const scalar beta = wArT / wArTold;
+                xpby(pA, cspan(wA), beta);
+                xpby(pT, cspan(wT), beta);
+            }
+            A.Amul(wA, cspan(pA));
+            A.Tmul(wT, cspan(pT));
+            const scalar wApT = gdot(cspan(wA), cspan(pT));
+            if (std::abs(wApT) / nf < detail::vSmall) {
+                perf.singular = true;
+                break;
+            }
+            const scalar alpha = wArT / wApT;
+            axpy(x, alpha, cspan(pA));
+            axpy(rA, -alpha, cspan(wA));
+            axpy(rT, -alpha, cspan(wT));
+            scalar r = sumMag(cspan(rA));
+            globalSumInPlace(&r);
+            perf.finalResidual = r / nf;
+        } while (
+            (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
+    }
+    perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perf;
+}
+
 SolverPerformance PBiCCCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     return solveCoupled(A, {x}, {b}).at(0);
 }

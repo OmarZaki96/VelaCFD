@@ -1,0 +1,1 @@
+- OpenFOAM 13 `streamlines` function object (`#includeFunc streamlinesLine`): tracks from a line of seeds, forward, backward or both, written as OpenFOAM 13's VTK tracks (identical to OpenFOAM 13 on two warped test meshes, gate `streamlinesOF13`).
