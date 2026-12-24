@@ -592,6 +592,25 @@ void testNaturalDIC() {
     CHECK(solveAndCheck(*q, c, false, perf) < 1e-6);
     CHECK(perf.converged);
     unsetenv("VELA_NATURAL_DIC");
+    // smoothSolver Gauss-Seidel sweeps in natural order (same switch).
+    for (const char* sm : {"symGaussSeidel", "GaussSeidel"}) {
+        label gs[2] = {0, 0};
+        for (int natural = 0; natural < 2; ++natural) {
+            if (natural) setenv("VELA_NATURAL_DIC", "1", 1);
+            SolverControls g;
+            g.solver = "smoothSolver";
+            g.smoother = sm;
+            g.tolerance = 1e-8;
+            g.maxIter = 5000;
+            SolverPerformance gp;
+            CHECK(solveAndCheck(*q, g, false, gp) < 1e-4);
+            CHECK(gp.converged);
+            gs[natural] = gp.nIterations;
+            unsetenv("VELA_NATURAL_DIC");
+        }
+        std::printf("  smoothSolver %s sweeps: multicolour %ld, natural %ld\n", sm, long(gs[0]), long(gs[1]));
+        CHECK(gs[1] < gs[0]);
+    }
 #endif
 }
 
