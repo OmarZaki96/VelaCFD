@@ -4704,9 +4704,17 @@ OpenFOAM's decomposed snappyHexMesh balances the load and meshes each
 processor, which gives a slightly different mesh (v2412 gap_detection:
 11653 points in parallel, 11650 serially). It is identical to OpenFOAM's
 serial route (reconstructParMesh -constant, snappyHexMesh -overwrite,
-decomposePar -force): v2412 gap_detection and motorBike give the same
-processor meshes. Refused with `-parallel`: no `-overwrite`, collated
-processor data.
+decomposePar -force): v2412 gap_detection, insidePoints,
+motorBike_leakDetection, motorBike and sphere_gapClosure give the same
+processor meshes. Without `-overwrite` each mesh written in a time
+directory is decomposed into the processors' time directories. With
+`-fileHandler collated` (processors<n>/) the processors are read as v2412
+reads them and written back in v2412's collated form. As in OpenFOAM's
+decomposed run, each processor also writes the serial mesh's zone files and
+its part of `surfaceIndex`, and the processor addressing
+(`*ProcAddressing`) stays as the decomposition wrote it (v2412's
+`redistributePar -reconstruct` depends on that).
+`vela reconstructParMesh` reads v2412 collated processor data.
 
 topoSet, checkMesh and patchSummary accept `-parallel` by running the
 serial utility on each rank's processor mesh (the files they write are

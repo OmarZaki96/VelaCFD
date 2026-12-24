@@ -5,3 +5,7 @@
   `patchSummary` accept `-parallel` per processor mesh. The v2412
   tutorials that run snappyHexMesh in parallel (motorBike, gap_detection,
   ...) now run with Vela's utilities. Gate `snappyHexMeshParallel`.
+- `vela snappyHexMesh -parallel` also works without `-overwrite` and with
+  `-fileHandler collated`, and `vela reconstructParMesh` reads v2412
+  collated processor data (v2412 sphere_gapClosure runs through its
+  collated Allrun).

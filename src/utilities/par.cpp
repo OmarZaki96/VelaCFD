@@ -2126,6 +2126,9 @@ void collateProcessors(const fs::path& root, int nProcs) {
 
 }  // namespace
 
+// (snappyHexMesh -parallel: its processor meshes written v2412-collated.)
+void collateProcessors2412(const fs::path& root, int nProcs) { collateProcessors(root, nProcs); }
+
 int runDecomposePar(const std::vector<std::string>& argv) {
     // -fileHandler (taken off the arguments by vela's main): collated in a
     // v2412 case is v2412's own form (the uncollated decomposition, then

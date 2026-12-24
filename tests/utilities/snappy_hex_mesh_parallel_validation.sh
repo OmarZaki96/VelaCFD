@@ -13,9 +13,10 @@
 # meshes each processor and gives a slightly different mesh.) Synthetic
 # case: a 1.6 m box (12 cells a side) around a searchableSphere "ball"
 # refined to level 2, castellated and snapped, 4 processors (hierarchical
-# 2 2 1). topoSet -parallel (a boxToCell cellSet) runs once per rank, as
+# 2 2 1), also with -fileHandler collated (processors4/, compared block by
+# block). topoSet -parallel (a boxToCell cellSet) runs once per rank, as
 # mpirun would start it; each processor's set must hold exactly the
-# processor cells of the serial set (cellProcAddressing). checkMesh and
+# processor cells of the serial set (the serial route's cellProcAddressing). checkMesh and
 # patchSummary must run. Must-fail control: the ball's radius 0.43 instead
 # of 0.42 must FAIL the mesh comparison.
 #
@@ -110,6 +111,9 @@ sameMeshes() {  # case a, case b -> 0 when every processor mesh file matches
     for ((p = 0; p < NP; p++)); do
         for f in "$1/processor$p/constant/polyMesh"/* "$1/processor$p/0"/*; do
             [ -f "$f" ] || continue
+            # (The processor addressing stays the decomposition's, as
+            # OpenFOAM's decomposed snappyHexMesh leaves it.)
+            case $f in *ProcAddressing) continue ;; esac
             local g=${f/#$1/$2}
             if ! cmp -s <(sed -n '/^FoamFile/,$p' "$f") <(sed -n '/^FoamFile/,$p' "$g" 2> /dev/null); then
                 echo "  ${f#"$1"/} differs"
@@ -120,6 +124,21 @@ sameMeshes() {  # case a, case b -> 0 when every processor mesh file matches
     return $r
 }
 
+sameCollated() {  # case a, case b -> 0 when every collated mesh file matches
+    local r=0 f n=processors$NP
+    for f in "$1/$n/constant/polyMesh"/*; do
+        [ -f "$f" ] || continue
+        case $f in *ProcAddressing) continue ;; esac
+        local g=${f/#$1/$2}
+        if ! cmp -s <(sed -n '/^\/\/ processor0/,$p' "$f") <(sed -n '/^\/\/ processor0/,$p' "$g" 2> /dev/null); then
+            echo "  ${f#"$1"/} differs"
+            r=1
+        fi
+    done
+    [ -d "$1/$n" ] || r=1
+    return $r
+}
+
 fail=0
 make_case "$WORK/serial" 0.42
 serialRoute "$WORK/serial"
@@ -127,6 +146,20 @@ make_case "$WORK/parallel" 0.42
 parallelRoute "$WORK/parallel"
 if sameMeshes "$WORK/serial" "$WORK/parallel"; then echo "PASS snappyHexMesh -parallel = serial route"; else
     echo "FAIL snappyHexMesh -parallel"
+    fail=1
+fi
+
+echo "== -fileHandler collated (processors$NP/)"
+make_case "$WORK/serialC" 0.42
+(cd "$WORK/serialC" && rm -rf processor* && "$VELA" decomposePar -fileHandler collated > log.dpC 2>&1 &&
+    "$VELA" reconstructParMesh -constant -fileHandler collated > log.rpm 2>&1 &&
+    "$VELA" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -rf "processors$NP" &&
+    "$VELA" decomposePar -fileHandler collated > log.dp2 2>&1)
+make_case "$WORK/parallelC" 0.42
+(cd "$WORK/parallelC" && rm -rf processor* && "$VELA" decomposePar -fileHandler collated > log.dpC 2>&1 &&
+    "$VELA" snappyHexMesh -parallel -overwrite -fileHandler collated > log.snappyHexMesh 2>&1)
+if sameCollated "$WORK/serialC" "$WORK/parallelC"; then echo "PASS snappyHexMesh -parallel collated = serial route"; else
+    echo "FAIL snappyHexMesh -parallel collated"
     fail=1
 fi
 
@@ -156,7 +189,8 @@ serial, par, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
 want = set(labels(serial + '/constant/polyMesh/sets/c0'))
 got = set()
 for p in range(n):
-    addr = labels(f'{par}/processor{p}/constant/polyMesh/cellProcAddressing')
+    # (the serial route's addressing: the processor meshes are the same)
+    addr = labels(f'{serial}/processor{p}/constant/polyMesh/cellProcAddressing')
     got |= {addr[c] for c in labels(f'{par}/processor{p}/constant/polyMesh/sets/c0')}
 print(f'  serial set {len(want)} cells, processor sets {len(got)} cells')
 sys.exit(0 if want == got and want else 1)

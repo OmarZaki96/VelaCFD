@@ -4544,6 +4544,13 @@ namespace {
 // the serial one: OpenFOAM's decomposed snappyHexMesh balances and meshes
 // each processor and gives a (slightly) different mesh. Only the first
 // rank of an MPI launch does the work; the others return at once.
+// (par.cpp: v2412 -fileHandler collated output of processor directories.)
+}  // namespace
+void collateProcessors2412(const fs::path& root, int nProcs);
+int uncollateProcessors(const fs::path& root, const char* tool);
+void removeUncollated();
+namespace {
+
 int runSnappyParallelSerial(const std::vector<std::string>& argv) {
     if (launcherRank() != 0) return 0;
     std::string caseDir = ".", decompDict;
@@ -4570,9 +4577,26 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
     // (OpenFOAM 13 overwrites unless -noOverwrite.)
     if (io::isFoundationCase(root.string()) && std::find(argv.begin(), argv.end(), "-noOverwrite") == argv.end())
         overwrite = true;
-    if (io::fileHandler::hasCollated(root.string())) io::refuse(kTool, "-parallel with collated processor data");
+    // Collated processor data (processors<n>/, -fileHandler collated) is
+    // read through each processor's view and written back collated.
+    io::fileHandler::Settings& fh = io::fileHandler::settings();
+    const bool collatedIn = io::fileHandler::hasCollated(root.string());
+    const bool collatedOut = collatedIn || fh.kind == io::fileHandler::Kind::collated;
+    if (collatedOut && io::esiBannerVersion(root.string()) < 2412)
+        io::refuse(kTool, "-parallel with collated processor data outside a v2412 case");
+    // (The inner merge, mesh and decomposition are uncollated.)
+    const io::fileHandler::Kind kind0 = fh.kind;
+    fh.kind = io::fileHandler::Kind::uncollated;
+    struct RestoreKind {
+        io::fileHandler::Settings& f;
+        io::fileHandler::Kind k;
+        ~RestoreKind() { f.kind = k; }
+    } restoreKind{fh, kind0};
     label nProcs = 0;
-    while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (collatedIn)
+        nProcs = uncollateProcessors(root, kTool);  // (v2412's reading; removed below)
+    else
+        while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
     if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
     // The scratch cases: the case's system and constant without its mesh.
     const fs::path work = root / ".velaSnappyParallel";
@@ -4591,6 +4615,7 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         fs::copy(root / pn / "constant" / "polyMesh", merged / pn / "constant" / "polyMesh",
                  fs::copy_options::recursive);
     }
+    if (collatedIn) removeUncollated();
     // The decomposed mesh, merged quietly.
     {
         std::ostringstream quiet;
@@ -4674,17 +4699,69 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         if (nNew != nProcs)
             throw std::runtime_error("-parallel: the decomposeParDict gives " + std::to_string(nNew) +
                                      " processors, the case has " + std::to_string(nProcs));
+        // Each processor of OpenFOAM's decomposed run also writes the
+        // zone files the serial mesh has (decomposePar leaves out empty
+        // ones) and its part of surfaceIndex.
+        {
+            const io::WriteOptions wo = io::readControlDict(root.string()).writeOptions();
+            const bool hasSurfaceIndex = fs::exists(meshSrc / "surfaceIndex");
+            const std::vector<label> surfaceIndex =
+                hasSurfaceIndex ? io::readSetLabels((meshSrc / "surfaceIndex").string()) : std::vector<label>{};
+            for (label p = 0; p < nProcs; ++p) {
+                const fs::path pm = sp / ("processor" + std::to_string(p)) / "constant" / "polyMesh";
+                for (const char* z : {"cellZones", "faceZones", "pointZones"})
+                    if (fs::exists(meshSrc / z) && !fs::exists(pm / z)) fs::copy_file(meshSrc / z, pm / z);
+                if (hasSurfaceIndex) {
+                    const std::vector<label> addr = io::readSetLabels((pm / "faceProcAddressing").string());
+                    std::vector<label> v(addr.size());
+                    for (std::size_t f = 0; f < addr.size(); ++f)
+                        v[f] = surfaceIndex[static_cast<std::size_t>(std::abs(addr[f]) - 1)];
+                    writeLabelList(pm / "surfaceIndex", "labelList", "constant/polyMesh", "surfaceIndex", v, wo);
+                }
+            }
+        }
+        // Staged as the processors' files, then moved (or collated) in.
+        const fs::path stage = work / ("stage" + std::to_string(k));
+        // OpenFOAM's decomposed snappyHexMesh writes no processor
+        // addressing: the files the decomposition wrote stay (and
+        // redistributePar -reconstruct relies on them), so the new ones
+        // are left out and the old mesh is removed around them.
+        const auto isAddressing = [](const fs::path& f) {
+            const std::string n = f.filename().string();
+            return n.size() > 14 && n.compare(n.size() - 14, 14, "ProcAddressing") == 0;
+        };
+        const auto clearMesh = [&](const fs::path& dir) {
+            if (!fs::is_directory(dir)) return;
+            for (const auto& e : fs::directory_iterator(dir))
+                if (!isAddressing(e.path())) fs::remove_all(e.path());
+        };
         for (label p = 0; p < nProcs; ++p) {
             const std::string pn = "processor" + std::to_string(p);
-            fs::remove_all(root / pn / instance / "polyMesh");
-            fs::create_directories(root / pn / instance);
-            fs::copy(sp / pn / "constant" / "polyMesh", root / pn / instance / "polyMesh", fs::copy_options::recursive);
+            fs::create_directories(stage / pn / instance);
+            fs::copy(sp / pn / "constant" / "polyMesh", stage / pn / instance / "polyMesh",
+                     fs::copy_options::recursive);
+            for (const auto& e : fs::directory_iterator(stage / pn / instance / "polyMesh"))
+                if (isAddressing(e.path())) fs::remove(e.path());
             for (const std::string& t : fieldTimes)
                 if (fs::is_directory(sp / pn / t)) {
-                    fs::create_directories(root / pn / t);
-                    fs::copy(sp / pn / t, root / pn / t,
+                    fs::create_directories(stage / pn / t);
+                    fs::copy(sp / pn / t, stage / pn / t,
                              fs::copy_options::recursive | fs::copy_options::overwrite_existing);
                 }
+        }
+        if (collatedOut) {
+            clearMesh(root / ("processors" + std::to_string(nProcs)) / instance / "polyMesh");
+            // (v2412's decomposedBlockData form, as decomposePar writes it.)
+            collateProcessors2412(stage, static_cast<int>(nProcs));
+            const std::string group = "processors" + std::to_string(nProcs);
+            fs::create_directories(root / group);
+            fs::copy(stage / group, root / group, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+        } else {
+            for (label p = 0; p < nProcs; ++p) {
+                const std::string pn = "processor" + std::to_string(p);
+                clearMesh(root / pn / instance / "polyMesh");
+                fs::copy(stage / pn, root / pn, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+            }
         }
     }
     fs::remove_all(work);
