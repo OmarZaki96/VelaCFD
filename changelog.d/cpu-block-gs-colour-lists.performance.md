@@ -1,0 +1,1 @@
+- CPU builds: GAMG's block-local Gauss-Seidel on the coarse levels visits each cell once per sweep (cells grouped by block and colour once per level) instead of scanning the block once per colour. Same arithmetic, identical results; one-core pimpleFoam pitzDaily (49k cells) 11.3 s to 9.8 s for 30 steps.

@@ -23,6 +23,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -1219,6 +1220,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
                 });
         }
+        // OpenFOAM v2412 keeps this flux in interFoam's alphaPhiUn (the
+        // phase form of scalarTransport convects with it).
+        if (typeid(*this) == typeid(InterSolver) && !io::foundationDialect() && io::v2412Dialect()) {
+            if (!alphaPhiUnV2412_) alphaPhiUnV2412_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhiUn");
+            alphaPhiUnV2412_->values() = alphaPhiUn.values().clone();
+        }
 
         if (MULESCorr_) {
             fv::surfaceScalarField corr(ctx, "alphaPhiCorr");
@@ -1356,6 +1363,13 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         rhoPhiFromAlphaFlux(eulerMomentum ? phiCN : phi);
     }
     logPhaseFraction();
+}
+
+const fv::surfaceScalarField* InterSolver::findExtraSurfaceField(const std::string& name) const {
+    if (name == "rhoPhi") return rhoPhi_.get();
+    if (name == "alphaPhiUn") return alphaPhiUnV2412_.get();
+    if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase1_) return alphaPhi10_.get();
+    return nullptr;
 }
 
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,

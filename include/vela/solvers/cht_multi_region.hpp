@@ -57,6 +57,8 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
+    void intersectCoupling(Region& r, Coupling& c);
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
@@ -103,6 +105,8 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    void moveRegions(bool finalIter);
+    bool movingRegions_ = false;      // OpenFOAM 13: some region has a mover
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;

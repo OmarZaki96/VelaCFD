@@ -110,5 +110,11 @@ With more than one file, regions are named `<file stem>_<region>`.
   and no finer cubes in narrow places.
 - Internal walls (baffles) are not kept as separate parts: a sheet is
   wrapped as a thin solid.
+- A wrap bends sharply wherever a part is only a few wrap cubes across,
+  so prism layers that stop at `featureAngle` 60 miss much of it (47% of
+  the wall faces of a motorBike wrapped at 2 cm). With
+  `layerControls { featureAngle 75; convexFeatureAngle 120; }` in
+  `polyHexcoreMeshDict` the layers fan round outward corners and cover
+  69%.
 - The closest-point search is the slow step (most of the time on
   motorBike); it runs on one core.

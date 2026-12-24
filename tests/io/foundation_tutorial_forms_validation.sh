@@ -16,10 +16,16 @@
 #   mrf   incompressibleFluid in a 2-D annulus with an MRF zone from
 #         constant/zonesGenerator (cylinder) and an `MRFnoSlip` rotor, 4 steps;
 #   srf   the annulus with `cellZone all` and an `MRFFreestreamVelocity` /
-#         `freestreamPressure` outer boundary (rotor2DSRF form), 4 steps.
+#         `freestreamPressure` outer boundary (rotor2DSRF form), 4 steps;
+#   mrfSteady the mrf annulus steady (steadyState ddt) with the PIMPLE loop
+#         of 2 outer and 2 pressure correctors (OpenFOAM 13 runs PIMPLE, not
+#         SIMPLE, simpleRushtonMRF form) and fixedFluxExtrapolatedPressure
+#         walls: HbyA keeps its extrapolated value on the MRFnoSlip rotor, so
+#         the relative flux there (phiHbyA - Omega x r . Sf, which OpenFOAM
+#         13 does not zero) sets the pressure gradient, 3 iterations.
 # Laminar, tight linear solvers, stored OpenFOAM 13 blockMesh points.
 # Must-fail controls: theta0 60 -> 61 (tank, basin), heave 1 mm -> 2 mm
-# (tank6dof), omega 20 -> 20.2 (mrf, srf).
+# (tank6dof), omega 20 -> 20.2 (mrf, srf, mrfSteady).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -38,12 +44,13 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 # The basin's air next to the interface amplifies round-off over 6 steps
 # (7e-9 in U; the theta0 control moves U by 5e-4).
 tol() { if [ "$1" = basin ]; then echo "${VELA_TUTORIAL_FORMS_TOL:-1e-7}"; else echo "${VELA_TUTORIAL_FORMS_TOL:-1e-9}"; fi; }
-CASES=${VELA_TUTORIAL_FORMS_CASES:-tank tank6dof basin mrf srf}
+CASES=${VELA_TUTORIAL_FORMS_CASES:-tank tank6dof basin mrf srf mrfSteady}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
-endTime() { case $1 in mrf|srf) echo 0.004 ;; tank|tank6dof) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
-names() { [ "$1" = mrf ] || [ "$1" = srf ] && echo "U p phi" || echo "U p_rgh p alpha.water phi"; }
+endTime() { case $1 in mrf|srf) echo 0.004 ;; mrfSteady) echo 3 ;; tank|tank6dof) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
+isMrf() { [ "$1" = mrf ] || [ "$1" = srf ] || [ "$1" = mrfSteady ]; }
+names() { isMrf "$1" && echo "U p phi" || echo "U p_rgh p alpha.water phi"; }
 
 header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
@@ -281,9 +288,32 @@ setUpSrf() {  # dir omega
         'stator { type freestreamPressure; freestreamValue uniform 0; }'
 }
 
+setUpMrfSteady() {  # dir omega
+    local c=$1
+    setUpMrf "$c" "$2"
+    controlDict "$c" incompressibleFluid 1 "$(endTime mrfSteady)"
+    sed -i 's/default Euler;/default steadyState;/' "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF2'
+solvers
+{
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+}
+PIMPLE { momentumPredictor yes; nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+relaxationFactors { fields { p 0.3; } equations { U 0.7; } }
+EOF2
+    } > "$c/system/fvSolution"
+    # (A fixed stator pressure: the rotor's extrapolated HbyA leaves a net
+    # boundary flux that adjustPhi cannot remove from a closed domain.)
+    field "$c/0/p" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0' 'rotor { type fixedFluxExtrapolatedPressure; }' \
+        'stator { type fixedValue; value uniform 0; }'
+}
+
 setUp() {  # dir case control
     rm -rf "$1"; mkdir -p "$1/0" "$1/constant" "$1/system"
     if [ "$2" = mrf ]; then setUpMrf "$1" "${3:-20}"
+    elif [ "$2" = mrfSteady ]; then setUpMrfSteady "$1" "${3:-20}"
     elif [ "$2" = srf ]; then setUpSrf "$1" "${3:-20}"; else setUpTank "$1" "${3:-60}" "$2"; fi
 }
 
@@ -320,7 +350,7 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    if [ "$k" = mrf ] || [ "$k" = srf ]; then ctl=20.2; else ctl=61; fi  # tank6dof: heave 2 mm
+    if isMrf "$k"; then ctl=20.2; else ctl=61; fi  # tank6dof: heave 2 mm
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2046

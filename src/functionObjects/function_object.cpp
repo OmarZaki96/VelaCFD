@@ -43,7 +43,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::timeStep;
     } else if (control == "writeTime" || control == "outputTime") {
         kind_ = Kind::writeTime;
-    } else if (control == "runTime" || control == "adjustableRunTime") {
+    } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
@@ -54,8 +54,9 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
     } else if (control == "none") {
         kind_ = Kind::none;
     } else {
-        throw std::runtime_error(dict.path() + ": unknown " + prefix + "Control " + control +
-                                 " (timeStep, writeTime, runTime, adjustableRunTime, clockTime, cpuTime, onEnd, none)");
+        throw std::runtime_error(
+            dict.path() + ": unknown " + prefix + "Control " + control +
+            " (timeStep, writeTime, runTime, adjustableRunTime, adjustable, clockTime, cpuTime, onEnd, none)");
     }
 }
 
@@ -167,7 +168,11 @@ void DatFile::columnsUnpadded(const std::vector<std::string>& names) {
     os_ << "\n";
 }
 
-void DatFile::time(const std::string& timeName) { os_ << padded(timeName, static_cast<std::size_t>(width())); }
+void DatFile::time(const std::string& timeName) {
+    // postProcess -constant: OpenFOAM's time column holds the time value,
+    // 0 for constant/.
+    os_ << padded(timeName == "constant" ? std::string("0") : timeName, static_cast<std::size_t>(width()));
+}
 
 std::string DatFile::fmt(double v) const {
     char buf[64];
@@ -218,7 +223,14 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
     }
 }
 
-std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing) const {
+bool FunctionObject::anyPatchGroups() const {
+    for (const auto& pi : host_.caseRef().meshExtras().patches)
+        if (!pi.groups.empty()) return true;
+    return false;
+}
+
+std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names, bool warnMissing,
+                                                 std::vector<std::string>* missing) const {
     const auto& patches = host_.context().patches();
     const auto& info = host_.caseRef().meshExtras().patches;
     bool anyGroups = false;
@@ -238,6 +250,10 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
                 sel[i] = true;
                 any = true;
             }
+        }
+        if (!any && missing) {
+            missing->push_back(isRegex ? "\"" + n + "\"" : n);
+            continue;
         }
         if (!any && warnMissing) {
             host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
@@ -355,8 +371,9 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
-    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
+    if (it != host_.functionObjectScalars.end() && !host_.registersScalarField(name)) return it->second;
+    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     if (it != host_.functionObjectScalars.end()) return it->second;
     return host_.context().registry().scalarField(name);  // readFields
 }
@@ -578,6 +595,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -620,6 +638,12 @@ void FunctionObjectList::writeState() const {
         false);
 }
 
+double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {
+    double r = 1e300;
+    for (const auto& it : items_) r = std::min(r, it->fo->maxDeltaT(t, co, dt));
+    return r;
+}
+
 void FunctionObjectList::end() {
     for (auto& it : items_) {
         if (it->executeControl.onEnd()) it->fo->execute();
@@ -658,6 +682,7 @@ void FunctionObjectList::releaseMesh() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectSymmTensors.clear();
+    host_.functionObjectDeviceSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
@@ -679,14 +704,18 @@ std::vector<std::string> availableTypes() {
                                   "mapFields",
                                   "PecletNo",
                                   "Q",
+                                  "Qdot (OpenFOAM 13)",
                                   "XiReactionRate",
                                   "abort",
                                   "add",
                                   "adjustTimeStepToChemistry",
+                                  "age (OpenFOAM 13)",
+                                  "bXiProgress (OpenFOAM 13)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
                                   "columnAverage",
+                                  "comfort (OpenFOAM 13)",
                                   "components",
                                   "continuityError",
                                   "dataCloud",
@@ -707,6 +736,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "fluidMaxDeltaT",
                                   "filmFlux",
                                   "fluxSummary",
                                   "flowType",
@@ -714,6 +744,7 @@ std::vector<std::string> availableTypes() {
                                   "forces",
                                   "grad",
                                   "heatTransferCoeff",
+                                  "multiphaseInterHtcModel",
                                   "histogram",
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
@@ -722,6 +753,9 @@ std::vector<std::string> availableTypes() {
                                   "LagrangianDistribution",
                                   "cloudSurfaceDistribution",
                                   "lambVector",
+                                  "layerAverage (OpenFOAM 13)",
+                                  "cutLayerAverage (OpenFOAM 13)",
+                                  "power (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
                                   "mag",
@@ -731,6 +765,7 @@ std::vector<std::string> availableTypes() {
                                   "momentumError",
                                   "exprField",
                                   "multiFieldValue",
+                                  "multiply (OpenFOAM 13)",
                                   "nearWallFields",
                                   "particleDistribution",
                                   "pointHistory",
@@ -754,11 +789,16 @@ std::vector<std::string> availableTypes() {
                                   "graphFunctionObject",
                                   "setFlow",
                                   "setTimeStep",
+                                  "setTimeStepFaRegion",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "solverInfo",
+                                  "specieAdvectiveFlux (OpenFOAM 13)",
+                                  "specieDiffusiveFlux (OpenFOAM 13)",
+                                  "specieFlux (OpenFOAM 13)",
                                   "stabilityBlendingFactor",
                                   "streamLine",
+                                  "streamlines (OpenFOAM 13)",
                                   "streamFunction",
                                   "subtract",
                                   "surfaceDistance",
@@ -768,9 +808,13 @@ std::vector<std::string> availableTypes() {
                                   "syncObjects",
                                   "systemCall",
                                   "thermoCoupleProbes",
+                                  "time (OpenFOAM 13)",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
+                                  "tr (OpenFOAM 13)",
+                                  "reconstruct (OpenFOAM 13)",
                                   "turbulenceFields",
+                                  "uniform (OpenFOAM 13)",
                                   "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
@@ -810,6 +854,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "setTimeStepFaRegion") return std::make_unique<SetTimeStepFaRegion>(host, name, dict);
+    if (type == "fluidMaxDeltaT") return std::make_unique<FluidMaxDeltaT>(host, name, dict);
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
@@ -822,12 +868,27 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
+    if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
     if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
     if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
+    if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
+    if (type == "layerAverage") return std::make_unique<LayerAverage13>(host, name, dict);
+    if (type == "cutLayerAverage") return std::make_unique<CutLayerAverage13>(host, name, dict);
+    if (type == "power") return std::make_unique<Power13>(host, name, dict);
+    if (type == "uniform")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);
+    if (type == "tr") return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::tr);
+    if (type == "reconstruct" && io::foundationDialect())
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::reconstruct);
+    if (type == "multiply")
+        return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
+    if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
+        return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
     if (type == "coded") return std::make_unique<CodedFunctionObject>(host, name, dict);
@@ -858,6 +919,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "filmFlux") return std::make_unique<FilmFlux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
+    if (type == "time") return std::make_unique<TimeInfo>(host, name, dict, true);
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
@@ -868,6 +930,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
+    if (type == "age") return std::make_unique<Age>(host, name, dict);
+    if (type == "comfort") return std::make_unique<Comfort>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
@@ -880,6 +944,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "streamlines" && io::foundationDialect()) return std::make_unique<StreamlinesOF13>(host, name, dict);
+    if (type == "interfaceHeight" && io::foundationDialect())
+        return std::make_unique<InterfaceHeightOF13>(host, name, dict);
     if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
     if (type == "sets") {
         if (io::foundationDialect()) return std::make_unique<SetsOF13>(host, name, dict);

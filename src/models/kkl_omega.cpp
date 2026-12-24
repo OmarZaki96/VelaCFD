@@ -26,7 +26,7 @@
 namespace vela::models {
 
 using detail::coeff;
-using detail::kRootVSmall;
+
 using detail::maxS;
 using detail::minS;
 using detail::readModelField;
@@ -46,7 +46,7 @@ VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, scalar kt, scalar kl, 
     KkPoint p;
     const scalar lambdaT = std::sqrt(kt) / (omega + c.omegaMin);
     const scalar lambdaEff = minS(c.Clambda * y, lambdaT);
-    const scalar fw = std::pow(lambdaEff / (lambdaT + kRootVSmall), scalar(2.0 / 3.0));
+    const scalar fw = std::pow(lambdaEff / (lambdaT + c.rootVSmall), scalar(2.0 / 3.0));
     const Tensor W = scalar(0.5) * (g - transpose(g));
     const scalar Omega = std::sqrt(scalar(2.0)) * std::sqrt(magSqr(W));
     const scalar S2 = scalar(2.0) * magSqr(dev(symm(g)));
@@ -59,7 +59,7 @@ VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, scalar kt, scalar kl, 
     const scalar nuts = fv * fINT * Cmu * std::sqrt(ktS) * lambdaEff;
     const scalar ktL = kt - ktS;
     const scalar ReOmega = sqr(y) * Omega / nu;
-    const scalar fTaul = scalar(1) - std::exp(-c.CtauL * ktL / sqr(lambdaEff * Omega + kRootVSmall));
+    const scalar fTaul = scalar(1) - std::exp(-c.CtauL * ktL / sqr(lambdaEff * Omega + c.rootVSmall));
     const scalar BetaTS = scalar(1) - std::exp(-sqr(maxS(ReOmega - c.CtsCrit, scalar(0))) / c.Ats);
     const scalar nutl = minS(c.C11 * fTaul * Omega * sqr(lambdaEff) * std::sqrt(ktL) * lambdaEff / nu +
                                  c.C12 * BetaTS * ReOmega * sqr(y) * Omega,
@@ -68,10 +68,10 @@ VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, scalar kt, scalar kl, 
     p.alphaT = fv * c.CmuStd * std::sqrt(ktS) * lambdaEff;
     p.Pkt = nuts * S2;
     p.Pkl = nutl * S2;
-    const scalar phiBP = minS(maxS(kt / nu / (Omega + kRootVSmall) - c.CbpCrit, scalar(0)), scalar(50));
-    const scalar Rbp = c.CR * (scalar(1.0) - std::exp(-phiBP / c.Abp)) * omega / (fw + kRootVSmall);
+    const scalar phiBP = minS(maxS(kt / nu / (Omega + c.rootVSmall) - c.CbpCrit, scalar(0)), scalar(50));
+    const scalar Rbp = c.CR * (scalar(1.0) - std::exp(-phiBP / c.Abp)) * omega / (fw + c.rootVSmall);
     const scalar fNatCrit = scalar(1.0) - std::exp(-c.Cnc * std::sqrt(kl) * y / nu);
-    const scalar phiNAT = maxS(ReOmega - c.CnatCrit / (fNatCrit + kRootVSmall), scalar(0));
+    const scalar phiNAT = maxS(ReOmega - c.CnatCrit / (fNatCrit + c.rootVSmall), scalar(0));
     const scalar Rnat = c.CrNat * (scalar(1.0) - std::exp(-phiNAT / c.Anat)) * Omega;
     p.R = Rbp + Rnat;
     p.fw = fw;
@@ -194,9 +194,9 @@ void KkLOmega::modelTerms(const fv::volTensorField& gradU, fv::volScalarField& a
             pkl[i] = p.Pkl;
             r[i] = p.R;
             su[i] = c.Cw1 * p.Pkt * omega / (kt + c.kMin);
-            susp[i] = (scalar(1.0) - c.CwR / (p.fw + kRootVSmall)) * kl * p.R / (kt + c.kMin);
+            susp[i] = (scalar(1.0) - c.CwR / (p.fw + c.rootVSmall)) * kl * p.R / (kt + c.kMin);
             sp[i] = c.Cw2 * sqr(p.fw) * omega;
-            const scalar x = p.lambdaEff / (p.lambdaT + kRootVSmall);
+            const scalar x = p.lambdaEff / (p.lambdaT + c.rootVSmall);
             const scalar fOmega = scalar(1) - std::exp(scalar(-0.41) * sqr(sqr(x)));
             ow[i] = c.Cw3 * fOmega * p.alphaT * sqr(p.fw) * std::sqrt(kt) / (y * (y * y));
         });

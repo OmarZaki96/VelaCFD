@@ -36,6 +36,12 @@ namespace fsys = std::filesystem;
 // in file order and the fields written and read.
 struct ExternalCoupled::Group {
     std::string dir;  // <commsDir>/<regions>/<group>
+    // The data files' name without extension (OpenFOAM 13's `file`); the
+    // field's name when empty.
+    std::string stem;
+    std::string path(const std::string& field, const char* ext) const {
+        return dir + "/" + (stem.empty() ? field : stem) + ext;
+    }
     std::vector<std::pair<int, label>> patches;
     std::vector<std::string> writeFields, readFields;
 };
@@ -174,6 +180,29 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
     log_ << "\n";
 }
 
+ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& commsDir, const std::string& file,
+                                 bool initByExternal, bool logOn, const std::string& field,
+                                 const std::vector<label>& patches, const RegionAccess& region, std::ostream& log,
+                                 int precision)
+    : log_(log), name_("externalCoupledTemperature"), logOn_(logOn), precision_(precision), regions_({region}) {
+    foundation_ = true;
+    commsDir_ = commsDir;
+    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+        const std::size_t i = commsDir_.find(var);
+        if (i != std::string::npos) commsDir_.replace(i, std::string(var).size(), c.dir());
+    }
+    commsDir_ = fsys::absolute(commsDir_).lexically_normal().string();
+    initByExternal_ = initByExternal;
+    auto g = std::make_unique<Group>();
+    g->dir = commsDir_;
+    g->stem = file;
+    g->readFields = g->writeFields = {field};
+    for (label pi : patches) g->patches.emplace_back(0, pi);
+    if (!region.heatFlux)
+        io::refuse("externalCoupledTemperature", "the wall heat flux of this solver is not available");
+    groups_.push_back(std::move(g));
+}
+
 ExternalCoupled::~ExternalCoupled() = default;
 
 std::string ExternalCoupled::lockFile() const { return commsDir_ + "/OpenFOAM.lock"; }
@@ -252,7 +281,7 @@ void ExternalCoupled::removeFiles(const char* ext, const char* who) {
         const auto& fields = std::string(ext) == ".out" ? g->writeFields : g->readFields;
         for (const std::string& f : fields) {
             std::error_code ec;
-            fsys::remove(g->dir + "/" + f + ext, ec);
+            fsys::remove(g->path(f, ext), ec);
         }
     }
 }
@@ -265,7 +294,7 @@ void ExternalCoupled::removeFiles(const char* ext, const char* who) {
 void ExternalCoupled::writeData() {
     for (const auto& g : groups_) {
         for (const std::string& fn : g->writeFields) {
-            const std::string file = g->dir + "/" + fn + ".out";
+            const std::string file = g->path(fn, ".out");
             log_ << "externalCoupled: writing data to \"" << file << "\"\n";
             std::ostringstream all;
             bool headerDone = false;
@@ -275,7 +304,10 @@ void ExternalCoupled::writeData() {
                 fv::VolField<scalar>& f = *r.field(r.owner, fn);
                 const fv::PatchField<scalar>& pf = f.patchField(pi);
                 const fv::ExternalCoupledMixedPatchField* ep = externalPatch(pf);
-                if (ep && !headerDone) {
+                if (ep && !headerDone && foundation_) {
+                    out << "# Values: magSf value qDot htc\n";
+                    headerDone = true;
+                } else if (ep && !headerDone) {
                     out << (ep->temperature() ? (ep->fluidOutput() ? "# Values: area Tfluid qDot htc"
                                                                    : "# Values: area Twall qDot htc")
                                               : "# Values: value snGrad refValue refGrad valueFraction")
@@ -329,7 +361,8 @@ void ExternalCoupled::writeData() {
                         const scalar dT = std::abs(Tw - Tf);
                         const scalar htc = dT > scalar(1e-3) ? (q[k] >= 0 ? q[k] : -q[k]) / dT : scalar(0);
                         out << fmtNum(magSf[k], precision_) << ' ' << fmtNum(ep->fluidOutput() ? Tf : Tw, precision_)
-                            << ' ' << fmtNum(q[k], precision_) << ' ' << fmtNum(htc, precision_) << '\n';
+                            << ' ' << fmtNum(q[k], precision_) << ' ' << fmtNum(htc, precision_)
+                            << (foundation_ ? " \n" : "\n");
                     }
                     flush();
                     continue;
@@ -373,7 +406,7 @@ void ExternalCoupled::writeData() {
 void ExternalCoupled::readData() {
     for (const auto& g : groups_) {
         for (const std::string& fn : g->readFields) {
-            const std::string file = g->dir + "/" + fn + ".in";
+            const std::string file = g->path(fn, ".in");
             log_ << "externalCoupled: reading data from \"" << file << "\"\n";
             std::ifstream in(file);
             if (!in) throw std::runtime_error("externalCoupled: cannot read " + file);
@@ -562,8 +595,15 @@ void ExternalCoupled::execute(label timeIndex) {
 }
 
 void ExternalCoupled::performCoupling(label timeIndex) {
-    if (!initialised_) writeGeometry();
-    if (initByExternal_ && !initialised_) {
+    // (OpenFOAM 13's createExternalCoupledPatchGeometry writes the geometry
+    // of the condition-driven form beforehand.)
+    if (!initialised_ && !foundation_) writeGeometry();
+    if (foundation_ && initByExternal_ && !initialised_) {
+        // OpenFOAM 13: the external program's first values, without
+        // removing the lock first.
+        waitForLock();
+        readData();
+    } else if (initByExternal_ && !initialised_) {
         // The external program provides the first values (OpenFOAM removes
         // the lock file and waits for it first here too).
         removeLock();
@@ -580,6 +620,10 @@ void ExternalCoupled::performCoupling(label timeIndex) {
 }
 
 void ExternalCoupled::end() {
+    if (foundation_) {
+        removeLock();
+        return;
+    }
     removeFiles(".out", "master");
     removeFiles(".in", "slave");
     if (parallel::master()) std::ofstream(lockFile()) << "status=done\n";

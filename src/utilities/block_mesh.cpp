@@ -2575,10 +2575,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     cv = std::make_unique<Curve>(makeArcOrigin(verts[static_cast<std::size_t>(a)],
                                                                verts[static_cast<std::size_t>(b)], o, true, rMult,
                                                                c.where));
+                } else if (kind == "arc" && !c.peek().isPunct('(')) {
+                    // "arc a b <angle> (axis)": OpenFOAM 13's form (older
+                    // versions have none), also when a legacy-application
+                    // case does not mark the dialect.
+                    const double deg = c.number();
+                    cv = std::make_unique<Curve>(makeArcAngle13(verts[static_cast<std::size_t>(a)],
+                                                                verts[static_cast<std::size_t>(b)], deg, c.vec(),
+                                                                c.where));
                 } else if (kind == "arc") {
-                    if (!c.peek().isPunct('('))
-                        io::refuse("blockMesh", "arc " + std::to_string(a) + " " + std::to_string(b) +
-                                                    ": only the three-point and origin forms are supported");
                     const Vec3 m = c.vec();
                     cv = std::make_unique<Curve>(g_esi2412
                                                      ? makeArcMid2412(verts[static_cast<std::size_t>(a)],

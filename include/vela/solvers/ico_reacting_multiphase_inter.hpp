@@ -89,6 +89,8 @@ public:
     // from T.oldTime() and returns the source V sum(dmdtNet (L - dCp Tstd))
     // of the temperature equation's right-hand side, per cell.
     Array<scalar> heatTransfer();
+    // kappa + Cp mut/Prt on the boundary faces (kappaMethod fluidThermo).
+    Array<scalar> boundaryKappaEff() const;
     // Lee's mass transfer rate of model m (cells and boundary faces).
     void leeRate(std::size_t m, Array<scalar>& cells, Array<scalar>& boundary) const;
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;

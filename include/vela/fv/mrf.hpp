@@ -67,6 +67,11 @@ private:
     OptionsHost host_;
     io::Dictionary dict_;
     std::vector<std::unique_ptr<Zone>> zones_;
+    // OpenFOAM 13 (MRFZone::makeRelative): the rotating walls' boundary
+    // flux is made relative like any other (phi - Omega x r . Sf); v1912
+    // zeroes it. They agree for a flux of U; they differ for phiHbyA where
+    // HbyA is extrapolated (fixedFluxExtrapolatedPressure).
+    bool subtractOnWalls_ = false;
 };
 
 // The MRF zones of the running solver (the last constructed list that has

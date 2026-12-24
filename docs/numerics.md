@@ -31,7 +31,20 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
 
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
-  `cellLimited leastSquares <k>`. `leastSquares` has OpenFOAM v1912's
+  `cellLimited leastSquares <k>`.
+  `iterativeGauss <interp> <n>` (OpenFOAM v2412) is Gauss linear (whatever
+  the named interpolation) followed by n passes that add, on internal faces,
+  the skew correction vector (Cf - C_P minus its part along d) dotted with
+  the linear face value of the last gradient. `faceLimited <grad> <k>` and
+  `faceMDLimited <grad> <k>` (v2412) bound each face by its two cell values
+  (and fixed-value boundary faces by the patch value), widened by
+  (1/k - 1)(max - min): faceLimited scales each cell gradient by the
+  smallest ratio over its faces (for vectors on gradf = (Cf - C).grad, with
+  OpenFOAM's owner-side-only widening), faceMDLimited moves it face by face
+  as cellMDLimited does. These three refuse meshes with cyclic or processor
+  patches. `Gauss pointLinear` places each face's fan point, as OpenFOAM
+  does, with the weight of the face numbered like the owner cell.
+  `leastSquares` has OpenFOAM v1912's
   weights: |Sf|/|d|^2 times 1 - w (owner) or w (neighbour) on internal
   faces, |Sf|/|d|^2 with the patch-normal delta n (n.(Cf - C)) on boundary
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
@@ -62,6 +75,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   `<field>BlendingFactor` that a `stabilityBlendingFactor` function object
   makes (`result UBlendingFactor` for U); without that field the run stops,
   as in v1912.
+  `cellCoBlended <Co1> <scheme1> <Co2> <scheme2>` (OpenFOAM 13) blends
+  them with f = 1 - clamp((Co_f - Co1)/(Co2 - Co1), 0, 1), where Co_f is
+  the linear face interpolate of the cell Courant number
+  0.5 deltaT sum|phi|/V. A mass flux such as rhoPhi is divided by
+  interpolate(rho) first.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
@@ -505,6 +523,27 @@ a GPU, but only for these solves. Solves that converge are unchanged (the
 cost is one copy of the initial guess). `VELA_DIC_SEQUENTIAL_FALLBACK=0`
 turns the fallback off. Coupled solves and GAMG are not affected.
 
+### Diverging Gauss-Seidel solves
+
+`smoothSolver` with `GaussSeidel` or `symGaussSeidel` sweeps in colour
+order too. On a matrix that is not diagonally dominant (convection at
+Courant numbers above 1) colour-order sweeps can diverge where OpenFOAM's
+natural order converges: on the `rhoPimpleFoam` RAS cavity refined to 80x80
+cells at `deltaT 0.0025`, `Ux` at step 29 grew without bound in 1000 sweeps,
+and the run stopped on an unphysical temperature, while OpenFOAM's solve
+took a few sweeps. So a Gauss-Seidel solve whose residual grows to 1000
+times its initial one (it stops there), or that reaches `maxIter` above
+its initial one, is solved again from the same initial guess with
+`PBiCGStab` and `DILU` (parallel on a GPU, with the stalled-DILU fallback
+above) and the same tolerances; only if that diverges too, in natural cell
+order (one thread, slow on a GPU). The solver entry keeps the replacement
+for the rest of the run, with one `approximated` notice. On the 80x80
+cavity `PBiCGStab`/`DILU` ends as close to OpenFOAM as natural order does.
+Solves that converge, or end at `maxIter` with a smaller residual than they
+started with (as OpenFOAM's own sometimes do), are unchanged.
+`VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
+`gaussSeidelFallback`.
+
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)
 
 `preconditioner sequentialDILU;` (and `sequentialDIC`) can also be set in
@@ -698,7 +737,12 @@ These change iteration counts slightly but not the converged solution:
    less than 5%. Smaller or looser systems, asymmetric ones, and any setting
    the entry gives itself keep OpenFOAM's iteration path, so such cases
    give the same bits as `solverSelection exact`. A switch is reported as
-   a notice. The default is `auto`; `solverSelection exact;` (or
+   a notice. CPU builds never switch `krylovAcceleration` on by
+   themselves (`VELA_AUTO_KRYLOV_MIN_CELLS` or the entry still can): on 4
+   CPU threads plain GAMG was as fast or faster on every case measured,
+   1.66x on turbulentFlatPlate (210k cells, aspect ratio 20k, relTol
+   0.01), 1.40x on simpleFoam motorBike (354k), 1.30x on pimpleFoam
+   pitzDaily (12k) and 1.10x at 196k, with the same residuals. The default is `auto`; `solverSelection exact;` (or
    `VELA_SOLVER_SELECTION=exact`) keeps OpenFOAM's iteration path on every
    system. The OpenFOAM validation gates pin `exact` and the
    `solverSelection` gate checks that `auto` converges to OpenFOAM's

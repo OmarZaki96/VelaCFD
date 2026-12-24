@@ -1,0 +1,16 @@
+Time = 61CAD
+Time = 62CAD
+Time = 63CAD
+Time = 64CAD
+Time = 64.5CAD
+Time = 65CAD
+Time = 65.5CAD
+Time = 66CAD
+Time = 66.5CAD
+Time = 67CAD
+Time = 67.5CAD
+Time = 68CAD
+Time = 68.5CAD
+Time = 69CAD
+Time = 69.5CAD
+Time = 70CAD

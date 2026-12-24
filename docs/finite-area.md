@@ -85,7 +85,7 @@ interpolation `linear`; `lnGradSchemes` `corrected` or `uncorrected`
 (`corrected` when the section is missing). Anything else is refused.
 
 Solvers and relaxation (`system/faSolution`): the `solvers` entries as for
-`fvSolution` (PBiCG runs as PBiCGStab, with a notice), `relaxationFactors`
+`fvSolution`, `relaxationFactors`
 in the flat form (`h 0.5;`) or with an `equations` sub-dictionary.
 
 ## surfactantFoam and sphereSurfactantFoam
