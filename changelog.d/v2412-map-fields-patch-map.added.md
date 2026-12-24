@@ -1,0 +1,1 @@
+- `vela mapFields` without `-consistent` on v2412 cases maps `patchMap` patches (the nearest source patch face per target face) and finds a relative source case from the working directory, as OpenFOAM: the cavityClipped tutorial now runs from its own Allrun.

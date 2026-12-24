@@ -2306,6 +2306,20 @@ script = "tests/utilities/decompose_par_scotch2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "mapFieldsPatchMap2412"
+title = "mapFields without -consistent with a mapFieldsDict patchMap (non-aligned meshes, zeroGradient source) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/map_fields_patch_map2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "builtinEtc2412"
+title = "v2412 #includeEtc files and #includeFunc templates read without an OpenFOAM installation, against stored v2412 foamDictionary -expand"
+shard = "utilities"
+script = "tests/utilities/builtin_etc2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "decompositionConstraints2412"
 title = "decomposePar geometric and preserveBaffles constraints, -dry-run with cellDist.vtu, and foamToVTK on 'constant' against stored v2412 output"
 shard = "utilities"

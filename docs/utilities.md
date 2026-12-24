@@ -9,7 +9,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 |---|---|---|
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
-| `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict without patch maps, clouds) |
+| `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight; OpenFOAM 13 clouds) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology, -parallel per processor) |
@@ -649,6 +649,17 @@ Without `-consistent`, only an empty `patchMap` and `cuttingPatches`
 (system/mapFieldsDict) with no volume field of the source in the target
 time are supported (OpenFOAM 13's hopperEmptying tutorial maps only its
 cloud this way).
+
+v2412 cases without `-consistent`: a `patchMap` of (target patch, source
+patch) pairs gives each face of the target patch the value of the source
+patch face nearest its centre (meshToMesh0's distance to the face's
+triangles about its centre; a face equally near two source faces is
+refused, as OpenFOAM's octree picks one). The source value is the patch
+field's value, or the face cells' for zeroGradient; a target patch that
+writes no value keeps writing none. Patches named in no pair keep their
+values, as in OpenFOAM, and a pair naming a source patch the source mesh
+lacks is skipped. `cuttingPatches` entries are refused. The source case
+is relative to the working directory, not to `-case`.
 
 Clouds in OpenFOAM 13's format (barycentric `positions` of class
 IOPosition, no `coordinates` file) are mapped as OpenFOAM 13's

@@ -218,14 +218,31 @@ boundaryField
     ParseOptions po;
     po.caseDir = tmp / "case";
     po.warnings = &warnings;
-    po.etcDirs = {tmp / "no-etc"};  // no OpenFOAM templates: streamlines is skipped
+    po.etcDirs = {tmp / "no-etc"};  // no OpenFOAM templates: Vela's built-in streamlines
     const Dictionary d = readDictionary(tmp / "case/system/main", po);
     CHECK(!d.found("FoamFile"));
     CHECK(d.get<int>("commonValue") == 42);
     CHECK(d.get<int>("fromInclude") == 42);
     CHECK(!d.found("toRemove") && !d.found("alsoRemove"));
     CHECK(d.subDict("nested").found("z") && !d.subDict("nested").found("x"));
-    CHECK(warnings.size() == 1 && warnings[0].find("includeFunc") != std::string::npos);
+    CHECK(warnings.empty());
+    CHECK(d.subDict("streamlines(nLines=10,U=U)").get<int>("nLines") == 10);
+    CHECK(d.subDict("streamlines(nLines=10,U=U)").get<std::string>("type") == "streamLine");
+    // A template that exists nowhere stops the read (OpenFOAM: "Cannot find
+    // functionObject file", then a fatal error).
+    writeText(tmp / "case/system/missingFunc", "functions\n{\n    #includeFunc notAnywhere\n}\n");
+    // (An OpenFOAM.com case: here the run's ESI release; a case whose
+    // dialect is not known yet skips the template.)
+    CHECK(readDictionary(tmp / "case/system/missingFunc", po).subDict("functions").empty());
+    setEsiVersion(2412);
+    bool threw = false;
+    try {
+        (void)readDictionary(tmp / "case/system/missingFunc", po);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    setEsiVersion(0);
+    CHECK(threw);
 
     // OpenFOAM.com #includeFunc: a <case>/system template (entries in a
     // sub-dictionary of its name), positional arguments set field/fields,

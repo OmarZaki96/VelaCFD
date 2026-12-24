@@ -35,6 +35,7 @@
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "field_files.hpp"
+#include "foam_tri_geometry.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -477,16 +478,35 @@ int mapSubMesh2412(const std::string& caseDir, const std::string& source, const 
     printOptimisationSwitches(tgtControl, "mapFields");
     std::cout << "\n";
 
-    // system/mapFieldsDict: only empty patchMap and cuttingPatches.
+    // system/mapFieldsDict: patchMap (target patch, source patch) pairs;
+    // cuttingPatches must be empty.
     const io::Dictionary mfd = io::readDictionary((tgt / "system" / "mapFieldsDict").string());
+    std::vector<std::pair<std::string, std::string>> patchMap;
     for (const char* key : {"patchMap", "cuttingPatches"}) {
         const io::Entry* e = mfd.findEntry(key, false, false);
         if (!e) throw std::runtime_error(std::string("system/mapFieldsDict: keyword ") + key + " is undefined");
-        bool empty = e->isStream();
-        if (empty)
-            for (const io::Token& t : e->stream())
-                if (!t.isPunct('(') && !t.isPunct(')') && !(t.isLabel() && t.text == "0")) empty = false;
-        if (!empty) io::refuse("mapFields", std::string("mapFieldsDict ") + key + " entries (not ported yet)");
+        if (!e->isStream()) throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + " is not a list");
+        std::vector<std::string> words;
+        for (const io::Token& t : e->stream())
+            if (!t.isPunct('(') && !t.isPunct(')') && !(t.isLabel() && t.text == "0")) {
+                if (!t.isStringOrWord())
+                    throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + ": expected words");
+                words.push_back(t.text);
+            }
+        if (words.empty()) continue;
+        if (std::string(key) == "cuttingPatches")
+            io::refuse("mapFields", "mapFieldsDict cuttingPatches entries (not ported yet)");
+        if (words.size() % 2) throw std::runtime_error("system/mapFieldsDict: patchMap needs (target source) pairs");
+        // A HashTable<word>: a repeated target patch keeps its last source.
+        for (std::size_t i = 0; i < words.size(); i += 2) {
+            bool replaced = false;
+            for (auto& [t, s] : patchMap)
+                if (t == words[i]) {
+                    s = words[i + 1];
+                    replaced = true;
+                }
+            if (!replaced) patchMap.emplace_back(words[i], words[i + 1]);
+        }
     }
 
     std::string sTime;
@@ -546,6 +566,70 @@ int mapSubMesh2412(const std::string& caseDir, const std::string& source, const 
             weights[static_cast<std::size_t>(c)] = std::move(w);
         }
 
+    // patchMap: each face of the target patch takes the value of the
+    // source patch face nearest its centre (meshToMesh0: treeDataFace
+    // findNearest, the distance to the face's triangles about its centre).
+    struct MappedPatch {
+        std::size_t target, source;
+        std::vector<label> face;  // source patch face of each target face
+    };
+    std::vector<MappedPatch> mapped;
+    for (std::size_t q = 0; q < T.mesh.patches.size(); ++q) {
+        const Patch& tp = T.mesh.patches[q];
+        std::string from;
+        for (const auto& [t, s] : patchMap)
+            if (t == tp.name) from = s;
+        if (from.empty()) continue;
+        std::size_t r = S.mesh.patches.size();
+        for (std::size_t i = 0; i < S.mesh.patches.size(); ++i)
+            if (S.mesh.patches[i].name == from) r = i;
+        if (r == S.mesh.patches.size()) continue;  // (OpenFOAM leaves it too)
+        const Patch& sp = S.mesh.patches[r];
+        if (sp.size == 0) io::refuse("mapFields", "patchMap source patch " + from + " has no faces");
+        MappedPatch mp{q, r, std::vector<label>(static_cast<std::size_t>(tp.size), -1)};
+        auto faceDistSqr = [&](label f, const Vec3& x) {
+            const label b = S.mesh.faceOffsets[f], e = S.mesh.faceOffsets[f + 1];
+            const auto& P = S.mesh.points;
+            const auto* fv = S.mesh.faceVertices.data();
+            double best = std::numeric_limits<double>::max();
+            auto consider = [&](const Vec3& a, const Vec3& bb, const Vec3& c) {
+                const Vec3 n = trigeom::triNearest(a, bb, c, x);
+                const double dx = double(n.x) - double(x.x), dy = double(n.y) - double(x.y),
+                             dz = double(n.z) - double(x.z);
+                best = std::min(best, dx * dx + dy * dy + dz * dz);
+            };
+            if (e - b == 3) {
+                consider(P[fv[b]], P[fv[b + 1]], P[fv[b + 2]]);
+            } else {
+                const Vec3& ctr = S.geo.faceCentres[f];
+                for (label i = b; i < e; ++i) consider(P[fv[i]], P[fv[i + 1 < e ? i + 1 : b]], ctr);
+            }
+            return best;
+        };
+        for (label i = 0; i < tp.size; ++i) {
+            const Vec3& x = T.geo.faceCentres[tp.start + i];
+            double best = std::numeric_limits<double>::max(), second = best;
+            label at = -1;
+            for (label j = 0; j < sp.size; ++j) {
+                const double d = faceDistSqr(sp.start + j, x);
+                if (d < best) {
+                    second = best;
+                    best = d;
+                    at = j;
+                } else if (d < second) {
+                    second = d;
+                }
+            }
+            // Two faces equally near: the octree's visiting order picks one.
+            const double scale = std::max(1e-300, double(mag(S.geo.faceAreas[sp.start + at])));
+            if (second - best <= 1e-12 * scale)
+                io::refuse("mapFields", "a " + tp.name + " face centre equally near two " + from +
+                                            " faces (OpenFOAM's octree picks one)");
+            mp.face[static_cast<std::size_t>(i)] = at;
+        }
+        mapped.push_back(std::move(mp));
+    }
+
     const io::WriteOptions opts = tgtControl.writeOptions();
     const fs::path sdir = fs::path(src) / sTime, tdir = tgt / tTime;
     const auto sClasses = classesIn(sdir);
@@ -581,6 +665,33 @@ int mapSubMesh2412(const std::string& caseDir, const std::string& source, const 
             }
             tf.internal = std::move(cells);
             tf.internalUniform = false;
+            for (const MappedPatch& mp : mapped) {
+                const Patch& sp = S.mesh.patches[mp.source];
+                io::PatchFieldData& pd = tf.patches[mp.target];
+                // The source patch field's values: its value entry, or the
+                // face cells' for zeroGradient.
+                const io::PatchFieldData& spd = sf.patches[mp.source];
+                std::vector<double> sv = sf.patchValues(mp.source, static_cast<std::size_t>(sp.size));
+                if (sv.empty()) {
+                    if (spd.type != "zeroGradient")
+                        io::refuse("mapFields", "patchMap from a " + spd.type + " patch with no value (" + name + ")");
+                    for (label j = 0; j < sp.size; ++j)
+                        for (int k = 0; k < nc; ++k)
+                            sv.push_back(sc[static_cast<std::size_t>(S.mesh.owner[sp.start + j]) * nc + k]);
+                }
+                // A target patch that writes no value keeps what it writes.
+                if (!pd.hasValue) continue;
+                if (pd.valueInPlace) io::refuse("mapFields", "patchMap onto a " + pd.type + " patch (" + name + ")");
+                std::vector<double> tv;
+                for (label f : mp.face)
+                    for (int k = 0; k < nc; ++k) tv.push_back(sv[static_cast<std::size_t>(f) * nc + k]);
+                bool uniform = true;
+                for (std::size_t j = nc; j < tv.size(); ++j)
+                    if (tv[j] != tv[j % nc]) uniform = false;
+                if (uniform && !tv.empty()) tv.resize(static_cast<std::size_t>(nc));
+                pd.valueUniform = uniform && !tv.empty();
+                pd.value = std::move(tv);
+            }
             io::writeField((tdir / name).string(), tf, tTime, opts);
         }
     }
@@ -786,9 +897,9 @@ int runMapFields(const std::vector<std::string>& argv) {
         if (a.method != "interpolate" && a.method != "mapNearest" && a.method != "cellPointInterpolate")
             throw std::runtime_error("Unknown mapMethod " + a.method +
                                      ". Valid options are: mapNearest, interpolate and cellPointInterpolate");
-        // A relative source case is relative to the target case, as in OpenFOAM.
-        fs::path src(a.source);
-        if (src.is_relative()) src = fs::path(a.caseDir) / src;
+        // A relative source case is relative to the working directory, as in
+        // OpenFOAM (argList: casePath.path().toAbsolute()), not to -case.
+        const fs::path src = fs::absolute(fs::path(a.source)).lexically_normal();
         if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
             return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
         if (!a.consistent) {
