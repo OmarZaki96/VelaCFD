@@ -55,6 +55,8 @@ const std::vector<UnreadRule> controlDictRules = {
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    // OpenFOAM 13 patch distance settings (waves tutorials).
+    {"patchDist", L::quiet},
     {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
 };
 const std::vector<UnreadRule> fvSolutionRules = {

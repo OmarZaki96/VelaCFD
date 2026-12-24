@@ -17,6 +17,7 @@
 #include <sstream>
 #include <utility>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -82,7 +83,7 @@ struct Fn {
         }
         return y;
     }
-    double scalarValue(double x) const { return value(x)[0]; }
+    double scalarValue(double x) const { return table ? value(x)[0] : c[0]; }
     // Integral from x1 to x2 (constants only): (x2 - x1) value.
     std::vector<double> integral(double x1, double x2, const std::string& where) const {
         if (table) refuse(where + ": a table UMean is not supported yet");
@@ -164,15 +165,27 @@ Fn readFn(const io::Dictionary& d, const std::string& key, int nc) {
 // AiryCoeffs of OpenFOAM 13.
 struct Coeffs {
     double depth, amplitude, length, g;
-    double k() const { return 2 * kPi / length; }
-    bool deep() const { return depth * k() > std::log(kGreat); }
-    double celerity() const { return std::sqrt(g / k() * std::tanh(k() * depth)); }
+    // cache(): the values below, computed once by the same expressions.
+    bool cached = false, deep_ = false;
+    double k_ = 0, celerity_ = 0, sinhKd_ = 0, logKGreat_[6] = {0, 0, 0, 0, 0, 0};
+    Coeffs& cache() {
+        k_ = 2 * kPi / length;
+        cached = true;
+        deep_ = depth * k() > std::log(kGreat);
+        celerity_ = std::sqrt(g / k() * std::tanh(k() * depth));
+        sinhKd_ = std::sinh(k() * depth);
+        for (int i = 1; i < 6; ++i) logKGreat_[i] = std::log(static_cast<double>(i) * kGreat);
+        return *this;
+    }
+    double k() const { return cached ? k_ : 2 * kPi / length; }
+    bool deep() const { return cached ? deep_ : depth * k() > std::log(kGreat); }
+    double celerity() const { return cached ? celerity_ : std::sqrt(g / k() * std::tanh(k() * depth)); }
     double angle(double phase, double t, double x) const { return phase + k() * (x - celerity() * t); }
     // The i-th harmonic's velocity shape at (x, z).
     V2 vi(int i, double phase, double t, const V2& xz) const {
         const double phi = angle(phase, t, xz.x);
         const double di = static_cast<double>(i);
-        const double kzGreat = std::log(di * kGreat);
+        const double kzGreat = cached && i > 0 && i < 6 ? logKGreat_[i] : std::log(di * kGreat);
         const double kz = std::min(std::max(k() * xz.y, -kzGreat), kzGreat);
         if (deep()) {
             const double s = di * std::exp(kz);
@@ -181,7 +194,7 @@ struct Coeffs {
         const double kd = k() * depth;
         const double kdz = std::max(0.0, kd + kz);
         const V2 a{std::cosh(di * kdz) * std::cos(di * phi), std::sinh(di * kdz) * std::sin(di * phi)};
-        const double sk = std::sinh(kd);
+        const double sk = cached ? sinhKd_ : std::sinh(kd);
         return {di * a.x / sk, di * a.y / sk};
     }
 };
@@ -229,6 +242,7 @@ public:
     virtual ~WaveModel() = default;
     virtual double elevation(double t, double x) const = 0;
     virtual V2 velocity(double t, const V2& xz) const = 0;
+    virtual double celerity() const = 0;
 };
 
 namespace {
@@ -257,6 +271,8 @@ public:
             length_ = (l0 + l1) / 2;
         }
         phase_ = d.get<double>("phase");
+        c0_ = Coeffs{depth_, amplitude(), length_, g_};
+        c0_.cache();
         const double c = orderCelerity(o, coeffs());
         std::ostringstream os;
         os << std::setprecision(prec) << "waveModel: " << name << ": period = " << length_ / c
@@ -285,14 +301,17 @@ public:
         }
     }
 
+    double celerity() const override { return orderCelerity(order_, coeffs()); }
+
 private:
     Order order_;
     double g_, depth_ = 0, length_ = 0, phase_ = 0;
     Fn amplitude_;
+    Coeffs c0_{0, 0, 0, 0};  // the coefficients (time-independent), cached
 
     double amplitude(double t) const { return amplitude_.scalarValue(t); }
     double amplitude() const { return amplitude_.scalarValue(kGreat); }
-    Coeffs coeffs() const { return Coeffs{depth_, amplitude(), length_, g_}; }
+    const Coeffs& coeffs() const { return c0_; }
     double airyC() const { return airyCelerity(coeffs()); }
 
     double airyElevation(double t, double x) const { return amplitude(t) * std::cos(coeffs().angle(phase_, t, x)); }
@@ -403,12 +422,12 @@ public:
         const double c = celerity();
         return {c * u, c * w};
     }
+    double celerity() const override { return std::sqrt(g_ * depth_ / (1 - alpha())); }
 
 private:
     double g_, depth_ = 0, amplitude_ = 0, offset_ = 0;
     double k() const { return std::sqrt(0.75 * amplitude_ / pow3(depth_)); }
     double alpha() const { return amplitude_ / depth_; }
-    double celerity() const { return std::sqrt(g_ * depth_ / (1 - alpha())); }
     double parameter(double t, double x) const { return k() * (x - offset_ - celerity() * t); }
     double Pi(double t, double x) const {
         const double clip = std::log(kGreat);
@@ -495,19 +514,33 @@ struct WaveSuperposition::Impl {
         }
         const std::vector<double> um = UMean.value(t);
         std::vector<P3> out(p.size());
-        for (std::size_t i = 0; i < p.size(); ++i) {
-            P3 xyz = local(f, p[i], origin);
-            if (heightAboveWave) xyz.z = height(t, f, xyz);
-            if (gas) xyz.z = -xyz.z;
-            const P3 v = velocity(t, f.drift, xyz);
-            // v & axes: column sums over the rows.
-            const P3 va{v.x * r0.x + v.y * r1.x + v.z * f.r2.x, v.x * r0.y + v.y * r1.y + v.z * f.r2.y,
-                        v.x * r0.z + v.y * r1.z + v.z * f.r2.z};
-            out[i] = P3{um[0] + va.x, um[1] + va.y, um[2] + va.z};
-        }
+        // Each point on its own: in parallel on the host.
+        hostParallelFor(
+            static_cast<label>(p.size()),
+            [&](label ii) {
+                const auto i = static_cast<std::size_t>(ii);
+                P3 xyz = local(f, p[i], origin);
+                if (heightAboveWave) xyz.z = height(t, f, xyz);
+                if (gas) xyz.z = -xyz.z;
+                const P3 v = velocity(t, f.drift, xyz);
+                // v & axes: column sums over the rows.
+                const P3 va{v.x * r0.x + v.y * r1.x + v.z * f.r2.x, v.x * r0.y + v.y * r1.y + v.z * f.r2.y,
+                            v.x * r0.z + v.y * r1.z + v.z * f.r2.z};
+                out[i] = P3{um[0] + va.x, um[1] + va.y, um[2] + va.z};
+            },
+            512);
         return out;
     }
 };
+
+double WaveSuperposition::maxWaveSpeed(double t) const {
+    // OpenFOAM 13: |max(0, celerities) + direction & UMean(t)|.
+    double c = 0;
+    for (const auto& m : impl_->models) c = std::max(m->celerity(), c);
+    const std::vector<double> um = impl_->UMean.value(t);
+    const P3& d = impl_->direction;
+    return std::abs(c + (d.x * um[0] + d.y * um[1] + d.z * um[2]));
+}
 
 WaveSuperposition::WaveSuperposition(const io::Dictionary& props, const P3& g, std::ostream& log, int precision)
     : impl_(std::make_unique<Impl>()) {
@@ -577,7 +610,13 @@ WaveSuperposition::~WaveSuperposition() = default;
 std::vector<double> WaveSuperposition::height(double t, const std::vector<P3>& p) const {
     const Impl::Frame f = impl_->frame(t);
     std::vector<double> out(p.size());
-    for (std::size_t i = 0; i < p.size(); ++i) out[i] = impl_->height(t, f, Impl::local(f, p[i], impl_->origin));
+    hostParallelFor(
+        static_cast<label>(p.size()),
+        [&](label i) {
+            const auto u = static_cast<std::size_t>(i);
+            out[u] = impl_->height(t, f, Impl::local(f, p[u], impl_->origin));
+        },
+        512);
     return out;
 }
 

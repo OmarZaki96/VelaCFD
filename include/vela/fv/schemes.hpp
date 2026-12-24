@@ -143,6 +143,9 @@ struct DdtScheme {
     // backward <coeff>: the ddtCorr coupling coefficient (OpenFOAM's
     // ddtPhiCoeff); negative (the default) computes it from the old fluxes.
     scalar ddtPhiCoeff = -1;
+    // OpenFOAM 13 CrankNicolson ocCoeff given as a Function1 of time: the
+    // dictionary text ("ocCoeff { ... }"); FvSchemes::ddt evaluates it.
+    std::string ocCoeffDict;
 };
 DdtScheme parseDdtScheme(const std::string& entry);
 

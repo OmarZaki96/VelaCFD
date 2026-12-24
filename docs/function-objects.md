@@ -102,10 +102,14 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted. `region` must be the default region, except that
-`fieldExtents` and `fieldMinMax` can name the surface-film region of
-reactingParcelFoam (they then read the film's mesh and fields, such as
-`alpha`, `deltaf` and `Uf`, and write to `postProcessing/<region>/<name>`,
-as v1912's rivuletPanel tutorial). Options that
+`fieldExtents`, `fieldMinMax`, `probes`, `volFieldValue` and
+`surfaceFieldValue` can name the surface-film region of reactingParcelFoam
+(they then read the film's mesh and fields, such as `alpha`, `deltaf`,
+`Uf` and `phi`, and write to `postProcessing/<region>/<name>`, as the
+rivuletPanel tutorial). OpenFOAM v2412's `filmFlux` (no `region`: it finds
+the film itself) writes the film's flux per unit film height,
+`phi/interpolate(V/magSf)`, as the film-region surface field `result`, which
+a film-region `surfaceFieldValue` can then sum over a patch. Options that
 would change the computed numbers (scalarTransport `fvOptions` in
 compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
@@ -1375,7 +1379,10 @@ sprayFoam) and of icoUncoupledKinematicCloud:
 - `cloudInfo` (`clouds`, required) writes at each write the parcel count,
   the mass in the system, the largest diameter, D10 and D32 to
   `postProcessing/<name>/<start>/<cloud>.dat`. Like v1912, D10 and D32 are
-  sum(n d^i) / sum(n d^j) (no root).
+  sum(n d^i) / sum(n d^j) (no root). With a `selection` (OpenFOAM v2412,
+  the same actions as dataCloud's) the totals are of the chosen parcels:
+  mass pi/6 sum(n rho d^3), and zeros when none is chosen. Not in
+  decomposed runs.
 - `dataCloud` (`cloud` or `clouds`, `field`, `precision`, `width`,
   `directory`, `selection`) writes `# x y z <field>` and one line per
   parcel to `postProcessing/<name>/<cloud>_<timeIndex>.dat`; nothing when

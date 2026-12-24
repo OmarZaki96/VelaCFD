@@ -298,11 +298,11 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         d.kind = DdtScheme::Kind::localEuler;
     else if (t[0] == "CrankNicolson") {
         d.kind = DdtScheme::Kind::CrankNicolson;
-        if (t.size() > 1 && t[1] == "ocCoeff")
-            io::refuse("ddtSchemes",
-                       "CrankNicolson with a time-varying ocCoeff (Function1) is not supported; give "
-                       "the off-centring coefficient as a number (" +
-                           entry + ")");
+        if (t.size() > 1 && t[1] == "ocCoeff") {
+            // OpenFOAM 13: a Function1 of time (FvSchemes::ddt evaluates it).
+            d.ocCoeffDict = entry.substr(entry.find("ocCoeff"));
+            return d;
+        }
         if (t.size() > 1) d.psi = toScalar(t[1], entry);
         if (d.psi < 0 || d.psi > 1) bad("ddt (CrankNicolson coefficient must be in [0, 1])", entry);
     } else {

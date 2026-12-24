@@ -92,8 +92,14 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
-    if (radiation_)
+    if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        // qr for wall conditions that read it (thermalShell).
+        if (!ctx_->registry().scalarField("qr")) {
+            ctx_->registry().add("qr", radiation_->qr());
+            qrRegistered_ = true;
+        }
+    }
     // OpenFOAM 13's radiation fvModel corrects the model while the energy
     // equation is assembled (v1912: after the energy is solved).
     if (radiation_ && io::foundationDialect() && io::foundationFvOptions(caseDir, region).radiation)
@@ -172,6 +178,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
 
 BuoyantSolver::~BuoyantSolver() {
     for (auto& c : conditionCouplings_) c->end();
+    if (qrRegistered_) ctx_->registry().remove("qr");
 }
 
 namespace {

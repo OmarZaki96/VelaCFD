@@ -850,6 +850,13 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13Waves"
+title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/of13_waves_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"
@@ -1060,10 +1067,24 @@ script = "tests/parallel/multi_world_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412ComfortHotRoom"
+title = "OpenFOAM v2412 comfortHotRoom first iteration with sequentialDILU (v2412's steady state) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_comfort_hot_room_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412RoomThickCeiling"
 title = "OpenFOAM v2412 roomWithThickCeiling (one-sided thermal baffle, expression Function1, v2412 wall distance) against stored v2412 results"
 shard = "heat-a"
 script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412HotRoomThermalShell"
+title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1082,7 +1103,7 @@ estimate = 40
 
 [[gate]]
 name = "foundationInletProfile"
-title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, and meanVelocity decomposed on 4 processors"
 shard = "heat-b"
 script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
@@ -1403,6 +1424,13 @@ script = "tests/io/foundation_tutorial_forms_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13FloatingBody"
+title = "OpenFOAM 13 floating body (incompressibleVoF, rigidBodyMotion with outer-corrector mesh motion) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/of13_floating_body_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationMultiphaseEuler"
 title = "OpenFOAM Foundation multiphaseEuler layout (momentumTransfer, heatTransfer, interface names, named blending) gives the same bits as the v1912 reactingMultiphaseEulerFoam layout"
 shard = "heat-b"
@@ -1431,6 +1459,13 @@ script = "tests/film/film_validation.sh"
 estimate = 450
 
 [[gate]]
+name = "filmV2412"
+title = "Surface film under v2412 rules (rivuletPanel: normal contact angles, filmFlux and film-region function objects, RosinRammler lambda dripping) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/film/film_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
@@ -1457,6 +1492,20 @@ title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) agai
 shard = "heat-b"
 script = "tests/lagrangian/injected_particle_distribution_validation.sh"
 estimate = 10
+
+[[gate]]
+name = "injectedParticleV2412"
+title = "OpenFOAM v2412 injected-particle injection (vofToLagrangian) against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "coalV2412"
+title = "OpenFOAM v2412 particle locate and tet-hit test (coalChemistryFoam simplifiedSiwek) against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/coal_v2412_validation.sh"
+estimate = 5
 
 [[gate]]
 name = "surfaceFilmCloud"
@@ -1597,6 +1646,13 @@ title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNum
 shard = "multiphase-a"
 script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "sprayNumbersV2412"
+title = "v2412 spray cloud functions (ReynoldsNumber, WeberNumber, NusseltNumber, HeatTransferCoeff, particleDose) and RosinRammler lambda against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/spray_numbers_v2412_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "filter"
@@ -2087,3 +2143,10 @@ title = "OpenFOAM 13 potentialFoam command line, coded findIndex and blockMesh a
 shard = "heat-b"
 script = "tests/solvers/foundation_potential_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "filmCloudV2412"
+title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_cloud_v2412_validation.sh"
+estimate = 30

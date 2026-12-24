@@ -413,6 +413,52 @@ void Flux::write() {
     writeField(d);
 }
 
+// ============================================================== filmFlux
+
+FilmFlux::FilmFlux(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (const std::string film = dict.getOrDefault<std::string>("film", "surfaceFilmProperties");
+        film != "surfaceFilmProperties")
+        io::refuse("functionObjects",
+                   dict.path() + ": filmFlux film " + film + " (the surfaceFilmProperties film only)");
+    resultName_ = dict.getOrDefault<std::string>("result", name_ + ":filmFlux");
+    if (parallel::active()) io::refuse("functionObjects", dict.path() + ": filmFlux in a decomposed run");
+}
+
+void FilmFlux::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const fv::surfaceScalarField* phi = ctx.registry().surfaceScalar("phi");
+    const fv::volScalarField* magSf = host_.findScalarField("magSf");
+    if (!phi || !magSf) throw std::runtime_error("function object " + name_ + ": no surface film here");
+    const label nInt = ctx.nInternalFaces();
+    if (!height_) {
+        height_ = std::make_unique<fv::volScalarField>(ctx, "height", scalar(0), "calculated");
+        result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
+        const_cast<fv::FieldRegistry&>(ctx.registry()).add(*result_);
+    }
+    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch.
+    const std::vector<scalar>& V = ctx.mesh().hostGeometry().cellVolumes;
+    const std::vector<scalar> a = magSf->internalToHost();
+    std::vector<scalar> h(V.size());
+    for (std::size_t c = 0; c < V.size(); ++c) h[c] = std::max(scalar(1e-150), V[c] / a[c]);
+    height_->internal().assign(h);
+    ownerCopy(ctx.mesh().view(), nInt, height_->boundary().size(), height_->internal().data(),
+              height_->boundary().data());
+    const fv::surfaceScalarField hf = fv::fvc::interpolate(*height_);
+    const std::vector<scalar> p = phi->toHost(), hv = hf.toHost();
+    std::vector<scalar> r(p.size());
+    for (std::size_t f = 0; f < p.size(); ++f) r[f] = p[f] / hv[f];
+    result_->values().assign(r);
+}
+
+void FilmFlux::write() {
+    if (!result_) execute();
+    io::DimensionSet dims;
+    dims.exponents[0] = 1;
+    dims.exponents[2] = -1;
+    writeField(solvers::toFieldData(*result_, dims));
+}
+
 // ============================================================== continuityError
 
 ContinuityError::ContinuityError(Host& host, std::string name, const io::Dictionary& dict)

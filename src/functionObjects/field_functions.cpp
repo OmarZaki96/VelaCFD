@@ -1104,6 +1104,16 @@ std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
 // ============================================================== surfaceFieldValue
 
 namespace {
+
+// The flux (where the host has one) or another registered surface field.
+const fv::surfaceScalarField* namedSurfaceField(const Host& host, const std::string& field) {
+    if (host.hasU() && field == host.phi().name()) return &host.phi();
+    return host.context().registry().surfaceScalar(field);
+}
+
+}  // namespace
+
+namespace {
 const std::vector<std::string>& surfaceOperations() {
     static const std::vector<std::string> ops = {"none",
                                                  "sum",
@@ -1368,7 +1378,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name() && !host.findSurfaceField(f) && internalFace) {
+            if (!namedSurfaceField(host, f) && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
                                          " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +
@@ -1447,8 +1457,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         // faceZone: the flux (or another registered surface field, such as
         // rhoPhi), signed by flipMap; volume fields on boundary faces
         // (checked at construction), unsigned.
-        const fv::surfaceScalarField* sfield =
-            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field);
+        const fv::surfaceScalarField* sfield = namedSurfaceField(host_, field);
         nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
             std::vector<label> bf;
@@ -1476,8 +1485,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         }
         return out;
     }
-    if (const fv::surfaceScalarField* sf =
-            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field)) {
+    if (const fv::surfaceScalarField* sf = namedSurfaceField(host_, field)) {
         nComponents = 1;
         // A surface field holds every face; boundary faces follow the
         // internal ones.

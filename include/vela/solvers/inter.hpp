@@ -168,6 +168,10 @@ public:
     void vofCavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
     // fvc::ddt(rho) + fvc::div(rhoPhi), the momentum equation's Sp.
     void vofCavitationContinuity();
+    // OpenFOAM 13 waveForcing: fvc::ddt(rho) + fvc::div(rhoPhi) per cell,
+    // with its own Crank-Nicolson ddt0(rho) (created at the first call,
+    // advanced once per step). Public: it holds device lambdas.
+    Array<scalar> waveContinuity();
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
     Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
 
@@ -364,6 +368,13 @@ protected:
     // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
     // step without an advance (creation, or the restart's start).
     long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
+    Array<scalar> ddt0Rho_;
+    long long rhoCnIndex_ = -1, rhoCnStart_ = -1;
+    // OpenFOAM 13 phase-fraction sources (waveForcing): correct() at the
+    // start of each PIMPLE iteration.
+    void correctVoFSources();
+    // The momentum transport's copy of the mixture viscosity, refreshed.
+    void refreshLaminarNu();
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

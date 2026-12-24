@@ -113,6 +113,13 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
         dtFunctionIndex_ = index_;
         dt_ = dtFunction_(t_);
     }
+    if (dtAdjuster_ && adjustToWrite) {
+        const double newDt = dtAdjuster_(dt_);
+        if (index_ != dtAdjusterIndex_ && newDt < dt_) {
+            dtAdjusterIndex_ = index_;
+            dt_ = newDt;
+        }
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -322,7 +329,9 @@ public:
     functionObjects::Host* regionHost(const std::string& region) override {
         return s().regionFunctionObjectHost(*this, region);
     }
+    std::string filmRegionName() const override { return s().filmRegionName(); }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    void setDeltaTAdjuster(std::function<double(double)> f) override { s().time_->setDeltaTAdjuster(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
         return true;
@@ -445,6 +454,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         }
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
+    schemes_.setTimeSource([this] { return time_->value(); });
     // With adjustTimeStep, OpenFOAM continues from the written time step
     // (a fixed time step comes from controlDict, as edited).
     if (control.adjustTimeStep && restartDt > 0) {
@@ -1448,6 +1458,12 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         }
     }
     if (cnCorrSteps_ == 1) return;
+    // OpenFOAM 13 assigns ddt0 with its time index, so advances it once per
+    // step (v1912: at every pressure corrector).
+    if (io::foundationDialect()) {
+        if (cnCorrEvaluated_ == U.timeIndex()) return;
+        cnCorrEvaluated_ = U.timeIndex();
+    }
     if (cnCorrFirstAdvance_ < 0) cnCorrFirstAdvance_ = U.timeIndex();
     const scalar c = dt0 > 0 ? (cnCorrSteps_ == 2 ? scalar(1) : 1 + psi) / dt0 : scalar(0);
     const scalar keep = -psi;
