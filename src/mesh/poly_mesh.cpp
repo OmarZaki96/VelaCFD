@@ -14,7 +14,10 @@ namespace {
 void PolyMesh::validate() const {
     const label nF = nFaces();
     const label nIF = nInternalFaces();
-    if (nCells <= 0) fail("mesh has no cells");
+    // An empty mesh (no cells, no faces) is a region's share of a
+    // decomposed case on a processor that holds none of it (OpenFOAM
+    // decomposes the whole mesh before splitMeshRegions).
+    if (nCells < 0 || (nCells == 0 && nF > 0)) fail("mesh has no cells");
     if (static_cast<label>(faceOffsets.size()) != nF + 1) fail("faceOffsets size must be nFaces+1");
     if (faceOffsets.front() != 0 || faceOffsets.back() != static_cast<label>(faceVertices.size()))
         fail("faceOffsets does not span faceVertices");

@@ -5,6 +5,7 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>

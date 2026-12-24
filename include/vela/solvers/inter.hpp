@@ -27,6 +27,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "vela/fv/acmi_scaling.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mplic.hpp"
 #include "vela/fv/mules.hpp"
@@ -215,6 +216,9 @@ protected:
     // initialCorrectPhi false: no initCorrectPhi.H, and rAU is created
     // whether or not correctPhi is on (interPhaseChangeDyMFoam).
     void setupCorrectPhiAndMotion(bool initialCorrectPhi = true);
+    // cyclicACMI `scale` (OpenFOAM v2412): rescaled at every time step.
+    void setupAcmiScaling();
+    std::unique_ptr<fv::AcmiScaling> acmiScaling_;
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
