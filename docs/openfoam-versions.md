@@ -257,7 +257,7 @@ set at the start of each iteration. The gas walls' kappaEff takes the
 thermo's stored kappa and Cp (set when the thermo was last corrected). The
 energy equation updates the coupled wall temperatures before the
 `radiation` fvModel solves G (gate foundationReverseBurner: a coarse
-multiRegion/CHT/reverseBurner, 1e-8).
+multiRegion/CHT/reverseBurner, burning, 1e-8).
 
 Steady cases (`steadyState` ddt) run OpenFOAM 13's PIMPLE loop in SIMPLE
 mode, in `foamMultiRun` and in single-region `fluid` cases with gravity:
@@ -287,6 +287,20 @@ coefficient models and interpolation methods are refused. Gate
 foundationSteadyHeatTransfer: a coarse hotRoomBoussinesqSteady,
 circuitBoardCooling and heatExchanger, 1e-8.
 
+
+Chemistry in an OpenFOAM 13 case runs OpenFOAM 13's `chemistryModel`,
+which differs from v1912's: it integrates the mass fractions (not the
+molar concentrations) from the old-time Y, T and p, with the jacobian of
+the mass-fraction system (`jacobian fast` or `exact`), and the reaction
+rates are rho0 (Y - Y0)/deltaT with the solver's old-time density. There
+is no `Treact` and no `equilibriumRateLimiter` (both ignored with a
+notice), the chemistry is integrated once per time step, the chemical
+time scale of PaSR is OpenFOAM 13's (rate-weighted over the forward and
+reverse rates), PaSR's nuEff takes the thermo's density, the kappa field is
+written as `PaSR:kappa` and Qdot is not written. Supported yet: the
+`EulerImplicit` solver (`ode` and the TDAC method are refused),
+(ir)reversible and nonEquilibriumReversible Arrhenius reactions, perfect
+gas species. Cases that need v1912's chemistry set `VELA_V1912_FORMS`.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
