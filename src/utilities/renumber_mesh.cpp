@@ -688,12 +688,32 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                         if (mp.type == "processor") {
                             // Processor faces keep their order: the patch
                             // as read (its value is not re-evaluated).
-                            if (!pd.hasValue)
+                            // Without a value (v2412's setConstraintTypes):
+                            // processorFvPatchField takes the patch internal
+                            // field.
+                            const bool fromCells = !pd.hasValue && kind == FieldKind::vol && esi2412;
+                            if (!pd.hasValue && !fromCells)
                                 io::refuse(kTool, path + ": processor patch " + mp.name + " without a value");
                             io::Dictionary od;
                             od.setText("type", pd.type);
-                            if (const io::Entry* v = pd.dict.findEntry("value", false, false))
+                            if (fromCells) {
+                                std::vector<double> pi;
+                                for (label i = 0; i < mp.size; ++i) {
+                                    const label c = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+                                    for (int k = 0; k < nc; ++k)
+                                        pi.push_back(cells[static_cast<std::size_t>(c * nc + k)]);
+                                }
+                                const char* lt = nc == 1   ? "scalar"
+                                                 : nc == 3 ? "vector"
+                                                 : nc == 6 ? "symmTensor"
+                                                           : "tensor";
+                                pd.hasValue = true;
+                                pd.valueUniform = false;
+                                pd.value = pi;
+                                od.setText("value", mp.size > 0 ? entryText(pi, nc, lt, wo) : listText(pi, nc, lt, wo));
+                            } else if (const io::Entry* v = pd.dict.findEntry("value", false, false)) {
                                 od.set("value", v->stream());
+                            }
                             pd.dict = std::move(od);
                         } else if (kind == FieldKind::surface) {
                             io::Dictionary od;

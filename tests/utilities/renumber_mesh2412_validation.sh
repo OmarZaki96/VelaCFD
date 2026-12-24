@@ -19,6 +19,8 @@
 #   parallel   "zones" decomposed in 2 (simple, y), mpirun -np 2
 #              renumberMesh -overwrite -parallel (sizes summed, band max,
 #              processor fields and addressing in v2412 form)
+#   parallelNoValue  "cyclic" the same way, p's processor patches without a
+#              value (processorFvPatchField takes the patch internal field)
 #
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on (the timing values masked) must be identical.
@@ -41,7 +43,7 @@ REF="$HERE/data/renumberMesh2412"
 RENUMBER=("$BUILD/vela" renumberMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && RENUMBER=(renumberMesh)
 
-STEPS="overwrite newTime region noFields parallel"
+STEPS="overwrite newTime region noFields parallel parallelNoValue"
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -98,8 +100,24 @@ run() {  # generated cases dir, out dir
                 (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 && rm -rf 0) || return 1
                 args=(-overwrite -parallel)
                 ;;
+            parallelNoValue)
+                # ("cyclic", ASCII, split in y; p's processor patches without
+                # a value, as v2412's setConstraintTypes gives them.)
+                prepare "$g" cyclic "$c"
+                printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+                    'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (1 2 1); }' > "$c/system/decomposeParDict"
+                (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 && rm -rf 0) || return 1
+                python3 - "$c"/processor*/0/p << 'EOF'
+import re, sys
+for f in sys.argv[1:]:
+    t = open(f).read()
+    t = re.sub(r'(procBoundary\w+\s*\{\s*type\s+processor;)[^}]*\}', r'\1\n    }', t)
+    open(f, 'w').write(t)
+EOF
+                args=(-overwrite -parallel)
+                ;;
         esac
-        if [ "$s" = parallel ]; then
+        if [ "${s#parallel}" != "$s" ]; then
             (cd "$c" && $MPIRUN -np 2 "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
         else
             (cd "$c" && "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
