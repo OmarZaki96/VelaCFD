@@ -1,1 +1,0 @@
-- v2412 cases: the near-wall distance of wall functions takes the wall faces of all wall patches together, as v2412 does, so cells in a corner between two wall patches get v2412's epsilon and k there.
