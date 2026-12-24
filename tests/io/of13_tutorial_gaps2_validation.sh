@@ -45,9 +45,14 @@
 #                  OpenFOAM 13 bounds epsilon by boundEpsilon (nut <=
 #                  nutMaxCoeff nu) at the start of correctNut and after the
 #                  epsilon solve, instead of v1912's epsilonMin.
+#   motorBikeSA    incompressibleFluid motorBike (SpalartAllmaras, Spalding
+#                  wall functions) on a coarse snappyHexMesh mesh, 3 SIMPLE
+#                  iterations: the wall functions of SpalartAllmaras (and LES
+#                  and the RSM paths) take OpenFOAM 13's nearWallDist (the
+#                  wave distance of the wall cell), not v1912's per-face one.
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
-# 1000 -> 1001, launderSharma nu x1.01.
+# 1000 -> 1001, launderSharma nu x1.01, motorBikeSA nu x1.01.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -62,7 +67,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -87,6 +92,7 @@ control() {  # case dir: the must-fail change
         pitzDaily) sed -i 's/mu  *1\.8e-05;/mu 1.818e-05;/' "$2/constant/physicalProperties" ;;
         lockExchange) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
         launderSharma) sed -i 's/ 1e-05;/ 1.01e-05;/' "$2/constant/physicalProperties" ;;
+        motorBikeSA) sed -i 's/ 1.5e-05;/ 1.515e-05;/' "$2/constant/physicalProperties" ;;
     esac
 }
 
