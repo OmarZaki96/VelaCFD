@@ -98,10 +98,13 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     // buoyantLts: a buoyant solver with local time stepping (reactingParcelFoam,
     // rhoReactingBuoyantFoam).
+    // validateTurbulence false: the application never calls
+    // turbulence->validate() (rhoPimpleAdiabaticFoam), so nut keeps its read
+    // values until the first turbulence->correct().
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
                        bool premixed = false, bool overset = false, bool engineMesh = false,
-                       bool crankNicolsonMotion = false, bool buoyantLts = false);
+                       bool crankNicolsonMotion = false, bool buoyantLts = false, bool validateTurbulence = true);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }

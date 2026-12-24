@@ -199,7 +199,7 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
                                        bool premixed, bool overset, bool engineMesh, bool crankNicolsonMotion,
-                                       bool buoyantLts)
+                                       bool buoyantLts, bool validateTurbulence)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh || engineMesh;
@@ -565,7 +565,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Momentum transport model ("Creating turbulence model"), then the
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
-    createTurbulence();
+    createTurbulence(nullptr, validateTurbulence);
     // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
     temperatureHeatFlux_ = foundationPressureWork_ && turbulenceProps_->temperatureGradientHeatFlux;
@@ -4188,7 +4188,8 @@ int SonicSolver::run() {
 // ===================================================== rhoPimpleAdiabaticFoam
 
 RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "PIMPLE") {
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, false, false, false, false, false, false,
+                         /*validateTurbulence*/ false) {
     const fv::FvContext& ctx = *ctx_;
     if (thermo_->solidThermo())
         io::refuse("thermophysicalProperties", "rhoPimpleAdiabaticFoam needs a fluid thermo (h or e)");
@@ -4206,8 +4207,7 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
     for (label i = 0; i < U_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U_->patchField(i);
         const std::string t = pf.type();
-        if (pf.coupled() || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" ||
-            t == "pressureInletOutletVelocity" || t == "directionMixed")
+        if (pf.coupled() || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" || t == "directionMixed")
             io::refuse("boundaryField", "U patch " + polyMesh_->patches[static_cast<std::size_t>(i)].name + ": type " +
                                             t + " is not supported in rhoPimpleAdiabaticFoam cases yet");
     }
@@ -4433,6 +4433,12 @@ void RhoPimpleAdiabaticSolver::correctPressureAdiabatic(fv::fvVectorMatrix& UEqn
             const fv::PatchField<Vec3>& pf = U.patchField(i);
             if (pf.isEmpty() || pf.size() == 0) continue;
             const std::string t = pf.type();
+            if (t == "pressureInletOutletVelocity") {
+                // directionMixed operator=: valueFraction & refValue +
+                // (I - valueFraction) & (rAU*H of the face cell).
+                pf.evaluate(hc, hb);
+                continue;
+            }
             int mode = 0;  // 0: rAU*H, 1: U, 2: symmetry
             if (t == "slip" || t == "symmetry" || t == "symmetryPlane") {
                 mode = 2;

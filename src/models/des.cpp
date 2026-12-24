@@ -221,6 +221,9 @@ void SpalartAllmarasDES::meshMoved() {
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
+    // OpenFOAM's nuEff() is nut + nu() of the current thermo: the stored
+    // nuEff of the last correctNut has the viscosity of that time.
+    updateNuEff();
     // OpenFOAM LESModel::correct: the delta first.
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
         delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
