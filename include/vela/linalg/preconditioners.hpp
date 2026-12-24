@@ -105,6 +105,10 @@ private:
     void sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower, const scalar* upper) const;
     const LduMatrix* A_ = nullptr;
     std::vector<scalar> rD_;
+    // Block mode (VELA_NATURAL_DIC_BLOCKS): LduAddressing::blockColoring's
+    // index ranges, swept in parallel, natural order inside each.
+    label nBlocks_ = 1;
+    std::vector<label> rangeStart_;
     // A matrix whose faces are not in that order (checked once per
     // addressing) gets the multicolour factorisation instead.
     std::uint64_t checkedId_ = 0;
@@ -115,6 +119,10 @@ private:
 // VELA_NATURAL_DIC set (and not 0): DIC/DILU use NaturalDILUPreconditioner
 // where it is usable.
 bool naturalDICRequested();
+// VELA_NATURAL_DIC_BLOCKS: unset or 0 = one serial sweep; "threads" = one
+// block per OpenMP thread; "nN" = N blocks; a number = blocks of that many
+// cells.
+label naturalDICBlocks(label nCells);
 
 // DIC/DILU in block multicolour order (LduAddressing::blockColoring): the
 // same factorisation as MulticolorDILUPreconditioner, with "earlier" meaning

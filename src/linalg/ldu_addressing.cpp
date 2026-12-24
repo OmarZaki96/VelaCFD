@@ -416,7 +416,48 @@ const Coloring& LduAddressing::coloring() const {
     return *coloring_;
 }
 
-const BlockColoring& LduAddressing::blockColoring(label blockSize) const {
+const BlockColoring& LduAddressing::blockColoring(label blockSize, BlockMode mode) const {
+    if (mode == BlockMode::ranges) {
+        const label nb = std::max<label>(1, std::min<label>(blockSize, std::max<label>(nCells_, 1)));
+        if (blockRanges_ && blockRanges_->blockSize == nb) return *blockRanges_;
+        auto bc = std::make_unique<BlockColoring>();
+        bc->mode = BlockMode::ranges;
+        bc->blockSize = nb;
+        bc->nBlocks = nb;
+        bc->nColors = 1;
+        bc->hostColorStart = {0, nb};
+        std::vector<label> start(static_cast<std::size_t>(nb) + 1), ident(static_cast<std::size_t>(nCells_));
+        for (label b = 0; b <= nb; ++b) start[b] = static_cast<label>(std::int64_t(nCells_) * b / nb);
+        for (label c = 0; c < nCells_; ++c) ident[c] = c;
+        // A face belongs to the range of its lower cell if its upper cell
+        // is in that range too.
+        auto& fs = bc->hostBlockFaceStart;
+        auto& ff = bc->hostBlockFaces;
+        fs.assign(static_cast<std::size_t>(nb) + 1, 0);
+        std::vector<label> count(static_cast<std::size_t>(nb), 0);
+        auto rangeOf = [&](label c) {
+            label b = static_cast<label>(std::int64_t(c) * nb / std::max<label>(nCells_, 1));
+            while (c < start[b]) --b;
+            while (c >= start[b + 1]) ++b;
+            return b;
+        };
+        for (label f = 0; f < nFaces_; ++f) {
+            const label b = rangeOf(hLower_[f]);
+            if (hUpper_[f] >= start[b] && hUpper_[f] < start[b + 1]) ++count[b];
+        }
+        for (label b = 0; b < nb; ++b) fs[b + 1] = fs[b] + count[b];
+        ff.resize(static_cast<std::size_t>(fs[nb]));
+        std::vector<label> fill(fs.begin(), fs.end() - 1);
+        for (label f = 0; f < nFaces_; ++f) {
+            const label b = rangeOf(hLower_[f]);
+            if (hUpper_[f] >= start[b] && hUpper_[f] < start[b + 1]) ff[fill[b]++] = f;
+        }
+        bc->blockStart.assign(start);
+        bc->cells.assign(ident);
+        bc->rank.assign(ident);
+        blockRanges_ = std::move(bc);
+        return *blockRanges_;
+    }
     if (blockColoring_ && blockColoring_->blockSize == blockSize) return *blockColoring_;
     auto bc = std::make_unique<BlockColoring>();
     const label B = std::max<label>(blockSize, 1);

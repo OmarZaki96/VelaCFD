@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/preconditioners.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 
@@ -275,6 +276,22 @@ bool naturalDICRequested() {
     return e && *e && std::string(e) != "0";
 }
 
+label naturalDICBlocks(label nCells) {
+    const char* e = std::getenv("VELA_NATURAL_DIC_BLOCKS");
+    if (!e || !*e) return 1;
+    const std::string v(e);
+#if defined(_OPENMP) && !defined(VELA_ENABLE_CUDA)
+    if (v == "threads") return std::max(1, omp_get_max_threads());
+#else
+    if (v == "threads") return 1;
+#endif
+    // "nN": N blocks whatever the thread count (results don't depend on it).
+    if (v.size() > 1 && v[0] == 'n') return std::max<label>(1, std::min<label>(nCells, std::atol(e + 1)));
+    const long size = std::atol(e);
+    if (size <= 0) return 1;
+    return std::max<label>(1, static_cast<label>((nCells + size - 1) / size));
+}
+
 bool NaturalDILUPreconditioner::usable(const LduMatrix& A) {
 #if defined(VELA_ENABLE_CUDA)
     (void)A;
@@ -298,29 +315,67 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
         fallback_.update(A);
         return;
     }
+    // Host loops: kernels still queued for an automatic graph (the matrix's
+    // assembly) run first.
+    detail::flushDeferredLaunches();
     const label n = A.nCells();
     const auto& l = A.addressing().hostLower();
     const auto& u = A.addressing().hostUpper();
     const scalar* d = A.diag().data();
     const scalar* up = A.upper().data();
     const scalar* lo = A.lower().data();
+    const BlockColoring& bc = A.addressing().blockColoring(naturalDICBlocks(n), BlockMode::ranges);
+    nBlocks_ = bc.nBlocks;
+    const label nb = nBlocks_;
     rD_.assign(d, d + n);
-    for (std::size_t f = 0; f < l.size(); ++f) rD_[u[f]] -= up[f] * lo[f] / rD_[l[f]];
-    for (label c = 0; c < n; ++c) rD_[c] = scalar(1) / rD_[c];
+    scalar* rD = rD_.data();
+    const label* F = bc.hostBlockFaces.data();
+    const label* fo = bc.hostBlockFaceStart.data();
+    // The ranges' first cells (as BlockColoring's blockStart, on the host).
+    rangeStart_.resize(static_cast<std::size_t>(nBlocks_) + 1);
+    for (label b = 0; b <= nBlocks_; ++b) rangeStart_[b] = static_cast<label>(std::int64_t(n) * b / nBlocks_);
+    const label* co = rangeStart_.data();
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) if (nb > 1)
+#endif
+    for (label bb = 0; bb < nb; ++bb) {
+        for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
+            const label f = F[k];
+            rD[u[f]] -= up[f] * lo[f] / rD[l[f]];
+        }
+        for (label c = co[bb]; c < co[bb + 1]; ++c) rD[c] = scalar(1) / rD[c];
+    }
 }
 
 void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower,
                                       const scalar* upper) const {
+    detail::flushDeferredLaunches();  // r is written by queued kernels
     const label n = A_->nCells();
     const auto& l = A_->addressing().hostLower();
     const auto& u = A_->addressing().hostUpper();
     scalar* W = w.data();
     const scalar* R = r.data();
     const scalar* rD = rD_.data();
-    for (label c = 0; c < n; ++c) W[c] = rD[c] * R[c];
-    const std::size_t nf = l.size();
-    for (std::size_t f = 0; f < nf; ++f) W[u[f]] -= rD[u[f]] * lower[f] * W[l[f]];
-    for (std::size_t f = nf; f-- > 0;) W[l[f]] -= rD[l[f]] * upper[f] * W[u[f]];
+    (void)n;
+    const BlockColoring& bc = A_->addressing().blockColoring(nBlocks_, BlockMode::ranges);
+    const label nb = bc.nBlocks;
+    const label* F = bc.hostBlockFaces.data();
+    const label* fo = bc.hostBlockFaceStart.data();
+    const label* co = rangeStart_.data();
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) if (nb > 1)
+#endif
+    for (label bb = 0; bb < nb; ++bb) {
+        for (label c = co[bb]; c < co[bb + 1]; ++c) W[c] = rD[c] * R[c];
+        for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
+            const label f = F[k];
+            W[u[f]] -= rD[u[f]] * lower[f] * W[l[f]];
+        }
+        for (label k = fo[bb + 1]; k-- > fo[bb];) {
+            const label f = F[k];
+            W[l[f]] -= rD[l[f]] * upper[f] * W[u[f]];
+        }
+    }
 }
 
 void NaturalDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
