@@ -202,6 +202,13 @@ script = "tests/compressible/adiabatic_validation.sh"
 estimate = 33
 
 [[gate]]
+name = "adiabaticDES"
+title = "rhoPimpleAdiabaticFoam with SpalartAllmarasDDES, Spalding walls and pressureInletOutletVelocity, against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/adiabatic_des_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "sonicLiquid"
 title = "Compressible-liquid solver validation against OpenFOAM"
 shard = "multiphase-b"
@@ -2080,6 +2087,13 @@ title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against O
 shard = "solvers-2"
 script = "tests/solvers/internal_value_bc_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "v2412CoupledEpsilon"
+title = "v2412 kEpsilon decomposed: epsilon's processor values after the wall functions, vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/solvers/v2412_coupled_epsilon_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "ensemble"
