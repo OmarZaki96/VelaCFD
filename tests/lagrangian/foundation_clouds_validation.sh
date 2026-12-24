@@ -85,7 +85,9 @@
 # outlet (parcels leave) and the inlet (none: OpenFOAM 13 still writes the
 # parcel property header), facePostProcessing on a createZones zone of the
 # outlet faces (OpenFOAM 13's legacy VTK surface, ASCII by default). Its
-# postProcessing files must be identical.
+# postProcessing files must be identical. particleTracks (every 2nd face
+# hit of each parcel): OpenFOAM 13's cloudTracks samples of a reacting
+# cloud (barycentric positions, no mass0), in the same order.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -408,6 +410,7 @@ s = s.replace("cloudFunctions {}", """cloudFunctions
 {
     patchPostProcessing1 { type patchPostProcessing; maxStoredParcels 100; patches (outlet inlet); }
     facePostProcessing1 { type facePostProcessing; surfaceFormat vtk; resetOnWrite no; log yes; faceZones (outletZone); }
+    particleTracks1 { type particleTracks; trackInterval 2; maxSamples 1000; resetOnWrite yes; }
 }""")
 open(p, "w").write(s)
 PY
@@ -530,6 +533,8 @@ decompDict() {  # dir processors n
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
 CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
+# The particleTracks files (sample order is OpenFOAM's: compared in order).
+TRACK_FILES="positions U d T YH2O(l) origId origProcId"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for k in $CASES; do
@@ -549,6 +554,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
             gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
         done
+        if [ -d "$WORK/$k/$END/lagrangian/cloudTracks" ]; then
+            mkdir -p "$REF/$k/lagrangian/cloudTracks"
+            for f in $TRACK_FILES; do
+                gzip -9 -c "$WORK/$k/$END/lagrangian/cloudTracks/$f" > "$REF/$k/lagrangian/cloudTracks/$f.gz"
+            done
+        fi
         if [ -d "$WORK/$k/postProcessing" ]; then
             (cd "$WORK/$k" && tar -cf - --sort=name --owner=0 --group=0 --mtime=@0 postProcessing) | gzip -9 -n > "$REF/$k/postProcessing.tar.gz"
         fi
@@ -640,6 +651,39 @@ sys.exit(0 if d <= float(sys.argv[3]) * m else 1)
 PY
             then echo "  $f matches OpenFOAM 13"
             else echo "  $f differs from OpenFOAM 13"; ok=1; fi
+        done
+    fi
+    if [ -d "$REF/$1/lagrangian/cloudTracks" ]; then
+        # The tracks cloud: same files (no mass0 in OpenFOAM 13's reacting
+        # parcel), same sample count and order, values to the cloud tolerance.
+        local t
+        for t in $TRACK_FILES mass0; do
+            if [ "$t" = mass0 ]; then
+                [ -f "$2/lagrangian/cloudTracks/mass0" ] && { echo "  cloudTracks/mass0 written (OpenFOAM 13 has none)"; ok=1; }
+                continue
+            fi
+            if python3 - "$REF/$1/lagrangian/cloudTracks/$t.gz" "$2/lagrangian/cloudTracks/$t" "$CLOUD_TOL" <<'PY'
+import gzip, re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+def body(p, z):
+    s = (gzip.open(p, "rt") if z else open(p)).read()
+    return s[s.index("}", s.index("FoamFile")) + 1:]
+try:
+    a, b = body(sys.argv[1], True), body(sys.argv[2], False)
+except OSError:
+    sys.exit(1)
+x = [float(v) for v in num.findall(a)]
+y = [float(v) for v in num.findall(b)]
+if len(x) != len(y):
+    print("  %d numbers, OpenFOAM 13 %d" % (len(y), len(x)), end="")
+    sys.exit(1)
+m = max([abs(v) for v in x] + [1e-300])
+d = max([abs(p - q) for p, q in zip(x, y)] + [0])
+print("  max |diff| / max |value| = %.3g" % (d / m), end="")
+sys.exit(0 if d <= float(sys.argv[3]) * m else 1)
+PY
+            then echo "  cloudTracks/$t matches OpenFOAM 13"
+            else echo "  cloudTracks/$t differs from OpenFOAM 13"; ok=1; fi
         done
     fi
     if [ "$1" = two ]; then

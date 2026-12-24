@@ -2902,7 +2902,7 @@ void KinematicCloud::readProperties() {
             }
             if (type == "particleTracks" && !tracksFn_ && !mppicCloud_ && !colliding_ &&
                 (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo ||
-                 reacting_.kind == CloudKind::reactingMultiphase) &&
+                 reacting_.kind == CloudKind::reacting || reacting_.kind == CloudKind::reactingMultiphase) &&
                 !reacting_.spray) {
                 // ParticleTracks (one per cloud for now; the other parcel
                 // types are reported as ignored below). Steady clouds sample
@@ -10796,7 +10796,8 @@ void KinematicCloud::writeTracks(double time) {
     const std::string out = dir + "/lagrangian/" + cname;
     const std::string cls = reacting_.kind == CloudKind::kinematic ? "Cloud<basicKinematicParcel>"
                             : reacting_.kind == CloudKind::thermo  ? "Cloud<basicThermoParcel>"
-                                                                   : "Cloud<basicReactingMultiphaseParcel>";
+                            : reacting_.kind == CloudKind::reacting ? "Cloud<basicReactingParcel>"
+                                                                    : "Cloud<basicReactingMultiphaseParcel>";
     const std::size_t np = f.samples.size();
     auto vec = [prec](const Vec3& v) {
         return "(" + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + ")";
@@ -10868,6 +10869,19 @@ void KinematicCloud::writeTracks(double time) {
         if (reacting_.kind != CloudKind::kinematic) {
             writeList(out + "/T", "scalarField", loc, "T", T, sc);
             writeList(out + "/Cp", "scalarField", loc, "Cp", Cp, sc);
+        }
+        if (reacting_.kind == CloudKind::reacting) {
+            // ReactingParcel: mass0 (v1912 only; OpenFOAM 13 keeps it in
+            // the multiphase parcel) and Y<component><state> of its phase.
+            if (!foundation_) writeList(out + "/mass0", "scalarField", loc, "mass0", f.mass0, sc);
+            const std::size_t nY = f.Y.size() / np;
+            const CompositionPhase& p = reacting_.phases[0];
+            for (std::size_t i = 0; i < p.names.size() && i < nY; ++i) {
+                std::vector<scalar> v(np);
+                for (std::size_t k = 0; k < np; ++k) v[k] = f.Y[k * nY + i];
+                const std::string nn = "Y" + p.names[i] + p.stateLabel();
+                writeList(out + "/" + nn, "scalarField", loc, nn, v, sc);
+            }
         }
         if (reacting_.kind == CloudKind::reactingMultiphase) {
             // The tracks cloud is a bare clone of the reacting cloud: its
@@ -11289,7 +11303,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         // Y<component><state> (multiphase: also Y<phase type> per phase).
         writeList(out + "/T", "scalarField", loc, "T", parcels_.T.toHost(), sc);
         writeList(out + "/Cp", "scalarField", loc, "Cp", parcels_.Cp.toHost(), sc);
-        if (reacting_.kind != CloudKind::thermo)
+        // OpenFOAM 13's ReactingParcel has no mass0 (its multiphase and
+        // spray parcels do).
+        if (reacting_.kind != CloudKind::thermo &&
+            !(foundation_ && reacting_.kind == CloudKind::reacting && !reacting_.spray))
             writeList(out + "/mass0", "scalarField", loc, "mass0", parcels_.mass0.toHost(), sc);
         const auto Yall = parcels_.Y.toHost();
         const std::size_t nY = static_cast<std::size_t>(parcels_.nY), np = d.size();
