@@ -119,6 +119,9 @@ public:
     // Extra entries a condition writes back with the field (its state, as
     // keyword and value text), e.g. syringePressure's ams.
     virtual std::vector<std::pair<std::string, std::string>> stateEntries() const { return {}; }
+    // Entries of the field file a condition does not write back (defaults
+    // OpenFOAM leaves out).
+    virtual std::vector<std::string> droppedEntries() const { return {}; }
     // True for conditions whose updateCoeffs() ends by evaluating the patch
     // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
     // updated flag, so the next correctBoundaryConditions() updates again

@@ -54,6 +54,8 @@ public:
     // multiphaseMixtureThermo::correct(): every phase's thermo at T, then
     // mu = sum_i alpha_i mu_i.
     void correctThermo();
+    // mu = sum_i alpha_i mu_i (OpenFOAM 13 also after the alpha predictor).
+    void mixtureMu();
     // nu = mu/rho with the current mixture density.
     void updateViscosity();
     void solveTemperature(bool finalIter);
@@ -61,6 +63,8 @@ public:
     // Phase i's p_rghEqnComp before the fraction weighting: diagonal and
     // source per cell.
     void phaseCompressibility(label i, Array<scalar>& diag, Array<scalar>& source);
+    // OpenFOAM 13: contErr = ddt(rho) + div(rhoPhi) (energy and momentum).
+    void continuityError();
     void updateKineticEnergy();
     void initCompressibleFields();
     // alphat = rho nut/Prt (alphatWallFunction faces with their own Prt):
@@ -89,11 +93,15 @@ private:
     // dgdt.<phase>: the dilatation of the last pressure corrector.
     std::vector<std::unique_ptr<fv::volScalarField>> dgdt_;
     scalar pMin_ = 0;
+    // OpenFOAM 13 compressibleMultiphaseVoF (constant/phaseProperties layout).
+    bool of13_ = false;
+    bool of13PrghStarted_ = false;  // a pressure corrector has run
     Array<scalar> pAssignable_, pStaticAssignable_;
     // Old-time values (start of the step, or where OpenFOAM first stores
     // them during the first step).
     Array<scalar> Told_, KEold_, pRghOld_;
     std::vector<Array<scalar>> rhoOld_;
+    Array<scalar> contErr_;
     long long stepCount_ = 0;
 };
 

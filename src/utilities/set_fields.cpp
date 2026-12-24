@@ -641,8 +641,9 @@ int runSetFields(const std::vector<std::string>& args) {
         }
     }
     try {
+        // -region: the mesh, fields and system/<region>/setFieldsDict of
+        // one region of a multi-region case.
         io::Case c(caseDir, region);
-        if (!region.empty() && io::foundationDialect()) io::refuse("setFields", "-region on an OpenFOAM 13 case");
         const io::TimeDir start = io::startTimeDir(caseDir, c.control());
         std::cout << "Create time\n\n";
         printTimeDefaults(caseDir);
@@ -654,7 +655,7 @@ int runSetFields(const std::vector<std::string>& args) {
         // (Its patch-group lookups warn about a patch named like a group first.)
         if (io::foundationDialect()) {
             const std::string stitch =
-                nonConformalStitchLog13(caseDir, "", start.name, c.control().writeOptions().precision, "setFields");
+                nonConformalStitchLog13(caseDir, region, start.name, c.control().writeOptions().precision, "setFields");
             if (!stitch.empty()) patchGroupWarnings(c.meshExtras().patches);
             std::cout << stitch;
         }

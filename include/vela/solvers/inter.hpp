@@ -29,11 +29,16 @@
 
 #include "vela/fv/acmi_scaling.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/mplic.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
+
+namespace vela::functionObjects {
+class CellPointInterpolation;
+}
 
 namespace vela::solvers {
 
@@ -86,6 +91,8 @@ public:
     virtual double extraMaxDeltaTFactor() const { return 1e300; }
     // Further lines logged after the interface Courant number.
     virtual void logAlphaCourantExtras() {}
+    // Called on every step of a refining mesh before the mesh update.
+    virtual void beforeMeshRefinement() {}
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).
@@ -115,7 +122,54 @@ public:
     // The stress divergence of the momentum equation from a model per phase
     // (compressibleInterFoam twoPhaseTransport): added to UEqn in place of
     // the mixture's divDevRhoReff when this returns true.
-    virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
+    // (OpenFOAM 13 incompressibleVoF twoPhaseTransport: rho_i times each
+    // phase's stress.)
+    virtual bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU);
+    // OpenFOAM 13 incompressibleVoF simulationType twoPhaseTransport: a
+    // laminar model per phase (constant/momentumTransport.<phase>: Stokes or
+    // Maxwell) on the phase fraction and the phase's alpha flux. Public only
+    // because the functions hold extended __device__ lambdas.
+    struct PhaseTransport13;
+    std::vector<std::shared_ptr<PhaseTransport13>> phaseTransport13_;
+    void readPhaseTransport13();
+    // Old levels (phase fractions, sigma) at the start of a time step.
+    void phaseTransport13StepStart();
+    // alphaPhi1 and alphaPhi2 = phi - alphaPhi1, as the alpha predictor
+    // leaves them.
+    void phaseTransport13Fluxes();
+    // momentumTransport.correct(): the Maxwell phases' sigma equations.
+    void correctPhaseTransport13(bool finalIter);
+    void phaseTransport13WriteData(std::vector<io::FieldData>& data) const;
+
+    // OpenFOAM 13 VoFCavitation fvModels (incompressibleVoF's VoFCavitation
+    // and compressibleVoF's compressible::VoFCavitation): the cavitation
+    // model's constants, by value for device kernels. Public only because
+    // the functions below hold extended __device__ lambdas.
+    struct VoFCavitation {
+        int model = -1;        // 0 Kunz, 1 Merkle, 2 SchnerrSauer; -1: none
+        bool liquid2 = false;  // the liquid is phase 2
+        // Kunz: UInf holds sqr(UInf); Merkle: UInf holds 0.5 sqr(UInf) tInf
+        // and mcMerkle Cc/UInf; SchnerrSauer: n holds (4 pi n)/3 and
+        // alphaNuc 1 + alphaNuc.
+        scalar pSat = 0, Cc = 0, Cv = 0, UInf = 0, tInf = 0, n = 0, alphaNuc = 0, mcMerkle = 0;
+    };
+    // Reads the (single) VoFCavitation fvModel of `models` (entry name,
+    // file) into `cav`; leaves it unset when there is none.
+    void readVoFCavitation(const std::vector<std::pair<std::string, std::string>>& models, VoFCavitation& cav);
+    // incompressibleVoF's VoFCavitation: the model, read at start-up.
+    VoFCavitation vofCavitation_;
+    // incompressibleVoF: mDot12Alpha (pressure false) or mDot12P per cell,
+    // from the current p and alphas and the constant phase densities.
+    void vofCavitationRates(bool pressure, Array<scalar>& m1, Array<scalar>& m2) const;
+    // incompressibleVoF alphaSuSp: Su and Sp of the alpha1 equation.
+    void vofCavitationAlphaSuSp(Array<scalar>& Su, Array<scalar>& Sp) const;
+    // sourceProxy(alpha1, p_rgh) + sourceProxy(alpha2, p_rgh): per cell
+    // diagonal and source coefficients.
+    void vofCavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
+    // fvc::ddt(rho) + fvc::div(rhoPhi), the momentum equation's Sp.
+    void vofCavitationContinuity();
+    void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
+    Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
 
 protected:
     // rhoPhi for the function objects (surfaceFieldValue of rhoPhi).
@@ -151,6 +205,9 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // A region of a multi-region case (its files under the region's
+        // directories; the multi-region solver drives the time loop).
+        std::string region = {};
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
@@ -269,8 +326,19 @@ protected:
     // readAlphaControls; Foundation incompressibleVoF cases still go through
     // the v1912 translation).
     bool foundationVoF_ = false;
+    bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
     fv::DivScheme foundationAlphaScheme_;
+    // OpenFOAM 13 div(phi,alpha) Gauss MPLIC (1) or PLIC <scheme> (2): the
+    // base face values (upwind, or <scheme> as above) corrected in the cut
+    // cells (vela/fv/mplic.hpp), point values as volPointInterpolation.
+    int foundationPlic_ = 0;
+    const PolyMesh* plicMesh_ = nullptr;
+    std::vector<Vec3> plicMeshPoints_;  // moving meshes: the points plicCutter_ was built for
+    std::unique_ptr<functionObjects::CellPointInterpolation> plicPoints_;
+    std::unique_ptr<fv::Mplic> plicCutter_;
+    void plicCorrect(const fv::volScalarField& alpha, const fv::surfaceScalarField& phi,
+                     fv::surfaceScalarField& faceAlpha);
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;

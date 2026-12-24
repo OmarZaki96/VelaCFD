@@ -172,6 +172,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         }
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
+        for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
         // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
         // humidityTemperatureCoupledMixed) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||

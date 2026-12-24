@@ -569,7 +569,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 ## Function objects
 
-108 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
+110 types. `functions` in `system/controlDict`, and `vela -postProcess -func ...`. A type not listed is reported as *ignored* and not run. See [function-objects.md](function-objects.md).
 
 | | | |
 |---|---|---|
@@ -579,36 +579,39 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `continuityError` | `CourantNo` | `Curle` |
 | `cylindrical` | `dataCloud` | `ddt` |
 | `ddt2` | `derivedFields` | `DESModelRegions` |
-| `div` | `dsmcFields` | `energySpectrum` |
-| `energyTransport` | `ensightWrite` | `enstrophy` |
-| `externalCoupled` | `extractEulerianParticles` | `fieldAverage` |
-| `fieldCoordinateSystemTransform` | `fieldExtents` | `fieldMinMax` |
-| `fieldValueDelta` | `flowType` | `flux` |
-| `fluxSummary` | `forceCoeffs` | `forces` |
-| `grad` | `heatTransferCoeff` | `histogram` |
-| `hydrostaticPressure` | `icoUncoupledKinematicCloud` | `Lambda2` |
-| `lambVector` | `limitFields` | `MachNo` |
-| `mag` | `magSqr` | `mapFields` |
-| `momentum` | `multiFieldValue` | `nearWallFields` |
-| `particleDistribution` | `patchProbes` | `PecletNo` |
-| `phaseForces` | `pointHistory` | `pressure` |
-| `probes` | `processorField` | `proudmanAcousticPower` |
-| `psiReactionThermoMoleFractions` | `psiSpecieReactionRates` | `Q` |
-| `randomise` | `readFields` | `reference` |
-| `regionSizeDistribution` | `removeRegisteredObject` | `residuals` |
-| `rhoReactionThermoMoleFractions` | `rhoSpecieReactionRates` | `runTimeControl` |
-| `scalarTransport` | `setFlow` | `sets` |
-| `setTimeStep` | `sixDoFRigidBodyState` | `sizeDistribution` |
-| `solverInfo` | `stabilityBlendingFactor` | `streamFunction` |
-| `streamLine` | `subtract` | `surfaceDistance` |
-| `surfaceFieldValue` | `surfaceInterpolate` | `surfaces` |
-| `systemCall` | `thermoCoupleProbes` | `timeActivatedFileUpdate` |
-| `timeInfo` | `turbulenceFields` | `valueAverage` |
-| `volFieldValue` | `vorticity` | `vtkCloud` |
-| `vtkWrite` | `wallBoundedStreamLine` | `wallHeatFlux` |
-| `wallShearStress` | `writeCellCentres` | `writeCellVolumes` |
-| `writeDictionary` | `writeFreeSurface` | `writeObjects` |
-| `XiReactionRate` | `yPlus` | `zeroGradient` |
+| `div` | `dsmcFields` | `electricPotential` |
+| `energySpectrum` | `energyTransport` | `ensightWrite` |
+| `enstrophy` | `externalCoupled` | `extractEulerianParticles` |
+| `fieldAverage` | `fieldCoordinateSystemTransform` | `fieldExtents` |
+| `fieldMinMax` | `fieldValueDelta` | `flowType` |
+| `flux` | `fluxSummary` | `forceCoeffs` |
+| `forces` | `grad` | `graphFunctionObject` |
+| `heatTransferCoeff` | `histogram` | `hydrostaticPressure` |
+| `icoUncoupledKinematicCloud` | `Lambda2` | `lambVector` |
+| `limitFields` | `MachNo` | `mag` |
+| `magSqr` | `mapFields` | `momentum` |
+| `multiFieldValue` | `nearWallFields` | `particleDistribution` |
+| `patchProbes` | `PecletNo` | `phaseForces` |
+| `pointHistory` | `pressure` | `probes` |
+| `processorField` | `proudmanAcousticPower` | `psiReactionThermoMoleFractions` |
+| `psiSpecieReactionRates` | `Q` | `randomise` |
+| `readFields` | `reference` | `regionSizeDistribution` |
+| `removeRegisteredObject` | `residuals` | `rhoReactionThermoMoleFractions` |
+| `rhoSpecieReactionRates` | `runTimeControl` | `scalarTransport` |
+| `setFlow` | `sets` | `setTimeStep` |
+| `sixDoFRigidBodyState` | `sizeDistribution` | `solverInfo` |
+| `stabilityBlendingFactor` | `streamFunction` | `streamLine` |
+| `subtract` | `surfaceDistance` | `surfaceFieldValue` |
+| `surfaceInterpolate` | `surfaces` | `systemCall` |
+| `thermoCoupleProbes` | `timeActivatedFileUpdate` | `timeInfo` |
+| `turbulenceFields` | `valueAverage` | `volFieldValue` |
+| `vorticity` | `vtkCloud` | `vtkWrite` |
+| `wallBoundedStreamLine` | `wallHeatFlux` | `wallShearStress` |
+| `writeCellCentres` | `writeCellVolumes` | `writeDictionary` |
+| `writeFreeSurface` | `writeObjects` | `XiReactionRate` |
+| `yPlus` | `zeroGradient` |  |
+
+Not supported: `runTimePostProcessing` (OpenFOAM v2412). The case runs, but VelaCFD does not render these images and says so in the log; ParaView can make them from the written results.
 
 ## Discretisation schemes
 

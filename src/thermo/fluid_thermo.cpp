@@ -750,6 +750,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // singleStepReactingMixture: the fuel and its one reaction.
         if (singleStep) s.fuel = s.dict.get<std::string>("fuel");
     }
+    if (io::foundationCompressibleForms()) {
+        s.props.foundationEosH = true;
+        for (auto& sp : s.speciesProps) sp.foundationEosH = true;
+    }
     s.dpdt = s.dict.getOrDefault<bool>("dpdt", true);
     s.updateT = s.dict.getOrDefault<bool>("updateT", true);
     if (!s.updateT)

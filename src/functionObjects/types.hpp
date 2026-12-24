@@ -137,6 +137,60 @@ private:
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
+// electricPotential (OpenFOAM v2412): the electric potential V (default
+// field electricPotential:V, read from the start time) of -laplacian(sigma,
+// V) = 0 with sigma constant or the phase-fraction-weighted conductivity
+// (phases), relaxed and solved nCorr times (stopping once the initial
+// residual is below tolerance). Writes V, with writeDerivedFields the
+// current density J = -sigma grad(V) and the free-charge density
+// rho = div(epsilon0 epsilonr (-grad V)), with electricField E = -grad(V),
+// and electrostaticDeposition:h when V has electrostaticDeposition walls.
+// graphFunctionObject (OpenFOAM v2412): the results of other function
+// objects against time, written as an SVG graph at every write.
+class GraphFunctionObject : public FunctionObject {
+public:
+    GraphFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "graphFunctionObject"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Curve {
+        std::string object, entry, title, colour, dashes;
+        std::vector<std::size_t> columns;  // into values_, one per component
+    };
+    static long long axis(bool logScale, double& lo, double& hi, double& tick);
+    std::vector<Curve> curves_;
+    std::vector<double> times_;
+    std::vector<std::vector<double>> values_;
+    double xMin_ = 0, xMax_ = 0, yMin_ = 0, yMax_ = 0;
+    std::string xlabel_, ylabel_;
+    label width_ = 800, height_ = 600, strokeWidth_ = 2, precision_ = 6;
+    bool logScaleX_ = false, logScaleY_ = false, drawGrid_ = true;
+};
+
+class ElectricPotential : public FunctionObject {
+public:
+    ElectricPotential(Host& host, std::string name, const io::Dictionary& dict);
+    ~ElectricPotential() override;
+    std::string type() const override { return "electricPotential"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+    // Public for nvcc device lambdas.
+    fv::volScalarField mixture(const std::vector<scalar>& values, scalar single, const std::string& name) const;
+
+private:
+    std::string Vname_, Ename_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> V_;
+    std::vector<std::string> phases_;
+    std::vector<scalar> sigmas_, epsilonrs_;
+    scalar sigma_ = 1, epsilonr_ = 1, tol_ = 1;
+    label nCorr_ = 1;
+    bool writeDerived_ = false, electricField_ = false, registered_ = false;
+    std::vector<std::string> registeredPhases_;  // added to the field registry here
+};
+
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
 // div(phi, T)) - laplacian(kappa + rhoCp nut/Prt, T) = 0 with rhoCp =
 // rhoInf Cp, solved like scalarTransport.
