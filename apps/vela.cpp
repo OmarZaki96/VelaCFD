@@ -20,7 +20,9 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
@@ -972,6 +974,14 @@ bool legacyFoundationCase(const std::string& caseDir) {
 // cases keep their own dialect.
 void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (io::foundationDialect()) return;
+    // A legacy application on an OpenFOAM Foundation case (openfoam.org
+    // banner, no foamRun module; OpenFOAM 13's legacy laplacianFoam, ...)
+    // runs on OpenFOAM 13's libraries: its face centres and number reading.
+    if (io::isFoundationCase(caseDir)) {
+        vela::setFoundationGeometry(true);
+        io::setStrtodScalars(true);
+        return;
+    }
     const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
     const std::string forced = env ? env : "";
     if (!forced.empty() && forced != "v1912" && forced != "v2412")
