@@ -5872,6 +5872,32 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                             onBox = onBox || std::abs(c[k] - dlo[k]) <= tol || std::abs(c[k] - chi[k]) <= tol;
                         const int t = onSurface(c, onBox ? r : 0.5 * h0, onBox ? mul(1.0 / mS, S) : D3{0, 0, 0});
                         if (t < 0) continue;
+                        // A closed body standing on the side (a car's floor on
+                        // the ground) covers no fluid there: the side faces
+                        // round its foot stay on the side's patch, as
+                        // snappyHexMesh leaves them. Only a face whose every
+                        // point lies on such a body's patch (a pipe's inlet
+                        // disc) moves.
+                        if (onBox && other[static_cast<std::size_t>(t)].outward != 0) {
+                            const int pt = other[static_cast<std::size_t>(t)].patch;
+                            bool all = true;
+                            for (label k = 0; all && k < mesh.faceSize(f); ++k) {
+                                const Vec3& a = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                                const D3 x = toCube(D3{a.x, a.y, a.z});
+                                const double rr = std::max(tol, 1e-3 * r);
+                                og.query(D3{x[0] - rr, x[1] - rr, x[2] - rr}, D3{x[0] + rr, x[1] + rr, x[2] + rr},
+                                         near);
+                                bool on = false;
+                                for (int q : near) {
+                                    const Triangle& tq = other[static_cast<std::size_t>(q)];
+                                    if (tq.patch != pt) continue;
+                                    const D3 e = sub(x, closestOnTriangle(x, tq.p[0], tq.p[1], tq.p[2]));
+                                    on = on || dot(e, e) <= rr * rr;
+                                }
+                                all = on;
+                            }
+                            if (!all) continue;
+                        }
                         const auto it = patchIndex.find(
                             patchNames[static_cast<std::size_t>(other[static_cast<std::size_t>(t)].patch)]);
                         if (it == patchIndex.end() || it->second == static_cast<label>(p)) continue;
@@ -6630,6 +6656,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     cz.labels = std::move(kept);
                 }
             }
+        }
+        // Patches left without faces go, as snappyHexMesh removes zero-sized
+        // patches, so that 0/ files need no entry for them (a car floor on
+        // the ground; a surface outside the domain). Coupled patches stay.
+        for (std::size_t p = mesh.patches.size(); p-- > 0;) {
+            const std::string& ty = mesh.patches[p].type;
+            if (mesh.patches[p].size == 0 && ty.rfind("cyclic", 0) != 0 && ty != "processor")
+                mesh.patches.erase(mesh.patches.begin() + static_cast<long>(p));
         }
         // Patch groups (patchInfo inGroups): the boundary file's entries
         // for every patch.

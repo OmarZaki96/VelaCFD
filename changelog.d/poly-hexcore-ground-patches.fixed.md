@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh` leaves the domain side's faces round the foot of a closed body standing on it (a car's floor on the ground, fridges in the igloo) on the side's patch, as snappyHexMesh does, instead of giving them the body's patch; patches left without faces are removed, so a tutorial's `0/` files need no entry for them.
