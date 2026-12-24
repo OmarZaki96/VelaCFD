@@ -30,7 +30,8 @@
 #   movingBox        overBuoyantPimpleDyMFoam movingBox, 5 steps
 #   rotatingSquare   overPimpleDyMFoam rotatingSquare (v2412 tutorial; stored
 #                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
-#                    the same with limitedLinear, 2 steps
+#                    the same with limitedLinear, 2 steps; rotatingSquareSymmetry
+#                    with the walls a symmetry patch, 3 steps
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -365,6 +366,15 @@ echo "== rotatingSquareLimited"
 rotatingSquare "$C" "Gauss limitedLinear 1" 2
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes
+
+# The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
+# symmetry condition evaluates and carries no normal flux.
+C="$WORK/rotatingSquareSymmetry"
+echo "== rotatingSquareSymmetry"
+rotatingSquare "$C" "Gauss linear" 3
+python3 "$HERE/make_symmetry_patch.py" "$C" walls
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
 
 # ---- overInterDyMFoam / overInterPhaseChangeDyMFoam twoSimpleRotors
 C="$WORK/twoRotorsInter"

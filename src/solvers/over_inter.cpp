@@ -255,25 +255,13 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernelOI(pf.size(), pf.boundaryStart(), ub, hbb);
         }
-        // v2412 overInterDyMFoam: HbyA starts as a copy of U and the
-        // constrained rAU*H is assigned to it, so U's own conditions take
+        // overInterDyMFoam (v1912 and v2412): HbyA starts as a copy of U and
+        // the constrained rAU*H is assigned to it, so U's own conditions take
         // the assignment (inletOutlet keeps its inlet value where the flux
-        // enters). overInterPhaseChangeDyMFoam constructs it directly.
+        // enters, symmetry drops the normal part).
+        // overInterPhaseChangeDyMFoam constructs it directly.
+        if (!phaseChange_) detail::assignHbyAThroughU(U, HbyA);
         if (v24_ && !phaseChange_) {
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
-                // A transform condition (symmetry, wedge, partialSlip, ...)
-                // takes an assignment by evaluating itself from the new
-                // internal values, so its normal component is removed.
-                const std::string t = pf.type();
-                if (t == "symmetry" || t == "symmetryPlane" || t == "wedge" || t == "partialSlip" ||
-                    t == "fixedNormalSlip" || t == "directionMixed") {
-                    pf.evaluate(HbyA.internal().data(), hbb);
-                    continue;
-                }
-                pf.assign(hbb, hbb);
-            }
             // The overset patches (coupled, weights 1) carry the rAU*H
             // result's interpolated cell values.
             const Vec3* hi = HbyA.internal().data();

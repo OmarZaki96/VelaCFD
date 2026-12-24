@@ -103,6 +103,12 @@ c="$WORK/twoSimpleRotorsRealizableKE"
 rm -rf "$c" && cp -r "$WORK/twoSimpleRotorsKEpsilon" "$c"
 fd -entry RAS/RASModel -set realizableKE "$c/constant/turbulenceProperties"
 cases+=(twoSimpleRotorsRealizableKE)
+# A symmetry wall: HbyA is a copy of U assigned rAU*H, so the symmetry
+# condition evaluates and carries no normal flux.
+c="$WORK/twoSimpleRotorsSymmetry"
+rm -rf "$c" && cp -r "$base" "$c"
+python3 "$HERE/../solvers/make_symmetry_patch.py" "$c" walls
+cases+=(twoSimpleRotorsSymmetry)
 declare -A app endt fields tol
 for n in "${cases[@]}"; do app[$n]=overRhoPimpleDyMFoam; endt[$n]=$END; fields[$n]=$FIELDS; tol[$n]=1e-8; done
 fields[twoSimpleRotorsKEpsilon]="$FIELDS k epsilon nut alphat"
@@ -136,6 +142,10 @@ v="$WORK/hotCylinderLaminar"
 rm -rf "$v" && cp -r "$c" "$v"
 fd -entry simulationType -set laminar "$v/constant/turbulenceProperties"
 hcases+=(hotCylinderLaminar)
+v="$WORK/hotCylinderSymmetry"
+rm -rf "$v" && cp -r "$c" "$v"
+python3 "$HERE/../solvers/make_symmetry_patch.py" "$v" topAndBottom
+hcases+=(hotCylinderSymmetry)
 v="$WORK/hotCylinderAdjustPhi"
 rm -rf "$v" && cp -r "$c" "$v"
 fd -entry SIMPLE/oversetAdjustPhi -set yes "$v/system/fvSolution"

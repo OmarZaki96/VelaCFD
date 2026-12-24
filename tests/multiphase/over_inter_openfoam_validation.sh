@@ -10,6 +10,8 @@
 #   twoSimpleRotorsLaminar   laminar, the tutorial's PIMPLE loop (2 outer
 #                            correctors, 3 pressure correctors, MULESCorr with
 #                            3 alpha correctors and 2 subcycles), 3 steps
+#   twoSimpleRotorsSymmetry  as twoSimpleRotorsLaminar with the outer
+#                            walls a symmetry patch
 #   twoSimpleRotorsExplicit  laminar, explicit MULES (MULESCorr no) with 3
 #                            alpha correctors and 1 outer corrector, 3 steps
 #   twoSimpleRotorsTutorial  the tutorial's kEpsilon and its time-step
@@ -131,6 +133,13 @@ declare -A extraFields=()
 c="$WORK/twoSimpleRotorsLaminar"
 strictCase "$c" 0.003
 cases+=("twoSimpleRotorsLaminar 0.003")
+
+# A symmetry wall: HbyA is a copy of U assigned rAU*H, so the symmetry
+# condition evaluates and carries no normal flux.
+c="$WORK/twoSimpleRotorsSymmetry"
+strictCase "$c" 0.003
+python3 "$HERE/../solvers/make_symmetry_patch.py" "$c" walls
+cases+=("twoSimpleRotorsSymmetry 0.003")
 
 c="$WORK/twoSimpleRotorsExplicit"
 strictCase "$c" 0.003
