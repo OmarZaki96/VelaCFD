@@ -1221,6 +1221,13 @@ script = "tests/solvers/des2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, DEShybrid nutLim (GAM) and the blendingFactor function object of DEShybrid against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fieldAverage2412"
 title = "OpenFOAM v2412 windowed fieldAverage (exact and approximate windows, windowName, useNamePrefix) against stored v2412 results"
 shard = "heat-a"

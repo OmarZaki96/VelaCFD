@@ -2126,6 +2126,9 @@ private:
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    // DEShybrid: the scheme, and the count tolerance.
+    std::shared_ptr<const fv::DesHybridScheme> des_;
+    scalar tolerance_ = scalar(1e-3);
 };
 
 // nearWallFields: copies of fields whose values on the selected patches are
