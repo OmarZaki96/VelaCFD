@@ -330,7 +330,6 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         scaleKernelOI(nf, fm.data(), phig.values().data());
     }
     phigKernelOI(v, rAUf.values().data(), phig.values().data(), phiHbyA.values().data());
-    static int dbgK = 0;
     if (v24_ && adjustFringe_) overset_->adjustPhiV2412(phiHbyA.values().data(), ctx.nInternalFaces(), adjustZone_);
 
     // constrainPressure (fixedFluxPressure).
