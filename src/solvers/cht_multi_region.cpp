@@ -3223,10 +3223,11 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 c.nbrQr.resize(mp.size());
                 c.nbrQr.assign(Qf);
             }
-            coupledTemperatureGatheredKernel(
-                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
-                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr, c.qrNbr ? c.nbrQr.data() : nullptr,
-                mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
+                                             c.qr ? c.qr->boundary().data() : nullptr,
+                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data());
             continue;
         }
         if (mp.size() == 0) continue;
