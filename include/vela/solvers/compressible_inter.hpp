@@ -88,6 +88,7 @@ public:
     // divU = div(absolute(phi)) (CorrectPhi's) and divUp =
     // div(absolute(phi), p) (TEqn's), on the old mesh.
     void storeDyMDivergences();
+    void dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const;
     // fvc::div(phi) inside the alpha sub-cycles: divided by the sub-cycle
     // volumes on a moving mesh.
     void divSubCycle(const fv::surfaceScalarField& phi, Array<scalar>& out) const;
@@ -144,6 +145,7 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return mu_.get(); }
     // The model forms nu = mu/rho itself, from the current density.
@@ -205,6 +207,9 @@ protected:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // Rebuilt on a changed mesh: divU0 and divUp of the old mesh, mapped,
+    // used by the first step instead of the new mesh's.
+    bool mappedDivergences_ = false;
     // OpenFOAM Foundation compressibleVoF on a moving mesh.
     bool fdym_ = false;
     // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).

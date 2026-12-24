@@ -23,6 +23,14 @@
 # yet). U, p_rgh, T, alpha.water and pointDisplacement must agree within
 # 1e-6 of their largest reference value; they agree to ~3e-7 (the
 # tutorial's GAMG solves stop at 1000 iterations in both codes).
+# Case layers: the same with the top faceZone's layer thicknesses set to
+# 1e-5/1e-4, so that a layer of 10 cells is added in each of time steps 2,
+# 3 and 4 (4 steps, 4590 cells at the end). A solver rebuilt on the changed
+# mesh continues the run as v2412 does: divU0, divUp, dgdt and the phases'
+# densities are the mapped ones (v2412 forms them before mesh.update(), or
+# updates them by psi dp, so forming them again on the new mesh differs),
+# and its first step is not the run's first (v2412's old-time fields exist
+# and are mapped). Same fields and tolerance; they agree to ~3e-7.
 # Must-fail control: g 9.81 -> 9.7 must FAIL against the references.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
@@ -75,20 +83,48 @@ makeCase() {  # dst
 
 makeCase "$WORK/sphereDrop"
 
+# The layers case: a copy with its own meshModifiers (not the link to the
+# tutorial's include/) and 4 time steps.
+LEND=0.0002
+makeLayers() {  # dst
+    local c=$1
+    rm -rf "${c:?}"; cp -r "$WORK/sphereDrop" "$c"
+    rm -f "$c/constant/polyMesh/meshModifiers"
+    python3 - "$c/include/meshModifiers" "$c/constant/polyMesh/meshModifiers" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old = "    faceZoneName top;\n    minLayerThickness 0.001;\n    maxLayerThickness 0.03;"
+if s.count(old) != 1:
+    sys.exit("meshModifiers: top layer thicknesses not found")
+open(sys.argv[2], "w").write(s.replace(old, "    faceZoneName top;\n    minLayerThickness 1e-05;\n    maxLayerThickness 1e-04;"))
+PY
+    sed -i -e "s/^endTime .*/endTime         $LEND;/" -e 's/^writeInterval .*/writeInterval   4;/' "$c/system/controlDict"
+}
+makeLayers "$WORK/layers"
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v compressibleInterDyMFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
     of="$WORK/sphereDrop_v2412"
     rm -rf "${of:?}"; cp -r "$WORK/sphereDrop" "$of"
-    (cd "$of" && compressibleInterDyMFoam > log.compressibleInterDyMFoam 2>&1)
-    rm -rf "${REF:?}"; mkdir -p "$REF"
+    # The libs the gate case drops from its controlDict.
+    local_libs=(-lib sixDoFRigidBodyMotion -lib topoChangerFvMesh)
+    (cd "$of" && compressibleInterDyMFoam "${local_libs[@]}" > log.compressibleInterDyMFoam 2>&1)
+    ofl="$WORK/layers_v2412"
+    rm -rf "${ofl:?}"; cp -r "$WORK/layers" "$ofl"
+    (cd "$ofl" && compressibleInterDyMFoam "${local_libs[@]}" > log.compressibleInterDyMFoam 2>&1)
+    [ "$(grep -c '^Executing mesh topology update' "$ofl/log.compressibleInterDyMFoam")" = 3 ] ||
+        { echo "layers: v2412 did not add the three layers"; exit 1; }
+    rm -rf "${REF:?}"; mkdir -p "$REF/layers"
     for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/$f.gz"; done
+    for f in $FIELDLIST; do gzip -c "$ofl/$LEND/$f" > "$REF/layers/$f.gz"; done
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
 
 ref="$WORK/ref"
-rm -rf "${ref:?}"; mkdir -p "$ref"
+rm -rf "${ref:?}"; mkdir -p "$ref/layers"
 for f in $FIELDLIST; do gunzip -c "$REF/$f.gz" > "$ref/$f"; done
+for f in $FIELDLIST; do gunzip -c "$REF/layers/$f.gz" > "$ref/layers/$f"; done
 
 fail=0
 vela() {  # case-dir
@@ -96,14 +132,25 @@ vela() {  # case-dir
     grep -q "^VelaCFD .* vela (compressibleInterDyMFoam)" "$1/log.vela" ||
         { echo "$1: vela did not run compressibleInterDyMFoam"; return 1; }
 }
-compare() {  # label time-dir
+compare() {  # label time-dir [reference-dir]
     echo "-- $1"
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$2" "$ref" "$TOL" $FIELDLIST; then echo "$1: PASS"; else echo "$1: FAIL"; return 1; fi
+    if python3 "$FIELDS" "$2" "${3:-$ref}" "$TOL" $FIELDLIST; then echo "$1: PASS"; else echo "$1: FAIL"; return 1; fi
 }
 
 if vela "$WORK/sphereDrop"; then
     compare sphereDrop "$WORK/sphereDrop/$TEND" || fail=1
+else
+    fail=1
+fi
+
+if vela "$WORK/layers"; then
+    n=$(grep -c "^Layer addition at faceZone top" "$WORK/layers/log.vela" || true)
+    if [ "$n" != 3 ]; then
+        echo "layers: $n layer additions, expected 3"; fail=1
+    else
+        compare layers "$WORK/layers/$LEND" "$ref/layers" || fail=1
+    fi
 else
     fail=1
 fi

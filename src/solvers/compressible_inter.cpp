@@ -301,6 +301,15 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         // createUf.H.
         setupMeshMotion();
         correctPhiDivU_ = &divU0_;
+        if (dym_ && io::caseOverlay() && case_.hasField("divU0", startTimeName_) &&
+            case_.hasField("divUp", startTimeName_)) {
+            std::vector<scalar> cells, boundary;
+            readCellFieldValues(*ctx_, case_.readField("divU0", startTimeName_), cells, boundary);
+            divU0_ = Array<scalar>(cells);
+            readCellFieldValues(*ctx_, case_.readField("divUp", startTimeName_), cells, boundary);
+            divUp0_ = Array<scalar>(cells);
+            mappedDivergences_ = true;
+        }
         if (dym_) {
             // CorrectPhi(U, phi, p, rAUf = 1, divU): pcorr is fixed where p
             // (not p_rgh) is.
@@ -443,6 +452,36 @@ void CompressibleInterSolver::initCompressibleFields() {
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));
     correctInterface();
 
+    // Rebuilt on a changed mesh: the phases' densities as mapped. v1912 and
+    // v2412 update them by psi (p_rgh - p_rgh_0) in the pressure corrector,
+    // so they are not rho(p, T) of the mapped p and T.
+    if (!foundation_ && io::caseOverlay()) {
+        for (const auto& [t, phase] :
+             {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)}) {
+            fv::volScalarField* r = t->rhoField();
+            const std::string name = "thermo:rho." + phase;
+            if (!r || !case_.hasField(name, startTimeName_)) continue;
+            std::vector<scalar> cells, boundary;
+            readCellFieldValues(ctx, case_.readField(name, startTimeName_), cells, boundary);
+            std::vector<scalar> in = r->internal().toHost(), b = r->boundary().toHost();
+            for (std::size_t i = 0; i < in.size() && i < cells.size(); ++i) in[i] = cells[i];
+            // Values on plain patches; constraint patches (wedge, coupled)
+            // keep the values the thermo formed.
+            const label nInt = ctx.nInternalFaces();
+            for (label i = 0; i < r->nPatches(); ++i) {
+                const fv::PatchField<scalar>& pf = r->patchField(i);
+                if (fv::isConstraintPatchType(ctx.patches()[static_cast<std::size_t>(i)].type)) continue;
+                for (label k = 0; k < pf.size(); ++k) {
+                    const auto j = static_cast<std::size_t>(pf.start() - nInt + k);
+                    const auto q = static_cast<std::size_t>(pf.boundaryStart() + k);
+                    if (q < b.size() && j < boundary.size()) b[q] = boundary[j];
+                }
+            }
+            r->internal().assign(in);
+            r->boundary().assign(b);
+            if (ctx.nGhosts() > 0) r->updateGhosts();
+        }
+    }
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     updateRho();
     ctx_->registry().add(*rho_);
@@ -470,6 +509,13 @@ void CompressibleInterSolver::initCompressibleFields() {
         const scalar* a = alpha1_->internal().data();
         const scalar* di = d.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a[c] * di[c]; });
+    }
+    // Rebuilt on a changed mesh: dgdt (a registered field in v1912 and
+    // v2412) as mapped.
+    if (!foundation_ && io::caseOverlay() && case_.hasField("dgdt", startTimeName_)) {
+        std::vector<scalar> cells, boundary;
+        readCellFieldValues(ctx, case_.readField("dgdt", startTimeName_), cells, boundary);
+        dgdt_.assign(cells);
     }
     // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
     const std::string apName = "alphaPhi0." + phase1_;
@@ -756,8 +802,16 @@ void CompressibleInterSolver::correctPhiAfterMotion() {
 }
 
 void CompressibleInterSolver::storeDyMDivergences() {
+    if (mappedDivergences_) {
+        mappedDivergences_ = false;
+        return;
+    }
+    dyMDivergences(divU0_, divUp0_);
+}
+
+void CompressibleInterSolver::dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const {
     // fvc::absolute(phi, U): phi + mesh.phi() once the mesh has moved.
-    const bool moved = stepCount_ > 1;
+    const bool moved = stepCount_ > 1 || (!foundation_ && nIterations_ > 0);
     fv::surfaceScalarField abs(*ctx_, moved ? "(phi+meshPhi)" : "phi", scalar(0));
     {
         scalar* o = abs.values().data();
@@ -765,10 +819,42 @@ void CompressibleInterSolver::storeDyMDivergences() {
         const scalar* m = meshPhi_.data();
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { o[f] = a[f] + m[f]; });
     }
-    divU0_ = fv::fvc::div(abs).internal().clone();
+    divU = fv::fvc::div(abs).internal().clone();
     if (!dym_) return;
     const auto dp = fv::fvc::div(abs, *pStatic_, schemes_.div(moved ? "div((phi+meshPhi),p)" : "div(phi,p)"));
-    divUp0_ = dp.internal().clone();
+    divUp = dp.internal().clone();
+}
+
+void CompressibleInterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    InterSolver::snapshotExtraData(data);
+    if (!foundation_ && dgdt_.size() > 0)
+        data.push_back(cellFieldData<scalar>(*ctx_, "dgdt", dimensions(0, 0, -1), dgdt_.toHost(), {}));
+    if (!foundation_)
+        for (const auto& [t, phase] :
+             {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)})
+            if (const fv::volScalarField* r = t->rhoField()) {
+                std::vector<scalar> in = r->internal().toHost();
+                const std::vector<scalar> rb = r->boundary().toHost();
+                in.resize(static_cast<std::size_t>(ctx_->nCells()));
+                std::vector<scalar> b(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
+                const label nInt = ctx_->nInternalFaces();
+                for (label i = 0; i < r->nPatches(); ++i) {
+                    const fv::PatchField<scalar>& pf = r->patchField(i);
+                    for (label k = 0; k < pf.size(); ++k)
+                        b[static_cast<std::size_t>(pf.start() - nInt + k)] =
+                            rb[static_cast<std::size_t>(pf.boundaryStart() + k)];
+                }
+                data.push_back(cellFieldData<scalar>(*ctx_, "thermo:rho." + phase, dimensions(1, -3, 0), in, b));
+            }
+    if (!dym_) return;
+    // compressibleInterDyMFoam forms divU0 and divUp at the top of the time
+    // loop, before mesh.update(): a topology change maps them (new cells
+    // take their master cell's values) rather than forming them again on
+    // the new mesh, where the added faces carry mapped fluxes.
+    Array<scalar> du, dup;
+    dyMDivergences(du, dup);
+    data.push_back(cellFieldData<scalar>(*ctx_, "divU0", dimensions(0, 0, -1), du.toHost(), {}));
+    data.push_back(cellFieldData<scalar>(*ctx_, "divUp", dimensions(1, -1, -3), dup.toHost(), {}));
 }
 
 void CompressibleInterSolver::rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho) {
@@ -1686,7 +1772,12 @@ void CompressibleInterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
     ++stepCount_;
-    const bool first = stepCount_ == 1;
+    // The run's first time step, whose old-time fields OpenFOAM creates
+    // where they are first asked for. A solver rebuilt on a changed mesh
+    // continues a run: v1912's and v2412's old-time fields exist and were
+    // mapped (OpenFOAM Foundation rebuilds are not validated and keep the
+    // run's-first-step forms).
+    const bool first = stepCount_ == 1 && (foundation_ || nIterations_ == 0);
     if (dym_ || fdym_) storeDyMDivergences();
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
