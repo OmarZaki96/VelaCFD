@@ -1,2 +1,0 @@
-- OpenFOAM 13 film regions with symmetry planes no longer flow out through them (zero scalar snGrad and constrained `rAU*H()` there); `mappedExtrudedWall` patches count as walls; OpenFOAM 13 parcels limit their substeps as `maxCo/min(max(|s|/l, rootSmall), rootGreat)`.
-- OpenFOAM 13 films with `gradSchemes Gauss` (multiRegion/film cylinder and cylinderDripping) no longer use the `filmGauss` gradient, which left curved films up to 0.5% off; film snGrads use OpenFOAM's non-orthogonal delta coefficients.

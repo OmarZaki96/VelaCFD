@@ -1,0 +1,1 @@
+- `vela setFields` no longer writes a field's `#include`d top-level entries back into the field file (OpenFOAM writes only dimensions, internalField and boundaryField).

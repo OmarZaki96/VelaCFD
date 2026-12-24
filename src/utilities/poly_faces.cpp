@@ -1,0 +1,99 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM 13's fvMesh/polyFaces, as its surfaceLabelField writes it:
+// "polyFaces" for conformal patches (constraint label types carry their
+// patchType), "nonConformalPolyFaces" with the patch type, size and the
+// poly faces for non-conformal ones (nonConformalMappedPolyFaces for mapped
+// walls). Binary label lists are 32 bit; an empty one has no parentheses.
+#include "poly_faces.hpp"
+
+#include <cstdint>
+#include <stdexcept>
+
+#include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
+
+namespace vela::utilities {
+
+std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std::string& location,
+                          const io::WriteOptions& opts) {
+    std::string text = io::fileHeader("surfaceLabelField", location, "polyFaces", opts);
+    text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
+    auto labels = [&](const std::vector<label>& v) {
+        // (Field::writeEntry: a non-empty field of one value is uniform.)
+        bool uniform = !v.empty();
+        for (label x : v) uniform = uniform && x == v[0];
+        if (uniform) return "uniform " + std::to_string(v[0]) + ";";
+        std::string out = "nonuniform List<label> ";
+        if (opts.binary) {
+            out += "\n" + std::to_string(v.size()) + "\n";
+            if (!v.empty()) {
+                out += "(";
+                for (label x : v) {
+                    const std::int32_t y = static_cast<std::int32_t>(x);
+                    out.append(reinterpret_cast<const char*>(&y), sizeof y);
+                }
+                out += ")";
+            }
+            return out + ";";
+        }
+        if (v.size() <= 10) {
+            out += std::to_string(v.size()) + "(";
+            for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+            return out + ");";
+        }
+        out += "\n" + std::to_string(v.size()) + "\n(\n";
+        for (label x : v) out += std::to_string(x) + "\n";
+        return out + ")\n;";
+    };
+    const std::vector<label> none;
+    for (const PolyFacesPatch& p : patches) {
+        text += "    " + p.name + "\n    {\n";
+        if (p.type.rfind("nonConformal", 0) != 0) {
+            text += "        type            polyFaces;\n";
+            if (p.type == "cyclic" || p.type == "processor" || p.type == "processorCyclic")
+                text += "        patchType       " + p.type + ";\n";
+            text += "    }\n";
+            continue;
+        }
+        const std::vector<label>& v = p.faces ? *p.faces : none;
+        text += p.type == "nonConformalMappedWall"
+                    ? std::string("        type            nonConformalMappedPolyFaces;\n")
+                    : "        type            nonConformalPolyFaces;\n        patchType       " + p.type + ";\n";
+        text += "        size            " + std::to_string(v.size()) + ";\n        value           " + labels(v) +
+                "\n    }\n";
+    }
+    return text + "}\n" + io::fileFooter();
+}
+
+std::map<std::string, std::vector<label>> readNonConformalPolyFaces(const std::string& path) {
+    const io::Dictionary d = io::readDictionary(path);
+    std::map<std::string, std::vector<label>> out;
+    const io::Dictionary* bf = d.findDict("boundaryField");
+    if (!bf) throw std::runtime_error(path + ": no boundaryField");
+    for (const io::Entry* e : bf->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& p = e->dict();
+        const std::string type = p.get<std::string>("type");
+        if (type != "nonConformalPolyFaces" && type != "nonConformalMappedPolyFaces") continue;
+        const label size = p.get<label>("size");
+        const io::Entry* ve = p.findEntry("value", false, false);
+        if (!ve || !ve->isStream()) throw std::runtime_error(path + ": patch " + e->keyword() + ": no value");
+        io::TokenStream ts(ve->stream(), path + ": patch " + e->keyword() + " value");
+        bool uniform = false;
+        std::vector<double> raw;
+        io::readFieldValue(ts, 1, uniform, raw);
+        std::vector<label> v;
+        if (uniform && size > 0) raw.assign(static_cast<std::size_t>(size), raw.empty() ? 0.0 : raw[0]);
+        if (uniform && size == 0) raw.clear();
+        for (double x : raw) v.push_back(static_cast<label>(x));
+        if (static_cast<label>(v.size()) != size)
+            throw std::runtime_error(path + ": patch " + e->keyword() + ": " + std::to_string(v.size()) +
+                                     " poly faces for size " + std::to_string(size));
+        out[e->keyword()] = std::move(v);
+    }
+    return out;
+}
+
+}  // namespace vela::utilities

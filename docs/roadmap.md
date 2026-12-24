@@ -123,6 +123,15 @@ boundary conditions and setExprFields. The full list is in
 [CHANGELOG.md](../CHANGELOG.md#060---2026-12-14), and every supported
 application is listed in [features.md](features.md).
 
+## 0.8: ready-to-install builds and the remaining meshers (released 2026-12-23)
+
+Ubuntu packages (CPU and CUDA), container images and a Windows `vela.exe`
+([install.md](install.md)); the rest of OpenFOAM v1912's meshers (blockMesh
+projection, snappyHexMesh cyclics, foamyHexMesh, foamyQuadMesh) and Vela's
+poly-hexcore mesher; more OpenFOAM 13 modules (moving meshes, refiner,
+solid displacement, zero-dimensional). The full list is in
+[CHANGELOG.md](../CHANGELOG.md#080---2026-12-23).
+
 ## 0.7: nearly all of v1912, and newer OpenFOAM cases (released 2026-12-22)
 
 102 of v1912's 103 solver applications and 154 of its 158 utilities: the

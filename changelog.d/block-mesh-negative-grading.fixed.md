@@ -1,0 +1,1 @@
+- `vela blockMesh` reads a negative grading ratio -r as 1/r, as OpenFOAM does (periodicPlaneChannel's mesh is now identical).

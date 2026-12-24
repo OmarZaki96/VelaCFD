@@ -124,6 +124,11 @@ public:
     const fv::volVectorField* findVectorField(const std::string& name) const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's wet fraction alpha and surface velocity Us (sqrt(2) U of
+    // the face cells, laminar film) on the primary patch faces (patch
+    // order): filmPyrolysisVelocityCoupled.
+    std::vector<double> primaryPatchAlpha() const;
+    std::vector<double> primaryPatchUs() const;
     // The film's injection models (curvatureSeparation, drippingInjection):
     // per primary patch face (patch order), the mass and parcel diameter
     // the film ejects (cloudMassTrans, cloudDiameterTrans of its last step),

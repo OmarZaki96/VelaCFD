@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: gap refinement in refinement regions (`gapLevel (n min max)`, `gapMode mixed|inside|outside`), as in snappyHexMesh.

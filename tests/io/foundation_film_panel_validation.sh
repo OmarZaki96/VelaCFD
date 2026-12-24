@@ -18,6 +18,9 @@
 # extrudeToRegionMesh) are stored with the reference.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
+# A second run gives the film inlet a turbulentInlet thickness (OpenFOAM
+# 13's random generator; the film's alpha inlet takes it every step).
+#
 # Usage: tests/io/foundation_film_panel_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
@@ -51,8 +54,9 @@ field() {  # file class dims internal boundary...
     } > "$f"
 }
 
-setUp() {  # dir [panel kappa]
-    local c=$1 kappa=${2:-200}
+setUp() {  # dir [panel kappa] [inlet: fixed | turbulent]
+    local c=$1 kappa=${2:-200} inlet=${3:-fixed} deltaInlet="inlet { type fixedValue; value uniform 1e-3; }"
+    [ "$inlet" = turbulent ] && deltaInlet="inlet { type turbulentInlet; fluctuationScale 0.05; referenceField uniform 1e-3; alpha 0.1; value uniform 1e-3; }"
     rm -rf "$c"; mkdir -p "$c/0/film" "$c/0/panel" "$c/constant/film" "$c/constant/panel" \
         "$c/system/film" "$c/system/panel"
     # The panel: x side strip, inlet span, side strip; y down the panel;
@@ -97,7 +101,7 @@ extrudeModel { type linearNormal; nLayers 1; expansionRatio 1; thickness 0.01; }
 EOF2
     } > "$c/system/extrudeToRegionMeshDict.film"
     field "$c/0/film/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform 0" \
-        "inlet { type fixedValue; value uniform 1e-3; }" \
+        "$deltaInlet" \
         "outlet { type zeroGradient; }" "sides { type zeroGradient; }" \
         "wall { type filmContactAngle; contactAngle { type gravitational; theta0 70; thetaAdv 90; thetaRec 50; gTheta 0.1; } value uniform 0; }" \
         "empty { type empty; }"
@@ -216,6 +220,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for r in film panel; do
         for f in $MESH; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
     done
+    # The same case with a turbulentInlet film thickness (OpenFOAM 13's
+    # random generator, one draw per face and step; rivuletPanel).
+    mkdir -p "$REF/turbulent/film"
+    setUp "$WORK/refTurb" 200 turbulent
+    cp -r "$WORK/ref/constant/film/polyMesh" "$WORK/refTurb/constant/film/"
+    cp -r "$WORK/ref/constant/panel/polyMesh" "$WORK/refTurb/constant/panel/"
+    (cd "$WORK/refTurb" && foamMultiRun > log.foamMultiRun 2>&1) ||
+        { tail -20 "$WORK"/refTurb/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/refTurb/$END/film/$f" > "$REF/turbulent/film/$f.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -234,9 +247,16 @@ compare() {  # dir
         python3 "$FIELDS" "$1/$END/panel" "$WORK/reference/panel" "$TOL" T@300
 }
 
+compareTurbulent() {  # dir
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/turbulent" "$TOL" $FILM_NAMES
+}
+
 rm -rf "$WORK/reference"; mkdir -p "$WORK/reference/film" "$WORK/reference/panel"
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 gunzip -c "$REF/panel/T.gz" > "$WORK/reference/panel/T"
+mkdir -p "$WORK/reference/turbulent"
+for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/turbulent/film/$f.gz" > "$WORK/reference/turbulent/$f"; done
 fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
@@ -248,6 +268,17 @@ if compare "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
 else
     echo "PASS must-fail control (panel kappa 210)"
+fi
+setUp "$WORK/turbulent" 200 turbulent
+runVela "$WORK/turbulent"
+if compareTurbulent "$WORK/turbulent"; then echo "PASS film panel, turbulentInlet thickness"; else echo "FAIL film panel, turbulentInlet thickness"; fail=1; fi
+# Must-fail control: the fixed-thickness run against the turbulentInlet
+# reference (the comparison sees the inlet fluctuations).
+if compareTurbulent "$WORK/case" > "$WORK/turbulent/control.log" 2>&1; then
+    cat "$WORK/turbulent/control.log"
+    echo "must-fail control PASSED: the comparison cannot see the inlet fluctuations"; fail=1
+else
+    echo "PASS must-fail control (fixed inlet against the turbulentInlet reference)"
 fi
 [ "$fail" = 0 ] && echo "== foundation film panel validation: PASS" ||
     { echo "== foundation film panel validation: FAIL"; exit 1; }

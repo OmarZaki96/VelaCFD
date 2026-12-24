@@ -503,6 +503,22 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
     for k in hf '"(Uf|deltaf\*rhof)"' deltaf; do fd -entry "solvers/$k" -set "$F" "$c/system/filmRegion/fvSolution"; done
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
+    # The same panel with the gas velocity on the wall from the film and the
+    # pyrolysis gas (filmPyrolysisVelocityCoupled instead of mappedFlowRate).
+    cu="$WORK/${name}FilmVelocity"
+    vu="${cu}_vela"
+    rm -rf "${cu:?}" "${vu:?}"
+    cp -r "$c" "$cu"
+    fd -entry boundaryField/region0_to_pyrolysisRegion_coupledWall \
+        -set '{ type filmPyrolysisVelocityCoupled; value uniform (0 0 0); }' "$cu/0/U"
+    # The gas equations use Gauss-Seidel sweeps in this variant (both codes
+    # converge them to the same tolerance; p_rgh in about 1300 sweeps).
+    GS='{ solver smoothSolver; smoother GaussSeidel; nSweeps 1; tolerance 1e-13; relTol 0; maxIter 1000; }'
+    fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$GS" "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$GS" "$cu/system/fvSolution"
+    GP='{ solver smoothSolver; smoother GaussSeidel; nSweeps 1; tolerance 1e-13; relTol 0; maxIter 20000; }'
+    for k in p_rgh p_rghFinal; do fd -entry "solvers/$k" -set "$GP" "$cu/system/fvSolution"; done
+    cp -r "$cu" "$vu"
     (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
     echo "== $name"
     if vela "$v" "$v/log.vela"; then
@@ -523,6 +539,49 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
         fi
     else
         echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+    # v1912's filmPyrolysisVelocityCoupled::updateCoeffs keeps a reference to
+    # the temporary patch().nf() and reads it after it is freed (valgrind:
+    # "Invalid read ... inside a block free'd" by fvPatch::nf). Whether that
+    # memory is reused first depends on the machine: on the CI runners it is,
+    # and fireFoam stops on a floating-point trap in the next k solve. The
+    # reference run therefore holds every freed block back for 65536 more
+    # frees, so the condition reads the normals it computed.
+    mkdir -p "$WORK/shim"
+    cat > "$WORK/shim/quarantine.c" <<'EOC'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stddef.h>
+static void (*real_free)(void *);
+static void *ring[1 << 16];
+static size_t head;
+void free(void *p)
+{
+    if (!p) return;
+    if (!real_free) real_free = (void (*)(void *))dlsym(RTLD_NEXT, "free");
+    if (!real_free) return;
+    void *old = ring[head];
+    ring[head] = p;
+    head = (head + 1) & ((1 << 16) - 1);
+    if (old) real_free(old);
+}
+EOC
+    cc -shared -fPIC -O2 -o "$WORK/shim/libquarantine.so" "$WORK/shim/quarantine.c" -ldl ||
+        { echo "${name}FilmVelocity: could not build the free() quarantine shim"; exit 1; }
+    (cd "$cu" && LD_PRELOAD="$WORK/shim/libquarantine.so" fireFoam > log.fireFoam 2>&1) ||
+        { echo "${name}FilmVelocity: fireFoam failed"; tail -n 60 "$cu/log.fireFoam"; exit 1; }
+    echo "== ${name}FilmVelocity"
+    if vela "$vu" "$vu/log.vela"; then
+        compareFilm "$vu" "$cu" || fail=1
+        # Control: the mappedFlowRate run above against this one.
+        if [ -f "$v/log.vela" ] && compareFilm "$v" "$cu" > "$vu/control.txt"; then
+            echo "  must-fail control (mappedFlowRate instead): PASSED the comparison, so the gate cannot see the change"
+            fail=1
+        else
+            echo "  must-fail control (mappedFlowRate instead): detected (as required)"
+        fi
+    else
+        echo "${name}FilmVelocity: vela failed"; tail "$vu/log.vela"; fail=1
     fi
 fi
 

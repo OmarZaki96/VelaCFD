@@ -27,10 +27,14 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <functional>
+#include <iostream>
 #include <map>
 #include <numeric>
 #include <set>
 #include <stdexcept>
+
+#include "field_files.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
 #include <cstdint>
@@ -40,6 +44,7 @@ extern "C" {
 }
 #endif
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -52,7 +57,11 @@ namespace {
 
 const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
-    return dict.findDict("coeffs");
+    if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
+    // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without
+    // either, the coefficients are read from decomposeParDict itself.
+    // (OpenFOAM 13 reads <method>Coeffs or nothing.)
+    return io::foundationDialect() ? nullptr : &dict;
 }
 
 std::array<label, 3> readN(const io::Dictionary& c, int nProcs, const std::string& method) {
@@ -71,7 +80,7 @@ std::array<label, 3> readN(const io::Dictionary& c, int nProcs, const std::strin
 // cells in one grid plane get a definite order. The coefficients below were
 // fitted to v1912's splits of sheared and graded boxes:
 //   x' = x - d y + d z,  y' = y + d x - 2d z,  z' = z + d x + d y.
-std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double delta) {
+std::vector<std::array<double, 3>> rotated(const std::vector<Vec3>& centres, double delta) {
     // geomDecomp's rotDelta tensor, term for term.
     const double d = 1 - 0.5 * delta * delta, d2 = d * d, a = delta, a2 = a * a;
     const double r[9] = {d2,
@@ -83,11 +92,18 @@ std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double delta
                          a * d2 + a2,
                          a * d - a2 * d,
                          d2 - a2};
-    std::vector<std::array<double, 3>> p(geo.cellCentres.size());
+    std::vector<std::array<double, 3>> p(centres.size());
+    // OpenFOAM v2412 geomDecomp applies it as a coordinate system,
+    // csys.localPosition = R^T & c (v1912 and OpenFOAM 13: R & c).
+    const bool transposed = !io::foundationDialect() && io::esiVersion() >= 2412;
     for (std::size_t i = 0; i < p.size(); ++i) {
-        const Vec3& c = geo.cellCentres[i];
-        p[i] = {r[0] * c.x + r[1] * c.y + r[2] * c.z, r[3] * c.x + r[4] * c.y + r[5] * c.z,
-                r[6] * c.x + r[7] * c.y + r[8] * c.z};
+        const Vec3& c = centres[i];
+        if (transposed)
+            p[i] = {r[0] * c.x + r[3] * c.y + r[6] * c.z, r[1] * c.x + r[4] * c.y + r[7] * c.z,
+                    r[2] * c.x + r[5] * c.y + r[8] * c.z};
+        else
+            p[i] = {r[0] * c.x + r[1] * c.y + r[2] * c.z, r[3] * c.x + r[4] * c.y + r[5] * c.z,
+                    r[6] * c.x + r[7] * c.y + r[8] * c.z};
     }
     return p;
 }
@@ -193,20 +209,355 @@ bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex
     return true;
 }
 
+// hierarchGeomDecomp::findBinary with weights: the bin from minIndex holds
+// wantedSize of the cumulative (normalised) weights within sizeTol.
+bool findBinaryWeighted(label sizeTol, const std::vector<double>& sizes, const std::vector<double>& values,
+                        label minIndex, double minValue, double maxValue, double wantedSize, label& mid,
+                        double& midValue) {
+    label low = minIndex;
+    double lowValue = minValue, highValue = maxValue;
+    label high = static_cast<label>(values.size());
+    double prev = 1e300;
+    while (true) {
+        const double weightedSize = sizes[mid] - sizes[minIndex];
+        if (wantedSize < weightedSize - static_cast<double>(sizeTol)) {
+            high = mid;
+            highValue = midValue;
+        } else if (wantedSize > weightedSize + static_cast<double>(sizeTol)) {
+            low = mid;
+            lowValue = midValue;
+        } else {
+            break;
+        }
+        midValue = 0.5 * (lowValue + highValue);
+        mid = findLowerIn(values, midValue, low, high);
+        if (std::abs(midValue - prev) < 1e-15) return false;
+        prev = midValue;
+    }
+    return true;
+}
+
+// hierarchGeomDecomp::sortComponent, recursively along `ord`: each level's
+// bin index times the product of the earlier levels' divisions. With
+// weights (OpenFOAM's weighted overload) every split but the last is the
+// pivot findBinary settles on; without, the serial run's equal counts, or
+// (parallel) the unweighted findBinary pivot.
+void hierarchicalSort(const std::vector<std::array<double, 3>>& pts, const std::vector<double>* weights,
+                      const std::array<label, 3>& n, const std::string& ord, int level, label mult, bool parallel,
+                      label sizeTol, const std::vector<label>& current, std::vector<label>& proc) {
+    const int a = ord[static_cast<std::size_t>(level)] - 'x';
+    std::vector<label> sorted = current;
+    std::stable_sort(sorted.begin(), sorted.end(), [&](label i, label j) { return pts[i][a] < pts[j][a]; });
+    const label N = static_cast<label>(sorted.size());
+    std::vector<double> v(static_cast<std::size_t>(N));
+    for (label i = 0; i < N; ++i) v[i] = pts[sorted[i]][a];
+    std::vector<double> sizes;
+    if (weights) {
+        // calculateSortedWeightedSizes: cumulative weights in sorted order,
+        // scaled to the number of points.
+        sizes.assign(static_cast<std::size_t>(N) + 1, 0.0);
+        for (label i = 0; i < N; ++i) sizes[i + 1] = sizes[i] + (*weights)[sorted[i]];
+        const double scale = static_cast<double>(N) / sizes[static_cast<std::size_t>(N)];
+        for (double& x : sizes) x *= scale;
+    }
+    const double maxC = N ? v[N - 1] : -1e15;
+    label left = 0;
+    double leftC = N ? v[0] : 1e15;
+    for (label g = 0; g < n[a]; ++g) {
+        label size = N / n[a];
+        double rightC = maxC;
+        if (g + 1 == n[a]) {
+            size = N - left;
+        } else if (weights) {
+            label mid = N;
+            findBinaryWeighted(sizeTol, sizes, v, left, leftC, maxC, static_cast<double>(N / n[a]), mid, rightC);
+            size = mid - left;
+        } else if (parallel) {
+            label mid = N;
+            findBinary(sizeTol, v, left, leftC, maxC, static_cast<double>(N / n[a]), mid, rightC);
+            size = mid - left;
+        } else {
+            rightC = left + size < N ? v[static_cast<std::size_t>(left + size)] : maxC;
+        }
+        std::vector<label> slice(sorted.begin() + left, sorted.begin() + left + size);
+        for (label c : slice) proc[c] += g * mult;
+        if (level < 2) hierarchicalSort(pts, weights, n, ord, level + 1, mult * n[a], parallel, sizeTol, slice, proc);
+        left += size;
+        leftC = rightC;
+    }
+}
+
+// simpleGeomDecomp::decomposeOneProc with weights: along x, y and z in
+// turn, points in coordinate order go to a group until its share of the
+// summed weights is reached.
+std::vector<label> simpleWeighted(const std::vector<std::array<double, 3>>& pts, const std::vector<double>& w,
+                                  const std::array<label, 3>& n) {
+    const std::size_t N = pts.size();
+    std::vector<label> proc(N, 0), order(N);
+    double summed = 0;
+    for (double x : w) summed += x;
+    const label mult[3] = {1, n[0], n[0] * n[1]};
+    for (int a = 0; a < 3; ++a) {
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](label i, label j) { return pts[i][a] < pts[j][a]; });
+        const double jump = summed / n[a];
+        double sum = 0;
+        std::size_t ind = 0;
+        for (label j = 0; j + 1 < n[a]; ++j) {
+            const double limit = jump * static_cast<double>(j + 1);
+            while (sum < limit && ind < N) {
+                sum += w[static_cast<std::size_t>(order[ind])];
+                proc[order[ind++]] += j * mult[a];
+            }
+        }
+        while (ind < N) proc[order[ind++]] += (n[a] - 1) * mult[a];
+    }
+    return proc;
+}
+
+// A wordRes entry of a dictionary: words literally, strings as regular
+// expressions.
+std::vector<WordRe> dictWordRes(const io::Dictionary& d, const std::string& key) {
+    std::vector<WordRe> out;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e || !e->isStream()) throw std::runtime_error(d.path() + ": missing " + key);
+    for (const io::Token& t : e->stream())
+        if (t.type == io::Token::Type::Word)
+            out.push_back({t.text, false});
+        else if (t.type == io::Token::Type::String)
+            out.push_back({t.text, true});
+    return out;
+}
+
+// OpenFOAM v2412 decompositionConstraints: faces whose owner and neighbour
+// stay together (unblocked), and the constraints applied afterwards.
+struct ConstraintSet {
+    std::vector<char> unblocked;  // per face
+    bool any = false;
+    struct Apply {
+        bool patches = false;  // preservePatches (else preserveFaceZones)
+        std::vector<label> faces;
+    };
+    std::vector<Apply> apply;
+    std::string addLog;  // the constraints' add() messages, at the split
+};
+
+// A wordRes as OpenFOAM's List<wordRe> output: "N(a \"b.*\")" up to ten
+// items, else one per line.
+std::string wordResText(const std::vector<WordRe>& w) {
+    std::string s = std::to_string(w.size());
+    const bool shortList = w.size() <= 10;
+    s += shortList ? "(" : "\n(\n";
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        if (shortList && i) s += ' ';
+        s += w[i].regex ? "\"" + w[i].text + "\"" : w[i].text;
+        if (!shortList) s += '\n';
+    }
+    return s + ")";
+}
+
+bool isCyclicType(const std::string& t) {
+    return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic";
+}
+
+ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
+                                  const io::MeshExtras* extras) {
+    ConstraintSet cs;
+    cs.unblocked.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
+    for (const char* k : {"preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
+        if (dict.found(k)) io::refuse("decomposePar", std::string(k) + " in decomposeParDict (old form)");
+    const io::Dictionary* cd = dict.findDict("constraints");
+    if (!cd) return cs;
+    for (const io::Entry* e : cd->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& c = e->dict();
+        if (!c.getOrDefault<bool>("enabled", true)) continue;
+        const std::string type = c.get<std::string>("type");
+        std::cout << "Selecting decompositionConstraint " << type << "\n";
+        // (Its coefficients: the dictionary itself, or <type>Coeffs.)
+        const io::Dictionary* coeffs = c.findDict(type + "Coeffs");
+        const io::Dictionary& cc = coeffs ? *coeffs : c;
+        // The constructors' messages (decompositionConstraint debug is 1).
+        if (type == "preservePatches")
+            std::cout << "preservePatches : adding constraints to keep owner and (coupled) neighbour of faces in "
+                         "patches "
+                      << wordResText(dictWordRes(cc, "patches"))
+                      << " on same processor. This only makes sense for cyclics and cyclicAMI.\n";
+        else if (type == "preserveFaceZones")
+            std::cout << "preserveFaceZones : adding constraints to keep owner and neighbour of faces in zones "
+                      << wordResText(dictWordRes(cc, "zones")) << " on same processor\n";
+        else if (type == "refinementHistory")
+            std::cout << "refinementHistory : setting constraints to refinement history\n";
+        if (type == "refinementHistory") {
+            cs.addLog += "refinementHistory : reading refinementHistory from time \"constant\"\n";
+            if (io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory").string()) ||
+                io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory.gz").string()))
+                io::refuse("decomposePar", "refinementHistory constraint with a refinement history");
+            continue;  // no history: nothing constrained
+        }
+        ConstraintSet::Apply ap;
+        if (type == "preservePatches") {
+            ap.patches = true;
+            const auto pats = dictWordRes(cc, "patches");
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                const Patch& pp = mesh.patches[p];
+                bool hit = matchesWordRes(pats, pp.name, "decomposePar");
+                if (!hit && extras && p < extras->patches.size())
+                    for (const std::string& g : extras->patches[p].groups)
+                        hit = hit || matchesWordRes(pats, g, "decomposePar");
+                if (!hit) continue;
+                if (pp.type.rfind("cyclicA", 0) == 0 || pp.type == "cyclicPeriodicAMI" ||
+                    pp.type.rfind("processor", 0) == 0)
+                    io::refuse("decomposePar", "preservePatches on " + pp.type + " patch " + pp.name);
+                for (label f = pp.start; f < pp.start + pp.size; ++f) ap.faces.push_back(f);
+            }
+        } else if (type == "preserveFaceZones") {
+            const auto pats = dictWordRes(cc, "zones");
+            if (extras)
+                for (const io::Zone& z : extras->faceZones)
+                    if (matchesWordRes(pats, z.name, "decomposePar"))
+                        ap.faces.insert(ap.faces.end(), z.labels.begin(), z.labels.end());
+        } else {
+            io::refuse("decomposePar", "decomposition constraint " + type);
+        }
+        for (label f : ap.faces) cs.unblocked[static_cast<std::size_t>(f)] = 1;
+        cs.apply.push_back(std::move(ap));
+    }
+    // syncTools::syncFaceList(andEqOp) on the blocked flags: a cyclic face
+    // pair is unblocked when either side is.
+    for (const Patch& pp : mesh.patches) {
+        if (!isCyclicType(pp.type)) continue;
+        const Patch* nb = nullptr;
+        for (const Patch& q : mesh.patches)
+            if (q.name == pp.coupling.neighbourPatch) nb = &q;
+        if (!nb || nb->size != pp.size) continue;
+        for (label i = 0; i < pp.size; ++i)
+            if (cs.unblocked[static_cast<std::size_t>(pp.start + i)])
+                cs.unblocked[static_cast<std::size_t>(nb->start + i)] = 1;
+    }
+    for (char u : cs.unblocked) cs.any = cs.any || u;
+    return cs;
+}
+
+// decompositionConstraint::getMinBoundaryValue (cyclics; no AMI) and the
+// apply loops of preservePatches/preserveFaceZones: a constrained cell takes
+// the lower processor across its face until nothing changes.
+void applyConstraints2412(const ConstraintSet& cs, const PolyMesh& mesh, std::vector<label>& proc) {
+    const label nInt = mesh.nInternalFaces();
+    for (const auto& ap : cs.apply) {
+        while (true) {
+            std::vector<label> dest(static_cast<std::size_t>(mesh.nFaces() - nInt));
+            for (label f = nInt; f < mesh.nFaces(); ++f) dest[f - nInt] = proc[mesh.owner[f]];
+            for (const Patch& pp : mesh.patches) {
+                if (!isCyclicType(pp.type)) continue;
+                for (const Patch& q : mesh.patches)
+                    if (q.name == pp.coupling.neighbourPatch && q.size == pp.size)
+                        for (label i = 0; i < pp.size; ++i)
+                            dest[pp.start + i - nInt] =
+                                std::min(proc[mesh.owner[pp.start + i]], proc[mesh.owner[q.start + i]]);
+            }
+            label changed = 0;
+            for (label f : ap.faces) {
+                const label own = mesh.owner[f];
+                const label other = f < nInt ? proc[mesh.neighbour[f]] : dest[f - nInt];
+                if (other < proc[own]) {
+                    proc[own] = other;
+                    ++changed;
+                }
+            }
+            if (!changed) break;
+        }
+    }
+}
+
 }  // namespace
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel) {
-    methodName = dict.get<std::string>("method");
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel,
+                                  const io::MeshExtras* extras) {
+    methodName = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");  // OpenFOAM 13: decomposer
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
+    // OpenFOAM v2412 decompositionMethod::decompose with constraints: cells
+    // joined by unblocked faces are agglomerated (regionSplit), the regions
+    // split by their first cell's centre weighted by their cell counts, then
+    // each constraint applied.
+    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412 && !parallel;
+    ConstraintSet cs;
+    if (esi2412) cs = readConstraints2412(dict, caseDir, mesh, extras);
+    std::cout << cs.addLog;
     if (nProcs == 1) return proc;
+    if (cs.any) {
+        // regionSplit::localRegionSplit: regions numbered by their lowest cell,
+        // connected through unblocked internal faces and cyclic face pairs.
+        std::vector<label> parent(static_cast<std::size_t>(nCells));
+        std::iota(parent.begin(), parent.end(), 0);
+        std::function<label(label)> root = [&](label c) {
+            while (parent[c] != c) c = parent[c] = parent[parent[c]];
+            return c;
+        };
+        auto join = [&](label a, label b) {
+            a = root(a);
+            b = root(b);
+            if (a != b) parent[std::max(a, b)] = std::min(a, b);
+        };
+        for (label f = 0; f < mesh.nInternalFaces(); ++f)
+            if (cs.unblocked[static_cast<std::size_t>(f)]) join(mesh.owner[f], mesh.neighbour[f]);
+        for (const Patch& pp : mesh.patches) {
+            if (!isCyclicType(pp.type)) continue;
+            for (const Patch& q : mesh.patches)
+                if (q.name == pp.coupling.neighbourPatch && q.size == pp.size)
+                    for (label i = 0; i < pp.size; ++i)
+                        if (cs.unblocked[static_cast<std::size_t>(pp.start + i)] &&
+                            cs.unblocked[static_cast<std::size_t>(q.start + i)])
+                            join(mesh.owner[pp.start + i], mesh.owner[q.start + i]);
+        }
+        std::vector<label> region(static_cast<std::size_t>(nCells), -1), firstCell;
+        std::vector<double> weights;
+        for (label c = 0; c < nCells; ++c) {
+            const label r = root(c);
+            if (region[r] < 0) {
+                region[r] = static_cast<label>(firstCell.size());
+                firstCell.push_back(c);
+                weights.push_back(0.0);
+            }
+            region[c] = region[r];
+            weights[static_cast<std::size_t>(region[c])] += 1.0;
+        }
+        std::vector<Vec3> centres;
+        for (label c : firstCell) centres.push_back(geo.cellCentres[c]);
+        std::vector<label> regionProc;
+        if (methodName == "simple" || methodName == "hierarchical") {
+            const io::Dictionary* c = methodCoeffs(dict, methodName);
+            if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
+            const auto n = readN(*c, nProcs, methodName);
+            const auto pts = rotated(centres, c->getOrDefault<double>("delta", 0.001));
+            if (methodName == "simple") {
+                regionProc = simpleWeighted(pts, weights, n);
+            } else {
+                const std::string ord = c->getOrDefault<std::string>("order", "xyz");
+                if (ord.size() != 3 || !std::is_permutation(ord.begin(), ord.end(), std::string("xyz").begin()))
+                    throw std::runtime_error(c->path() + "/order: " + ord + " (a permutation of xyz)");
+                const label nPts = static_cast<label>(pts.size());
+                const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * nPts / nProcs));
+                std::vector<label> all(static_cast<std::size_t>(nPts));
+                std::iota(all.begin(), all.end(), 0);
+                regionProc.assign(static_cast<std::size_t>(nPts), 0);
+                hierarchicalSort(pts, &weights, n, ord, 0, 1, false, sizeTol, all, regionProc);
+            }
+        } else {
+            io::refuse("decomposePar", "method " + methodName + " with decomposition constraints");
+        }
+        for (label c = 0; c < nCells; ++c) proc[c] = regionProc[static_cast<std::size_t>(region[c])];
+        applyConstraints2412(cs, mesh, proc);
+        return proc;
+    }
     if (methodName == "simple" || methodName == "hierarchical") {
         const io::Dictionary* c = methodCoeffs(dict, methodName);
         if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
         const auto n = readN(*c, nProcs, methodName);
         const double delta = c->getOrDefault<double>("delta", 0.001);
-        const auto pts = rotated(geo, delta);
+        const auto pts = rotated(geo.cellCentres, delta);
         const label mult[3] = {1, n[0], n[0] * n[1]};
         if (methodName == "simple") {
             std::vector<label> order(static_cast<std::size_t>(nCells));
@@ -227,46 +578,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
             // In parallel (redistributePar) every split but the last is the
             // pivot findBinary settles on, within sizeTol cells.
             const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * nCells / nProcs));
-            // Recursive split: level by level in `ord`.
-            struct Item {
-                std::vector<label> cells;
-                label base;
-            };
-            std::vector<Item> items{{all, 0}};
-            for (char axis : ord) {
-                const int a = axis - 'x';
-                std::vector<Item> next;
-                for (auto& it : items) {
-                    std::stable_sort(it.cells.begin(), it.cells.end(),
-                                     [&](label i, label j) { return pts[i][a] < pts[j][a]; });
-                    const label N = static_cast<label>(it.cells.size());
-                    const label each = N / n[a];
-                    std::vector<double> v(static_cast<std::size_t>(N));
-                    for (label i = 0; i < N; ++i) v[i] = pts[it.cells[i]][a];
-                    const double maxC = N ? v[N - 1] : -1e15;
-                    label left = 0;
-                    double leftC = N ? v[0] : 1e15;
-                    for (label g = 0; g < n[a]; ++g) {
-                        label size = each;
-                        double rightC = maxC;
-                        if (g + 1 == n[a]) {
-                            size = N - left;
-                        } else if (parallel) {
-                            label mid = N;
-                            rightC = maxC;
-                            findBinary(sizeTol, v, left, leftC, maxC, static_cast<double>(each), mid, rightC);
-                            size = mid - left;
-                        }
-                        next.push_back({std::vector<label>(it.cells.begin() + left, it.cells.begin() + left + size),
-                                        it.base + g * mult[a]});
-                        left += size;
-                        leftC = rightC;
-                    }
-                }
-                items = std::move(next);
-            }
-            for (const auto& it : items)
-                for (label c2 : it.cells) proc[c2] = it.base;
+            hierarchicalSort(pts, nullptr, n, ord, 0, 1, parallel, sizeTol, all, proc);
         }
         return proc;
     }
@@ -306,7 +618,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs) {
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces) {
     const label nInt = mesh.nInternalFaces();
     const std::size_t nPatches = mesh.patches.size();
     std::vector<ProcMesh> out(static_cast<std::size_t>(nProcs));
@@ -369,6 +681,60 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
         }
     }
 
+    // OpenFOAM 13 non-conformal cyclics (domainDecomposition::
+    // processInterCyclics): every processor holding faces of a couple's
+    // original patch gets an interface to every processor holding faces of
+    // the partner's original patch, in four passes: owner couples then
+    // neighbour couples towards higher processors, neighbour couples then
+    // owner couples towards lower ones (the faces follow on stitching).
+    auto ncType = [&](std::size_t q) -> std::string {
+        return q < extras.patches.size() ? extras.patches[q].type : std::string();
+    };
+    auto ncEntry = [&](std::size_t q, const char* key) -> std::string {
+        if (q >= extras.patches.size() || !extras.patches[q].dict.found(key))
+            throw std::runtime_error("patch " + mesh.patches[q].name + ": no " + key);
+        return extras.patches[q].dict.get<std::string>(key);
+    };
+    std::vector<std::map<label, std::vector<label>>> ncSub(static_cast<std::size_t>(nProcs));
+    std::vector<label> ncPartner(nPatches, -1);
+    if (ncPolyFaces) {
+        std::vector<std::set<label>> procsOf(nPatches);
+        for (std::size_t q = 0; q < nPatches; ++q)
+            for (label i = 0; i < mesh.patches[q].size; ++i)
+                procsOf[q].insert(cellProc[mesh.owner[mesh.patches[q].start + i]]);
+        for (std::size_t q = 0; q < nPatches; ++q) {
+            const std::string t = ncType(q);
+            if (t == "nonConformalMappedWall")
+                io::refuse("decomposePar", "non-conformal mapped walls (patch " + mesh.patches[q].name + ")");
+            if (t != "nonConformalCyclic") continue;
+            ncPartner[q] = patchIndex(ncEntry(q, "neighbourPatch"));
+            if (ncPartner[q] < 0)
+                throw std::runtime_error("patch " + mesh.patches[q].name + ": unknown neighbourPatch");
+        }
+        // (An explicit list: nvcc cannot deduce a braced list of pairs.)
+        static const std::pair<bool, bool> passes[] = {{true, true}, {false, true}, {false, false}, {true, false}};
+        for (const auto& [ownerPass, first] : passes) {
+            for (std::size_t q = 0; q < nPatches; ++q) {
+                if (ncPartner[q] < 0 || (static_cast<label>(q) < ncPartner[q]) != ownerPass) continue;
+                const label orig = patchIndex(ncEntry(q, "originalPatch"));
+                const label nbrOrig = patchIndex(ncEntry(static_cast<std::size_t>(ncPartner[q]), "originalPatch"));
+                if (orig < 0 || nbrOrig < 0)
+                    throw std::runtime_error("patch " + mesh.patches[q].name + ": unknown originalPatch");
+                for (label a : procsOf[orig])
+                    for (label b : procsOf[nbrOrig]) {
+                        if (!((first && a < b) || (!first && a > b))) continue;
+                        auto& v = ncSub[a][b];
+                        if (v.empty() || v.back() != static_cast<label>(q)) v.push_back(static_cast<label>(q));
+                    }
+            }
+        }
+        for (int p = 0; p < nProcs; ++p)
+            if (!lists[p].procCyclic.empty())
+                io::refuse("decomposePar",
+                           "cyclic patches split between processors in a mesh with non-conformal "
+                           "couples");
+    }
+
     for (int p = 0; p < nProcs; ++p) {
         ProcMesh& pm = out[p];
         Lists& L = lists[p];
@@ -388,6 +754,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
         std::set<label> nbrs;
         for (const auto& [n, v] : L.proc) nbrs.insert(n);
         for (const auto& [k, v] : L.procCyclic) nbrs.insert(k.first);
+        for (const auto& [n, v] : ncSub[p]) nbrs.insert(n);
         struct NewPatch {
             std::string name, type;
             label nbr, refer;
@@ -404,6 +771,13 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 newPatches.push_back(
                     {"procBoundary" + std::to_string(p) + "to" + std::to_string(n), "processor", n, -1});
             }
+            if (auto nit = ncSub[p].find(n); nit != ncSub[p].end())
+                for (label q : nit->second) {
+                    ranges.push_back({static_cast<label>(pm.faces.size()), 0});
+                    newPatches.push_back({"procBoundary" + std::to_string(p) + "to" + std::to_string(n) + "through" +
+                                              mesh.patches[q].name,
+                                          "nonConformalProcessorCyclic", n, q});
+                }
             for (auto& [k, v] : L.procCyclic) {
                 if (k.first != n) continue;
                 const label start = static_cast<label>(pm.faces.size());
@@ -460,54 +834,140 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                info.dict.setText("inGroups", "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type.)
+                info.dict.setText("inGroups",
+                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                // processorCyclic: the referred cyclic's transform type.
-                std::string transform = "unknown";
-                if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
-                    transform = extras.patches[np.refer].dict.getOrDefault<std::string>("transform", "unknown");
-                info.dict.setText("transform", transform);
+                if (io::foundationDialect()) {
+                    // OpenFOAM 13 writes no transform for processor patches;
+                    // its processorCyclic entries (tag) are not known here.
+                    if (np.refer >= 0 && np.type == "processorCyclic")
+                        io::refuse("decomposePar", "patch " + np.name +
+                                                       ": processorCyclic patches of an OpenFOAM 13 case are not "
+                                                       "supported yet");
+                } else {
+                    // processorCyclic: the referred cyclic's transform type.
+                    std::string transform = "unknown";
+                    if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
+                        transform = extras.patches[np.refer].dict.getOrDefault<std::string>("transform", "unknown");
+                    info.dict.setText("transform", transform);
+                }
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
+                if (np.type == "nonConformalProcessorCyclic")
+                    info.dict.setText("originalPatch", ncEntry(static_cast<std::size_t>(np.refer), "originalPatch"));
             }
             patch.start = ranges[q].first;
             patch.size = ranges[q].second;
             m.patches.push_back(patch);
             pm.extras.patches.push_back(info);
         }
-        // Zones: members on this processor, in zone order.
-        std::vector<label> newFace(static_cast<std::size_t>(mesh.nFaces()), -1);
-        std::vector<char> faceFlip(static_cast<std::size_t>(mesh.nFaces()), 0);
-        for (std::size_t i = 0; i < pm.faces.size(); ++i) {
-            // A processor face appears once per processor; keep the first.
-            if (newFace[pm.faces[i].orig] < 0) {
-                newFace[pm.faces[i].orig] = static_cast<label>(i);
-                faceFlip[pm.faces[i].orig] = pm.faces[i].flip;
+        // Zones: members on this processor in the processor's own order
+        // (decomposePar walks the processor's cells, faces and points; one
+        // in several zones goes to each, in zone order).
+        auto memberships = [](const std::vector<io::Zone>& zones, std::size_t n) {
+            std::vector<std::vector<std::pair<label, label>>> m(n);
+            for (std::size_t z = 0; z < zones.size(); ++z)
+                for (std::size_t i = 0; i < zones[z].labels.size(); ++i)
+                    m[static_cast<std::size_t>(zones[z].labels[i])].emplace_back(static_cast<label>(z),
+                                                                                 static_cast<label>(i));
+            return m;
+        };
+        {
+            const auto in = memberships(extras.cellZones, static_cast<std::size_t>(mesh.nCells));
+            for (const auto& z : extras.cellZones) pm.extras.cellZones.push_back({z.name, z.type, {}, {}});
+            for (std::size_t i = 0; i < pm.cellAddr.size(); ++i)
+                for (const auto& [z, k] : in[static_cast<std::size_t>(pm.cellAddr[i])]) {
+                    (void)k;
+                    pm.extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(static_cast<label>(i));
+                }
+        }
+        {
+            const auto in = memberships(extras.faceZones, static_cast<std::size_t>(mesh.nFaces()));
+            for (const auto& z : extras.faceZones) pm.extras.faceZones.push_back({z.name, z.type, {}, {}});
+            std::vector<char> seen(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (std::size_t i = 0; i < pm.faces.size(); ++i) {
+                const label f = pm.faces[i].orig;
+                // (A face appears once per processor; keep the first.)
+                if (seen[static_cast<std::size_t>(f)]++) continue;
+                for (const auto& [z, k] : in[static_cast<std::size_t>(f)]) {
+                    const io::Zone& oz = extras.faceZones[static_cast<std::size_t>(z)];
+                    io::Zone& nz = pm.extras.faceZones[static_cast<std::size_t>(z)];
+                    const bool fl =
+                        static_cast<std::size_t>(k) < oz.flipMap.size() && oz.flipMap[static_cast<std::size_t>(k)];
+                    nz.labels.push_back(static_cast<label>(i));
+                    nz.flipMap.push_back(pm.faces[i].flip ? !fl : fl);
+                }
             }
         }
-        for (const auto& z : extras.cellZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label c : z.labels)
-                if (cellProc[c] == p) nz.labels.push_back(newCell[c]);
-            pm.extras.cellZones.push_back(std::move(nz));
+        {
+            const auto in = memberships(extras.pointZones, static_cast<std::size_t>(mesh.nPoints()));
+            for (const auto& z : extras.pointZones) pm.extras.pointZones.push_back({z.name, z.type, {}, {}});
+            for (std::size_t i = 0; i < pm.pointAddr.size(); ++i)
+                for (const auto& [z, k] : in[static_cast<std::size_t>(pm.pointAddr[i])]) {
+                    (void)k;
+                    pm.extras.pointZones[static_cast<std::size_t>(z)].labels.push_back(static_cast<label>(i));
+                }
         }
-        for (const auto& z : extras.faceZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (std::size_t i = 0; i < z.labels.size(); ++i) {
-                const label f = z.labels[i];
-                if (newFace[f] < 0) continue;
-                nz.labels.push_back(newFace[f]);
-                const bool fl = i < z.flipMap.size() && z.flipMap[i];
-                nz.flipMap.push_back(faceFlip[f] ? !fl : fl);
+    }
+    if (ncPolyFaces) {
+        // domainDecomposition::nonConformalProcFaceAddressingBf: the couple
+        // faces in the owner patch's order, each to the patch of the
+        // processor pair it joins on both sides; error faces to their
+        // processor.
+        std::vector<label> local(static_cast<std::size_t>(mesh.nFaces()), -1);
+        for (int p = 0; p < nProcs; ++p) {
+            ProcMesh& pm = out[p];
+            for (std::size_t i = 0; i < pm.faces.size(); ++i)
+                if (pm.faces[i].orig >= nInt && pm.patchAddr.size() && pm.faces[i].otherCell < 0)
+                    local[pm.faces[i].orig] = static_cast<label>(i);
+            pm.ncFaces.assign(pm.mesh.patches.size(), {});
+            pm.ncPolyFaces.assign(pm.mesh.patches.size(), {});
+            pm.ncAcross.assign(pm.mesh.patches.size(), {});
+        }
+        auto procPatch = [&](label p, label nbr, label q) -> label {
+            const ProcMesh& pm = out[p];
+            if (p == nbr) return q;
+            for (std::size_t k = nPatches; k < pm.mesh.patches.size(); ++k)
+                if (pm.referPatch[k] == q && pm.extras.patches[k].dict.get<label>("neighbProcNo") == nbr)
+                    return static_cast<label>(k);
+            throw std::runtime_error("no processor interface for patch " + mesh.patches[q].name);
+        };
+        auto faces = [&](std::size_t q) -> const std::vector<label>& {
+            if (q >= ncPolyFaces->size()) throw std::runtime_error("no poly faces for " + mesh.patches[q].name);
+            return (*ncPolyFaces)[q];
+        };
+        auto add = [&](label p, label patch, label k, label f, label across) {
+            ProcMesh& pm = out[p];
+            if (local[f] < 0) throw std::runtime_error("non-conformal poly face " + std::to_string(f) + " not found");
+            pm.ncFaces[patch].push_back(k);
+            pm.ncPolyFaces[patch].push_back(local[f]);
+            if (pm.referPatch[patch] >= 0) pm.ncAcross[patch].push_back(across);
+        };
+        for (std::size_t q = 0; q < nPatches; ++q) {
+            const std::string t = ncType(q);
+            if (t == "nonConformalCyclic") {
+                const label nq = ncPartner[q];
+                if (static_cast<label>(q) > nq) continue;
+                const auto& own = faces(q);
+                const auto& nbr = faces(static_cast<std::size_t>(nq));
+                if (own.size() != nbr.size())
+                    throw std::runtime_error("patches " + mesh.patches[q].name + " and " + mesh.patches[nq].name +
+                                             ": different numbers of poly faces");
+                for (std::size_t k = 0; k < own.size(); ++k) {
+                    const label f = own[k], g = nbr[k];
+                    const label a = cellProc[mesh.owner[f]], b = cellProc[mesh.owner[g]];
+                    add(a, procPatch(a, b, static_cast<label>(q)), static_cast<label>(k), f, mesh.owner[g]);
+                    add(b, procPatch(b, a, nq), static_cast<label>(k), g, mesh.owner[f]);
+                }
+            } else if (t == "nonConformalError") {
+                const auto& v = faces(q);
+                for (std::size_t k = 0; k < v.size(); ++k)
+                    add(cellProc[mesh.owner[v[k]]], static_cast<label>(q), static_cast<label>(k), v[k], -1);
+            } else if (t.rfind("nonConformal", 0) == 0) {
+                io::refuse("decomposePar", "non-conformal patch type " + t + " (patch " + mesh.patches[q].name + ")");
             }
-            pm.extras.faceZones.push_back(std::move(nz));
-        }
-        for (const auto& z : extras.pointZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label q : z.labels)
-                if (newPoint[q] >= 0) nz.labels.push_back(newPoint[q]);
-            pm.extras.pointZones.push_back(std::move(nz));
         }
     }
     return out;

@@ -52,6 +52,8 @@ constexpr label kZeroSample = -2;
 struct PatchMapping {
     std::string sampleMode;
     std::string sampleRegion;
+    // OpenFOAM v2412 multi-world coupling: the world sampled (empty: this one).
+    std::string sampleWorld;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
     Vec3 offset{};

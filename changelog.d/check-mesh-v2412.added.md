@@ -1,0 +1,1 @@
+- `vela checkMesh` on OpenFOAM v2412 cases prints v2412's report: the option list under "Check mesh...", the whole-boundary `".*"` row, pointZones, multi-zone sets with `-allTopology`, and old-style fvSolution solver entries in their new form.

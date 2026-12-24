@@ -1,0 +1,1 @@
+- Coded function objects: `wordRes`, sub-dictionaries (`optionalSubDict`, `subDict`), `codeContext()`, `Log`, `volField::New` with zeroGradient patches and `cellZones().selection()`; entries of sub-dictionaries are data for the code and no longer reported as unread (the v2412 rotatingFanInRoom relVelocity object runs).

@@ -1,0 +1,1 @@
+- `vela setFields` on OpenFOAM v2412 cases: `-region`, v2412's log, coupled patch values (cyclicAMI, overset) and the AMI creation log, `fixedFluxPressure` gradient and generic patch entries as v2412 writes them; all v2412 tutorial setFields calls that run match.

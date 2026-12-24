@@ -1,1 +1,0 @@
-- Decomposed adjointOptimisationFoam continued from earlier control points (`controlPointsDefinition fromFile`): the processors no longer race the master rewriting `constant/controlPoints` at start-up (a processor could read a half-written file and stop with "controlPoints: keyword not found"; seen in gate `adjointParallel`).
