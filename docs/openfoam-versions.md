@@ -78,7 +78,11 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **cyclicAMI weights**: v2412's advancing-front walk. Face areas are the
   face triangles' area vectors projected on the face normal; the search for
   a target face starts at the source face's bounding-box centre (radius:
-  half the box diagonal), else takes the nearest face anywhere; a stalled
+  half the box diagonal), else takes the nearest face anywhere, but the
+  walk itself starts from source face 0 and target face 0 without a search
+  (v2412's `faceAreaWeightAMI::calculate`), so where the target patch is in
+  pieces that share no edge the restarts add overlaps across the pieces
+  (gate `ami2412Start`); a stalled
   front skips the targets the last face visited; source faces covered less
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
