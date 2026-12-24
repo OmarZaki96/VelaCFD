@@ -104,6 +104,9 @@ void PimpleSolver::step() {
         io::refuse("PIMPLE",
                    "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
                    "is not implemented");
+    // v2412 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
+    // its Final settings in the last outer iteration only.
+    const bool finalOnLastOnly = io::v2412Dialect() && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
@@ -137,7 +140,7 @@ void PimpleSolver::step() {
         if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
-            o.finalCorrector = corr == nCorr && !setup_.plainPiso;
+            o.finalCorrector = corr == nCorr && !setup_.plainPiso && (!finalOnLastOnly || final);
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }

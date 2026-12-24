@@ -414,6 +414,7 @@ void FvMesh::uploadCouplings() {
         }
         ghostTransform_.assign(cp.ghostTransform);
         if (!cp.transforms.empty()) transforms_.assign(cp.transforms);
+        donorTransform_.assign(cp.donorTransform);
     }
 }
 
@@ -458,6 +459,7 @@ GhostView FvMesh::ghostView() const {
     v.donorWeights = donorWeights_.data();
     v.transform = ghostTransform_.data();
     v.transforms = transforms_.data();
+    v.donorTransform = donorTransform_.size() > 0 ? donorTransform_.data() : nullptr;
     return v;
 }
 

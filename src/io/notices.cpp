@@ -360,6 +360,7 @@ bool knownLibraries(const Entry& e) {
                                                     "rigidBodyMeshMotion",
                                                     "sixDoFRigidBodyMotion",
                                                     "snappyHexMesh",
+                                                    "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
                                                     "liquidPropertiesFvPatchFields",

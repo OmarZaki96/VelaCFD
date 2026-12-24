@@ -421,7 +421,9 @@ public:
 protected:
     // Indices of the mesh patches selected by `patches` (names, regular
     // expressions or patch groups). Throws if an entry matches nothing.
-    std::vector<label> selectPatches(const std::vector<std::string>& names) const;
+    // warnMissing: a name matching no patch is OpenFOAM v2412's
+    // polyBoundaryMesh::patchSet warning in the log, not an error.
+    std::vector<label> selectPatches(const std::vector<std::string>& names, bool warnMissing = false) const;
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.

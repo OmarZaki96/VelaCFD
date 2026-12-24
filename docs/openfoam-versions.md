@@ -60,17 +60,58 @@ interIsoFoam sections below.
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
-### Which rules apply
+## v2412 computations selected by the case's banner
 
-Most case files read the same in v1912 and v2412 but some quantities are
-computed differently. VelaCFD follows v2412 where the case says it was
-written for it: a `system/controlDict` banner naming v2306 or later
-(`Version:  v2412`), or a keyword only v2412 has (interIsoFoam's
-`reconstructionScheme`, ...). Then wall-function wall distances treat all
-wall patches as one (v2412's `useCombinedWallPatch`): a corner cell's
-distance to a wall face is measured to the nearest face of either wall,
-which changes epsilon and omega in corner cells (v2412 hotRadiationRoom and
-circuitBoardCooling match v2412 to about 1e-8 with it, 1e-1 without).
+A case whose `system/controlDict` banner names an ESI release of 2412 or
+later (`Version:  v2412` in the comment before `FoamFile`) runs with the
+v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
+
+- **cyclicAMI weights**: v2412's advancing-front walk. Face areas are the
+  face triangles' area vectors projected on the face normal; the search for
+  a target face starts at the source face's bounding-box centre (radius:
+  half the box diagonal), else takes the nearest face anywhere; a stalled
+  front skips the targets the last face visited; source faces covered less
+  than 95% are walked again from the nearest target of each of their
+  vertices, keeping the overlaps already found. The `AMIWeights` sums of
+  the rotatingFanInRoom tutorial are identical to v2412's.
+- **Near-wall distance** (wall functions, `wallDist` corrections): all wall
+  patches are taken as one patch, so a cell in a corner between two wall
+  patches measures to the nearest face of either (v2412
+  `useCombinedWallPatch`).
+- **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
+  **`wallDist { method exactDistance; }`** (the exact distance to the wall
+  faces' triangles), which v1912 does not have.
+- **AMIWeights `writeFields true`**: the weight sums of each face of both
+  sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
+  `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
+  Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
+  (default off; v1912 always has it), and `turbulenceFields` can write the
+  DES fields `fd` (the DDES shielding function) and `LESRegion`
+  (SpalartAllmarasDES and DDES; `LESRegion` also kOmegaSSTDES and DDES).
+  `useSigma` (all but kOmegaSSTIDDES) replaces the strain by the sigma
+  strain (`Ctrans`) where the model is in LES mode, and the DDES models
+  then read `Cd1Sigma` instead of `Cd1`; SpalartAllmarasIDDES takes
+  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` is refused.
+  Gates `des2412` and `les2412`; the vortexShed tutorial matches v2412 to
+  2e-9.
+- **LES deltas `DeltaOmegaTilde` and `SLADelta`** (DES models): the largest
+  vorticity-normal extent of the cell, recomputed at every turbulence
+  correction; SLADelta scales it by the shear-layer function of the
+  neighbour-averaged vortex tilting measure (refused on meshes with cyclic
+  or processor patches). Gate `les2412`.
+- **Wall distance on non-wall patches** (meshWave): the cell's distance
+  (v2412 ends with `y.correctBoundaryConditions()`), which kOmegaSST's F2,
+  and so nut on inlets and outlets, uses. wingMotion2D_simpleFoam matches
+  v2412 to 9e-10. Gate `les2412`.
+- **yPlus `writeFields`** (default true) and `useWallFunction` (`false` is
+  refused).
+- **interfaceTrackingFvMesh**: the v2412 finite-area layout
+  (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+
+Gate `ami2412` (stored v2412 results of an annular-sector case with a
+curved non-conformal AMI and corner wall cells) checks the first two; the
+same case with a v1912 banner fails it.
 
 ## OpenFOAM Foundation (v11+) cases
 

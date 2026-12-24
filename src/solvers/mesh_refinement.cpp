@@ -1631,7 +1631,8 @@ void IncompressibleSolver::createLayerTopology() {
     }
     if (!setup_.layerChanges) {
         io::refuse("dynamicMesh",
-                   "dynamicMotionSolverTopoFvMesh (layer addition/removal) works in pimpleFoam only so far");
+                   "dynamicMotionSolverTopoFvMesh (layer addition/removal) works in pimpleFoam and "
+                   "compressibleInterDyMFoam only so far");
     }
     if (motion_->solver() != "displacementLayeredMotion") {
         io::refuse("dynamicMesh", "dynamicMotionSolverTopoFvMesh with the " + motion_->solver() +
@@ -1675,16 +1676,21 @@ bool IncompressibleSolver::changeLayerTopology() {
     std::vector<LayerAdditionRemoval::Change> changes = layers_->engine->update(*movedMesh_, case_.meshExtras(), log_);
     if (changes.empty()) return false;
 
+    // The motion solver's point field as the step starts, re-read by the
+    // rebuilt solver: taken before the motion below, which advances state
+    // kept in point conditions (a sixDoFRigidBodyDisplacement body moves
+    // once per time step, in the rebuilt solver's step).
+    std::vector<io::FieldData> pointData;
+    for (io::FieldData& f : laplacianMotion_->writeData())
+        if (f.className.rfind("point", 0) == 0) pointData.push_back(std::move(f));
+
     // The motion solver's displacement at the new time on the current mesh
     // (v1912 solves for it to map points0): a new point's initial position
     // is its position less its pair's displacement, so that it stays put in
     // this time step.
     std::vector<Vec3> disp;
     {
-        MotionSolveServices services;
-        services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-        services.log = [](const std::vector<linalg::SolverPerformance>&) {};
-        services.host = &functionObjectHost();
+        const MotionSolveServices services = motionServices(false);
         const std::vector<Vec3> pNew =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), time_->deltaT(), schemes_, false, services);
         disp.resize(pNew.size());
@@ -1703,9 +1709,7 @@ bool IncompressibleSolver::changeLayerTopology() {
     }
 
     std::vector<io::FieldData> data = collectFieldData(true);
-    // The motion solver's point field (re-read by the rebuilt solver).
-    for (io::FieldData& f : laplacianMotion_->writeData())
-        if (f.className.rfind("point", 0) == 0) data.push_back(std::move(f));
+    data.insert(data.end(), std::make_move_iterator(pointData.begin()), std::make_move_iterator(pointData.end()));
     for (io::FieldData& f : data) {
         if (const fv::volScalarField* sf = ctx_->registry().scalarField(f.name)) {
             fillBoundaryValues(*sf, f);
