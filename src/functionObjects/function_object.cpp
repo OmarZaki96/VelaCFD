@@ -254,6 +254,9 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
     auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, toFile_);
+    // OpenFOAM writeFile: writePrecision of the function object's dictionary,
+    // the controlDict's by default.
+    if (dict_.found("writePrecision")) f->setPrecision(dict_.get<int>("writePrecision"));
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;

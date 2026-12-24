@@ -20,7 +20,9 @@ adjoint dictionaries) also select v2412's forms.
 
 v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
 log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
-the volumetric B-spline product order of adjoint shape optimisation; and
+the volumetric B-spline product order of adjoint shape optimisation;
+`regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
+gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
