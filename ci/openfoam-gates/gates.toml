@@ -1655,6 +1655,13 @@ script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "patchInjectionVelocityV2412"
+title = "v2412 patchInjection velocityType (fixedValue, patchValue, zeroGradient) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/patch_injection_velocity_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "sprayNumbersV2412"
 title = "v2412 spray cloud functions (ReynoldsNumber, WeberNumber, NusseltNumber, HeatTransferCoeff, particleDose) and RosinRammler lambda against a stored v2412 reference"
 shard = "multiphase-a"
