@@ -152,6 +152,11 @@ std::string foundationFuncDictionary(const FuncCall& call) {
                "setFormat raw; sets { line { " +
                line + " } }";
     }
+    if (call.name == "graphCutLayerAverage") {
+        // direction, nPoints, axis, ... are set from the named arguments.
+        return "type cutLayerAverage; libs (\"libfieldFunctionObjects.so\"); writeControl writeTime; "
+               "writeInterval 1; setFormat raw;";
+    }
     if (call.name == "patchFlowRate") {
         return "type surfaceFieldValue; libs (\"libfieldFunctionObjects.so\"); writeControl timeStep; "
                "writeInterval 1; writeFields false; patch " +
@@ -628,7 +633,10 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         std::vector<Filter> required;
         std::string singleType, singleName;  // the (last) function's type and name
         const std::string systemDir = host.caseRef().dir() + "/system/";
-        const std::vector<std::string> known = functionObjects::availableTypes();
+        std::vector<std::string> known = functionObjects::availableTypes();
+        // Types listed as "<type> (OpenFOAM 13)" are known by their type.
+        for (std::string& k : known)
+            if (const auto at = k.find(" (OpenFOAM 13)"); at != std::string::npos) k.erase(at);
         for (const std::string& spec : funcSpecs) {
             const FuncCall call = parseFunc(spec);
             io::Dictionary fd(call.spec);

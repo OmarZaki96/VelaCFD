@@ -1935,7 +1935,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         // The arguments may start on the next line, in parentheses
         // (OpenFOAM Foundation: "#includeFunc name\n(\n  a=1,\n  b=2\n)").
         if (rest.find('(') == std::string::npos && lx.peekChar() == '(') rest += " " + lx.readRestOfLine();
-        if (opts_.foundation && (d == "includeFunc" || d == "includeFuncIfPresent")) {
+        if ((opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent")) {
             std::vector<std::string> dirs = opts_.etcDirs;
             if (dirs.empty()) {
                 if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
@@ -1985,7 +1985,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             // Dropping a model or constraint changes the answer.
             lx.error("unsupported #" + d + rest + " (no configuration file found)");
         }
-        if (!opts_.foundation && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+        if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
