@@ -157,7 +157,14 @@ make_case "$WORK/serialC" 0.42
     "$VELA" decomposePar -fileHandler collated > log.dp2 2>&1)
 make_case "$WORK/parallelC" 0.42
 (cd "$WORK/parallelC" && rm -rf processor* && "$VELA" decomposePar -fileHandler collated > log.dpC 2>&1 &&
-    "$VELA" snappyHexMesh -parallel -overwrite -fileHandler collated > log.snappyHexMesh 2>&1)
+    "$VELA" snappyHexMesh -parallel -overwrite -fileHandler collated -opt-switch maxThreadFileBufferSize=-1E9 \
+        > log.snappyHexMesh 2>&1)
+# (hexRef8's level0Edge is a global object: one plain file, as v2412 writes it)
+if [ -f "$WORK/parallelC/processors$NP/constant/polyMesh/level0Edge" ] &&
+    grep -q decomposedBlockData "$WORK/parallelC/processors$NP/constant/polyMesh/level0Edge"; then
+    echo "FAIL collated level0Edge written as blocks"
+    fail=1
+fi
 if sameCollated "$WORK/serialC" "$WORK/parallelC"; then echo "PASS snappyHexMesh -parallel collated = serial route"; else
     echo "FAIL snappyHexMesh -parallel collated"
     fail=1

@@ -2070,6 +2070,19 @@ void collateProcessors(const fs::path& root, int nProcs) {
     for (const std::string& rel : rels) {
         if (rel.size() > 3 && rel.compare(rel.size() - 3, 3, ".gz") == 0)
             io::refuse(tool, "-fileHandler collated with compressed files");
+        {
+            // Global objects (uniformDimensioned fields such as hexRef8's
+            // level0Edge): one plain file, processor 0's.
+            std::ifstream in0(root / "processor0" / rel, std::ios::binary);
+            const std::string t0((std::istreambuf_iterator<char>(in0)), std::istreambuf_iterator<char>());
+            const std::size_t c = t0.find("\n    class ");
+            const std::size_t ce = c == std::string::npos ? c : t0.find(';', c);
+            if (c != std::string::npos && ce != std::string::npos &&
+                t0.substr(c, ce - c).find("uniformDimensioned") != std::string::npos) {
+                io::writeFileContents((out / rel).string(), t0, false);
+                continue;
+            }
+        }
         std::string blocks, header;
         for (int p = 0; p < nProcs; ++p) {
             std::ifstream in(root / ("processor" + std::to_string(p)) / rel, std::ios::binary);

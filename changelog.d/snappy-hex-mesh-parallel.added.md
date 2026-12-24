@@ -9,3 +9,8 @@
   `-fileHandler collated`, and `vela reconstructParMesh` reads v2412
   collated processor data (v2412 sphere_gapClosure runs through its
   collated Allrun).
+- Collated processor data keeps global objects (hexRef8's `level0Edge`) as
+  one plain file, as v2412 does, and `-opt-switch maxThreadFileBufferSize=`
+  / `maxMasterFileBufferSize=` are accepted (they only change write
+  buffering). Both v2412 iglooWithFridges tutorials run their collated
+  parallel snappyHexMesh with processor meshes identical to the serial route.
