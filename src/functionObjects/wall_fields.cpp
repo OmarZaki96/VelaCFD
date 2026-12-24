@@ -196,6 +196,9 @@ void WallFunctionObject::makeFields() {
         publish(*q_, &d);
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
+        // Found by later function objects (a coded one's lookupObject), as
+        // OpenFOAM's stored result; filled when this one writes.
+        publish(*tau_);
     }
 }
 
