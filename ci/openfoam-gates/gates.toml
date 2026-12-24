@@ -1732,6 +1732,13 @@ script = "tests/multiphase/electric_potential_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412PoolEvaporation"
+title = "Heated walls and wall heat-transfer function objects in icoReactingMultiphaseInterFoam (OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/v2412_pool_evaporation_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "graphV2412"
 title = "graphFunctionObject SVG graphs and the runTimePostProcessing no-op (OpenFOAM v2412)"
 shard = "solvers-2"

@@ -714,6 +714,7 @@ std::vector<std::string> availableTypes() {
                                   "forces",
                                   "grad",
                                   "heatTransferCoeff",
+                                  "multiphaseInterHtcModel",
                                   "histogram",
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
@@ -822,6 +823,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
+    if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
     if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
