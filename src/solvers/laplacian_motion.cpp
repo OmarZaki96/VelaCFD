@@ -1857,9 +1857,19 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // their owner cell's (zeroGradient y).
         const bool of13 = io::foundationDialect();
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
+        // v2412 (wallDist patchTypes): the faces of the other patches are
+        // zeroGradient, their owner cell's distance.
+        std::vector<char> listed(static_cast<std::size_t>(mesh.nFaces()), 0);
+        const bool v2412 = !of13 && io::v2412Dialect();
+        if (v2412)
+            for (const Patch& p : mesh.patches)
+                if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
+                    for (label k = 0; k < p.size; ++k) listed[static_cast<std::size_t>(p.start + k)] = 1;
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
-            yf[f] = f < nIn ? interpolate(y.cells, f) : of13 ? y.cells[mesh.owner[f]] : y.boundary[f - nIn];
+            yf[f] = f < nIn                                                   ? interpolate(y.cells, f)
+                    : of13 || (v2412 && !listed[static_cast<std::size_t>(f)]) ? y.cells[mesh.owner[f]]
+                                                                              : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {

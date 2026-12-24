@@ -4764,6 +4764,11 @@ OpenFOAM v1912 does:
   (meshRefinement's consistent slow refinement, buffered from the
   surface-intersected faces and points; above 2 the distance-based
   variant hexRef8 uses then);
+- OpenFOAM v2412 geometry forms: a `sphere` with per-axis radii
+  (`radius (a b c)`, a spheroid: v2412's nearest point, scaled-sphere line
+  intersections, inside test and normals), `type collection` (v2412's
+  name for searchableSurfaceCollection) and a collection member
+  `transform { origin ...; rotation none; }`;
 - removal of the mesh beyond the surfaces seen from `locationInMesh` with
   one buffer layer, dangling-cell and refinement-interface passes;
 - baffles on the intersected faces, problem cells (cells snapping would

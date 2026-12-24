@@ -2295,6 +2295,17 @@ Vec3 sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, c
     return G.findNearest(sample, 1e15).pt;  // nearestDistSqr GREAT
 }
 
+bool sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, const Vec3& sample,
+                       double nearestDistSqr, Vec3& near) {
+    Geometry G;
+    G.kind = Geometry::Kind::sphere;
+    G.p1 = origin;
+    setSphereRadii(G, radii);
+    const auto h = G.findNearest(sample, nearestDistSqr);
+    near = h.pt;
+    return h.hit;
+}
+
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region, meshName;
     bool noClean = false;

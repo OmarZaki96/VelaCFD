@@ -21,6 +21,11 @@ int runBlockMesh(const std::vector<std::string>& args);
 // per-axis radii (a spheroid unless they are equal), as blockMesh projects.
 Vec3 sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, const Vec3& sample);
 
+// searchableSphere::findNearest(sample, nearestDistSqr) of the same
+// spheroid: true for a hit; `near` is the nearest point either way.
+bool sphereNearest2412(const Vec3& origin, const std::array<double, 3>& radii, const Vec3& sample,
+                       double nearestDistSqr, Vec3& near);
+
 // One OpenFOAM v2412 block edge (line, arc, spline or polyLine) as the
 // extrudeMesh polyline model uses it: its position at a parameter in [0, 1]
 // and blockEdge::length().

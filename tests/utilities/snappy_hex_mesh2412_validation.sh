@@ -20,7 +20,9 @@
 # castellatedBufferLayer: the buffer layer on a faceZone and a wall patch,
 # inflated by laplacian point smoothing, before one snap iteration) and
 # "shrink" (the layer shrinker displacementMotionSolver with
-# displacementPointSmoothing), "gap" (blockLevel between close
+# displacementPointSmoothing), "lap" (a spheroid ball, a box in a
+# collection with `rotation none`, the shrinker displacementLaplacian with
+# quadratic inverseDistance), "gap" (blockLevel between close
 # opposite surfaces), "inpts" (a cellZone from a list of insidePoints) and
 # "leak" (a box surface with a hole between locationInMesh and
 # locationsOutsideMesh, closed by useLeakClosure: the closure faces, the
@@ -30,7 +32,8 @@
 # layers skip, so an exposed face takes the nearest patch).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
-# below 1e-12: the uniform layer thickness smooths to round-off) and every polyMesh file
+# below 1e-12: the uniform layer thickness smooths to round-off, and so
+# do the converged displacementLaplacian solves' final residuals) and every polyMesh file
 # and level field (from the FoamFile line) must be identical.
 # Must-fail control: the ball's radius 0.43 instead of 0.42 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -70,7 +73,7 @@ addLayers true;' grow='' free=true plate=''
     local ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius $2; }"
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
-    expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra=''
+    expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra='' solvers=''
     local leaky=false
     if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
@@ -110,6 +113,20 @@ addLayers false;'
 snap false;
 addLayers false;'
         free=false
+    elif [ "$zone" = lap ]; then
+        # "lap": the ball a spheroid (per-axis radii), a box in a v2412
+        # collection (rotation none) as a second wall, and the layer
+        # shrinker displacementMotionSolver with displacementLaplacian and
+        # quadratic inverseDistance from the ball (the other walls' faces
+        # zeroGradient in v2412's wall distance).
+        ball="ball { type searchableSphere; centre (0.03 0.02 0.01); radius (0.42 0.36 0.3); }
+              box1 { type searchableBox; min (-0.12 -0.12 -0.12); max (0.12 0.12 0.12); }
+              coll { type collection; mergeSubRegions true;
+                     cube { surface box1; scale (1 1 1); transform { origin (-0.5 -0.5 -0.45); rotation none; } } }"
+        surf='ball { level (2 2); patchInfo { type wall; } } coll { level (1 1); patchInfo { type wall; } }'
+        shrink='meshShrinker displacementMotionSolver; solver displacementLaplacian;
+    displacementLaplacianCoeffs { diffusivity quadratic inverseDistance (ball); }'
+        solvers='solvers { cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-08; relTol 0; } }'
     elif [ "$zone" = shrink ]; then
         # "shrink": the main case with the layer shrinker
         # displacementMotionSolver moving the mesh by laplacian point
@@ -202,7 +219,7 @@ addLayers false;'
           'divSchemes { default none; }' 'laplacianSchemes { default Gauss linear corrected; }' \
           'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }'
     } > "$d/system/fvSchemes"
-    { header fvSolution; echo '{}' | sed 's/.*//'; } > "$d/system/fvSolution"
+    { header fvSolution; echo "$solvers"; } > "$d/system/fvSolution"
     { header snappyHexMeshDict
       printf '%s\n' "$steps" \
           "geometry { $ball $plate }" \
@@ -232,7 +249,7 @@ logpart() {  # log -> from "Create time", timings and the case path masked
     dir=$(cd "$(dirname "$1")" && pwd)
     sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" |
         sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
-        sed -E 's/residual -?[0-9.]+e-(1[3-9]|[2-9][0-9])$/residual ~0/'
+        sed -E 's/residual -?[0-9.]+e-(1[3-9]|[2-9][0-9])$/residual ~0/; s/Final residual = [0-9.]+e-(1[3-9]|[2-9][0-9]),/Final residual = ~0,/'
 }
 outputs() {  # case dir -> the files snappyHexMesh wrote (relative)
     (cd "$1" && for t in constant/polyMesh 0 postProcessing; do if [ -d "$t" ]; then find "$t" -type f ! -name blockMeshDict; fi; done | sort)
@@ -244,7 +261,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -253,18 +270,19 @@ make_case "$WORK/foil" 0.42 foil
 make_case "$WORK/strict" 0.42 strict
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
+make_case "$WORK/lap" 0.42 lap
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | gap | inpts | leak | hole) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink gap inpts leak hole; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -294,7 +312,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink gap inpts leak hole; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

@@ -49,6 +49,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "vela/utilities/block_mesh.hpp"
+
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_constants.hpp"
 #include "foam_octree.hpp"
@@ -156,6 +158,11 @@ struct Shape {
     std::string ioName;      // geometry keyword (searchableSurface IOobject name)
     Vec3 a{}, b{};           // box min/max, sphere origin, cylinder point1/point2
     double radius = 0;
+    // v2412 sphere with per-axis radii (a spheroid): scaled queries.
+    bool spheroid = false;
+    Vec3 radii{};
+    Vec3 scaled(const Vec3& p) const { return {(p.x - a.x) / radii.x, (p.y - a.y) / radii.y, (p.z - a.z) / radii.z}; }
+    Vec3 unscaled(const Vec3& p) const { return {p.x * radii.x + a.x, p.y * radii.y + a.y, p.z * radii.z + a.z}; }
     // triSurfaceMesh: triangles, their regions and the region names.
     std::vector<Vec3> tp;
     std::vector<std::array<label, 3> > tf;
@@ -205,6 +212,10 @@ struct Shape {
             for (int d = 0; d < 3; ++d)
                 if (pv[d] < lo[d] || pv[d] > hi[d]) return false;
             return true;
+        }
+        if (type == "sphere" && spheroid) {
+            const Vec3 q = scaled(p);
+            return q.x * q.x + q.y * q.y + q.z * q.z <= 1;
         }
         if (type == "sphere") {
             const Vec3 d = p - a;
@@ -572,6 +583,30 @@ LineHit triLine(const Shape& s, const Vec3& start, const Vec3& end, bool findAny
 void sphereLineAll(const Shape& s, const Vec3& start, const Vec3& end, LineHit& near, LineHit& far) {
     near = LineHit{};
     far = LineHit{};
+    if (s.spheroid) {
+        // v2412: the unit sphere in scaled coordinates.
+        const Vec3 rs = s.scaled(start);
+        Vec3 dir = s.scaled(end) - rs;
+        const double magSqrDir = dotV(dir, dir);
+        if (magSqrDir > fk::rootVSmall()) {
+            dir = dir / std::sqrt(magSqrDir);
+            const double v = -dotV(rs, dir);
+            const double disc = 1.0 - (dotV(rs, rs) - v * v);
+            if (disc >= 0) {
+                const double d = std::sqrt(disc);
+                const double nearParam = v - d, farParam = v + d;
+                if (nearParam >= 0 && nearParam * nearParam <= magSqrDir) {
+                    near.hit = true;
+                    near.p = s.unscaled(rs + nearParam * dir);
+                }
+                if (farParam >= 0 && farParam * farParam <= magSqrDir) {
+                    far.hit = true;
+                    far.p = s.unscaled(rs + farParam * dir);
+                }
+            }
+        }
+        return;
+    }
     Vec3 dir = end - start;
     const double magSqrDir = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
     if (magSqrDir > fk::rootVSmall()) {
@@ -930,6 +965,12 @@ Vec3 hitNormal(const Shape& sh, const LineHit& h) {
         if (parallel <= 0.5 * magDir) return (magVv >= r || (r - magVv) < parallel) ? v / magVv : -1.0 * unitDir;
         if (parallel <= magDir) return (magVv >= r || (r - magVv) < (magDir - parallel)) ? v / magVv : unitDir;
         return (magVv - r) < (parallel - magDir) ? unitDir : v / magVv;
+    }
+    if (sh.spheroid) {
+        Vec3 n = sh.scaled(h.p);
+        n = Vec3{n.x / sh.radii.x, n.y / sh.radii.y, n.z / sh.radii.z};
+        const double m = std::sqrt(dotV(n, n));
+        return m < fk::rootVSmall() ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
     }
     const Vec3 n = h.p - sh.a;
     const double m = std::sqrt(dotV(n, n));
@@ -2761,6 +2802,14 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
                 h.p = gp;
                 h.index = lh.index + sh.subOffset[m];
             }
+        }
+        return h;
+    }
+    if (sh.type == "sphere" && sh.spheroid) {
+        Vec3 near;
+        if (utilities::sphereNearest2412(sh.a, {sh.radii.x, sh.radii.y, sh.radii.z}, sample, distSqr, near)) {
+            h.hit = true;
+            h.p = near;
         }
         return h;
     }
@@ -4831,6 +4880,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         else if (noOverwrite)
             io::refuse(kTool, "-noOverwrite is not an option of this OpenFOAM version");
         io::ControlDict control = io::readControlDict(caseDir);
+        io::readOptimisationSwitches(caseDir);
         // Time::setControls: firstTime/latestTime pick from the time
         // directories ("constant", value 0, when there are none).
         if (control.startFrom == "latestTime" || control.startFrom == "firstTime") {
@@ -4859,6 +4909,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                             "maxThreadFileBufferSize",
                                                             "maxMasterFileBufferSize",
                                                             "fileHandler"};
+                // useCombinedWallPatch: the layer shrinker's inverseDistance
+                // wall distance (v2412; read by io::readOptimisationSwitches).
+                if (e->keyword() == "useCombinedWallPatch" && !of13 && io::esiVersion() >= 2412) continue;
                 if (!known.count(e->keyword())) io::refuse(kTool, "OptimisationSwitches entry " + e->keyword());
                 std::string v;
                 for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();
@@ -5012,6 +5065,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::string rawType = g.get<std::string>("type");
             // OpenFOAM 13 searchableSurfaces names (the old names stay
             // accepted as backward-compatible aliases).
+            // (v2412 also accepts the new name collection.)
+            if (!of13 && rawType == "collection" && io::esiVersion() >= 2412) rawType = "searchableSurfaceCollection";
             if (of13) {
                 if (rawType == "triSurface")
                     rawType = "triSurfaceMesh";
@@ -5034,7 +5089,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.b = readVec(g, "max");
             } else if (type == "sphere") {
                 s.a = g.found("origin") ? readVec(g, "origin") : readVec(g, "centre");
-                s.radius = g.get<double>("radius");
+                // v2412: radius a number or per-axis radii (a spheroid
+                // unless all three are equal).
+                const io::Entry* re = g.findEntry("radius");
+                if (re && re->isStream() && !re->stream().empty() && re->stream().front().isPunct('(')) {
+                    if (io::foundationDialect() || io::esiVersion() < 2412)
+                        io::refuse("snappyHexMesh", g.path() + "/radius: per-axis radii (OpenFOAM v2412)");
+                    s.radii = readVec(g, "radius");
+                    const double mx = std::max({s.radii.x, s.radii.y, s.radii.z});
+                    const double mn = std::min({s.radii.x, s.radii.y, s.radii.z});
+                    s.radius = mx;                            // radius(): the major radius
+                    s.spheroid = std::abs(mx - mn) > 1e-300;  // searchableSphere equal() (VSMALL)
+                } else {
+                    s.radius = g.get<double>("radius");
+                }
             } else if (type == "cylinder") {
                 s.a = readVec(g, "point1");
                 s.b = readVec(g, "point2");
@@ -5134,7 +5202,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                   e->keyword() + ")");
                     }
                     const io::Dictionary& td = oldRot ? cs.subDict("coordinateRotation") : cs;
-                    if ((!oldForm && (td.found("rotation") || td.found("coordinateRotation") || td.found("type"))) ||
+                    // v2412: `rotation none;` (coordinateRotations::identity).
+                    bool rotNone = false;
+                    if (!oldForm && !of13 && io::esiVersion() >= 2412 && td.found("rotation") &&
+                        !td.findDict("rotation") && td.get<std::string>("rotation") == "none" && !td.found("e1") &&
+                        !td.found("e2") && !td.found("e3") && !td.found("coordinateRotation") && !td.found("type"))
+                        rotNone = true;
+                    if ((!oldForm && !rotNone &&
+                         (td.found("rotation") || td.found("coordinateRotation") || td.found("type"))) ||
                         (oldForm && !oldRot && (cs.found("rotation") || cs.found("coordinateRotation"))))
                         io::refuse(kTool, "searchableSurfaceCollection transforms other than origin with e1/e2/e3 (" +
                                               e->keyword() + ")");
@@ -5148,7 +5223,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         return true;
                     };
                     bool identity = false;
-                    if (td.found("e1") && td.found("e2")) {
+                    if (rotNone) {
+                        identity = true;
+                        axesText = "identity rotation";
+                    } else if (td.found("e1") && td.found("e2")) {
                         const Vec3 a1 = readVec(td, "e1"), a2 = readVec(td, "e2");
                         identity = unitAlong(a1, 0) && unitAlong(a2, 1);
                         axesText = "e1: " + out.vec(a1) + " e2: " + out.vec(a2);
@@ -16294,7 +16372,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     shrinkPoints0 = mesh.points;
                 } else {
                     std::cout << "Selecting motion solver: displacementLaplacian\n";
-                    std::cout << "Applying solid body motion to entire mesh\n";
+                    // (v2412 zoneMotion's line; v1912 prints the solid-body one)
+                    std::cout << (!of13 && io::esiVersion() >= 2412 ? "Applying motion to entire mesh\n"
+                                                                    : "Applying solid body motion to entire mesh\n");
                     for (const std::string& w : diffusionTypes) {
                         std::cout << "Selecting motion diffusion: " << w << "\n";
                         if (w == "inverseDistance") std::cout << "Selecting patchDistMethod meshWave\n";
