@@ -40,6 +40,9 @@ public:
     // Velocity of the liquid below / the gas above the surface.
     std::vector<P3> ULiquid(double t, const std::vector<P3>& p) const;
     std::vector<P3> UGas(double t, const std::vector<P3>& p) const;
+    // The largest wave speed: |max celerity + direction & UMean(t)|
+    // (waveForcing's lambdaCoeff).
+    double maxWaveSpeed(double t) const;
 
 private:
     struct Impl;

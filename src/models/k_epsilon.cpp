@@ -915,6 +915,7 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     const scalar* y = wall_.y.data();
     const scalar* ks = nutKs_.data();
     const scalar* cs = nutCs_.data();
+    const bool foundation = io::foundationDialect();
     for (label pi : nutkRoughPatches_) {
         // The previous wall nut (OpenFOAM's fixedValue-derived patch keeps
         // it when nut is reassigned).
@@ -937,6 +938,14 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
                                                      std::sin(scalar(0.4258) * (std::log(KsPlus) - scalar(0.811))))
                                           : scalar(1) + cs[b] * KsPlus;
                     Edash /= fn;
+                }
+                if (foundation) {
+                    // OpenFOAM 13: yPlus >= e/E', the log-law value clipped
+                    // at zero, limited to [0.5 old, max(2 old, nu)].
+                    const scalar yp = maxS(yPlus, scalar(2.718281828459045235) / Edash);
+                    const scalar law = yp * kappa / std::log(Edash * yp) - 1;
+                    nb[b] = maxS(minS(nu * maxS(law, scalar(0)), maxS(2 * old[i], nu)), scalar(0.5) * old[i]);
+                    return;
                 }
                 const scalar limiting = maxS(old[i], nu);
                 nb[b] = maxS(minS(nu * (yPlus * kappa / std::log(maxS(Edash * yPlus, scalar(1) + scalar(1e-4))) - 1),

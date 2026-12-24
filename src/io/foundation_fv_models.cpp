@@ -8,6 +8,7 @@
 #include "foundation_fv_models.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -239,6 +240,13 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         // each cell (superficial flux and velocity).
         const Dictionary& c = coeffsOf(o, type);
         r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "isotropicDamping" || type == "verticalDamping" || type == "waveForcing") {
+        // OpenFOAM 13 wave-library damping (relaxation zones).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundation" + std::string(1, char(std::toupper(type[0]))) + type.substr(1) + ";\n" +
+                  copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
     if (type == "OUForce") {
