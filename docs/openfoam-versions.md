@@ -3,8 +3,9 @@
 VelaCFD reproduces OpenFOAM **v1912** (OpenCFD/ESI). It also reads case
 files written for newer OpenFOAM releases: the ESI line up to **v2412**
 and the OpenFOAM Foundation line (**v11–v13**, the `foamRun` solver
-modules). This page lists what is translated, and where newer releases
-compute something different from v1912.
+modules), and the syntax of ESI v2506–v2606 and OpenFOAM 14 cases. This
+page lists what is translated, and where newer releases compute something
+different from v1912.
 
 ## Which release's formulas a run follows
 
@@ -163,6 +164,48 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
 same case with a v1912 banner fails it.
+
+## Newer releases: ESI v2506-v2606 and OpenFOAM 14
+
+Cases written by ESI v2506, v2512 or v2606 follow v2412's forms (their
+banner is v2412 or later). v2606 changed heat diffusion in solids with
+anisotropic conductivity (harmonic face-normal interpolation whatever the
+scheme) and in solids with several materials across cell zones. VelaCFD
+follows v2412 there: when a v2606 case's `thermophysicalProperties` uses an
+anisotropic transport (`...AnIso`) or `pureZoneMixture`, the log says
+`solid heat diffusion follows v2412, not v2606` and an approximated notice
+is recorded.
+
+OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
+are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
+with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
+recorded, since results can differ where 14 changed a solver or a default.
+OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt phases) is
+refused. OpenFOAM 14's case syntax is read:
+
+- named dimension sets (`[velocity]`, `[turbulentViscosity]`,
+  `[turbulentKineticEnergy]`, `[turbulentEpsilon]`, `[turbulentOmega]`,
+  `[dynamicDiffusivity]`, `[heatFluxDensity]`, ...) and scaled units inside
+  dimension brackets (`[mm]`, `[rpm]`, `[bar]`, `[kcal/mol]`);
+- values with units (`angleOfAttack 0 [deg];`, `mixingLength 5 [mm];`),
+  converted to SI as OpenFOAM 13 does, from the first file read on (the
+  `controlDict` and what it includes);
+- `#print`, `#dump` and `#codeBlock ... #endCodeBlock` (with `#codeInclude`)
+  around `#calc` lines; `#calc` results are written at `writePrecision`, as
+  OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
+- `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
+  generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
+  other field functions (`coded`, `surfaces`, wave and atmospheric
+  functions) are refused;
+- `functionalFixedValue` patches with a `zonal` value (evaluated once, when
+  the field is read; written back as `fixedValue`);
+- the renamed turbulence inlets `turbulentKineticEnergy`,
+  `turbulentEpsilon` and `turbulentOmega` (whose `Cmu` is the condition's
+  own, default 0.09, in Foundation cases);
+- `diameterModel { type constant; d ...; }` in multiphaseEuler phases.
+
+Gate `of14CaseSyntax` checks these on a small channel against stored
+OpenFOAM 14 results.
 
 ## OpenFOAM Foundation (v11+) cases
 

@@ -2318,3 +2318,10 @@ title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for divergin
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "of14CaseSyntax"
+title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1

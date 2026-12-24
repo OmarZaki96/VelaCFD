@@ -2241,6 +2241,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         --conditions_;
         return;
     }
+    // OpenFOAM 14: #print (print the dictionary once read), #dump (print
+    // it now) and #codeBlock ... #endCodeBlock (compile the #calc entries
+    // between them as one library) change no entry. #codeInclude in a code
+    // block names a header of that code: Vela's evaluator has its functions.
+    if (d == "print" || d == "dump" || d == "codeBlock" || d == "endCodeBlock") return;
+    if (d == "codeInclude") {
+        nextWord("a header name");
+        return;
+    }
     if (d == "calcInclude") {
         nextWord("a header name");  // headers of the compiled #calc code: the evaluator has its functions
         return;
@@ -2332,6 +2341,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 }
 
 }  // namespace
+
+namespace {
+int& streamPrecisionValue() {
+    static int p = 6;
+    return p;
+}
+}  // namespace
+int streamPrecision() { return streamPrecisionValue(); }
+void setStreamPrecision(int precision) { streamPrecisionValue() = precision > 0 ? precision : 6; }
 
 bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
 

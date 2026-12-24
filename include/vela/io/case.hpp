@@ -83,6 +83,10 @@ bool isFoundationCase(const std::string& caseDir);
 // v2412" gives 2412); 0 without such a banner. Utilities whose v2412
 // output differs from v1912 by round-off follow v2412 from 2412 on.
 int esiBannerVersion(const std::string& caseDir);
+// The OpenFOAM Foundation release in the banner of the case's controlDict
+// (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
+// reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
+int foundationBannerVersion(const std::string& caseDir);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);

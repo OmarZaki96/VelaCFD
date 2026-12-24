@@ -390,6 +390,28 @@ int esiBannerVersion(const std::string& caseDir) {
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
+int foundationBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile, and only the Foundation's.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t site = text.find("openfoam.org");
+    const std::size_t v = text.find("Version:");
+    if (site == std::string::npos || v == std::string::npos ||
+        (end != std::string::npos && (v > end || site > end)))
+        return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    int n = 0, digits = 0;
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 3; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    // "dev" and other non-numbers: 0.
+    return digits >= 1 && digits <= 2 ? n : 0;
+}
 namespace {
 bool& v2412Flag() {
     static bool on = false;
