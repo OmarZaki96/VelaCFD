@@ -550,7 +550,7 @@ estimate = 1
 
 [[gate]]
 name = "renumberMesh2412"
-title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data) against stored v2412 output"
+title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data, -parallel) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/renumber_mesh2412_validation.sh"
 estimate = 1

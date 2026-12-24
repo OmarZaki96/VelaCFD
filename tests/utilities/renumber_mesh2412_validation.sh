@@ -16,6 +16,9 @@
 #   newTime    "cyclic", written to the next time
 #   region     "region", -region fluid -overwrite
 #   noFields   "zones" (binary), -overwrite -no-fields
+#   parallel   "zones" decomposed in 2 (simple, y), mpirun -np 2
+#              renumberMesh -overwrite -parallel (sizes summed, band max,
+#              processor fields and addressing in v2412 form)
 #
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on (the timing values masked) must be identical.
@@ -38,7 +41,11 @@ REF="$HERE/data/renumberMesh2412"
 RENUMBER=("$BUILD/vela" renumberMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && RENUMBER=(renumberMesh)
 
-STEPS="overwrite newTime region noFields"
+STEPS="overwrite newTime region noFields parallel"
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
 
 prepare() {  # generated cases dir, case name, copy -> meshed copy
     local c=$3
@@ -83,8 +90,20 @@ run() {  # generated cases dir, out dir
             newTime) prepare "$g" cyclic "$c"; args=() ;;
             region) prepare "$g" region "$c"; args=(-region fluid -overwrite) ;;
             noFields) prepare "$g" zones "$c"; args=(-overwrite -no-fields) ;;
+            parallel)
+                # (2 processors split in y: the cyclics stay whole.)
+                prepare "$g" zones "$c"
+                sed -i -e 's/^method .*/method simple;/' -e 's/n *(3 1 1);/n (1 2 1);/' -e \
+                    's/^numberOfSubdomains .*/numberOfSubdomains 2;/' "$c/system/decomposeParDict"
+                (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 && rm -rf 0) || return 1
+                args=(-overwrite -parallel)
+                ;;
         esac
-        (cd "$c" && "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
+        if [ "$s" = parallel ]; then
+            (cd "$c" && $MPIRUN -np 2 "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
+        else
+            (cd "$c" && "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
+        fi
         python3 "$HERE/case_bundle.py" "$c" "$o/$s" .
         logBody "$c/log.renumberMesh" > "$o/$s.log"
     done

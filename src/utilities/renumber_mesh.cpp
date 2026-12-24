@@ -338,7 +338,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nI = mesh.nInternalFaces();
         tReadMesh = lap();
         // (OpenFOAM 13 and v2412 forms: serial, CuthillMcKee, no maps.)
-        if ((of13 || esi2412) && (parallelRun || processorCase || writeMaps || method != "CuthillMcKee"))
+        if ((of13 && (parallelRun || processorCase)) || ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee")))
             io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
                                   " forms with -parallel, writeMaps or method " + method);
         const label nTotalCells = sumLabels(nCells);
@@ -350,9 +350,11 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             return b;
         };
         if (esi2412) {
-            std::cout << "Mesh " << (region.empty() ? std::string("region0") : region) << " size: " << nCells << "\n";
-            printBand("Before renumbering", getBand(nCells, mesh.owner, mesh.neighbour, frontWidth), nCells, frontWidth,
-                      control.writePrecision, true);
+            // (-parallel: the size summed, band max and profile sum.)
+            std::cout << "Mesh " << (region.empty() ? std::string("region0") : region) << " size: " << nTotalCells
+                      << "\n";
+            printBand("Before renumbering", bandAll(getBand(nCells, mesh.owner, mesh.neighbour, frontWidth)),
+                      nTotalCells, frontWidth, control.writePrecision, true);
             if (!dictPath.empty()) std::cout << "Renumber according to renumberMeshDict\n\n";
             std::cout << "Using renumber-method: CuthillMcKee" << (dictPath.empty() ? " [default]" : "") << "\n";
         } else {
@@ -854,8 +856,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
         }
         if (esi2412)
-            printBand("After renumbering", getBand(nCells, out.owner, out.neighbour, frontWidth), nCells, frontWidth,
-                      control.writePrecision, true);
+            printBand("After renumbering", bandAll(getBand(nCells, out.owner, out.neighbour, frontWidth)), nTotalCells,
+                      frontWidth, control.writePrecision, true);
         else
             printBand("After renumbering", bandAll(getBand(nCells, out.owner, out.neighbour, frontWidth)),
                       nTotalCells, frontWidth, control.writePrecision);
@@ -934,7 +936,22 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
         auto writeLabels = [&](const char* name, const std::vector<label>& v) {
             std::string text = io::fileHeader("labelList", location, name, mo);
-            io::appendLabelList(text, v.data(), v.size(), mo);
+            std::string list;
+            io::appendLabelList(list, v.data(), v.size(), mo);
+            if (esi2412) {
+                // (v2412 writes the addressing as a labelIOList: a long list
+                // starts on a new line, a short one ends at its bracket.)
+                // (binary: the list ends at its bracket.)
+                if (mo.binary) {
+                    if (!list.empty() && list.back() == '\n') list.pop_back();
+                    list.insert(0, "\n");
+                } else if (!list.empty() && list[0] != '\n' && list.find('\n') + 1 < list.size()) {
+                    list.insert(0, "\n");
+                } else if (list.size() > 1 && list.back() == '\n' && list.find('\n') + 1 == list.size()) {
+                    list.pop_back();
+                }
+            }
+            text += list;
             text += io::fileFooter();
             io::writeFileContents((outDir / name).string(), text, mo.compress);
         };
@@ -1036,6 +1053,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                       << "\n    write       : " << t(tWrite) << "\nTotalTime = " << t(wall) << " s\n\n"
                       << "ExecutionTime = " << std::round(cpu * 100) / 100 << " s  ClockTime = " << std::llround(wall)
                       << " s\n\nEnd\n\n";
+            if (parallelRun) std::cout << "Finalising parallel run\n";
             return 0;
         }
         // (OpenFOAM 13 renumbers sets by default: a blank line first.)

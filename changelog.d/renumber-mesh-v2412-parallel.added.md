@@ -1,0 +1,1 @@
+- `vela renumberMesh -parallel` on OpenFOAM v2412 cases (it was refused): v2412's log with the mesh size and profile summed and the band the largest over the processors, "Finalising parallel run", and the processor addressing in v2412's written form. Gate renumberMesh2412 has a new "parallel" case (2 processors, binary) against stored v2412 output.
