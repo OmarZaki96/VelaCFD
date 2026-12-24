@@ -889,6 +889,33 @@ void VariableHeightFlowRatePatchField::updateCoeffs(const PatchUpdateArgs& args)
     markCoeffsSet();
 }
 
+// ------------------------------------ interfaceCompression (OpenFOAM 13)
+namespace {
+PatchFieldSpec<scalar> interfaceCompressionSpec(PatchFieldSpec<scalar> s) {
+    // fixedValue: the file's value until the first update.
+    s.refValue = s.value.empty() ? std::vector<scalar>{scalar(0)} : s.value;
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(1)};
+    return s;
+}
+
+void interfaceCompressionKernel(const FvMeshView m, label n, label start, const scalar* internal, scalar* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) { rv[i] = internal[m.owner[start + i]] - scalar(0.5) >= 0 ? scalar(1) : scalar(0); });
+}
+}  // namespace
+
+InterfaceCompressionPatchField::InterfaceCompressionPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, interfaceCompressionSpec(spec), spec.type) {}
+
+void InterfaceCompressionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0 || !args.internal) return;
+    interfaceCompressionKernel(ctx_.mesh().view(), size_, start_, static_cast<const scalar*>(args.internal),
+                               refValue().data());
+    markCoeffsSet();
+}
+
 // ------------------------------------ outletMappedUniformInletHeatAddition
 OutletMappedUniformInletHeatAdditionPatchField::OutletMappedUniformInletHeatAdditionPatchField(
     const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)

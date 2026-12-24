@@ -647,6 +647,17 @@ private:
 // lowerBound, 1 if above upperBound, the cell value otherwise; elsewhere
 // zero gradient. OpenFOAM's mixed condition with refValue and valueFraction
 // set in updateCoeffs. Keywords: lowerBound, upperBound, phi (default phi).
+// OpenFOAM 13 interfaceCompression (alpha): fixed value, set at each update
+// to pos0(alpha_P - 0.5) from the face cells (0 or 1, so the face flux of
+// a phase at a wall is either all or nothing).
+class InterfaceCompressionPatchField : public MixedPatchField<scalar> {
+public:
+    InterfaceCompressionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    bool fixesValue() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
 public:
     VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);

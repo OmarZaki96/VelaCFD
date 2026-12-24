@@ -733,6 +733,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "variableHeightFlowRateInletVelocity",
             "outletPhaseMeanVelocity",
             "variableHeightFlowRate",
+            "interfaceCompression (OpenFOAM 13)",
             "surfaceNormalFixedValue",
             "fixedMean",
             "timeVaryingMappedFixedValue (scalars and vectors)",
@@ -1393,6 +1394,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
+        if (t == "interfaceCompression" && io::foundationDialect())
+            return std::make_unique<InterfaceCompressionPatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
