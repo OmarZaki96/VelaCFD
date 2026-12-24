@@ -20,6 +20,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -304,7 +305,7 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         // up when the function object runs.
         const std::string key = "div(" + fields_[0] + ")";
         const fv::DivScheme ds = host.schemes().div(key);
-        if (ds.bounded || ds.interp.kind != fv::Interp::linear) {
+        if (ds.bounded || ds.interp.kind != fv::Interp::linear || ds.interp.skewCorrected) {
             io::refuse("divSchemes", key + " " + host.schemes().entry("divSchemes", key) + " in function object " +
                                          name_ + " (Gauss linear is supported)");
         }
@@ -652,7 +653,26 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     const bool saEstimates = io::v2412Dialect() && sa;
     const bool hasK = sa || model.findField("k") != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+    // OpenFOAM reads a single `field` before `fields` (v1912 and v2412).
+    const std::vector<std::string> names = dict.found("field")
+                                               ? std::vector<std::string>{dict.get<std::string>("field")}
+                                               : dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : names) {
+        // v2412 adds the DES fields fd and LESRegion.
+        if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
+            const bool sa =
+                model.type().rfind("SpalartAllmaras", 0) == 0 && model.type().find("DES") != std::string::npos;
+            const bool sst = f == "LESRegion" && (model.type() == "kOmegaSSTDES" || model.type() == "kOmegaSSTDDES");
+            if (!sst && (!sa || model.type() == "SpalartAllmarasIDDES"))
+                io::refuse("functionObjects", dict.path() + ": turbulenceFields " + f + " of the " + model.type() +
+                                                  " model is not implemented (SpalartAllmarasDES and DDES; "
+                                                  "LESRegion also kOmegaSSTDES and DDES)");
+            Item it;
+            it.field = f;
+            it.dims.exponents = {0, 0, 0, 0, 0, 0, 0};
+            items_.push_back(std::move(it));
+            continue;
+        }
         const auto d = dims.find(f);
         if (d == dims.end()) throw std::runtime_error(dict.path() + ": turbulenceFields field " + f + " is not known");
         const bool needsK = f != "nut" && f != "nuEff" && f != "devReff";
@@ -672,7 +692,11 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         Item it;
         it.field = f;
         it.dims.exponents = {d->second[0], d->second[1], d->second[2], 0, 0, 0, 0};
-        if (sa && f != "nut" && f != "nuTilda") {
+        // A model without a nut field (laminar): OpenFOAM's zero nut is a
+        // calculated field.
+        if (f == "nut" && !model.findField("nut")) {
+            // calculated
+        } else if (sa && f != "nut" && f != "nuTilda") {
             // Calculated fields, as the model's estimates (R takes k's types).
         } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
@@ -708,6 +732,18 @@ void TurbulenceFields::execute() {
     values(model.findField("omega"), omega[0], omega[1]);
     values(model.findField("nut"), nut[0], nut[1]);
     values(&model.nuEff(), nuEff[0], nuEff[1]);
+    // Fields a model does not have are zero, as OpenFOAM's (laminar
+    // models' nut; the other fields of models without them are refused or
+    // ignored above).
+    for (int w = 0; w < 2; ++w) {
+        const std::size_t n = w == 0 ? static_cast<std::size_t>(ctx.mesh().nCells()) : nuEff[1].size();
+        for (std::vector<double>* f : {&k[w], &nut[w]})
+            if (f->empty()) f->assign(n, 0.0);
+        if (eps[w].empty() && omega[w].empty()) {
+            eps[w].assign(n, 0.0);
+            omega[w].assign(n, 0.0);
+        }
+    }
     const auto* sa = dynamic_cast<const models::SpalartAllmaras*>(&model);
     const bool saEstimates = io::v2412Dialect() && sa != nullptr;
     std::vector<Tensor> G[2];
@@ -828,6 +864,34 @@ void TurbulenceFields::execute() {
             host_.functionObjectDimensions["turbulenceProperties:" + it.field] = it.dims;
             host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
                                                                                    &it.tensorBoundary};
+            continue;
+        }
+        if (it.field == "fd" || it.field == "LESRegion") {
+            // v2412 DESModel fd() / LESRegion(). fd: r is set to 0 on every
+            // patch (boundary 1 - tanh(0)). LESRegion = neg(dTilda - y): on
+            // the patches the LES delta keeps its initial SMALL, so dTilda
+            // is below y except on walls, where y is 0.
+            if (!it.s) {
+                it.s = std::make_unique<fv::volScalarField>(ctx, "turbulenceProperties:" + it.field, scalar(0),
+                                                            "calculated");
+                publish(*it.s, &it.dims);
+            }
+            scalar b = 0;
+            if (it.field == "fd") {
+                model.desFd(it.s->internal().data(), &b);
+                it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
+            } else {
+                model.lesRegion(it.s->internal().data());
+                if (model.lesRegionBoundary(it.s->boundary().data())) continue;
+                std::vector<scalar> bv(nuEff[1].size(), scalar(1));
+                for (std::size_t pi = 0; pi < ctx.patches().size(); ++pi) {
+                    const auto& p = ctx.patches()[pi];
+                    if (!isWallPatchType(p.type)) continue;
+                    for (label f = 0; f < p.size; ++f)
+                        bv[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f)] = 0;
+                }
+                it.s->boundary().assign(bv);
+            }
             continue;
         }
         std::vector<double> out[2];

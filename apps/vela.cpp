@@ -887,6 +887,7 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
         throw std::runtime_error("VELA_OPENFOAM_DIALECT must be v1912 or v2412, not '" + forced + "'");
     const int version = forced.empty() ? io::esiBannerVersion(caseDir) : (forced == "v2412" ? 2412 : 0);
     io::setEsiVersion(version);
+    io::readOptimisationSwitches(caseDir);
     // A case written by OpenFOAM v2306 or later (ESI) follows v2412's rules
     // where they differ from v1912's (wall distance across touching wall
     // patches, ...).
@@ -1205,6 +1206,7 @@ int main(int argc, char** argv) {
         } else {
             // An ESI case's banner release (v2412 forms).
             io::setEsiVersion(io::esiBannerVersion(caseDir));
+            io::readOptimisationSwitches(caseDir);
         }
     }
     if (argc > 1 && std::string(argv[1]) == "ensemble") {

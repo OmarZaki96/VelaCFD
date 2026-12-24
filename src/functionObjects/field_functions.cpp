@@ -18,6 +18,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -1628,6 +1629,39 @@ void SurfaceFieldValue::write() {
 
 // ============================================================== fieldAverage
 
+// The exact-window mean of one part (cells or boundary faces) of a field;
+// window holds (cells, boundary) of each stored field, oldest first.
+template <class T>
+void windowExactMean(bool timeBase, double windowLength, const std::deque<double>& windowTimes, const T* x, T* m,
+                     std::size_t size, const std::deque<std::pair<Array<T>, Array<T>>>& window, int part) {
+    const label n = static_cast<label>(size);
+    if (timeBase) {
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = scalar(0) * m[i]; });
+        const T* old = nullptr;
+        std::size_t k = 0;
+        for (const double t : windowTimes) {
+            const T* w = part == 0 ? window[k].first.data() : window[k].second.data();
+            const scalar ts = static_cast<scalar>(t);
+            parallel_for(n, VELA_LAMBDA(label i) { m[i] += ts * w[i]; });
+            if (old) parallel_for(n, VELA_LAMBDA(label i) { m[i] -= ts * old[i]; });
+            old = w;
+            ++k;
+        }
+        const scalar t0 = static_cast<scalar>(windowTimes.front());
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] /= t0; });
+        return;
+    }
+    const label nw = static_cast<label>(windowTimes.size());
+    const T* last = part == 0 ? window.front().first.data() : window.front().second.data();
+    if (nw <= static_cast<label>(std::round(windowLength))) {
+        const scalar beta = scalar(1) / static_cast<scalar>(nw);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] = (scalar(1) - beta) * m[i] + beta * x[i]; });
+    } else {
+        const scalar d = static_cast<scalar>(nw - 1);
+        parallel_for(n, VELA_LAMBDA(label i) { m[i] += (x[i] - last[i]) / d; });
+    }
+}
+
 FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
@@ -1655,6 +1689,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     // there too.
     dict.findEntry("resetOnStartUp");
     dict.findEntry("resetOnOutput");
+    // v2412: useNamePrefix puts "<name>:" before the mean field names.
+    const bool v2412 = io::v2412Dialect();
+    const bool usePrefix = v2412 && dict.getOrDefault<bool>("useNamePrefix", false);
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
@@ -1666,12 +1703,51 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
-        if (d.found("window")) {
-            io::refuse("fieldAverageWindow",
-                       "functions/" + name_ + "/fields/" + it.field + ": windowed averages are not implemented yet");
-        }
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
+        it.meanName = it.field + "Mean";
+        it.prime2MeanName = it.field + "Prime2Mean";
+        if (d.found("window")) {
+            const std::string where = "functions/" + name_ + "/fields/" + it.field;
+            if (!v2412)
+                io::refuse("fieldAverageWindow",
+                           where + ": windowed averages are implemented in the OpenFOAM v2412 form");
+            it.window = d.get<double>("window");
+            if (it.window > 0) {
+                const std::string wt = d.get<std::string>("windowType");
+                if (wt == "approximate")
+                    it.windowType = Item::Window::approximate;
+                else if (wt == "exact")
+                    it.windowType = Item::Window::exact;
+                else if (wt != "none")
+                    throw std::runtime_error(d.path() + "/windowType: " + wt + " (none, approximate or exact)");
+                if (!it.timeBase && it.windowType != Item::Window::none && static_cast<long long>(it.window) < 1)
+                    throw std::runtime_error(d.path() + "/window: an iteration window must be at least 1");
+            }
+            if (it.window > 0 && it.windowType != Item::Window::none) {
+                const std::string wn = d.getOrDefault<std::string>("windowName", "");
+                if (it.windowType == Item::Window::exact) {
+                    if (d.get<bool>("allowRestart"))
+                        io::refuse("fieldAverageWindow",
+                                   where + ": allowRestart yes (the intermediate window fields are not written)");
+                    if (it.prime2Mean)
+                        io::refuse("fieldAverageWindow", where + ": prime2Mean with an exact window");
+                    if (!subRegion_.empty())
+                        io::refuse("fieldAverageWindow", where + ": an exact window on a subRegion surface");
+                }
+                if (!wn.empty()) {
+                    it.meanName += "_" + wn;
+                    it.prime2MeanName += "_" + wn;
+                }
+            } else {
+                it.window = -1;
+                it.windowType = Item::Window::none;
+            }
+        }
+        if (usePrefix) {
+            it.meanName = name_ + ":" + it.meanName;
+            it.prime2MeanName = name_ + ":" + it.prime2MeanName;
+        }
         if (it.prime2Mean && !subRegion_.empty())
             io::refuse("functionObjects", d.path() + ": fieldAverage prime2Mean on a subRegion surface");
         // Fields of function objects after this one appear at their first
@@ -1701,16 +1777,16 @@ bool FieldAverage::resolve(Item& it) {
     it.resolved = true;
     const fv::FvContext& ctx = host_.context();
     if (it.vector) {
-        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.meanName, Vec3{}, "calculated");
         if (it.prime2Mean) {
             it.vPrime2Diag =
-                std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
-            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+                std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Diag", Vec3{}, "calculated");
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.prime2MeanName + "Off", Vec3{}, "calculated");
         }
     } else {
-        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.meanName, scalar(0), "calculated");
         if (it.prime2Mean) {
-            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.prime2MeanName, scalar(0), "calculated");
         }
     }
     return true;
@@ -1776,7 +1852,7 @@ void FieldAverage::writeSurface() const {
         if (!it.resolved) continue;
         const std::size_t nc = it.vector ? 3 : 1, n = it.surfMean.size() / nc;
         std::string out = io::fileHeader(it.vector ? "polySurfaceVectorField" : "polySurfaceScalarField", loc,
-                                         it.field + "Mean", opts);
+                                         it.meanName, opts);
         out += "dimensions      " + dimensionsOf(it.field).toString() + ";\n\n\nvalue           ";
         bool uniform = n > 0;
         for (std::size_t i = nc; uniform && i < it.surfMean.size(); ++i)
@@ -1797,7 +1873,7 @@ void FieldAverage::writeSurface() const {
             out += ";\n";
         }
         out += "\n\n" + io::fileFooter();
-        io::writeFileContents(dir + "/" + it.field + "Mean", out, opts.compress);
+        io::writeFileContents(dir + "/" + it.meanName, out, opts.compress);
     }
 }
 
@@ -1835,8 +1911,16 @@ void FieldAverage::execute() {
         }
         ++it.count;
         it.totalTime += dt;
-        // Weights of the old average and the new value.
-        const double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::exact) {
+            executeWindowExact(it, dt);
+            continue;
+        }
+        // Weights of the old average and the new value (approximate
+        // window: dt/window once the averaging time exceeds the window).
+        const double dtb = it.timeBase ? dt : 1.0;
+        const double Dt = it.timeBase ? it.totalTime : static_cast<double>(it.count);
+        double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        if (it.windowType == Item::Window::approximate && Dt - dtb >= it.window) beta = dtb / it.window;
         const scalar a = static_cast<scalar>(1 - beta), b = static_cast<scalar>(beta);
         if (it.vector) {
             const fv::volVectorField& x = *vectorField(it.field);
@@ -1853,6 +1937,42 @@ void FieldAverage::execute() {
             averageScalar(x.boundary().size(), a, b, x.boundary().data(), it.sMean->boundary().data(),
                           it.sPrime2 ? it.sPrime2->boundary().data() : nullptr);
         }
+    }
+}
+
+// windowType exact (OpenFOAM v2412 fieldAverageItem): evolve (the times
+// since each stored field grow by dt; fields outside the window are
+// dropped), store the current field, then the mean: base time
+// sum_i t_i (w_i - w_(i-1)) / t_oldest; base iteration the running form
+// (n <= window: beta 1/n, else mean += (x - oldest)/(n - 1)).
+void FieldAverage::executeWindowExact(Item& it, double dt) {
+    for (double& t : it.windowTimes) t += dt;
+    const auto inWindow = [&](double t) {
+        return it.timeBase ? t <= it.window : std::round(t) <= std::round(it.window) + 1;
+    };
+    while (!it.windowTimes.empty() && !inWindow(it.windowTimes.front())) {
+        it.windowTimes.pop_front();
+        if (it.vector)
+            it.windowV.pop_front();
+        else
+            it.windowS.pop_front();
+    }
+    // addToWindow(deltaT), whatever the base (as OpenFOAM).
+    it.windowTimes.push_back(dt);
+    if (it.vector) {
+        const fv::volVectorField& x = *vectorField(it.field);
+        it.windowV.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.vMean->internal().data(),
+                        x.internal().size(), it.windowV, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.vMean->boundary().data(),
+                        x.boundary().size(), it.windowV, 1);
+    } else {
+        const fv::volScalarField& x = *scalarField(it.field);
+        it.windowS.emplace_back(x.internal().clone(), x.boundary().clone());
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.internal().data(), it.sMean->internal().data(),
+                        x.internal().size(), it.windowS, 0);
+        windowExactMean(it.timeBase, it.window, it.windowTimes, x.boundary().data(), it.sMean->boundary().data(),
+                        x.boundary().size(), it.windowS, 1);
     }
 }
 
@@ -1911,14 +2031,14 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
     for (auto& it : items_) {
         if (!it.resolved) continue;
         if (it.vector) {
-            vectorOf(it.vMean, it.field + "Mean");
+            vectorOf(it.vMean, it.meanName);
             if (it.prime2Mean) {
-                vectorOf(it.vPrime2Diag, it.field + "Prime2MeanDiag");
-                vectorOf(it.vPrime2Off, it.field + "Prime2MeanOff");
+                vectorOf(it.vPrime2Diag, it.prime2MeanName + "Diag");
+                vectorOf(it.vPrime2Off, it.prime2MeanName + "Off");
             }
         } else {
-            scalarOf(it.sMean, it.field + "Mean");
-            if (it.prime2Mean) scalarOf(it.sPrime2, it.field + "Prime2Mean");
+            scalarOf(it.sMean, it.meanName);
+            if (it.prime2Mean) scalarOf(it.sPrime2, it.prime2MeanName);
         }
         if (it.count == 0) continue;
         const io::DimensionSet d = dimensionsOf(it.field);
@@ -1968,7 +2088,7 @@ void FieldAverage::write() {
                     }
                     return r;
                 };
-                d.name = it.field + "Prime2Mean";
+                d.name = it.prime2MeanName;
                 d.className = "volSymmTensorField";
                 d.nComponents = 6;
                 d.internal = merge(d.internal, o.internal);

@@ -271,6 +271,29 @@ int& esiVersionFlag() {
 }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+namespace {
+bool& combinedWallFlag() {
+    static bool on = true;
+    return on;
+}
+}  // namespace
+void readOptimisationSwitches(const std::string& caseDir) {
+    // controlDict OptimisationSwitches override etc/controlDict's
+    // (useCombinedWallPatch 1 there).
+    combinedWallFlag() = true;
+    const std::string file = caseDir + "/system/controlDict";
+    if (!fileExists(file)) return;
+    try {
+        ParseOptions po;
+        po.caseDir = caseDir;
+        const Dictionary d = readDictionary(file, po);
+        if (const Dictionary* os = d.findDict("OptimisationSwitches"))
+            if (os->found("useCombinedWallPatch")) combinedWallFlag() = os->get<label>("useCombinedWallPatch") != 0;
+    } catch (const std::exception&) {
+        // An unreadable controlDict is reported where the case is read.
+    }
+}
+bool useCombinedWallPatch() { return combinedWallFlag(); }
 int esiVersion() { return esiVersionFlag(); }
 
 bool isFoundationCase(const std::string& caseDir) {

@@ -1,0 +1,1 @@
+- In cases with an OpenFOAM v2412 banner the meshWave wall distance of non-wall patches is now the cell's, as v2412: kOmegaSST's nut on inlets and outlets was off by up to 1e-5 (wingMotion2D_simpleFoam now matches v2412 to 9e-10).

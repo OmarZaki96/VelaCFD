@@ -185,7 +185,7 @@ void IncompressibleSolver::setupMeshMotion() {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(setup_.ufName, startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
-        const auto Ui = fv::fvc::interpolate(*U_);
+        const auto Ui = fv::fvc::interpolateDefault(*U_);
         const Vec3* ui = Ui.values().data();
         Vec3* uf = Uf_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
@@ -745,7 +745,7 @@ void IncompressibleSolver::writeMovedPoints() const {
 
 void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {
     const fv::FvView v = ctx_->view();
-    const auto Ui = fv::fvc::interpolate(*U_);
+    const auto Ui = fv::fvc::interpolateDefault(*U_);
     const Vec3* ui = Ui.values().data();
     const scalar* ph = (phiAbsolute ? phiAbsolute : phi_.get())->values().data();
     Vec3* uf = Uf_.data();

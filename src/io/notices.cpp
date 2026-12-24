@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/notices.hpp"
 
-#include "vela/io/file_handler.hpp"
-
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -11,6 +9,7 @@
 #include <set>
 
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -361,6 +360,7 @@ bool knownLibraries(const Entry& e) {
                                                     "rigidBodyMeshMotion",
                                                     "sixDoFRigidBodyMotion",
                                                     "snappyHexMesh",
+                                                    "interfaceTrackingFvMesh",  // dynamicMeshDict refuses by type
                                                     "thermalBaffleModels",
                                                     "semiPermeableBaffle",
                                                     "liquidPropertiesFvPatchFields",
@@ -482,8 +482,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // directory under its -roots root.)
         int nProc = fileHandler::nProcessors(c.string());
         if (!fileHandler::settings().roots.empty() || fileHandler::staging()) {
-            const bool missing =
-                !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
+            const bool missing = !fs::is_directory(fileHandler::processorDir(c.string(), parallel::myRank()));
             nProc = parallel::any(missing) ? 0 : parallel::nRanks();
         }
         if (nProc == 0)
