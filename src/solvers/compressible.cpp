@@ -3369,6 +3369,9 @@ void RhoSimpleSolver::iterate() {
     auto UEqn = assembleMomentumRho(false);
     // rhoSimpleFoam always solves the momentum predictor.
     solveMomentum(*UEqn, false);
+    // OpenFOAM 13's momentum predictor sets K = 0.5|U|^2 before the energy
+    // equation, which takes fvc::div(phi, K) of that stored K.
+    if (foundationPressureWork_) updateK();
     solveEnergy(false);
     PressureCorrectorOptions o;
     o.consistent = d.getOrDefault<bool>("consistent", false);
