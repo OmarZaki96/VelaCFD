@@ -459,7 +459,7 @@ poly-hexcore mesh with the same levels:
 
 | Tutorial | Compared | poly-hexcore against snappyHexMesh |
 |---|---|---|
-| motorBike (simpleFoam) | drag coefficient | +3.2% at the tutorial's levels, -1.2% with (6 6) (below) |
+| motorBike (simpleFoam) | drag coefficient | +0.4% at the tutorial's levels (0.4172 against 0.4156) |
 | windAroundBuildings | building drag | -4.6%, -1.9% one level finer (below) |
 | rotorDisk | rotor lift, drag | +1.0%, -0.9% |
 | turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
@@ -477,9 +477,10 @@ layers on boxes, an inlet's area); the gate now checks what a case's
 - **Thin parts and plates** thinner than the local cells: cut cells lose
   their area (a warning names each patch more than 10% short). Refine
   there, use `thinRefinement`, or wrap the part.
-- **Coarse meshes where drag matters:** poly-hexcore needs one more level
-  on the body than snappyHexMesh to reach the same accuracy (above);
-  snappyHexMesh's feature-edge snapping does more with fewer cells.
+- **Coarse meshes without wall layers where drag matters:** there
+  poly-hexcore needs one more level on the body than snappyHexMesh to reach
+  the same accuracy (windAroundBuildings, above). With layers, as on
+  motorBike, the tutorial's levels are enough.
 - **Sharp edges at coarse levels:** with layers on, sharp edges are
   rounded off and some area is lost at them.
 - **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
@@ -500,26 +501,34 @@ snappyHexMesh at the tutorial's levels and one level finer):
 |---|---|---|---|---|---|
 | snappyHexMesh, tutorial: surface (5 6), feature edges 6 | 354k | 208 s | 236 s | 0.4135 | +0.1% |
 | snappyHexMesh, surface (6 7) | 999k | 19 min | 17 min | 0.4130 | 0.0% |
-| poly-hexcore, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
-| poly-hexcore, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
+| poly-hexcore, surface (5 6) | 477k | 31 s | 318 s | 0.4172 | +1.0% |
+| poly-hexcore, surface (6 6) | 519k | 35 s | 412 s* | 0.4145 | +0.4% |
+| poly-hexcore, surface (5 6), no layers | 415k | 17 s | 356 s* | 0.4236 | +2.6% |
+| poly-hexcore before 2026-12-24, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
+| poly-hexcore before 2026-12-24, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
 | poly-hexcore, surface (6 7) | 1.27M | 76 s | 978 s | 0.4103 | -0.7% |
 | poly-hexcore, (6 6), nCellsBetweenLevels 1 | 301k | 31 s | 222 s | 0.4301 | +4.1% |
 | poly-hexcore, (6 7), nCellsBetweenLevels 1 | 508k | 84 s | 460 s | 0.4233 | +2.5% |
 
-(snappyHexMesh times are Vela's port; layers: 3 on both meshers.)
+(snappyHexMesh times are Vela's port; layers: 3 on both meshers. *: run
+beside another job, so the solve time is high. The "before 2026-12-24" rows
+had layers on fewer wall faces; the rows above them are today's mesher,
+with layers on 63-67% of the wall faces. The same solver on snappyHexMesh's
+tutorial mesh gave 0.4156.)
 
-Advice: give poly-hexcore the body's finest level everywhere on its
-surface, (b b) where snappyHexMesh has (a b), since snappyHexMesh's
-feature-edge refinement and snapping put that resolution on the body
-where poly-hexcore's cut cells do not. Keep nCellsBetweenLevels at 3: a
-thinner refined band (1) saves cells but loses the accuracy (the wake
-just off the body needs the fine cells too). At (6 6) poly-hexcore has
-1.5 times snappyHexMesh's cells and takes 1.55 times as long to solve, but
-meshes 7 times faster; the total time to a drag within about 1% is about
-the same (6.6 min against 7.4 min). Per cell the solver costs the same on
-both meshes: the pressure GAMG needs as many iterations (plain GAMG 4.35
-against 4.08 per step, OpenFOAM's GAMG 4.1 against 4.15), and a step
-takes 1.83 against 1.74 ms per thousand cells.
+Advice: at the tutorial's levels poly-hexcore now comes within 1% of the
+converged drag, as snappyHexMesh does, provided the body has wall layers.
+Layers are what matter (without them the drag is 2.6% high), so check the
+`Layers:` line in the log: patches meshed as thin sheets (zero-thickness
+parts such as the fairing and windshield, a third of motorBike's wall)
+get no layers yet. Giving the body its finest level everywhere, (b b)
+where snappyHexMesh has (a b), gains another 0.6% for 9% more cells.
+Keep nCellsBetweenLevels at 3: a thinner refined band (1) saves cells but
+loses accuracy, because the wake just off the body needs the fine cells
+too. Per cell the solver costs about the same on both meshes: the
+pressure GAMG needs as many iterations (plain GAMG 4.35 against 4.08 per
+step, OpenFOAM's GAMG 4.1 against 4.15), and a step takes 1.83 against
+1.74 ms per thousand cells.
 
 On CPU builds `solverSelection auto` (the default) is slower here than
 plain GAMG: its GAMG-preconditioned CG, chosen for GPUs, took 0.87 s a
@@ -537,9 +546,14 @@ Fx mean over the last 100):
 | poly-hexcore, surface (3 3) | 259k | 14 s | 142 s | 852k |
 | poly-hexcore, surface (4 4) | 750k | 25 s | 528 s | 888k |
 
-The same rule holds: snappyHexMesh moves 1.3% with one more level,
-poly-hexcore 4.2%, and needs the finer level to come within 2% of
-snappyHexMesh's finer value (here from below; on motorBike from above).
+This case has no wall layers, and here poly-hexcore still needs one more
+level: snappyHexMesh moves 1.3% with one more level, poly-hexcore 4.2%,
+and it needs the finer level to come within 2% of snappyHexMesh's finer
+value. The missing drag is all pressure on the windward faces, about 7%
+lower on every building, while the leeward faces agree within 3%. Wall
+distance and face area at the windward walls are not the cause: the
+cells there are as close to the wall as snappyHexMesh's (0.70 against
+0.79 m) and cover the same area.
 
 ### Why cut cells rather than a tetrahedral gap
 
