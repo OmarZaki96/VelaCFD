@@ -619,7 +619,7 @@ void testNaturalDIC() {
         CHECK(solveAndCheck(*p, c, false, perf) < 1e-6);
         CHECK(perf.converged);
         it[natural] = perf.nIterations;
-        unsetenv("VELA_NATURAL_DIC");
+        setenv("VELA_NATURAL_DIC", "0", 1);
     }
     std::printf("  PCG DIC iterations: multicolour %ld, natural %ld\n", long(it[0]), long(it[1]));
     CHECK(it[1] < it[0]);
@@ -632,7 +632,7 @@ void testNaturalDIC() {
     SolverPerformance perf;
     CHECK(solveAndCheck(*q, c, false, perf) < 1e-6);
     CHECK(perf.converged);
-    unsetenv("VELA_NATURAL_DIC");
+    setenv("VELA_NATURAL_DIC", "0", 1);
     // smoothSolver Gauss-Seidel sweeps in natural order (same switch).
     for (const char* sm : {"symGaussSeidel", "GaussSeidel"}) {
         label gs[2] = {0, 0};
@@ -647,7 +647,7 @@ void testNaturalDIC() {
             CHECK(solveAndCheck(*q, g, false, gp) < test::tol(1e-4, 0.1));
             CHECK(gp.converged);
             gs[natural] = gp.nIterations;
-            unsetenv("VELA_NATURAL_DIC");
+            setenv("VELA_NATURAL_DIC", "0", 1);
         }
         std::printf("  smoothSolver %s sweeps: multicolour %ld, natural %ld\n", sm, long(gs[0]), long(gs[1]));
         CHECK(gs[1] < gs[0]);
@@ -656,6 +656,16 @@ void testNaturalDIC() {
 }
 
 void run() {
+    // CPU builds smooth in OpenFOAM's natural order by default; the tests
+    // below run the multicolour order unless they ask for natural order.
+    unsetenv("VELA_NATURAL_DIC");
+#if defined(VELA_ENABLE_CUDA)
+    CHECK(!naturalDICRequested());
+#else
+    CHECK(naturalDICRequested());
+#endif
+    setenv("VELA_NATURAL_DIC", "0", 1);
+    CHECK(!naturalDICRequested());
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();

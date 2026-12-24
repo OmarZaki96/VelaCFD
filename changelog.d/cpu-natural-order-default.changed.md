@@ -1,0 +1,1 @@
+- CPU builds now use OpenFOAM's natural cell order for the `DIC` and `DILU` preconditioners and for `GaussSeidel`/`symGaussSeidel` smoothing by default. Iteration counts follow OpenFOAM's, and a colour-order divergence on the refined rhoPimpleFoam cavity is gone. `VELA_NATURAL_DIC=0` restores the multicolour order. GPU builds are unchanged.

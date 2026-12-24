@@ -271,8 +271,13 @@ std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
 }
 
 bool naturalDICRequested() {
+#if defined(VELA_ENABLE_CUDA)
+    return false;  // GPU builds keep the multicolour order
+#else
+    // CPU builds: OpenFOAM's natural order unless VELA_NATURAL_DIC=0.
     const char* e = std::getenv("VELA_NATURAL_DIC");
-    return e && *e && std::string(e) != "0";
+    return !(e && *e && std::string(e) == "0");
+#endif
 }
 
 bool NaturalDILUPreconditioner::usable(const LduMatrix& A) {

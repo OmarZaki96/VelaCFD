@@ -157,7 +157,7 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
 }
 
 // Gauss-Seidel sweep in natural cell order (OpenFOAM's order), one cell
-// after another on the host: VELA_NATURAL_DIC=1 on CPU builds. Converges
+// after another on the host: the CPU default (VELA_NATURAL_DIC=0 turns it off). Converges
 // like OpenFOAM's GaussSeidel/symGaussSeidel; the default colour order
 // needs about twice the sweeps on structured meshes.
 void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forward) {

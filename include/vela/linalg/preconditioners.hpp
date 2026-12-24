@@ -85,8 +85,8 @@ private:
 // OpenFOAM's DIC/DILU in its natural (face) order, on the host: rD[u] -=
 // upper lower / rD[l] over the faces, then sequential forward and backward
 // substitutions over the faces, as OpenFOAM's DICPreconditioner and
-// DILUPreconditioner do. Opt-in for CPU builds (VELA_NATURAL_DIC=1, see
-// docs/numerics.md): it converges like OpenFOAM's (on structured meshes
+// DILUPreconditioner do. The CPU default (VELA_NATURAL_DIC=0 turns it
+// off, see docs/numerics.md): it converges like OpenFOAM's (on structured meshes
 // the multicolour order is red-black, which takes up to ~4x the PCG
 // iterations), but every sweep is serial.
 class NaturalDILUPreconditioner final : public Preconditioner {
@@ -112,8 +112,8 @@ private:
     MulticolorDILUPreconditioner fallback_;
 };
 
-// VELA_NATURAL_DIC set (and not 0): DIC/DILU use NaturalDILUPreconditioner
-// where it is usable.
+// CPU builds, unless VELA_NATURAL_DIC=0: DIC/DILU use
+// NaturalDILUPreconditioner where it is usable. Always false on GPU builds.
 bool naturalDICRequested();
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).
