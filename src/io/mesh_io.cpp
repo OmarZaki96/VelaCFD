@@ -160,13 +160,13 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
             refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
                                            " is not supported yet (none, translational, or none given)");
         }
-        // OpenFOAM 13 `method`: none (the nearest face), or a patchToPatch
-        // method; intersection maps by overlap area.
+        // OpenFOAM 13 `method`: none or nearest (the nearest face), or a
+        // patchToPatch method; intersection maps by overlap area.
         if (const std::string method = d.getOrDefault<std::string>("method", ""); method == "intersection")
             m.sampleMode = "intersection";
-        else if (!method.empty())
+        else if (!method.empty() && method != "nearest")
             refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped method " + method +
-                                           " is not supported yet (intersection, or no method: the nearest face)");
+                                           " is not supported yet (intersection, nearest, or no method)");
         for (const char* k : {"moveUpdate", "matchTolerance", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
         return;
     }
