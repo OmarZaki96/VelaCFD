@@ -1247,9 +1247,11 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.hasValue = false;
         return;
     }
-    if (t == "codedFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (t == "codedFixedValue" && (io::foundationDialect() || io::esiVersion() >= 2412)) {
         // codedFixedValue::write: type, value, name, then the code entries
-        // in codedBase::writeCodeDict's order (others dropped).
+        // (others dropped): v2412 codedBase::writeCodeDict's order; OpenFOAM
+        // 13 dynamicCodeContext::write, code, codeInclude, localCode, then
+        // codeOptions and codeLibs.
         if (!has("value")) io::refuse(tool, where + ": codedFixedValue without a value");
         io::Dictionary out, rest;
         out.setText("type", t);
@@ -1263,7 +1265,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 rest.set(to, e->stream());
         };
         copy(has("name") ? "name" : "redirectType", "name");
-        for (const char* k : {"codeContext", "codeInclude", "localCode", "code", "codeOptions", "codeLibs"}) copy(k, k);
+        if (io::foundationDialect()) {
+            for (const char* k : {"code", "codeInclude", "localCode", "codeOptions", "codeLibs"}) copy(k, k);
+        } else {
+            for (const char* k : {"codeContext", "codeInclude", "localCode", "code", "codeOptions", "codeLibs"})
+                copy(k, k);
+        }
         d = std::move(out);
         pd.trailing = std::move(rest);
         return;
