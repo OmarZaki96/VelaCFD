@@ -366,13 +366,54 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
         s.faces = f;
     } else if (t == "box" || t == "searchableBox") {
         const D3 lo = getPoint(g, "min"), hi = getPoint(g, "max");
-        for (int k = 0; k < 8; ++k) addPoint({k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]});
-        // Quads (outward) split in two.
-        const int q[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
-        for (const auto& x : q) {
-            s.faces.push_back({x[0], x[1], x[2]});
-            s.faces.push_back({x[0], x[2], x[3]});
+        // Each side a grid of quads (outward, split in two) about `edge`
+        // across, sharing the points along the box's edges: layers grown
+        // from the surface need points away from its corners (a box of
+        // only corner points gets none).
+        int n[3];
+        for (int k = 0; k < 3; ++k) {
+            const double L = hi[k] - lo[k];
+            n[k] = edge > 0 && edge < 1e299
+                       ? static_cast<int>(std::min(256.0, std::max(1.0, std::ceil(L / edge - 1e-9))))
+                       : 1;
         }
+        std::map<std::array<int, 3>, int> at;
+        auto pt = [&](int i, int j, int k) {
+            const std::array<int, 3> key{i, j, k};
+            const auto it = at.find(key);
+            if (it != at.end()) return it->second;
+            const int id = addPoint({lo[0] + (hi[0] - lo[0]) * i / n[0], lo[1] + (hi[1] - lo[1]) * j / n[1],
+                                     lo[2] + (hi[2] - lo[2]) * k / n[2]});
+            at.emplace(key, id);
+            return id;
+        };
+        // Side normal to axis a at index 0 or n[a]; u, v the other axes,
+        // ordered so that the quads face out.
+        for (int a = 0; a < 3; ++a)
+            for (int side = 0; side < 2; ++side) {
+                const int u = (a + 1) % 3, v = (a + 2) % 3;
+                for (int i = 0; i < n[u]; ++i)
+                    for (int j = 0; j < n[v]; ++j) {
+                        int c[4][3];
+                        const int du[4] = {0, 1, 1, 0}, dv[4] = {0, 0, 1, 1};
+                        for (int q = 0; q < 4; ++q) {
+                            c[q][a] = side ? n[a] : 0;
+                            c[q][u] = i + du[q];
+                            c[q][v] = j + dv[q];
+                        }
+                        int id[4];
+                        for (int q = 0; q < 4; ++q) id[q] = pt(c[q][0], c[q][1], c[q][2]);
+                        // (u, v, a) is right-handed: (u x v) = +a, out on the
+                        // high side.
+                        if (side) {
+                            s.faces.push_back({id[0], id[1], id[2]});
+                            s.faces.push_back({id[0], id[2], id[3]});
+                        } else {
+                            s.faces.push_back({id[0], id[2], id[1]});
+                            s.faces.push_back({id[0], id[3], id[2]});
+                        }
+                    }
+            }
     } else if (t == "cylinder" || t == "searchableCylinder") {
         D3 p1 = getPoint(g, "point1");
         const D3 p2 = getPoint(g, "point2");
@@ -457,6 +498,7 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
         }
     } else if (t == "searchableSurfaceCollection") {
         const bool merge = g.getOrDefault<bool>("mergeSubRegions", false);
+        int nInstance = 0;
         for (const io::Entry* e : g.entries()) {
             if (!e->isDict()) continue;
             const io::Dictionary& inst = e->dict();
@@ -511,19 +553,26 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
             const bool flip = sc[0] * sc[1] * sc[2] < 0;
             const int nReg0 = static_cast<int>(s.regionNames.size());
             const std::size_t mRegions = std::max<std::size_t>(1, m.regionNames.size());
-            if (merge || mRegions == 1) {
-                s.regionNames.push_back(e->keyword());
+            // Region names as OpenFOAM's collection gives them: merged, the
+            // instance and its index ("seal_0"); otherwise the instance and
+            // each member region ("seal_region0").
+            if (merge) {
+                s.regionNames.push_back(e->keyword() + "_" + std::to_string(nInstance));
             } else {
-                for (std::size_t r = 0; r < mRegions; ++r)
-                    s.regionNames.push_back(e->keyword() + "_" + m.regionNames[r]);
+                for (std::size_t r = 0; r < mRegions; ++r) {
+                    const std::string rn =
+                        r < m.regionNames.size() && !m.regionNames[r].empty() ? m.regionNames[r] : "region0";
+                    s.regionNames.push_back(e->keyword() + "_" + rn);
+                }
             }
+            ++nInstance;
             for (std::size_t f = 0; f < m.faces.size(); ++f) {
                 auto tri = m.faces[f];
                 for (int& q : tri) q += first;
                 if (flip) std::swap(tri[1], tri[2]);
                 s.faces.push_back(tri);
                 const int mr = f < m.region.size() ? m.region[f] : 0;
-                s.region.push_back(nReg0 + (merge || mRegions == 1 ? 0 : mr));
+                s.region.push_back(nReg0 + (merge ? 0 : mr));
             }
         }
         return s;
@@ -2192,12 +2241,18 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
     };
     auto wallPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
-        D3 c{0, 0, 0};
+        D3 c{0, 0, 0}, n{0, 0, 0};
         for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
         c = mul(1.0 / static_cast<double>(v.size()), c);
+        for (std::size_t k = 0; k < v.size(); ++k)
+            n = add(n, cross(sub(points[static_cast<std::size_t>(v[k])], c),
+                             sub(points[static_cast<std::size_t>(v[(k + 1) % v.size()])], c)));
+        const double mn = std::sqrt(dot(n, n));
+        if (mn > 0) n = mul(1.0 / mn, n);
         // Solid surfaces are looked for farther out before a sheet is taken
         // (a wall next to a cube removed where a sheet ends on a solid
         // surface is on the solid surface, which may lie outside the cube).
+        auto aligned = [&](const Triangle& tr) { return mn > 0 && std::abs(dot(tr.normal, n)) >= 0.5; };
         {
             const D3 lo = tree.lower(leaf), hi = tree.upper(leaf);
             const double h = hi[0] - lo[0];
@@ -2211,6 +2266,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         double best = std::numeric_limits<double>::max();
         label patch = 6;
+        int tBest = -1;
         for (int pass = 0; pass < 2 && best == std::numeric_limits<double>::max(); ++pass)
             for (int t : hits) {
                 const Triangle& tr = tris[static_cast<std::size_t>(t)];
@@ -2220,8 +2276,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 if (d2 < best) {
                     best = d2;
                     patch = tr.patch;
+                    tBest = t;
                 }
             }
+        // The solid surface found lies across the wall (an inlet disc closing
+        // a thin-walled pipe, seen from the pipe's wall): the nearest sheet
+        // (not a zone's) in the wall's plane gives the patch instead.
+        if (tBest >= 0 && tris[static_cast<std::size_t>(tBest)].twin < 0 &&
+            !aligned(tris[static_cast<std::size_t>(tBest)])) {
+            double bs = std::numeric_limits<double>::max();
+            for (int t : hits) {
+                const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                if (tr.twin < 0 || tr.zone || !aligned(tr)) continue;
+                const D3 q = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
+                const double d2 = dot(sub(q, c), sub(q, c));
+                if (d2 < bs) {
+                    bs = d2;
+                    patch = tr.patch;
+                }
+            }
+        }
         return patch;
     };
     auto sheetPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
@@ -4718,7 +4792,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 throw std::runtime_error("layerControls layerMethod must be cells or surface, not " + method);
             if (method == "surface" && !cutCellsOn)
                 io::refuse(kTool, "layerMethod surface without cut cells (cutCells false)");
-            fromSurface = nLayers > 0 && method == "surface";
+            // (Layers that match no patch, as a tutorial's "blade." on a
+            // pipe, grow nothing: the mesh is cut as without layers.)
+            fromSurface = nLayers > 0 && method == "surface" &&
+                          std::find(layered.begin(), layered.end(), char(1)) != layered.end();
         }
 
         // The octree.
@@ -5870,7 +5947,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         const D3 chi = toCube(dhi);
                         for (int k = 0; k < 3; ++k)
                             onBox = onBox || std::abs(c[k] - dlo[k]) <= tol || std::abs(c[k] - chi[k]) <= tol;
-                        const int t = onSurface(c, onBox ? r : 0.5 * h0, onBox ? mul(1.0 / mS, S) : D3{0, 0, 0});
+                        // Off the box, the face must lie on the wall (within a
+                        // tenth of its size): a ground face that layers lifted a
+                        // little at a dome's foot is not on the dome.
+                        const int t = onSurface(c, onBox ? r : std::min(0.5 * h0, 0.2 * r),
+                                                onBox ? mul(1.0 / mS, S) : D3{0, 0, 0});
                         if (t < 0) continue;
                         // A closed body standing on the side (a car's floor on
                         // the ground) covers no fluid there: the side faces
