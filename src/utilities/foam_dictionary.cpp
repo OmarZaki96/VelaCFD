@@ -355,8 +355,101 @@ void removeDict(io::Dictionary& d, const io::Dictionary& ref) {
     }
 }
 
+// -set / -add of one entry: `key` in the scoped dictionary `dictPart`.
+void setEntry(io::Dictionary& dict, const std::string& dictPart, const std::string& key, const std::string& valueText,
+              bool overwrite) {
+    const std::string text = key + ' ' + valueText + ';';
+        if (text.find('$') != std::string::npos || text.find('#') != std::string::npos)
+            io::refuse(kTool, "values with $variables or #directives are not supported yet");
+        io::Dictionary parsed = io::parseDictionary(text, "<value>");
+        const std::vector<const io::Entry*> pe = parsed.entries();
+        if (pe.size() != 1) throw std::runtime_error("cannot read the value '" + text + "'");
+        io::Dictionary& d = lookupScopedDict(dict, dictPart);
+        const io::Entry& ne = *pe[0];
+        std::unique_ptr<io::Entry> copy =
+            ne.isDict() ? std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(),
+                                                      std::make_unique<io::Dictionary>(ne.dict()))
+                        : std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), ne.stream());
+        copy->setQuoted(ne.quoted());
+        if (overwrite) {
+            // A dictionary matched (patterns too) is emptied so that
+            // the merge replaces it.
+            if (io::Entry* m = d.findEntry(ne.keyword(), false, true); m && m->isDict()) m->dict().clear();
+            d.add(std::move(copy), io::Dictionary::MergeMode::Merge);
+        } else {
+            if (d.findEntry(ne.keyword(), false, false))
+                std::cerr << "--> FOAM Warning : Attempt to add entry " << ne.keyword()
+                          << " which already exists in dictionary\n";
+            else
+                d.add(std::move(copy), io::Dictionary::MergeMode::Protect);
+        }
+}
+
+// A file that is a bare list of named dictionaries after its header (a
+// polyBoundaryMesh: "N ( name { ... } ... )"): OpenFOAM reads it as one
+// entry, entry0, whose entries are the list's dictionaries. Set by
+// bareListText for the file being changed.
+bool gBareList = false;
+
+// The file's text with a bare list of named dictionaries rewritten as
+// "entry0 { ... }"; empty when the file is not such a list.
+std::string bareListText(const std::string& file) {
+    const std::string text = io::readFileContents(file);
+    const std::size_t ff = text.find("FoamFile");
+    if (ff == std::string::npos) return {};
+    std::size_t open = text.find('{', ff);
+    if (open == std::string::npos) return {};
+    int depth = 0;
+    std::size_t i = open;
+    for (; i < text.size(); ++i) {
+        if (text[i] == '{') ++depth;
+        if (text[i] == '}' && --depth == 0) break;
+    }
+    if (i >= text.size()) return {};
+    std::size_t p = i + 1;
+    // Skip blanks and comments.
+    for (;;) {
+        while (p < text.size() && std::isspace(static_cast<unsigned char>(text[p]))) ++p;
+        if (text.compare(p, 2, "//") == 0) {
+            p = text.find('\n', p);
+            if (p == std::string::npos) return {};
+        } else if (text.compare(p, 2, "/*") == 0) {
+            p = text.find("*/", p);
+            if (p == std::string::npos) return {};
+            p += 2;
+        } else {
+            break;
+        }
+    }
+    std::size_t q = p;
+    while (q < text.size() && std::isdigit(static_cast<unsigned char>(text[q]))) ++q;
+    while (q < text.size() && std::isspace(static_cast<unsigned char>(text[q]))) ++q;
+    if (q >= text.size() || text[q] != '(') return {};
+    const std::size_t close = text.rfind(')');
+    if (close == std::string::npos || close <= q) return {};
+    return text.substr(0, i + 1) + "\nentry0\n{\n" + text.substr(q + 1, close - q - 1) + "\n}\n" +
+           text.substr(close + 1);
+}
+
 // The file with its FoamFile header as the first entry.
 io::Dictionary readWithHeader(const std::string& file) {
+    if (const std::string bare = bareListText(file); !bare.empty()) {
+        // (Only a list of dictionaries: every item must be "name { ... }".)
+        try {
+            io::FileHeader h;
+            io::Dictionary body = io::parseDictionary(bare, file, {}, &h);
+            const io::Entry* e = body.findEntry("entry0", false, false);
+            if (e && e->isDict()) {
+                gBareList = true;
+                io::Dictionary d;
+                if (h.present) d.set("FoamFile", h.dict);
+                d.merge(body, io::Dictionary::MergeMode::Overwrite);
+                return d;
+            }
+        } catch (const io::ParseError&) {
+            // Not a list of dictionaries: read as before (and refused).
+        }
+    }
     io::FileHeader h;
     io::ParseOptions po;
     po.caseDir = fs::current_path().string();
@@ -542,7 +635,44 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
         }
 
         bool changed = false;
-        if (entryName) {
+        if (!entryName && setValue && setValue->find('=') != std::string::npos) {
+            // OpenFOAM 13: -set "<entry>=<value>, <entry>=<value>, ..."
+            // (commas inside brackets belong to the value).
+            refuseEval(file);
+            std::vector<std::string> items;
+            std::string cur;
+            int depth = 0;
+            for (char c : *setValue) {
+                if (c == '(' || c == '{' || c == '[') ++depth;
+                if (c == ')' || c == '}' || c == ']') --depth;
+                if (c == ',' && depth == 0) {
+                    items.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            items.push_back(cur);
+            auto trim = [](std::string t) {
+                const auto b = t.find_first_not_of(" \t\n\\");
+                const auto e = t.find_last_not_of(" \t\n\\");
+                return b == std::string::npos ? std::string() : t.substr(b, e - b + 1);
+            };
+            for (const std::string& item : items) {
+                const std::string it = trim(item);
+                if (it.empty()) continue;
+                const std::size_t eq = it.find('=');
+                if (eq == std::string::npos) throw std::runtime_error("-set: no '=' in '" + it + "'");
+                const std::string scoped = trim(it.substr(0, eq));
+                std::string dictPart, key = scoped;
+                if (const std::size_t sl = scoped.rfind('/'); sl != std::string::npos) {
+                    dictPart = scoped.substr(0, sl);
+                    key = scoped.substr(sl + 1);
+                }
+                setEntry(dict, dictPart, key, trim(it.substr(eq + 1)), true);
+            }
+            changed = true;
+        } else if (entryName) {
             std::string scoped = *entryName;
             // OpenFOAM reads the name as one word, which stops at a quote.
             if (scoped.find_first_of("\"'") != std::string::npos)
@@ -574,31 +704,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 refuseUnexpanded();
             if (setValue || addValue) {
                 const bool overwrite = setValue.has_value();
-                const std::string text = key + ' ' + (overwrite ? *setValue : *addValue) + ';';
-                if (text.find('$') != std::string::npos || text.find('#') != std::string::npos)
-                    io::refuse(kTool, "values with $variables or #directives are not supported yet");
-                io::Dictionary parsed = io::parseDictionary(text, "<value>");
-                const std::vector<const io::Entry*> pe = parsed.entries();
-                if (pe.size() != 1) throw std::runtime_error("cannot read the value '" + text + "'");
-                io::Dictionary& d = lookupScopedDict(dict, dictPart);
-                const io::Entry& ne = *pe[0];
-                std::unique_ptr<io::Entry> copy =
-                    ne.isDict() ? std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(),
-                                                              std::make_unique<io::Dictionary>(ne.dict()))
-                                : std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), ne.stream());
-                copy->setQuoted(ne.quoted());
-                if (overwrite) {
-                    // A dictionary matched (patterns too) is emptied so that
-                    // the merge replaces it.
-                    if (io::Entry* m = d.findEntry(ne.keyword(), false, true); m && m->isDict()) m->dict().clear();
-                    d.add(std::move(copy), io::Dictionary::MergeMode::Merge);
-                } else {
-                    if (d.findEntry(ne.keyword(), false, false))
-                        std::cerr << "--> FOAM Warning : Attempt to add entry " << ne.keyword()
-                                  << " which already exists in dictionary\n";
-                    else
-                        d.add(std::move(copy), io::Dictionary::MergeMode::Protect);
-                }
+                setEntry(dict, dictPart, key, overwrite ? *setValue : *addValue, overwrite);
                 changed = true;
                 if (const io::Entry* e = searchScoped(dict, scoped, true)) std::cout << entryText(*e);
             } else if (remove) {
@@ -650,7 +756,19 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             std::cout << s;
         }
 
-        if (changed) {
+        if (changed && gBareList) {
+            // OpenFOAM's layout of a one-entry list file: the header, then
+            // "N // entry0", the list's dictionaries indented by 4.
+            std::string s = banner();
+            if (const io::Entry* h = dict.findEntry("FoamFile", false, false)) writeEntry(s, *h, 0);
+            s += divider() + "\n\n";
+            const io::Entry* e = dict.findEntry("entry0", false, false);
+            s += std::to_string(e->dict().entries().size()) + " // entry0\n(\n";
+            writeEntries(s, e->dict(), 1, false);
+            s += ")\n";
+            s += io::fileFooter();
+            io::writeFileContents(file, s, false);
+        } else if (changed) {
             std::string s = banner() + divider();
             writeEntries(s, dict, 0, true);
             s += io::fileFooter();

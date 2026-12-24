@@ -2063,9 +2063,13 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         }
         const char* builtin = builtinEtcFile(name);
         // caseDicts/functions/ exists only in OpenFOAM 13, so its files are
-        // looked up before the dialect is known (controlDict functions).
-        if (!builtin && (opts_.foundation || foundationDialect() || name.rfind("caseDicts/functions/", 0) == 0))
-            builtin = foundationEtcConfig(name);
+        // looked up before the dialect is known (controlDict functions). A
+        // utility that does not set the dialect (foamDictionary) goes by the
+        // case's controlDict.
+        const bool of13 = !builtin && (opts_.foundation || foundationDialect() ||
+                                       (!opts_.caseDir.empty() && isFoundationCase(opts_.caseDir)));
+        if (!builtin && of13) builtin = builtinEtcFile(name, true);
+        if (!builtin && (of13 || name.rfind("caseDicts/functions/", 0) == 0)) builtin = foundationEtcConfig(name);
         if (builtin) {
             Lexer sub(builtin, "<builtin etc/" + name + ">");
             Parser p(opts_, depth_ + 1);

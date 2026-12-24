@@ -22,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -342,6 +343,9 @@ struct Args {
     // OpenFOAM 13 regions: -region, -allRegions (a pass per region).
     std::string region;
     bool regionOption = false, allRegions = false, regionPass = false;
+    // -allRegions -newTimes (OpenFOAM 13): the times the case had before
+    // the first region pass, so that every region reconstructs the same.
+    std::optional<std::set<std::string>> existingTimes;
     // OpenFOAM v2412 -allRegions: also link <time>/uniform (first region).
     bool rootUniform = false;
     // OpenFOAM v2412 -no-finite-area.
@@ -408,6 +412,13 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;
+        else if (s == "-vela-existing-times" && !decompose) {
+            std::set<std::string> set;
+            std::stringstream ss(value());
+            for (std::string t; std::getline(ss, t, ',');)
+                if (!t.empty()) set.insert(t);
+            a.existingTimes = set;
+        }
         else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
@@ -2030,9 +2041,20 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 }
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.newTimes || a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
+    if ((a.newTimes && !io::foundationDialect()) || a.rm || a.noFields)
+        io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
     if (!io::foundationDialect()) return reconstructAllRegions2412(argv);
-    return runRegionPasses(argv, a, false);
+    if (!a.newTimes) return runRegionPasses(argv, a, false);
+    // (OpenFOAM 13 reconstructs time by time, all regions at once: a time
+    // is new when the case had none before the run.)
+    std::string list;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(a.caseDir), ec))
+        if (e.is_directory(ec)) list += (list.empty() ? "" : ",") + e.path().filename().string();
+    std::vector<std::string> args = argv;
+    args.push_back("-vela-existing-times");
+    args.push_back(list.empty() ? "," : list);
+    return runRegionPasses(args, a, false);
 }
 
 }  // namespace
@@ -2890,12 +2912,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::map<std::string, std::string> plain;
                 for (const auto& [name, cls] : fields)
                     if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
+                // (OpenFOAM 13 lists a lone <name>.orig as <name>, reads
+                // the .orig file and writes the processors' <name>.)
                 for (const auto& [name, cls] : fields)
                     if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0 &&
                         !plain.count(name.substr(0, name.size() - 5)))
-                        io::refuse(tool, (tdir / name).string() +
-                                             ": a .orig field without its field (OpenFOAM 13 "
-                                             "decomposes it under the plain name)");
+                        plain[name.substr(0, name.size() - 5)] = cls;
                 const std::vector<std::string> objects = foamHeadedFiles(tdir);
                 // (DimensionedFields too: fieldsIn lists geometric fields only.)
                 for (const std::string& o : objects)
@@ -2960,15 +2982,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (io::foundationDialect() && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
                     // OpenFOAM 13 lists <name>.orig as <name> and reads the
                     // .orig file only when <name> is missing.
-                    if (fields.count(name.substr(0, name.size() - 5))) continue;
-                    io::refuse(tool, (tdir / name).string() +
-                                         ": a .orig field without its field (OpenFOAM 13 "
-                                         "decomposes it under the plain name)");
+                    // (A lone .orig was listed under its plain name above.)
+                    continue;
                 }
                 const bool internalCls = cls.size() > 10 && cls.compare(cls.size() - 10, 10, "::Internal") == 0;
                 const FieldKind kind = internalCls ? FieldKind::vol : kindOf(cls);
                 if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
-                const std::string path = (tdir / name).string();
+                std::string path = (tdir / name).string();
+                if (of13 && !fs::exists(path, ec) && fs::exists(path + ".orig", ec)) path += ".orig";
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const long long nValues = kind == FieldKind::vol       ? mesh.nCells
@@ -2978,6 +2999,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 po.caseDir = a.caseDir;
                 io::FieldData f =
                     io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0) f.name = name;  // (the object read)
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
@@ -3366,8 +3388,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     const ProcFace& pf = pm.faces[pp.start + i];
                                     if (kind == FieldKind::vol) {
                                         // processor: the cell across; processorCyclic: this side's
-                                        // own cell, as v1912 decomposePar writes.
-                                        const label c = pp.type == "processor" || (hooks && hooks->procCyclicNeighbour)
+                                        // own cell, as v1912 decomposePar writes (OpenFOAM 13: the
+                                        // cell across the cyclic).
+                                        const label c = pp.type == "processor" || of13 ||
+                                                                (hooks && hooks->procCyclicNeighbour)
                                                             ? pf.otherCell
                                                             : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
@@ -3880,7 +3904,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             if (a.newTimes) {
                 std::vector<std::string> keep;
                 for (const std::string& t : times)
-                    if (!fs::is_directory(root / t, ec)) keep.push_back(t);
+                    if (a.existingTimes ? !a.existingTimes->count(t) : !fs::is_directory(root / t, ec))
+                        keep.push_back(t);
                 times = keep;
                 if (times.empty()) {
                     std::cout << "All times already reconstructed\n\nEnd\n\n";
@@ -4074,7 +4099,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             return *it->second;
         };
         for (const std::string& t : times) {
-            if (a.newTimes && fs::is_directory(root / t, ec)) {
+            if (a.newTimes && (a.existingTimes ? a.existingTimes->count(t) > 0 : fs::is_directory(root / t, ec))) {
                 if (esi24r) std::cout << "Skipping time " << t << "\n\n";
                 continue;
             }

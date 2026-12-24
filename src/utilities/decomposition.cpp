@@ -838,14 +838,9 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.dict.setText("inGroups",
                                   std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                if (io::foundationDialect()) {
-                    // OpenFOAM 13 writes no transform for processor patches;
-                    // its processorCyclic entries (tag) are not known here.
-                    if (np.refer >= 0 && np.type == "processorCyclic")
-                        io::refuse("decomposePar", "patch " + np.name +
-                                                       ": processorCyclic patches of an OpenFOAM 13 case are not "
-                                                       "supported yet");
-                } else {
+                if (!io::foundationDialect()) {
+                    // (OpenFOAM 13 writes no transform for processor
+                    // patches, processorCyclic ones included.)
                     // processorCyclic: the referred cyclic's transform type.
                     std::string transform = "unknown";
                     if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())

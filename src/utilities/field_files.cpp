@@ -387,7 +387,7 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
                 k != "interpolationScheme")
                 io::refuse(tool, at + ": the " + k + " entry of a Function1");
-        const char* lk = type == "table" ? "values" : type == "constant" ? "value" : "coeffs";
+        const char* lk = type == "table" ? "values" : type == "constant" || type == "uniform" ? "value" : "coeffs";
         if (const io::Entry* le = C->findEntry(lk, false, false); le && le->isStream()) body = le->stream();
     } else {
         const io::TokenList& ts = e->stream();
@@ -411,10 +411,11 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
     sub.setText("type", type);
     if (type == "zero" || type == "one") {
         if (!body.empty()) io::refuse(tool, at + ": " + type + " with arguments");
-    } else if (type == "constant") {
+    } else if (type == "constant" || type == "uniform") {
+        // (uniform: OpenFOAM 13's other name of constant, written as read.)
         std::size_t i = 0;
         std::string v;
-        if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": constant value of the wrong size");
+        if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": " + type + " value of the wrong size");
         sub.setText("value", v);
     } else if (type == "table") {
         if (C) {
@@ -1007,6 +1008,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 f1Value = v;
                 continue;
             }
+            if (io::foundationDialect() && t == "pressureInletOutletVelocity" &&
+                std::string(k.key) == "tangentialVelocity") {
+                // (OpenFOAM 13: a Function1 of time, its dictionary form.)
+                writeFunction1Of13(d, k.key, 3, out, wo, tool, where);
+                continue;
+            }
             if (io::foundationDialect() && std::string(k.key) == "UnMean") {
                 // OpenFOAM 13 writes this Function1 with its units: the
                 // dictionary form.
@@ -1040,6 +1047,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             setValue(fill(f1Value));
         else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom)
             setValue(entryValues(form.valueFrom));
+        // (outletPhaseMeanVelocity without a value: its constructor takes
+        // the patch internal values.)
+        else if (!has("value") && t == "outletPhaseMeanVelocity")
+            setValue(pi);
         // cyclicAMI without a value: OpenFOAM interpolates it from the other
         // side, rounding included (refused below).
         if (!has("value")) io::refuse(tool, where + ": " + t + " without a value");

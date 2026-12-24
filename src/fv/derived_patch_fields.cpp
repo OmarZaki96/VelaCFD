@@ -2172,7 +2172,7 @@ void SemiPermeableBaffleMassFractionPatchField::updateCoeffs(const PatchUpdateAr
 SemiPermeableBaffleVelocityPatchField::SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi,
                                                                              const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "semiPermeableBaffleVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                  ": semiPermeableBaffleVelocity needs a value entry");
     if (spec.dict) rhoName_ = word(*spec.dict, "rho", "rho");
@@ -2412,7 +2412,7 @@ void SpecieTransferMassFraction13PatchField::updateCoeffs(const PatchUpdateArgs&
 SpecieTransferVelocity13PatchField::SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi,
                                                                        const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "specieTransferVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": specieTransferVelocity needs a value entry");
     if (spec.dict) {
         phiName_ = word(*spec.dict, "phi", "phi");
@@ -5725,7 +5725,7 @@ const char* pressureInletName(PressureInletVelocityPatchField::Mode m) {
 PatchFieldSpec<Vec3> pressureInletSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s,
                                        PressureInletVelocityPatchField::Mode m) {
     using M = PressureInletVelocityPatchField::Mode;
-    if (s.value.empty())
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + pressureInletName(m) +
                                  " needs a value entry");
     if (m == M::directedInletOutlet || m == M::normalInletOutlet) {
@@ -5857,7 +5857,7 @@ PlenumPressurePatchField::PlenumPressurePatchField(const FvContext& ctx, label p
                                                    const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "plenumPressure"), fieldName_(spec.fieldName) {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "plenumPressure");
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": plenumPressure needs a value entry");
     const auto g = [&](const char* k) { return static_cast<scalar>(d.get<double>(k)); };
     gamma_ = g("gamma");

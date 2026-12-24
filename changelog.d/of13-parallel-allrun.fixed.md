@@ -1,0 +1,8 @@
+- OpenFOAM 13 tutorials whose Allrun runs decomposed now get through Vela's utilities:
+  - `decomposePar` decomposes a lone `<field>.orig` under its plain name, writes `processorCyclic` patches and their values as OpenFOAM 13 does, takes `outletPhaseMeanVelocity` values from the cells when the file has none, and writes OpenFOAM 13's `tangentialVelocity` Function1.
+  - Patch conditions no longer ask for a `value` on processor patches with no faces (`plenumPressure`, `pressureInletVelocity` and others).
+  - `foamDictionary` reads and changes files that are a bare list (`polyMesh/boundary` as `entry0`), and takes OpenFOAM 13's `-set "a=1, b=2"` form.
+  - `splitMeshRegions` overwrites by default in OpenFOAM 13 cases (`-noOverwrite` keeps the old time).
+  - `reconstructPar -allRegions -newTimes` works for OpenFOAM 13 cases.
+  - `setFields -parallel` sets each processor's fields.
+  - OpenFOAM 13's mesh-generation `#includeEtc` files are found by every utility.
