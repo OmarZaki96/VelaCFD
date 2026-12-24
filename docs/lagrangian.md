@@ -95,6 +95,18 @@ moves through it. Supported:
   reaching a non-wall patch without a rule leave the domain, as in
   OpenFOAM (and are counted as escaped by the system even when a local
   rule rebounds them, as OpenFOAM does);
+- OpenFOAM v2412's `multiInteraction` with a `standardWallInteraction`
+  and a `recycleInteraction` sub-model (in either order;
+  `oneInteractionOnly` is read). `recycleInteraction` removes a parcel at
+  each outlet of `recyclePatches ((outlet inlet) ...)` and, after the
+  step's report, puts it back at a random point of the inlet patch
+  (drawn as v2412's patch injection does) with `nParticle` times
+  `recycleFraction` and the carrier velocity of its cell. The log reports
+  each sub-model as v2412 does (removed and injected parcels and mass per
+  patch), and the counters are kept in the cloud's OutputProperties for
+  restarts. Not supported yet: steady or decomposed clouds, pair
+  collisions or MPPIC, `outputByInjectorId`, outlets that are walls, and
+  other sub-models;
 - `solution coupled yes` (two-way coupling, used by DPMFoam): the momentum
   each parcel gives the carrier (`UTrans`) and its implicit coefficient
   (`UCoeff`) per cell, `sourceTerms schemes U semiImplicit` or `explicit`
@@ -901,7 +913,64 @@ injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
 
+## OpenFOAM 13 Lagrangian library (kinematicParticleCloud)
+
+OpenFOAM 13's new Lagrangian library (`libLagrangianCloud`, the
+incompressibleFluid TJunction tutorial) runs as the `kinematicParticleCloud`
+function object, with `cloudAge` after it. The cloud reads
+`constant/Lagrangian/<cloud>/{physicalProperties,LagrangianModels}`,
+`system/Lagrangian/<cloud>/{LagrangianSchemes,LagrangianSolution}` and the
+`0/Lagrangian/<cloud>/{U,d}` fields, and writes cell, face, faceTri,
+coordinates, U, d and age to `<time>/Lagrangian/<cloud>` after each write
+time's step, as OpenFOAM 13 does. Supported: `patchInjection` with a
+`numberRate` Function1 (OpenFOAM 13's random streams and patch area search),
+`SchillerNaumannDrag`, `linear` tracking with `maxTimeStepFraction`,
+`maxCellLengthScaleFraction` and `nCorrectors`, Euler ddt, implicit
+`Sp(D,U)`, `cell` or `cellPoint` interpolation of the carrier velocity,
+`escapeVelocity` and `reboundVelocity` (e, mu) conditions, U sources
+`carrier` and `uniformFixedValue`, d sources `distribution` and
+`uniformFixedValue`. Anything else is refused by name, as are decomposed
+runs, moving meshes, compressible or field-viscosity carriers and restarts
+from written particles. The `LagrangianDistribution` (PDF and CDF of d, U
+or age at the write times) and `cloudSurfaceDistribution` (the same of the
+particles injected on or crossing a patch, summed over the run) function
+objects write OpenFOAM 13's raw `.xy` files, with optional scalar weight
+fields; `faceZone` and `faceSet` selections and restarts of
+cloudSurfaceDistribution are refused. The full TJunction tutorial runs with
+`-strict`.
+
+### Coupled parcel cloud (parcelCloud fvModel)
+
+The same library's coupled parcel cloud, `#includeModel
+parcelCloud(name=<cloud>)` in `constant/fvModels` (the fluid/stackPlume
+tutorial), runs in a single-region transient `fluid` case. The cloud moves
+at the start of each time step (the first PIMPLE iteration, before the
+continuity equation) and its momentum source enters the carrier's momentum
+equation through cellPoint accumulation. As in OpenFOAM 13 with
+`outerCorrectors off`, the source reaches only the first PIMPLE iteration:
+the cloud clears its carrier equations at the start of every iteration and
+moves only in the first. Beyond the function-object cloud it supports the
+`number` field with a `flowRateNumber` source (`massFlowRate` or
+`volumetricFlowRate`, any `uniformSize`), the `rho` field
+(uniform), `distributionDiameter` with a `normal` distribution, the
+`gravity` and `turbulentDispersion` models (`Cmu`, `maxDiscreteEddies`),
+explicit `Sp(D,Uc)`, `stickVelocity` walls and patch-group entries in the
+field files, and writes number, rho, fractionTurb, tTurb and Uturb as well.
+It needs `accumulationSchemes` cellPoint, `outerCorrectors off` and
+`nCorrectors 0`; a multi-region, steady, moving-mesh, decomposed or
+multicomponent case is refused by name. The full stackPlume tutorial runs
+with `-strict`; with upwind convection and tight solvers its flow and
+particles match OpenFOAM 13 to 1e-11 after 4 steps.
+
 ## Validation
+
+`tests/lagrangian/foundation_stack_plume_cloud_validation.sh <build-dir>`
+(about 4 s) runs the parcelCloud fvModel on the foundationStackPlumeFlow
+gate's 9-block stackPlume flow, with the stack's mass flow rate raised to
+4 kg/s so that the momentum source shows, for 10 steps with
+nOuterCorrectors 1 (all fields) and 2 (U); the flow and every particle field
+match stored OpenFOAM 13 results to 1e-13 (cell, face and tet labels
+exactly), and a run with 4.4 kg/s must fail.
 
 `tests/lagrangian/kinematic_validation.sh <build-dir>` runs OpenFOAM v1912
 and VelaCFD on the hopperInitialState tutorial (3300 parcels) with the

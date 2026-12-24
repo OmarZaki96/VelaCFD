@@ -1,0 +1,8 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      physicalProperties;
+}
+
+rhoByRhoc 1000;

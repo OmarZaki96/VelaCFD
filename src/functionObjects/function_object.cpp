@@ -105,7 +105,11 @@ bool TimeControl::check(const Host& host) {
 
 std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) / "postProcessing").string(); }
 
-bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
+std::string Host::regionName() const { return caseRef().region(); }
+
+bool RegionHost::supports(const std::string& type) {
+    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue";
+}
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
                  const std::string& timeDir, bool open)
@@ -114,10 +118,19 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     if (!parallel::master() || !open) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
-    const fs::path dir = fs::path(host.postProcessingDir()) / foName /
-                         (!timeDir.empty()    ? timeDir
-                          : extension.empty() ? host.startTimeName()
-                                              : host.fileStartTimeName());
+    // Another region: postProcessing/<region>/<name> (OpenFOAM's writeFile),
+    // probes postProcessing/<name>/<region>.
+    const std::string region = host.regionName();
+    fs::path base = fs::path(host.postProcessingDir());
+    if (region.empty())
+        base /= foName;
+    else if (extension.empty())
+        base = base / foName / region;
+    else
+        base = base / region / foName;
+    const fs::path dir = base / (!timeDir.empty()    ? timeDir
+                                 : extension.empty() ? host.startTimeName()
+                                                     : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
@@ -256,7 +269,9 @@ std::vector<label> FunctionObject::wallPatches() const {
 
 void FunctionObject::writeField(const io::FieldData& data) const {
     const io::Case& c = host_.caseRef();
-    const fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    // <time>/<region>/ for a region of a multi-region case.
+    fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    if (const std::string region = host_.regionName(); !region.empty()) dir /= region;
     std::error_code ec;
     fs::create_directories(dir, ec);
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
@@ -695,6 +710,10 @@ std::vector<std::string> availableTypes() {
                                   "histogram",
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
+                                  "kinematicParticleCloud",
+                                  "cloudAge",
+                                  "LagrangianDistribution",
+                                  "cloudSurfaceDistribution",
                                   "lambVector",
                                   "limitFields",
                                   "patchProbes",
@@ -702,6 +721,8 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "cylindrical",
                                   "momentum",
+                                  "momentumError",
+                                  "exprField",
                                   "multiFieldValue",
                                   "nearWallFields",
                                   "particleDistribution",
@@ -738,6 +759,7 @@ std::vector<std::string> availableTypes() {
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
+                                  "syncObjects",
                                   "systemCall",
                                   "thermoCoupleProbes",
                                   "timeActivatedFileUpdate",
@@ -770,6 +792,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "syncObjects") return std::make_unique<SyncObjects>(host, name, dict);
     if (type == "adjustTimeStepToChemistry") return std::make_unique<AdjustTimeStepToChemistry>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
     if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
@@ -808,6 +831,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
     if (type == "particleDistribution") return std::make_unique<ParticleDistribution>(host, name, dict);
     if (type == "icoUncoupledKinematicCloud") return std::make_unique<IcoUncoupledKinematicCloud>(host, name, dict);
+    if (type == "kinematicParticleCloud") return std::make_unique<KinematicParticleCloud>(host, name, dict);
+    if (type == "cloudAge") return std::make_unique<CloudAge>(host, name, dict);
+    if (type == "LagrangianDistribution") return std::make_unique<LagrangianDistribution>(host, name, dict);
+    if (type == "cloudSurfaceDistribution") return std::make_unique<CloudSurfaceDistribution>(host, name, dict);
     if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
     if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
@@ -857,6 +884,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "momentumError") return std::make_unique<MomentumError>(host, name, dict);
+    if (type == "exprField") return std::make_unique<ExprField>(host, name, dict);
     if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;

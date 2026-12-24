@@ -1,0 +1,1 @@
+- `mappedMixedField` with `sampleDatabase true` and the `syncObjects` function object (OpenFOAM v2412 multi-world loose coupling): each world sees its neighbours' values of the previous time step. The multiWorld1 and multiWorld2 tutorials' database runs match v2412 to 1e-15.

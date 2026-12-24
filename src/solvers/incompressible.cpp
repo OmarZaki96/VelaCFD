@@ -394,6 +394,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
       schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
+    allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
                          setup.meshToMesh);
@@ -481,7 +482,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
     label haloOffset = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo;
-    if (procPatches.empty()) {
+    // (decomposed: every process takes the coupled path, whose set-up has
+    // collectives, also for a mesh, e.g. a region, with no processor patch)
+    if (procPatches.empty() && !parallel::active()) {
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
         // cyclicAMI pairs split between processors: weights from both
