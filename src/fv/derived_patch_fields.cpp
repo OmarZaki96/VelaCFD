@@ -5073,7 +5073,7 @@ AtmTurbulentHeatFluxTemperaturePatchField::AtmTurbulentHeatFluxTemperaturePatchF
     double A = 0;
     const std::vector<Vec3>& Sf = ctx.mesh().hostGeometry().faceAreas;
     for (label i = 0; i < size_; ++i) A += mag(Sf[static_cast<std::size_t>(start_ + i)]);
-    area_ = static_cast<scalar>(parallel::sum(A));
+    area_ = parallel::sum(static_cast<scalar>(A));
 }
 
 void AtmTurbulentHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateArgs&) {

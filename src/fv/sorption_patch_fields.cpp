@@ -32,10 +32,10 @@ namespace {
 
 const std::string& patchName(const FvContext& ctx, label patchi) { return ctx.patches()[patchi].name; }
 
-const io::Dictionary& needDict(const FvContext& ctx, label patchi, const std::shared_ptr<const io::Dictionary>& d,
+const io::Dictionary* needDict(const FvContext& ctx, label patchi, const std::shared_ptr<const io::Dictionary>& d,
                                const std::string& type) {
     if (!d) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs its dictionary entries");
-    return *d;
+    return d.get();
 }
 
 std::string word(const io::Dictionary& d, const char* key, const char* deflt) {
@@ -117,7 +117,7 @@ SpeciesSorptionPatchField::~SpeciesSorptionPatchField() {
 SpeciesSorptionPatchField::SpeciesSorptionPatchField(const FvContext& ctx, label patchi,
                                                      const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::zeroGradient, spec, "speciesSorption") {
-    const io::Dictionary& d = needDict(ctx, patchi, spec.dict, "speciesSorption");
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "speciesSorption");
     fieldName_ = spec.fieldName;
     const std::string eq = d.get<std::string>("equilibriumModel");
     if (eq != "Langmuir") throw std::runtime_error(d.path() + "/equilibriumModel: " + eq + " (Langmuir)");
@@ -226,7 +226,7 @@ std::vector<std::pair<std::string, std::string>> SpeciesSorptionPatchField::stat
 EnthalpySorptionPatchField::EnthalpySorptionPatchField(const FvContext& ctx, label patchi,
                                                        const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::zeroGradient, spec, "enthalpySorption") {
-    const io::Dictionary& d = needDict(ctx, patchi, spec.dict, "enthalpySorption");
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "enthalpySorption");
     const std::string model = d.get<std::string>("enthalpyModel");
     if (model != "estimated" && model != "calculated")
         throw std::runtime_error(d.path() + "/enthalpyModel: " + model + " (estimated, calculated)");
