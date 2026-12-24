@@ -32,7 +32,8 @@
 # layers skip, so an exposed face takes the nearest patch) and "track"
 # (explicit feature edges on mesh faces: v2412's particle tracking) and
 # "curv" (a cylinder with curvatureLevel: curvature-based levels) and
-# "split" (a rotated box snapped to its edges with face splitting).
+# "split" (a rotated box snapped to its edges with face splitting) and
+# "sym" (the foil between two tilted symmetryPlanes).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -214,6 +215,18 @@ addLayers false;'
         snapFeat='implicitFeatureSnap true;' fmt=binary
         layers='nSurfaceLayers 3; } }
     expansionRatio 1.3; finalLayerThickness 0.7;'
+    elif [ "$zone" = sym ]; then
+        # "sym": the foil between two tilted symmetryPlanes (v2412 plane
+        # normal: the normalised sum of the face area vectors, which the
+        # constrained snap displacements carry to the last bits), ten
+        # feature-snap iterations and three layers.
+        ball='ball { type triSurfaceMesh; file "foil.stl"; }'
+        loc=0.01 nz=2 zmax=0.1 sides=' front { type symmetryPlane; faces ((0 3 2 1)); } back { type symmetryPlane; faces ((4 5 6 7)); }'
+        mkdir -p "$d/constant/triSurface"
+        python3 "$HERE/make_snappy2412_foil.py" "$d/constant/triSurface/foil.stl"
+        snapFeat='implicitFeatureSnap true;' fmt=binary
+        layers='nSurfaceLayers 3; } }
+    expansionRatio 1.3; finalLayerThickness 0.7;'
     elif [ "$zone" = strict ]; then
         # "strict": the foil with its upper and lower sides as surface
         # regions (patches ball_upper, ball_lower), snapped with
@@ -271,8 +284,12 @@ addLayers false;'
     { header blockMeshDict
       local walls='(0 3 2 1) (4 5 6 7) ' nxy=12
       [ -n "$sides" ] && walls='' nxy=16
-      printf '%s\n' "vertices ((-0.8 -0.8 -$zmax) (0.8 -0.8 -$zmax) (0.8 0.8 -$zmax) (-0.8 0.8 -$zmax)" \
-          "(-0.8 -0.8 $zmax) (0.8 -0.8 $zmax) (0.8 0.8 $zmax) (-0.8 0.8 $zmax));" \
+      # (za..zd: the -z/+z planes' heights at y -0.8 and 0.8; tilted
+      # for "sym")
+      local za=-$zmax zb=-$zmax zc=$zmax zd=$zmax
+      [ "$zone" = sym ] && za=-0.107 zb=-0.093 zc=0.093 zd=0.107
+      printf '%s\n' "vertices ((-0.8 -0.8 $za) (0.8 -0.8 $za) (0.8 0.8 $zb) (-0.8 0.8 $zb)" \
+          "(-0.8 -0.8 $zc) (0.8 -0.8 $zc) (0.8 0.8 $zd) (-0.8 0.8 $zd));" \
           "blocks (hex (0 1 2 3 4 5 6 7) ($nxy $nxy $nz) simpleGrading (1 1 1));" \
           "boundary ( walls { type wall; faces (${walls}(0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }$sides );"
     } > "$d/system/blockMeshDict"
@@ -323,13 +340,14 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
 make_case "$WORK/feat" 0.42 feat
 make_case "$WORK/foil" 0.42 foil
 make_case "$WORK/strict" 0.42 strict
+make_case "$WORK/sym" 0.42 sym
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
@@ -343,12 +361,12 @@ make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -378,7 +396,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

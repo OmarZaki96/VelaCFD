@@ -5085,8 +5085,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // run without castellation (checked once the dictionary is read).
         const bool hasLevels = fs::exists(meshDir / "cellLevel") || fs::exists(meshDir / "pointLevel");
         // symmetryPlanePolyPatch::calcGeometry: the plane normal is the
-        // average unit face normal of the mesh as read, kept through all
-        // later topology changes.
+        // average unit face normal (v2412: the normalised sum of the face
+        // area vectors) of the mesh as read, kept through all later
+        // topology changes.
         std::map<std::string, Vec3> symPlaneN;
         for (const auto& p : st.mesh.patches) {
             if (p.type != "symmetryPlane" || p.size == 0) continue;
@@ -5099,8 +5100,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 nf.push_back(m < fk::rootVSmall() ? Vec3{0, 0, 0} : a / m);
                 sum = sum + nf.back();
             }
-            const Vec3 n = sum / static_cast<double>(p.size);
+            Vec3 n = sum / static_cast<double>(p.size);
+            if (io::v2412Dialect()) {
+                // v2412: the area-weighted normal (sum of the face area
+                // vectors, normalised); zero-area faces skip the check.
+                Vec3 sa{0, 0, 0};
+                for (label i = 0; i < p.size; ++i)
+                    sa =
+                        sa + ofFaceAreaNormal(st.mesh.points, st.mesh.face(p.start + i), st.mesh.faceSize(p.start + i));
+                const double m = magV(sa);
+                n = m > fk::rootVSmall() ? sa / m : Vec3{0, 0, 0};
+            }
             for (const Vec3& v : nf) {
+                if (io::v2412Dialect() && v.x == 0 && v.y == 0 && v.z == 0) continue;
                 const Vec3 d = n - v;
                 if (dotV(d, d) > fk::small()) fatal("Symmetry plane '" + p.name + "' is not planar.");
             }
