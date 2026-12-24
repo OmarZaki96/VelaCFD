@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "vela/io/case.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -60,6 +61,7 @@ double minQuality(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, lab
 TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs,
                      const io::MeshExtras* extras)
     : mesh_(mesh), geometry_(geometry) {
+    if (foundationGeometry()) prevCentres_ = geometry.cellCentres;
     const bool par = parallel::active() && extras;
     parallel_ = par;
     const label nc = mesh.nCells, nf = mesh.nFaces(), ni = mesh.nInternalFaces();
@@ -327,9 +329,8 @@ Vec3 faceAreaNormalOF(const label* f, label n, const std::vector<Vec3>& p) {
 
 Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
     if (n == 3) {
-        return scalar(1.0 / 3.0) *
-               ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
-                p[static_cast<std::size_t>(f[2])]);
+        return scalar(1.0 / 3.0) * ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
+                                    p[static_cast<std::size_t>(f[2])]);
     }
     Vec3 cp{};
     for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
@@ -351,7 +352,8 @@ Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
 }  // namespace
 
 Vec3 TrackMesh::cellCentreOF(label c, const std::vector<Vec3>& p) const {
-    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)], k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
+    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)],
+                k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
     Vec3 cEst{};
     scalar sumArea = 0;
     for (label k = k0; k < k1; ++k) {
@@ -386,9 +388,15 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
     oldPointsHost_ = oldPoints;
     ccOldHost_.resize(static_cast<std::size_t>(nc));
     ccNewHost_.resize(static_cast<std::size_t>(nc));
-    for (label c = 0; c < nc; ++c) {
-        ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
-        ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+    if (foundationGeometry()) {
+        ccOldHost_ = prevCentres_;
+        ccNewHost_ = geometry_.cellCentres;
+        prevCentres_ = geometry_.cellCentres;
+    } else {
+        for (label c = 0; c < nc; ++c) {
+            ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
+            ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+        }
     }
     points_.assign(mesh_.points);
     cellCentres_.assign(geometry_.cellCentres);
@@ -416,6 +424,7 @@ TrackMeshView TrackMesh::view() const {
     v.tetBasePt = tetBase_.data();
     v.cellCentres = cellCentres_.data();
     v.facePatch = facePatch_.data();
+    v.of13 = foundationGeometry();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
     if (moving_) {
@@ -443,6 +452,7 @@ TrackMeshView TrackMesh::hostView() const {
     v.tetBasePt = tetBaseHost_.data();
     v.cellCentres = geometry_.cellCentres.data();
     v.facePatch = facePatchHost_.data();
+    v.of13 = foundationGeometry();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
     if (moving_) {

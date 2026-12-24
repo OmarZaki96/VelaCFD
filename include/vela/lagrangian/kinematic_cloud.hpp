@@ -554,6 +554,7 @@ private:
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
     bool mppicV2412() const;
+    void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
 
@@ -621,6 +622,8 @@ private:
     std::unique_ptr<PairCollision> collision_;
     const Array<Vec3>* Ub_ = nullptr;
     scalar maxCo_ = 1;
+    // OpenFOAM 13 move-collide sub-cycles: the step fraction a move ends at.
+    scalar sfEnd_ = 1;
     int interpRho_ = 0, interpU_ = 0, interpMu_ = 0;  // 0 cell, 1 cellPoint
     int integration_ = 0;                             // 0 Euler, 1 analytical
     // constantProperties
@@ -734,6 +737,9 @@ private:
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
+        // OpenFOAM 13: each position located once when the model is built
+        // (ManualInjection::topoChange), in the mesh of that time.
+        std::vector<TrackState> states13;
         std::vector<double> diameters;
         // patchInjection: patchInjectionBase's triangulated patch, a
         // constant flowRateProfile
@@ -876,6 +882,21 @@ private:
     const Array<Vec3>* UP_ = nullptr;
     const Array<scalar>* muP_ = nullptr;
     Array<label> failed_;
+    bool predicting_ = false;  // an OpenFOAM 13 MPPIC predictor move
+    // OpenFOAM 13 cloud functions numberFlux/volumeFlux/massFlux (Flux:
+    // the parcels' signed face crossings per unit time, <cloud>:<type>) and
+    // volumeFraction (<cloud>:alpha = the cloud's alpha after the evolve).
+    struct FluxFn {
+        std::string type;  // numberFlux, volumeFlux or massFlux
+        int kind = 0;      // 0 number, 1 volume, 2 mass
+        bool write = true;
+    };
+    std::vector<FluxFn> fluxFns_;
+    Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
+    bool fluxValid_ = false;
+    bool volumeFractionOn_ = false;
+    std::vector<double> volumeFraction_;
+    void finishVolumeFraction();
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

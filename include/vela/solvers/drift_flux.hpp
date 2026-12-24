@@ -45,6 +45,7 @@ public:
 
     // relativeVelocityModel::correct: Udm on cells and calculated patches.
     void correctUdm();
+    void correctUdm13();
     // alphaEqnSubCycle.H: MULES (with sub-cycles), the turbulent diffusion
     // of alpha1, rhoPhi and rho.
     void solveDriftAlpha(bool finalIter);
@@ -83,6 +84,12 @@ private:
     // residualAlpha, 0).
     bool generalUdm_ = false;
     Vec3 V0_{};
+    // OpenFOAM 13 incompressibleDriftFlux: Udm = (rhoc/rho) Vc f(alphad)
+    // (g - U & grad(U)), formed after the alpha equation and the mixture;
+    // the alpha flux is flux(phi + phir, alpha) with OpenFOAM 13's MULES.
+    bool of13_ = false;
+    bool diffusionFinal_ = false;
+    scalar Vc_ = 0;
     scalar a_ = 0, a1_ = 0, residualAlpha_ = 0;
 
     io::FieldData UdmData_;

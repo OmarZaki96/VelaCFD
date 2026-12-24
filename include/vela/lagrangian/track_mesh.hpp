@@ -88,6 +88,9 @@ private:
     bool parallel_ = false;  // decomposed run with processor patches
     bool moving_ = false;
     std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
+    // OpenFOAM 13 (Foundation geometry): the old cell centres are the
+    // mesh's cell centres before the motion (polyMesh::oldCellCentres).
+    std::vector<Vec3> prevCentres_;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;
