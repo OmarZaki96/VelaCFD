@@ -69,6 +69,14 @@ names() {  # variant
     if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
 }
 
+# The bounded variants keep nut near its 1e-4 cap, so round-off of 1e-13
+# is already 1e-9 of the field; nut there is compared at NUT_TOL (still
+# 4e4 times below what the must-fail control changes).
+NUT_TOL=${VELA_RAS_NUT_TOL:-1e-8}
+caseNames() {  # variant
+    if [ "$1" = "$(model "$1")" ]; then names "$1"; else names "$1" | sed 's/ nut$//'; fi
+}
+
 refDir() {  # model
     if [ "$1" = kEpsilon ]; then echo "$REF"; else echo "$REF/$1"; fi
 }
@@ -202,7 +210,8 @@ for m in $MODELS; do
     setUp "$WORK/case-$m" "$m" "$(coeffs "$m" 0)"
     runVela "$WORK/case-$m"
     # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(names "$m"); then
+    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(caseNames "$m") &&
+        { [ "$m" = "$(model "$m")" ] || python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$NUT_TOL" nut; }; then
         echo "PASS $m backward-facing step"
     else
         echo "FAIL $m backward-facing step"; fail=1
