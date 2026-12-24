@@ -723,7 +723,6 @@ void Probes::write() {
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
     const double vGreat = 1e300;
-    const bool v2412 = io::v2412Dialect();
     for (const auto& f : fields_) {
         const fv::volScalarField* s = scalarField(f);
         const fv::volVectorField* v = s ? nullptr : vectorField(f);
