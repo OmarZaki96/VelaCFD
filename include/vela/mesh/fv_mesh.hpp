@@ -264,6 +264,12 @@ private:
     bool moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
 
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
+    // The nonConformalError faces of moving couples: FvMesh faces
+    // [errorStart_, errorStart_ + nErrorFaces_).
+    label errorStart_{0}, nErrorFaces_{0};
+    // The faces of couples between regions (nonConformalMappedWall):
+    // [mappedStart_, mappedStart_ + nMappedFaces_).
+    label mappedStart_{0}, nMappedFaces_{0};
     std::vector<Patch> patches_;
     Couplings couplings_;
     mutable MeshGeometry geometry_;

@@ -276,6 +276,24 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   (it has no `cyclicPeriodicAMI` face-field type). Split `cyclicACMI`
   pairs are still refused: keep them on one processor with
   `preservePatches`.
+- OpenFOAM 13 non-conformal couples (`nonConformalCyclic`, made by
+  `createNonConformalCouples`) may cross processors, static or moving
+  (incompressibleFluid). `vela decomposePar` writes OpenFOAM 13's faceless
+  `nonConformalProcessorCyclic` patches (one per couple patch and pair of
+  processors that hold its two original patches), and runs decomposed by
+  OpenFOAM 13 read as they are. Every process holds the undecomposed mesh
+  and stitches it whole, as a serial run does (on a moving mesh again after
+  every move, from every process's moved points), and keeps its part: the
+  stitched faces whose two sides are its own on its `nonConformalCyclic`
+  patches, the others on its `nonConformalProcessorCyclic` patch to the
+  other side's process, whose ghosts an `AmiHalo` fills. On a moving mesh
+  the face fields are mapped across the new stitch as in a serial run, the
+  two sides of each processor couple face exchanged between their
+  processes, and `vela reconstructPar` writes the moved points of each
+  time. Results do not depend on the decomposition (2, 3, 4 and 6
+  processors match a serial run to round-off). Refused in decomposed runs:
+  PIMPLE `correctMeshPhi yes`, and couples together with split `cyclicAMI`
+  pairs.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.

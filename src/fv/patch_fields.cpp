@@ -643,7 +643,8 @@ void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = activ
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
-           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError";
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError" ||
+           t == "nonConformalProcessorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {

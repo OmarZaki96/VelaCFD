@@ -31,6 +31,10 @@
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::parallel {
+struct DecomposedNcc;
+}  // namespace vela::parallel
+
 namespace vela::functionObjects {
 class FunctionObjectList;
 class PatchForces;
@@ -911,6 +915,9 @@ protected:
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    // Decomposed runs with non-conformal couples: the whole mesh, stitched
+    // on every processor (parallel/split_ncc).
+    std::shared_ptr<parallel::DecomposedNcc> nccDecomposed_;
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level

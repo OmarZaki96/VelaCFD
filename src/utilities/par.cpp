@@ -45,6 +45,7 @@
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/utilities/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
@@ -2177,6 +2178,18 @@ int runDecomposePar(const std::vector<std::string>& argv) {
 }
 
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
+    // OpenFOAM 13 non-conformal couples keep their patches as written
+    // (no cyclicAMI stand-in), moving or decomposed.
+    struct CoupleScope {
+        CoupleScope() {
+            allowMovingNonConformalStitch(true);
+            allowDecomposedNonConformalStitch(true);
+        }
+        ~CoupleScope() {
+            allowMovingNonConformalStitch(false);
+            allowDecomposedNonConformalStitch(false);
+        }
+    } coupleScope;
     Args a;
     const char* tool = hooks ? hooks->tool : "decomposePar";
     try {
@@ -3748,6 +3761,18 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
 int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
 
 int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
+    // OpenFOAM 13 non-conformal couples keep their patches as written
+    // (no cyclicAMI stand-in), moving or decomposed.
+    struct CoupleScope {
+        CoupleScope() {
+            allowMovingNonConformalStitch(true);
+            allowDecomposedNonConformalStitch(true);
+        }
+        ~CoupleScope() {
+            allowMovingNonConformalStitch(false);
+            allowDecomposedNonConformalStitch(false);
+        }
+    } coupleScope;
     Args a;
     const char* tool = hooks ? hooks->tool : "reconstructPar";
     try {

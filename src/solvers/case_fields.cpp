@@ -64,7 +64,7 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
              type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic" ||
-             type == "nonConformalCyclic" || type == "nonConformalError");
+             type == "nonConformalCyclic" || type == "nonConformalError" || type == "nonConformalProcessorCyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }

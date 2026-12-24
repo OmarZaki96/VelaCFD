@@ -85,6 +85,8 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     // poly faces): two faces per face of their original patch (OpenFOAM
     // 13's moving fvMeshStitcher), boundary faces after the poly ones.
     const label np = static_cast<label>(mesh.patches.size());
+    // (Patches after them, a processor mesh's processor patches, keep their
+    // poly faces: the error faces come after all of these, in patch order.)
     std::vector<label> errorOrig(static_cast<std::size_t>(np), -1);
     // OpenFOAM 13 couples between regions (nonConformalMappedWall, no poly
     // faces): one boundary face per stitched face, after the poly ones.
@@ -121,13 +123,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         if (nM > 0 && p.size > 0)
             throw std::runtime_error("patch " + p.name +
                                      ": patches with faces after the nonConformalMappedWall patches are not supported");
-        if (p.type != "nonConformalError" || !p.coupling.stitchMoving) {
-            if (nE > 0)
-                throw std::runtime_error("patch " + p.name +
-                                         ": patches after the nonConformalError patches of moving non-conformal "
-                                         "couples are not supported");
-            continue;
-        }
+        if (p.type != "nonConformalError" || !p.coupling.stitchMoving) continue;
         label oi = -1;
         for (label j = 0; j < np; ++j)
             if (mesh.patches[static_cast<std::size_t>(j)].name == p.coupling.originalPatch) oi = j;
@@ -148,6 +144,10 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     }
     nInternalFaces_ = nPI + nG;
     nFaces_ = nPF + nG + nM + nE;
+    mappedStart_ = nPF + nG;
+    nMappedFaces_ = nM;
+    errorStart_ = nPF + nG + nM;
+    nErrorFaces_ = nE;
 
     // PolyMesh face of each FvMesh face.
     std::vector<label>& polyFace = polyFace_;
@@ -163,7 +163,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     patches_ = mesh.patches;
     for (Patch& p : patches_) p.start += nG;
     {
-        label e = nPF + nG;
+        label e = mappedStart_;
         for (label pi = 0; pi < np; ++pi) {
             const label n = mappedSize[static_cast<std::size_t>(pi)];
             Patch& p = patches_[static_cast<std::size_t>(pi)];
@@ -206,7 +206,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     });
     // Stitched (nonConformalCyclic) faces: their own part of the poly face.
     if (!cp.ghostOwnGeometry.empty())
-        for (label gi = 0; gi < nG; ++gi)
+        for (label gi = 0; gi < std::min(nG, static_cast<label>(cp.ghostOwnGeometry.size())); ++gi)
             if (cp.ghostOwnGeometry[gi]) {
                 geometry_.faceAreas[nPI + gi] = cp.ghostSf[gi];
                 geometry_.faceCentres[nPI + gi] = cp.ghostCf[gi];
@@ -245,7 +245,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
         const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
         for (label k = 0; k < nE; ++k) {
-            const label f = nPF + nG + nM + k;
+            const label f = errorStart_ + k;
             const auto it = changed.find(polyFace[f]);
             if (it == changed.end()) throw std::logic_error("nonConformalError faces: original face not stitched");
             const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
@@ -321,7 +321,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             d = nf * dot(nf, g.faceCentres[f] - Co);
             if (!bcFace.empty() && bcFace[f - nInternalFaces_]) d = bcDelta[f - nInternalFaces_];
             // nonConformalErrorFvPatch::delta: Cf - C
-            if (f >= nPF + nG + nM) d = g.faceCentres[f] - Co;
+            if (f >= errorStart_ && f < errorStart_ + nErrorFaces_) d = g.faceCentres[f] - Co;
         }
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;
@@ -571,15 +571,19 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     build(moved, sameTopology);
     std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
     // (none on the error faces: their mesh flux is set by the solver)
-    const label nPolyFaces = moved.nFaces() + couplings_.nGhosts;
-    for (label f = 0; f < nFaces_; ++f) swept[f] = f < nPolyFaces ? sv[polyFace_[f]] : scalar(0);
+    // (nor on the faces of couples between regions, after the poly faces)
+    const label e0 = errorStart_, e1 = errorStart_ + nErrorFaces_;
+    const label m0 = mappedStart_, m1 = mappedStart_ + nMappedFaces_;
+    for (label f = 0; f < nFaces_; ++f)
+        swept[f] = (f >= e0 && f < e1) || (f >= m0 && f < m1) ? scalar(0) : sv[polyFace_[f]];
     sweptVolumes_.assign(swept);
 }
 
 bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings) {
     // Non-conformal couples are stitched again (computeGeometry) on the host.
     if (std::any_of(moved.patches.begin(), moved.patches.end(), [](const Patch& p) {
-            return p.type == "nonConformalCyclic" || p.type == "nonConformalMappedWall";
+            return p.type == "nonConformalCyclic" || p.type == "nonConformalMappedWall" ||
+                   p.type == "nonConformalProcessorCyclic";
         }))
         return false;
     static const bool check = envFlag("VELA_CHECK_DEVICE_GEOMETRY");

@@ -29,6 +29,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
@@ -507,7 +508,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
             ~StitchScope() { allowMovingNonConformalStitch(false); }
         } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        // Decomposed runs stitch non-conformal couples across processors
+        // (parallel/split_ncc): every processor stitches the whole mesh.
+        struct DecomposedStitchScope {
+            explicit DecomposedStitchScope(bool allow) { allowDecomposedNonConformalStitch(allow); }
+            ~DecomposedStitchScope() { allowDecomposedNonConformalStitch(false); }
+        } decomposedStitchScope(parallel::nRanks() > 1);
         polyMesh_ = &case_.readMesh();
+        if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(*polyMesh_))) {
+            nccDecomposed_ = parallel::makeDecomposedNcc(*polyMesh_, case_.dir() + "/constant/polyMesh",
+                                                         case_.dataDir() + "/constant/polyMesh");
+            parallel::setActiveDecomposedNcc(nccDecomposed_);
+        }
     }
     // A static mesh whose start time holds its own points (written by a
     // shape optimisation's cycles): OpenFOAM reads the points from their
@@ -548,8 +560,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             const MeshGeometry g = computeGeometry(m);
             Couplings cp = buildCouplings(m, g, splitAmi);
             parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi, &procPatches);
+            parallel::AmiHaloPlan nccPlan = parallel::addSplitNonConformalCouplings(cp, m, g);
             *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
-            if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
+            // (the processor ghosts are no placeholders)
+            if (!cp.ghostPlaceholder.empty()) cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+            if (parallel::activeDecomposedNcc()) {
+                if (parallel::any(!cp.splitAmi.empty()))
+                    io::refuse("nonConformalCyclic",
+                               "non-conformal couples and cyclicAMI pairs split between processors in one "
+                               "decomposed run are not supported yet");
+                *halo = std::make_shared<const parallel::AmiHalo>(std::move(nccPlan), m.nCells);
+            } else if (!cp.splitAmi.empty()) {
+                *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
+            }
             return cp;
         };
         Couplings cp = decomposedCouplings_(pm, &amiHalo, &haloOffset);
