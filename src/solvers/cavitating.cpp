@@ -164,14 +164,17 @@ double maxMagU(const fv::volVectorField& U) {
 
 // ============================================================== set-up
 
-CavitatingSolver::CavitatingSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, [] {
-          DeferSetup d;
-          d.compressible = false;
-          d.pressureReference = false;
-          d.pressureName = "p";
-          return d;
-      }()) {
+CavitatingSolver::CavitatingSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : InterSolver(caseDir, log,
+                  [&] {
+                      DeferSetup d;
+                      d.compressible = false;
+                      d.pressureReference = false;
+                      d.pressureName = "p";
+                      d.movingMesh = movingMesh;
+                      return d;
+                  }()),
+      dym_(movingMesh) {
     if (lts_) io::refuse("cavitatingFoamLTS", "local time stepping is not part of cavitatingFoam");
     for (const char* term : {"ddt(rho)", "ddt(rho,U)", "ddt(U)", "ddt(psi,p)", "ddt(alphav)", "ddt(psi)"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
@@ -221,6 +224,20 @@ CavitatingSolver::CavitatingSolver(const std::string& caseDir, std::ostream& log
     rho0_ = rho_->internal().clone();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
+    if (dym_) {
+        if (!meshMoving())
+            io::refuse("dynamicMesh",
+                       "cavitatingDyMFoam needs a moving mesh (constant/dynamicMeshDict with a motion solver)");
+        // createUf.H; no CorrectPhi at start-up (cavitatingDyMFoam has none).
+        setupMeshMotion();
+        correctPhiContinuityErrs_ = false;
+        // CorrectPhi makes the mass flux interpolate(rho) (Sf & Uf)
+        // divergence free (no ddt(psi, pcorr) term, no continuity print).
+        correctPhiRho_ = rho_.get();
+        // alpha.vapour's old level is created by its first use in the
+        // pressure equation (after the rho equation's alphavPsi update).
+        alphavOldAtFirstUse_ = true;
+    }
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -428,7 +445,7 @@ void CavitatingSolver::solveRho(bool finalIter) {
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 D[c] += rDt * v.m.V[c];
-                S[c] += rDt * r0[c] * v.m.V[c];
+                S[c] += rDt * r0[c] * v.m.V0[c];  // V0 is V on a static mesh
             });
     }
     logSolve(M.solve(linearSolver(finalIter ? "rhoFinal" : "rho")));
@@ -458,11 +475,22 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
     fv::volVectorField& U = *U_;
     fv::volScalarField& p = *p_;
 
+    // Moving mesh: the reference of the mesh-motion term below is the
+    // pressure before the first pressure equation's assignment from rho.
+    if (pOldAtFirstUse_ && dym_) {
+        pRef_ = p.internal().clone();
+        pRefB_ = p.boundary().clone();
+        pRefActive_ = true;
+    }
     if (nOuter == 1) pressureFromRho();
     if (pOldAtFirstUse_) {
         // The first pressure equation of the run creates p's old level.
         pOld_ = p.internal().clone();
         pOldAtFirstUse_ = false;
+    }
+    if (alphavOldAtFirstUse_) {
+        alphavOld_ = alpha1_->internal().clone();
+        alphavOldAtFirstUse_ = false;
     }
     if (psiOldAtFirstUse_) {
         psiOld_ = psi_->internal().clone();
@@ -546,12 +574,43 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
         // fvm::ddt(psi, p) - (rhol0 + (psil - psiv) pSat) fvc::ddt(alphav)
         // - pSat fvc::ddt(psi) + fvc::div(phi, rho) + fvc::div(phiGradp)
         // - fvm::laplacian(rhorAUf, p)
+        // Moving mesh: OpenFOAM v1912's equation carries a mesh-motion part,
+        // - div(psi_f meshPhi, p - pRef), with p as the previous corrector
+        // left it (boundary values not yet updated by this equation) and pRef
+        // the pressure the first time step started from (before the first
+        // assignment from rho), 0 in later steps. It vanishes on a static
+        // mesh. (Black-box fit against v1912; with rho in place of
+        // psi p the vapour edges are far off.)
+        Array<scalar> meshDivPsiP;
+        if (dym_ && meshMoving()) {
+            fv::volScalarField pRel(ctx, p.name(), scalar(0), "calculated");
+            {
+                const bool ref = pRefActive_;
+                const scalar* pi = p.internal().data();
+                const scalar* pb = p.boundary().data();
+                const scalar* ri = ref ? pRef_.data() : nullptr;
+                const scalar* rb = ref ? pRefB_.data() : nullptr;
+                scalar* qi = pRel.internal().data();
+                scalar* qb = pRel.boundary().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { qi[c] = ref ? pi[c] - ri[c] : pi[c]; });
+                if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { qb[b] = ref ? pb[b] - rb[b] : pb[b]; });
+                if (ctx.nGhosts() > 0) pRel.updateGhosts();
+            }
+            fv::surfaceScalarField psiMeshPhi = fv::fvc::interpolate(*psi_);
+            {
+                scalar* f = psiMeshPhi.values().data();
+                const scalar* mp = meshPhi_.data();
+                parallel_for(nf, VELA_LAMBDA(label i) { f[i] *= mp[i]; });
+            }
+            meshDivPsiP = fv::fvc::div(psiMeshPhi, pRel, divRho, dgRho).internal().clone();
+        }
         fv::fvScalarMatrix pEqn = -fv::fvm::laplacian(rhorAUf, p, lapS, gradS);
         const fv::volScalarField divPhiRho = fv::fvc::div(*phi_, *rho_, divRho, dgRho);
         const fv::volScalarField divGradp = fv::fvc::div(phiGradp);
         {
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
             const scalar ca = rhol0_ + (psil_ - psiv_) * pSat_, pSat = pSat_;
+            const bool moving = meshMoving();
             const scalar* si = psi_->internal().data();
             const scalar* s0 = psiOld_.data();
             const scalar* p0 = pOld_.data();
@@ -559,15 +618,18 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
             const scalar* a0 = alphavOld_.data();
             const scalar* dr = divPhiRho.internal().data();
             const scalar* dg = divGradp.internal().data();
+            const scalar* dm = meshDivPsiP.size() > 0 ? meshDivPsiP.data() : nullptr;
             scalar* D = pEqn.ldu().diag().data();
             scalar* S = pEqn.source().data();
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
-                    const scalar V = v.m.V[c];
+                    const scalar V = v.m.V[c], r0 = moving ? v.m.V0[c] / V : scalar(1);
                     D[c] += rDt * si[c] * V;
-                    S[c] += rDt * s0[c] * p0[c] * V;
+                    S[c] += rDt * s0[c] * p0[c] * v.m.V0[c];
                     // Explicit terms on the left-hand side: minus on the source.
-                    S[c] -= (-ca * rDt * (ai[c] - a0[c]) - pSat * rDt * (si[c] - s0[c]) + dr[c] + dg[c]) * V;
+                    S[c] -= (-ca * rDt * (ai[c] - a0[c] * r0) - pSat * rDt * (si[c] - s0[c] * r0) + dr[c] + dg[c] -
+                             (dm ? dm[c] : scalar(0))) *
+                            V;
                 });
         }
         const bool finalInner = finalOuter && finalCorr && finalNonOrth;
@@ -582,6 +644,9 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) != 0) ph[f] += (g[f] + b[f]) / rf[f];
                 });
+            // The pressure equation works on the absolute flux; phi is made
+            // relative to the mesh motion after its correction.
+            if (dym_) makeRelative(*phi_);
         }
     }
     logMaxMin(log_, "Predicted p max-min : ", p, [this](double x) { return num(x); });
@@ -617,6 +682,10 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
     }
     U.correctBoundaryConditions();
     log_ << "max(U) " << num(maxMagU(U)) << "\n";
+    if (dym_) {
+        // Uf = interpolate(U) with the normal part of the (relative) phi.
+        correctUf(phi_.get());
+    }
 }
 
 // ============================================================== time loop
@@ -722,8 +791,9 @@ void CavitatingSolver::step() {
     storeOldTimes();
     rho0_ = rho_->internal().clone();
     if (!psiOldAtFirstUse_) psiOld_ = psi_->internal().clone();
-    alphavOld_ = alpha1_->internal().clone();
+    if (!alphavOldAtFirstUse_) alphavOld_ = alpha1_->internal().clone();
     if (!pOldAtFirstUse_) pOld_ = p_->internal().clone();
+    pRefActive_ = false;  // the mesh-motion reference holds in the first time step only
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
     if (!d) d = &empty;
@@ -731,11 +801,31 @@ void CavitatingSolver::step() {
     const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    if (dym_) {
+        // mesh.update() once per time step, before the PIMPLE loop; with
+        // correctPhi (default on) phi = Sf & Uf, CorrectPhi with rAUf = 1,
+        // made relative.
+        const bool correctPhi = d->getOrDefault<bool>("correctPhi", true);
+        d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        moveMesh(correctPhi, false);
+        profileMark("mesh motion");
+    }
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         solveRho(final);
         correctAlphavPsi();
+        if (dym_ && !vapourNoticed_) {
+            const scalar* a = alpha1_->internal().data();
+            const label nc = ctx_->nCells();
+            if (parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, scalar(0))) > 0) {
+                vapourNoticed_ = true;
+                io::notices().approximated(case_.dir() + "/constant/dynamicMeshDict", "dynamicFvMesh",
+                                           "with vapour present on a moving mesh the pressure next to the "
+                                           "cavity edges is not yet OpenFOAM's (~3e-5 in the first step, "
+                                           "growing to ~1e-2 within a few steps); liquid regions match");
+            }
+        }
         updateRhoNu();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveMomentum(*UEqn, final);

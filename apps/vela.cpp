@@ -261,6 +261,7 @@ enum class Kind {
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
     cavitating,
+    cavitatingDyM,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -373,6 +374,7 @@ const std::vector<Application> applications = {
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"cavitatingFoam", Kind::cavitating,
      "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
+    {"cavitatingDyMFoam", Kind::cavitatingDyM, "cavitatingFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -950,6 +952,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str(), out);
             case Kind::cavitating:
                 return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str(), out);
+            case Kind::cavitatingDyM:
+                return apps::runSolver<solvers::CavitatingDyMSolver>(o, label.c_str(), out);
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str(), out);
             case Kind::rhoSimple:
