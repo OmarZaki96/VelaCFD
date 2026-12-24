@@ -25,6 +25,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace vela::functionObjects {
 
@@ -1106,7 +1107,14 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const char* k : {"patch", "faceZone"})
             if (dict.found(k) && io::foundationDialect()) {
                 regionType = k;
-                foundationRegion = dict.get<std::string>(k);
+                if (std::string(k) == "faceZone" && dict.isDict(k)) {
+                    // A zone generator (OpenFOAM 13 generatedZoneSet).
+                    generatedZone_ = std::make_unique<io::Zone>(utilities::generateFaceZone(
+                        host.polyMesh(), host.caseRef().meshExtras(), dict.subDict(k), k, host.caseRef().dataDir()));
+                    foundationRegion = generatedZone_->name;
+                } else {
+                    foundationRegion = dict.get<std::string>(k);
+                }
             }
         if (regionType.empty()) regionType = dict.get<std::string>("regionType");
     }
@@ -1290,9 +1298,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     if (patch_ < 0) {
         // faceZone: PolyMesh face labels, as FvMesh faces (boundary faces of
         // a processor shift by its coupled faces), flipped where flipMap.
-        const io::Zone* zone = nullptr;
+        const io::Zone* zone = generatedZone_.get();
         for (const auto& z : host.caseRef().meshExtras().faceZones) {
-            if (z.name == regionName) zone = &z;
+            if (!generatedZone_ && z.name == regionName) zone = &z;
         }
         if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
         const ZoneFaces zf = zoneFvFaces(host, *zone, file, scope, "surfaceFieldValue");

@@ -184,6 +184,26 @@ public:
     Vec3 forceMomentPoint(std::size_t b) const override {
         return toVec(kin(q_, qd_)[forceBodies_.at(b)].o);
     }
+    bool bodyOrigin(const std::string& body, Vec3& out) const override {
+        const int b = bodyIndex(body);
+        if (b < 0) return false;
+        out = toVec(kin(q_, qd_)[static_cast<std::size_t>(b)].o);
+        return true;
+    }
+    bool bodyStates(std::vector<BodyState>& out) const override {
+        const Kin k = kin(q_, qd_);
+        out.clear();
+        for (std::size_t b = 0; b < bodies_.size(); ++b) {
+            BodyState st;
+            st.name = bodies_[b].name;
+            st.origin = k[b].o;
+            st.omega = k[b].w;
+            st.velocity = k[b].vo;
+            st.E = mT(k[b].R);
+            out.push_back(std::move(st));
+        }
+        return true;
+    }
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                 bool firstIter) override {
         return newPointsBodies(deltaT, deltaT0, {fluidForce}, {fluidMoment}, firstIter);

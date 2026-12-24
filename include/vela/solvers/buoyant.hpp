@@ -44,7 +44,7 @@ public:
     // EEqn.H: rho (U.g) on the right-hand side.
     void addEnergySource(fv::fvScalarMatrix& E) override;
     // Qdot and kappa of a fluid region with species.
-    void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
+    void addWriteData(std::vector<io::FieldData>& data) const override;
     // OpenFOAM 13 fluid's hydrostaticInitialisation (PIMPLE
     // hydrostaticInitialisation yes): ph_rgh from "0", nHydrostaticCorrectors
     // solves of laplacian(rhof, ph_rgh) == div(phig) with p and rho updated
@@ -91,6 +91,16 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+
+public:  // (it holds an extended device lambda, which nvcc refuses in a protected member)
+    // OpenFOAM 13 waveSurfacePressure's zeta (its patch values from the
+    // conditions after each step).
+    void syncZeta();
+
+protected:
+    std::unique_ptr<fv::volVectorField> zeta_;
+    io::FieldData zetaData_;
+    bool zetaFromFile_ = false;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {

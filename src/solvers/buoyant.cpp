@@ -13,10 +13,12 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -139,11 +141,56 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
     if (io::foundationCompressibleForms()) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+    // OpenFOAM 13 waveSurfacePressure (potentialFreeSurface tutorials): the
+    // condition creates zeta (READ_IF_PRESENT, written), which carries its
+    // patch values.
+    for (label i = 0; i < p_->nPatches(); ++i) {
+        auto* w = dynamic_cast<fv::WaveSurfacePressurePatchField*>(&p_->patchField(i));
+        if (!w) continue;
+        if (w->zetaName() != "zeta")
+            io::refuse("waveSurfacePressureZeta", "waveSurfacePressure on patch " + ctx_->patches()[i].name +
+                                                      " names the field " + w->zetaName() + " (only zeta)");
+        if (!zeta_) {
+            log_ << "Creating field zeta\n";
+            zetaFromFile_ = case_.hasField("zeta", startTimeName_);
+            if (zetaFromFile_) {
+                zetaData_ = case_.readField("zeta", startTimeName_);
+                zeta_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, zetaData_));
+            } else {
+                zeta_ = std::make_unique<fv::volVectorField>(*ctx_, "zeta", Vec3{0, 0, 0}, "calculated");
+            }
+            ctx_->registry().add(*zeta_);
+        }
+        const std::vector<Vec3> zb = zeta_->boundary().toHost();
+        const label b0 = w->boundaryStart();
+        w->setZeta(std::vector<Vec3>(zb.begin() + b0, zb.begin() + b0 + w->size()));
+    }
     reportNotices(false);
     mem::synchronize();
 }
 
-BuoyantSolver::~BuoyantSolver() = default;
+BuoyantSolver::~BuoyantSolver() {
+    if (zeta_) ctx_->registry().remove("zeta");
+}
+
+void BuoyantSolver::syncZeta() {
+    if (!zeta_) return;
+    Array<Vec3>& zb = zeta_->boundary();
+    for (label i = 0; i < p_->nPatches(); ++i) {
+        if (const auto* w = dynamic_cast<const fv::WaveSurfacePressurePatchField*>(&p_->patchField(i))) {
+            const Vec3* src = w->zeta().data();
+            Vec3* dst = zb.data() + w->boundaryStart();
+            parallel_for(w->size(), VELA_LAMBDA(label k) { dst[k] = src[k]; });
+        }
+    }
+}
+
+void BuoyantSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    addSpeciesWriteData(data);
+    if (zeta_)
+        data.push_back(zetaFromFile_ ? toFieldData(*zeta_, zetaData_)
+                                     : toFieldData(*zeta_, dimensions(0, 1, 0), "calculated"));
+}
 
 void CompressibleSolver::pRghFromP() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
@@ -512,6 +559,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
 
     // Update the pressure BCs to ensure flux consistency.
     constrainPressureRho(pRgh, phiHbyA, rhorAUf.values().data() + ni);
+    // OpenFOAM 13 on a moving mesh: fvc::makeRelative(phiHbyA, rho, U).
+    if (meshMoving() && !ctx.overset()) makeFluxRelative(phiHbyA);
 
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
@@ -706,6 +755,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         solveContinuity();
         compressibleContinuityErrors();
         updateStaticPressure(false);
+        // fvc::correctRhoUf(rhoUf, rho, U, phi).
+        if (meshDynamic() && !ctx.overset()) correctRhoUf();
         updateDpdt();
         return;
     }
@@ -799,9 +850,30 @@ int BuoyantSimpleSolver::run() {
 
 // ------------------------------------------------------------- PIMPLE
 
+namespace {
+// OpenFOAM 13 fluid and isothermalFluid move meshes (a dynamicMeshDict mover).
+bool foundationMover(const std::string& caseDir, const std::string& region) {
+    if (!region.empty() || !io::foundationDialect()) return false;
+    const std::string dm = caseDir + "/constant/dynamicMeshDict";
+    try {
+        return io::fileExists(dm) && io::readDictionary(dm).found("mover");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+}  // namespace
+
 BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
                                          bool movingMesh, bool overset, bool reacting)
-    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh, overset, reacting) {
+    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh || foundationMover(caseDir, region), overset,
+                    reacting) {
+    if (meshMoving() && !ctx_->overset()) {
+        const io::Dictionary& d = algorithmDict();
+        if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
+            io::refuse("dynamicMesh", "OpenFOAM 13 fluid on a moving mesh: moveMeshOuterCorrectors is not supported");
+        if (reacting_ || hasSpecies())
+            io::refuse("dynamicMesh", "OpenFOAM 13 multicomponentFluid on a moving mesh is not supported yet");
+    }
     // OpenFOAM 13: the thermophysical transport's predict() sets alphat at
     // the start of the PIMPLE iteration (from the previous nut).
     alphatAtPredict_ = foundationStress_;
@@ -901,18 +973,39 @@ void BuoyantSolver::foundationPressure(bool final, bool turbulence) {
 }
 
 void BuoyantPimpleSolver::step() {
-    beginStep();
     const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // OpenFOAM 13 (isothermalFluid::preSolve): divrhoU of the mesh before
+    // the move; then, in the first outer iteration, mesh.move(),
+    // buoyancy.moveMesh() (gh, ghf), correctPhi from rhoUf, the relative
+    // flux, and correctDensity (the rhoEqn).
+    const bool moving = meshMoving() && !ctx_->overset();
+    const bool correctPhi = moving && d.getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13 (fluidSolver::readControls) reads correctPhi on static meshes too.
+    if (io::foundationDialect()) d.findEntry("correctPhi");
+    if (moving) {
+        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        if (correctPhi) storeDivRhoU();
+    }
+    beginStep();
+    if (moving) {
+        log_ << "PIMPLE: iteration 1\n";
+        moveMesh(correctPhi, nOuter == 1);
+        makeGh(false);
+        profileMark("mesh motion");
+    }
     solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
+        if (!moving || outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         foundationTransportPredict(outer == 1);
         outerCorrector(final, !turbFinalOnly || final);
     }
     rhoFromThermo();
+    // postSolve: rhoUf from the updated density.
+    if (moving) correctRhoUf();
+    syncZeta();
 }
 
 int BuoyantPimpleSolver::run() {

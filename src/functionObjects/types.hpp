@@ -18,6 +18,7 @@
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -44,8 +45,10 @@ namespace vela::functionObjects {
 // C(f) = C/2 + Cm, C(r) = C/2 - Cm.
 class Forces : public FunctionObject {
 public:
-    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs);
-    std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
+    // rigidBody: OpenFOAM 13's rigidBodyForces (the moments about the
+    // current origin of the rigidBodyMotion body `body`).
+    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, bool rigidBody = false);
+    std::string type() const override { return coeffs_ ? "forceCoeffs" : rigidBody_ ? "rigidBodyForces" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
     void releaseMesh() override;
@@ -62,12 +65,19 @@ private:
     void initialiseBins(const std::vector<Vec3>& porousCentres);
     label bin(const Vec3& d) const;
     void writeForces();
+    void writeForces13();
+    Vec3 currentCofR() const;
     void writeBins();
     void writeCoefficients();
     io::FieldData vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
                                   const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
     bool coeffs_;
+    // OpenFOAM 13 forces/rigidBodyForces: computed and written by the write
+    // control (execute does nothing), one <type>.dat file.
+    bool of13_ = false;
+    bool rigidBody_ = false;
+    std::string body_;
     std::vector<label> patches_;
     std::string pName_, UName_;
     // directForceDensity: the force per area is the field fDName_.
@@ -483,6 +493,7 @@ private:
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
+    std::unique_ptr<io::Zone> generatedZone_;  // OpenFOAM 13 faceZone generator
     std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
     std::string operation_, weightField_;
     std::vector<std::string> fields_;
@@ -1420,6 +1431,20 @@ private:
     void header();
     bool degrees_ = false;
     DatFile* file_ = nullptr;
+};
+
+// OpenFOAM 13's rigidBodyState (rigidBodyMotion bodies): see forces.cpp.
+class RigidBodyState : public FunctionObject {
+public:
+    RigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "rigidBodyState"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    double angleFactor_ = 1, omegaFactor_ = 1;
+    std::string angleName_, omegaName_;
+    std::set<std::string> headerDone_;
 };
 
 // mapFields: fields mapped onto the mesh of another region of the case

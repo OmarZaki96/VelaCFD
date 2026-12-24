@@ -1,0 +1,2 @@
+- `pressureInletOutletParSlipVelocity` takes its snGrad from its coefficients, as OpenFOAM's mixed condition, also before the next evaluation (a face whose flux had just turned inward gave a 1e-6 velocity gap on moving meshes).
+- `waveSurfacePressure` in OpenFOAM 13 cases multiplies by the patch density and stores the old zeta once in the first time step.

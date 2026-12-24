@@ -684,6 +684,60 @@ Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
 differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
 Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
 
+### Potential free surface (isothermalFluid, OpenFOAM 13)
+
+The potentialFreeSurfaceOscillatingBox and
+potentialFreeSurfaceMovingOscillatingBox tutorials (`solver
+isothermalFluid;`, a `waveSurfacePressure` p_rgh and a
+`pressureInletOutletParSlipVelocity` U on the free surface) run as
+`buoyantPimpleFoam` with OpenFOAM 13's rules:
+
+- isothermalFluid solves no energy equation (the thermo is only
+  corrected).
+- `waveSurfacePressure`: p_rgh = -rho g.zeta with the patch density, and
+  zeta stores its old time only once in the first time step (v1912 stores
+  it twice). zeta is written with the fields.
+- foamRun's time step: the step grows by at most `deltaTFactor` (1.2) per
+  step, limited by `maxCo` and `maxDeltaT` (v1912 limits the growth to
+  1 + 0.1 maxCo/Co).
+- `sine` and `square` Function1 read `amplitude` (a Function1),
+  `frequency`, `start` and `level` (required).
+- A surfaceFieldValue `faceZone` given as a dictionary (`type box; zone {
+  type patch; patch <name>; }`) is built by the zone generators, as
+  createZones.
+- On a moving mesh: divrhoU before the move, then the move, gh, the flux of
+  rhoUf with correctUphiBCs, pcorr (fixed where p_rgh fixes its value),
+  the relative flux, and rhoUf corrected after each pressure corrector.
+- The free surface velocity's snGrad comes from its coefficients (as every
+  mixed condition of every version), also between their update and the
+  next evaluation: when the flux at a face turns inward, the stress
+  gradient of the momentum equation sees the new inflow coefficients with
+  the old face value.
+
+Checked against OpenFOAM 13 with tight solvers: both tutorials (static 2 s,
+moving 3 s) 1e-12; gate foundationPotentialFreeSurface (the same geometry,
+shortened, built by blockMesh) to round-off.
+
+### Rigid bodies in incompressibleVoF (OpenFOAM 13)
+
+A floating body (`rigidBodyMotion` motion solver in
+`constant/dynamicMeshDict`) in an `incompressibleVoF` case moves its mesh
+points as OpenFOAM 13 does: with one body, a point at weight w moves by the
+septernion interpolation of the body's transformation, translation scaled
+by w and rotation `pow(q, w)` (the quaternion's angle from `acos`, whose
+round-off at small angles OpenFOAM 13's points carry); weights within
+machine epsilon of 0 or 1 stay fixed or move rigidly. The
+`rigidBodyForces` function object (`body <name>;`) writes OpenFOAM 13's
+format, and so does `forces` in Foundation cases:
+`postProcessing/<name>/<startTime>/<type>.dat` with the
+`# Time ... forces(pressure viscous) moments(pressure viscous)` header
+(`rigidBodyForces` rows also give the body origin, its centre of
+rotation), computed when written.
+
+Checked against OpenFOAM 13 with tight solvers: gate
+foundationRigidBodyVoF (a 2-D floating box with Pz and Ry joints, 10 steps
+with three moving outer correctors) to round-off.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
