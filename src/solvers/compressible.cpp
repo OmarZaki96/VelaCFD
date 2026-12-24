@@ -3045,7 +3045,8 @@ void CompressibleSolver::writeFieldsRho() {
     if (radiation_) radiation_->writeFiles(case_.dir() + "/" + time_->timeName(), case_.control().writePrecision);
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
-    // Objects boundary conditions store (a thermalShell's shell).
+    // Objects the boundary conditions keep (a thermalShell's shell, v2412
+    // velocityFilmShell films).
     ctx_->registry().writeObjects(case_.dataDir() + "/" + time_->timeName(), time_->timeName(),
                                   case_.control().writePrecision);
     case_.purgeOldTimes();

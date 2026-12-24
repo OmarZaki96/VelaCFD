@@ -1,0 +1,1 @@
+- `vela delaunayMesh`: prism layers on chosen patches (`layers { <patch> { nLayers; firstLayerThickness; expansionRatio; } }`), with the thickness cut back where there is no room (docs/delaunay-mesh.md).

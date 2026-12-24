@@ -1410,6 +1410,20 @@ script = "tests/lagrangian/injected_particle_distribution_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "injectedParticleV2412"
+title = "OpenFOAM v2412 injected-particle injection (vofToLagrangian) against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "coalV2412"
+title = "OpenFOAM v2412 particle locate and tet-hit test (coalChemistryFoam simplifiedSiwek) against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/coal_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -1548,6 +1562,13 @@ title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNum
 shard = "multiphase-a"
 script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "sprayNumbersV2412"
+title = "v2412 spray cloud functions (ReynoldsNumber, WeberNumber, NusseltNumber, HeatTransferCoeff, particleDose) and RosinRammler lambda against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/spray_numbers_v2412_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "filter"
@@ -2010,3 +2031,10 @@ title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry 
 shard = "heat-b"
 script = "tests/io/foundation_zero_dimensional_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "filmCloudV2412"
+title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_cloud_v2412_validation.sh"
+estimate = 30

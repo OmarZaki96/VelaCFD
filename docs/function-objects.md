@@ -1346,7 +1346,10 @@ sprayFoam) and of icoUncoupledKinematicCloud:
 - `cloudInfo` (`clouds`, required) writes at each write the parcel count,
   the mass in the system, the largest diameter, D10 and D32 to
   `postProcessing/<name>/<start>/<cloud>.dat`. Like v1912, D10 and D32 are
-  sum(n d^i) / sum(n d^j) (no root).
+  sum(n d^i) / sum(n d^j) (no root). With a `selection` (OpenFOAM v2412,
+  the same actions as dataCloud's) the totals are of the chosen parcels:
+  mass pi/6 sum(n rho d^3), and zeros when none is chosen. Not in
+  decomposed runs.
 - `dataCloud` (`cloud` or `clouds`, `field`, `precision`, `width`,
   `directory`, `selection`) writes `# x y z <field>` and one line per
   parcel to `postProcessing/<name>/<cloud>_<timeIndex>.dat`; nothing when

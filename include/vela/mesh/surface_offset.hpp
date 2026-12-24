@@ -20,6 +20,10 @@ struct OffsetSettings {
     // this angle (degrees), as well as at open edges and next to triangles
     // without layers.
     double featureAngle = 60;
+    // The same for convex edges (the surface bends away from the fluid),
+    // where the layers fan out round the corner instead of colliding;
+    // below 0: featureAngle.
+    double convexFeatureAngle = -1;
     // At most this fraction of the free distance along the normal to the
     // nearest other triangle (gaps and thin parts never get crossing
     // layers).
