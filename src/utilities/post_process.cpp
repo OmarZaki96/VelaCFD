@@ -33,10 +33,12 @@
 
 #include "field_files.hpp"
 #include "time_selector.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -67,10 +69,21 @@ std::string stripSpace(const std::string& s) {
     return out;
 }
 
+std::string trimSpace(const std::string& s) {
+    const auto b = s.find_first_not_of(" \t\n");
+    if (b == std::string::npos) return "";
+    const auto e = s.find_last_not_of(" \t\n");
+    return s.substr(b, e - b + 1);
+}
+
 FuncCall parseFunc(const std::string& spec) {
     FuncCall f;
     f.spec = stripSpace(spec);
-    const std::string& s = f.spec;
+    // Arguments keep their inner spaces ("start=(0 0 0)").
+    std::string s;
+    for (char c : spec)
+        if (c != '"' && c != '\'') s += c;
+    s = trimSpace(s);
     f.name = s;
     int level = 0;
     std::size_t start = 0;
@@ -80,13 +93,13 @@ FuncCall parseFunc(const std::string& spec) {
         const char c = s[i];
         if (c == '(') {
             if (level == 0) {
-                f.name = s.substr(start, i - start);
+                f.name = stripSpace(s.substr(start, i - start));
                 start = i + 1;
             }
             ++level;
         } else if (c == ',' || c == ')') {
             if (level == 1) {
-                const std::string item = s.substr(start, i - start);
+                const std::string item = trimSpace(s.substr(start, i - start));
                 if (named) {
                     f.named.emplace_back(argName, item);
                     named = false;
@@ -99,14 +112,78 @@ FuncCall parseFunc(const std::string& spec) {
                 if (level == 1) break;
                 --level;
             }
-        } else if (c == '=') {
-            argName = s.substr(start, i - start);
+        } else if (c == '=' && level == 1) {
+            argName = stripSpace(s.substr(start, i - start));
             start = i + 1;
             named = true;
         }
     }
+    if (f.name == f.spec) f.name = stripSpace(s);
     if (f.name.empty()) throw std::runtime_error("-func: no function name in '" + spec + "'");
     return f;
+}
+
+// OpenFOAM 13's function configurations (etc/caseDicts/functions) that
+// foamPostProcess finds by name, as dictionaries with their arguments set
+// (`name`/`funcName` and the field arguments are handled by the caller).
+// Empty when the name is not one of them.
+std::string foundationFuncDictionary(const FuncCall& call) {
+    auto arg = [&](const std::string& key) -> std::string {
+        for (const auto& [k, v] : call.named)
+            if (k == key) return v;
+        return "";
+    };
+    auto need = [&](const std::string& key) {
+        const std::string v = arg(key);
+        if (v.empty()) io::refuse("foamPostProcess", "-func " + call.name + ": essential value for keyword '" + key +
+                                                       "' not set (OpenFOAM 13 stops there)");
+        return v;
+    };
+    static const std::map<std::string, std::string> graphs = {{"graphUniform", "lineUniform"},
+                                                              {"graphCell", "lineCell"},
+                                                              {"graphFace", "lineFace"},
+                                                              {"graphCellFace", "lineCellFace"}};
+    if (auto g = graphs.find(call.name); g != graphs.end()) {
+        const std::string axis = arg("axis").empty() ? "distance" : arg("axis");
+        std::string line = "type " + g->second + "; axis " + axis + "; start " + need("start") +
+                           "; end " + need("end") + ";";
+        if (g->second == "lineUniform") line += " nPoints " + need("nPoints") + ";";
+        return "type sets; libs (\"libsampling.so\"); writeControl writeTime; interpolationScheme cellPoint; "
+               "setFormat raw; sets { line { " +
+               line + " } }";
+    }
+    if (call.name == "patchFlowRate") {
+        return "type surfaceFieldValue; libs (\"libfieldFunctionObjects.so\"); writeControl timeStep; "
+               "writeInterval 1; writeFields false; patch " +
+               need("patch") + "; fields (phi); operation sum;";
+    }
+    return "";
+}
+
+// OpenFOAM 13's entry name of a -func call: its `name`/`funcName`
+// argument, else "type(args,key=value,...)" without the characters a word
+// may not hold.
+std::string foundationEntryName(const FuncCall& call) {
+    for (const auto& [k, v] : call.named)
+        if (k == "name" || k == "funcName") return trimSpace(v);
+    if (call.args.empty() && call.named.empty() && call.spec.find('(') == std::string::npos) return call.name;
+    std::string e = call.name + "(";
+    bool first = true;
+    for (const std::string& a : call.args) {
+        e += (first ? "" : ",") + a;
+        first = false;
+    }
+    for (const auto& [k, v] : call.named) {
+        e += (first ? "" : ",") + k + "=" + v;
+        first = false;
+    }
+    e += ")";
+    std::string out;
+    for (char c : e)
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != ';' && c != '/' &&
+            c != '{' && c != '}')
+            out += c;
+    return out;
 }
 
 // "(a b "c(d)")" -> {a, b, c(d)}: words at parenthesis depth 1.
@@ -240,9 +317,38 @@ public:
         fileStartName_ = fileStartName;
     }
 
+    // OpenFOAM 13's foamPostProcess (no -solver) loads no solver module:
+    // the boundary conditions those define are read as generic ones, which
+    // keep the values written in the file.
+    void setModuleTypesGeneric(bool on) { moduleTypesGeneric_ = on; }
+
+    // The field as OpenFOAM 13 reads it without the solver modules: the
+    // module-only conditions become `calculated` with the file's value.
+    io::FieldData genericModuleTypes(io::FieldData data) const {
+        static const std::set<std::string> moduleTypes = {
+            "JohnsonJacksonParticleSlip", "JohnsonJacksonParticleTheta", "activeBaffleVelocity",
+            "activePressureForceBaffleVelocity", "adjointOutletPressure", "adjointOutletVelocity",
+            "alphatBoilingWallFunction", "distributionSizeGroup", "filmContactAngle", "filmSurfaceVelocity",
+            "fixedRho", "hydrostaticDisplacement", "mappedFilmPressure", "maxwellSlipU", "mixedFixedValueSlip",
+            "multiphaseCoupledTemperature", "multiphaseExternalTemperature", "singleSizeGroup",
+            "smoluchowskiJumpT", "tractionDisplacement"};
+        if (!moduleTypesGeneric_) return data;
+        const auto& patches = ctx_->patches();
+        for (std::size_t i = 0; i < data.patches.size(); ++i) {
+            io::PatchFieldData& pd = data.patches[i];
+            if (!moduleTypes.count(pd.type)) continue;
+            if (!pd.hasValue)
+                io::refuse("foamPostProcess", "patch " + patches[i].name + " of " + data.name + ": " + pd.type +
+                                                  " without a value (OpenFOAM 13 reads it as a generic condition)");
+            pd.type = "calculated";
+            pd.dict.setText("type", "calculated");
+        }
+        return data;
+    }
+
     // Reads (or re-reads in place) a field of the current time.
     void load(const std::string& name, const std::string& cls) {
-        const io::FieldData data = case_.readField(name, timeName_);
+        const io::FieldData data = genericModuleTypes(case_.readField(name, timeName_));
         functionObjectDimensions[name] = data.dimensions;
         if (cls == "volScalarField") {
             auto f = solvers::makeVolField<scalar>(*ctx_, data);
@@ -277,13 +383,25 @@ public:
             } else {
                 it->second->values().assign(f.toHost());
             }
+        } else if (cls == "volSymmTensorField") {
+            auto f = solvers::makeVolField<SymmTensor>(*ctx_, data);
+            auto it = symmTensors_.find(name);
+            if (it == symmTensors_.end()) {
+                auto p = std::make_unique<fv::volSymmTensorField>(std::move(f));
+                ctx_->registry().add(*p);
+                symmTensors_.emplace(name, std::move(p));
+            } else {
+                it->second->setInternal(f.internalToHost());
+                it->second->boundary().assign(f.boundaryToHost());
+            }
         } else {
             io::refuse(kTool, "field " + name + " of class " + cls +
-                                  " (volScalarField, volVectorField and surfaceScalarField fields only)");
+                                  " (volScalarField, volVectorField, volSymmTensorField and surfaceScalarField "
+                                  "fields only)");
         }
     }
     bool loaded(const std::string& name) const {
-        return scalars_.count(name) || vectors_.count(name) || surfaces_.count(name);
+        return scalars_.count(name) || vectors_.count(name) || surfaces_.count(name) || symmTensors_.count(name);
     }
 
     const io::Case& caseRef() const override { return case_; }
@@ -353,6 +471,7 @@ public:
     }
 
 private:
+    bool moduleTypesGeneric_ = false;
     [[noreturn]] static void missing(const std::string& name) {
         throw std::runtime_error("postProcess: field " + name +
                                  " was not read (name it in the function's "
@@ -366,6 +485,7 @@ private:
     std::unique_ptr<fv::FvContext> ctx_;
     std::map<std::string, std::unique_ptr<fv::volScalarField>> scalars_;
     std::map<std::string, std::unique_ptr<fv::volVectorField>> vectors_;
+    std::map<std::string, std::unique_ptr<fv::volSymmTensorField>> symmTensors_;
     std::map<std::string, std::unique_ptr<fv::surfaceScalarField>> surfaces_;
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> noPerformance_;
     double time_ = 0, deltaT_ = 1, startValue_ = 0;
@@ -376,6 +496,25 @@ private:
 
 // The geometric field classes in the order OpenFOAM's postProcess reads
 // (and lists) them.
+
+// OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
+// whose name is also a patch group (constraint patches are in the group of
+// their type: a patch "empty" of type empty).
+void patchGroupClashWarnings(const io::Case& c) {
+    const std::vector<io::PatchInfo> patches = io::readBoundary(io::polyMeshDir(c.dir(), c.region()));
+    std::set<std::string> groups;
+    for (const io::PatchInfo& p : patches) groups.insert(p.groups.begin(), p.groups.end());
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (!groups.count(patches[i].name)) continue;
+        std::cout << "--> FOAM Warning : \n"
+                     "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
+                     "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
+                     "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
+                     "    Removing patchGroup '"
+                  << patches[i].name << "' which clashes with patch " << i << " of the same name.\n";
+    }
+}
+
 const std::vector<std::string>& classOrder() {
     static const std::vector<std::string> order = {"volScalarField",
                                                    "volVectorField",
@@ -402,7 +541,10 @@ const std::vector<std::string>& classOrder() {
 
 }  // namespace
 
-int runPostProcess(const std::vector<std::string>& argv) {
+namespace {
+
+int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation) {
+    const char* const kTool = foundation ? "foamPostProcess" : "postProcess";
     std::string caseDir = ".";
     TimeOptions timeOpts;
     std::vector<std::string> funcSpecs;
@@ -457,6 +599,7 @@ int runPostProcess(const std::vector<std::string>& argv) {
         }
         std::cout << "Create mesh for time = " << times.front().name << "\n\n";
         PostProcessHost host(caseDir);
+        host.setModuleTypesGeneric(foundation);
         const io::ControlDict& control = host.caseRef().control();
         {
             // postProcessing/<name>/<start>: the controlDict start time.
@@ -464,6 +607,8 @@ int runPostProcess(const std::vector<std::string>& argv) {
             std::string fileStart = io::timeName(control.startTime, control);
             if (control.startFrom == "latestTime" && !all.empty()) fileStart = all.back().name;
             if (control.startFrom == "firstTime" && !all.empty()) fileStart = all.front().name;
+            // (OpenFOAM 13 makes the functions at the first selected time.)
+            if (foundation) fileStart = times.front().name;
             host.setStart(times.front().name, times.front().value, fileStart);
         }
 
@@ -471,6 +616,7 @@ int runPostProcess(const std::vector<std::string>& argv) {
         io::Dictionary controlDict("controlDict");
         io::Dictionary& functions = controlDict.subDictOrAdd("functions");
         std::vector<Filter> required;
+        std::string singleType, singleName;  // the (last) function's type and name
         const std::string systemDir = host.caseRef().dir() + "/system/";
         const std::vector<std::string> known = functionObjects::availableTypes();
         for (const std::string& spec : funcSpecs) {
@@ -482,6 +628,9 @@ int runPostProcess(const std::vector<std::string>& argv) {
                 const io::Dictionary* sub = file.findDict(call.name);
                 fd.merge(sub ? *sub : file);
                 fd.remove("FoamFile");
+            } else if (const std::string text13 = foundation ? foundationFuncDictionary(call) : std::string();
+                       !text13.empty()) {
+                fd.merge(io::parseDictionary(text13, "-func " + call.name));
             } else {
                 const std::string text = functionObjects::funcSpecDictionary(spec);
                 io::Dictionary parsed = io::parseDictionary(text, "-func");
@@ -491,6 +640,12 @@ int runPostProcess(const std::vector<std::string>& argv) {
                 if (call.args.empty()) {
                     for (const std::string& f : builtinFields(call.name)) required.push_back(makeFilter(f));
                 }
+            }
+            if (foundation) {
+                // OpenFOAM 13 sets the named arguments first (`fields=(...)`
+                // is a field argument too); `name` names the function.
+                for (const auto& [k, v] : call.named)
+                    if (k != "name" && k != "funcName") fd.setText(k, v);
             }
             if (call.args.size() == 1) {
                 fd.setText("field", call.args[0]);
@@ -509,36 +664,78 @@ int runPostProcess(const std::vector<std::string>& argv) {
                 for (const std::string& f : fd.get<std::vector<std::string>>("fields"))
                     required.push_back(makeFilter(f));
             }
-            for (const auto& [k, v] : call.named) fd.setText(k, v);
+            if (!foundation)
+                for (const auto& [k, v] : call.named) fd.setText(k, v);
             if (!fd.found("type")) throw std::runtime_error("function " + call.spec + ": missing type");
             const std::string type = fd.get<std::string>("type");
             if (type == "ddt" || type == "ddt2")
                 io::refuse(kTool, "function object " + type + " (OpenFOAM's postProcess does not support it)");
             if (std::find(known.begin(), known.end(), type) == known.end())
                 io::refuse(kTool, "function object type " + type + " (" + call.spec + ") is not implemented");
-            functions.set(call.spec, std::move(fd), io::Dictionary::MergeMode::Merge);
+            singleType = type;
+            singleName = foundation ? foundationEntryName(call) : call.spec;
+            functions.set(singleName, std::move(fd), io::Dictionary::MergeMode::Merge);
         }
 
         // The selected fields of a time directory, by class in OpenFOAM's
         // order and by name within a class; refused when one is missing.
+        // OpenFOAM 13: a single field-expression function whose field is
+        // missing at a time warns and fails there (the run goes on).
+        static const std::set<std::string> fieldExpressions = {"components", "mag", "magSqr", "grad", "div",
+                                                               "vorticity", "enstrophy", "Q", "Lambda2"};
+        const bool warnMissing = foundation && funcSpecs.size() == 1 && fieldExpressions.count(singleType) > 0;
+        // (OpenFOAM 13's sets warn about a missing field themselves and
+        // write the others.)
+        const bool setsMissing = foundation && funcSpecs.size() == 1 && singleType == "sets";
+        std::vector<std::string> missingNow;
         auto selected = [&](const io::TimeDir& t) {
             const std::map<std::string, std::string> files =
                 fieldsIn(fs::path(host.caseRef().dataDir()) / t.name, true);
             std::vector<std::pair<std::string, std::string>> out;
+            missingNow.clear();
             for (const Filter& f : required) {
                 bool any = false;
                 for (const auto& [name, cls] : files) any = any || f.matches(name);
                 if (!any && !f.regex) {
+                    if (setsMissing) continue;
+                    if (warnMissing) {
+                        missingNow.push_back(f.text);
+                        continue;
+                    }
                     io::refuse(kTool, "field " + f.text + " is missing at time " + t.name +
                                           " (OpenFOAM warns and its functions fail there; select other times)");
                 }
             }
+            // OpenFOAM 13 lists a class's fields in the order of a hash
+            // table (IOobjectList::lookupClass, sized by all the objects
+            // of the time) filled from the table of all the objects with a
+            // header (capacity 128, filled in directory order: taken as
+            // sorted, which decides only names sharing a bucket).
+            std::vector<std::string> order;
+            if (foundation) {
+                const std::vector<std::string> all = foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name);
+                FoamHashOrder first(128);
+                for (const std::string& n : all) first.insert(n);
+                order = first.keys();
+            }
             for (const std::string& cls : classOrder()) {
-                for (const auto& [name, c] : files) {
-                    if (c != cls) continue;
+                std::vector<std::string> names;
+                if (foundation) {
+                    std::size_t nCls = 0;
+                    for (const std::string& n : order) nCls += files.count(n) && files.at(n) == cls;
+                    if (nCls == 0) continue;
+                    FoamHashOrder second(order.size());
+                    for (const std::string& n : order)
+                        if (files.count(n) && files.at(n) == cls) second.insert(n);
+                    names = second.keys();
+                } else {
+                    for (const auto& [name, c] : files)
+                        if (c == cls) names.push_back(name);
+                }
+                for (const std::string& name : names) {
                     bool want = false;
                     for (const Filter& f : required) want = want || f.matches(name);
-                    if (want) out.emplace_back(name, c);
+                    if (want) out.emplace_back(name, cls);
                 }
             }
             return out;
@@ -551,7 +748,7 @@ int runPostProcess(const std::vector<std::string>& argv) {
         functionObjects::FunctionObjectList list(host, controlDict);
         // A function object that skips or approximates part of its job would
         // not give OpenFOAM's output: refused here (solvers only note it).
-        auto checkNotices = [] {
+        auto checkNotices = [kTool] {
             for (const io::Notice& n : io::notices().list()) {
                 if (n.kind != io::NoticeKind::ignored && n.kind != io::NoticeKind::approximated) continue;
                 io::refuse(kTool, n.key + ": " + n.message);
@@ -559,23 +756,70 @@ int runPostProcess(const std::vector<std::string>& argv) {
         };
         checkNotices();
 
+        bool groupsChecked = false;
+        static const std::vector<std::string> uniformClasses = {
+            "uniformDimensionedScalarField", "uniformDimensionedVectorField",
+            "uniformDimensionedSphericalTensorField", "uniformDimensionedSymmTensorField",
+            "uniformDimensionedTensorField"};
+        std::vector<std::pair<std::string, std::string>> constantFiles;  // name, class
+        if (foundation) {
+            std::error_code ec;
+            const fs::path cdir = fs::path(host.caseRef().dir()) / "constant" / host.caseRef().region();
+            for (const auto& e : fs::directory_iterator(cdir, ec))
+                if (e.is_regular_file(ec)) {
+                    const std::string c = fieldClass(e.path().string());
+                    if (c.rfind("uniformDimensioned", 0) == 0) constantFiles.emplace_back(e.path().filename().string(), c);
+                }
+        }
         for (std::size_t i = 0; i < times.size(); ++i) {
             const io::TimeDir& t = times[i];
             host.setTime(t, static_cast<long long>(i));
-            std::cout << "Time = " << t.name << "\n\nReading fields:\n";
+            // (OpenFOAM 13 prints the user time with its unit.)
+            std::cout << "Time = " << t.name << (foundation ? "s" : "") << "\n\nReading fields:\n";
             const auto fields = selected(t);
             std::string cls;
             for (const auto& [name, c] : fields) {
                 if (c != cls) {
                     if (!cls.empty()) std::cout << "\n";
-                    std::cout << "    " << c << ':';
+                    std::cout << "    " << c << (foundation ? "s" : "") << ':';
                     cls = c;
                 }
                 std::cout << ' ' << name;
+                if (foundation && !groupsChecked) {
+                    // Reading the first field builds OpenFOAM 13's patch
+                    // group table, which drops (and warns about) a group
+                    // named as a patch.
+                    groupsChecked = true;
+                    patchGroupClashWarnings(host.caseRef());
+                }
                 host.load(name, c);
             }
             if (!cls.empty()) std::cout << "\n";
+            // OpenFOAM 13 then reads the uniform dimensioned fields of
+            // constant/ (g, pRef, ...): a line for each class it has.
+            if (foundation) {
+                for (const std::string& ucls : uniformClasses) {
+                    bool have = false;
+                    for (const auto& [name, c] : constantFiles) {
+                        if (c != ucls) continue;
+                        have = true;
+                        for (const Filter& f : required)
+                            if (f.matches(name))
+                                io::refuse("foamPostProcess", "reading the uniform field " + name +
+                                                                  " (OpenFOAM 13 reads it; VelaCFD does not)");
+                    }
+                    if (have) std::cout << "\n";
+                }
+            }
             std::cout << "\nExecuting functionObjects\n";
+            if (!missingNow.empty()) {
+                const std::string who = "    functionObjects::" + singleType + " " + singleName;
+                std::cout << "--> FOAM Warning : " << who << " cannot find required object " << missingNow.front()
+                          << "\n--> FOAM Warning : " << who << " failed to execute.\n";
+                if (i + 1 == times.size()) list.end();
+                std::cout << "\n";
+                continue;
+            }
             list.execute();
             if (i + 1 == times.size()) list.end();
             checkNotices();
@@ -585,9 +829,18 @@ int runPostProcess(const std::vector<std::string>& argv) {
         std::cout << "End\n\n" << std::flush;
         return 0;
     } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela postProcess):\n" << e.what() << "\n";
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << kTool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
+}
+
+}  // namespace
+
+int runPostProcess(const std::vector<std::string>& argv) { return runPostProcessDialect(argv, false); }
+
+int runFoamPostProcess(const std::vector<std::string>& argv) {
+    io::setFoundationDialect(true);
+    return runPostProcessDialect(argv, true);
 }
 
 }  // namespace vela::utilities

@@ -176,6 +176,11 @@ int runStitchMesh(const std::vector<std::string>& argv) {
 
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
+        // OpenFOAM v2412: the sliding interface's face zones are <merge>Side0Zone
+        // and Side1Zone; meshPhi, meshModifiers and uniform/time in v2412's layout.
+        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const char* masterZoneSuffix = esi2412 ? "Side0Zone" : "MasterZone";
+        const char* slaveZoneSuffix = esi2412 ? "Side1Zone" : "SlaveZone";
         io::WriteOptions wo = control.writeOptions();
         // IOstream::defaultPrecision(max(10u, ...)) for everything written.
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
@@ -422,8 +427,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 return zi;
             };
             const label cpz = newZone(extras.pointZones, merge + "CutPointZone", "pointZone", "pointZone");
-            const label mz = newZone(extras.faceZones, merge + "MasterZone", "faceZone", "faceZone");
-            const label sz = newZone(extras.faceZones, merge + "SlaveZone", "faceZone", "faceZone");
+            const label mz = newZone(extras.faceZones, merge + masterZoneSuffix, "faceZone", "faceZone");
+            const label sz = newZone(extras.faceZones, merge + slaveZoneSuffix, "faceZone", "faceZone");
             const label cz = newZone(extras.faceZones, cutZone, "faceZone", "faceZone");
             for (label i = 0; i < P.size; ++i) zoneOf[static_cast<std::size_t>(P.start + i)] = mz;
             for (label i = 0; i < S.size; ++i) zoneOf[static_cast<std::size_t>(S.start + i)] = sz;
@@ -450,8 +455,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             c.binary = wo.binary;
             c.tol = slideTol;
             c.name = "couple" + std::to_string(actioni);
-            c.masterZoneName = merge + "MasterZone";
-            c.slaveZoneName = merge + "SlaveZone";
+            c.masterZoneName = merge + masterZoneSuffix;
+            c.slaveZoneName = merge + slaveZoneSuffix;
             c.cutPointZoneName = merge + "CutPointZone";
             c.cutFaceZoneName = cutZone;
             c.masterPatchName = a.master;
@@ -727,7 +732,7 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         {
             std::string s = io::fileHeader("polyTopoChanger", location, "meshModifiers", wo);
-            s += "1\n(\n" + modifierText + ")\n\n" + io::fileFooter();
+            s += "1\n(\n" + modifierText + (esi2412 ? ")" : ")\n\n") + io::fileFooter();
             io::writeFileContents((outDir / "meshModifiers").string(), s, false);
         }
         const fs::path fdir = root / timeName;
@@ -747,7 +752,15 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                     os << "uniform " << v[0] << ";\n";
                     return os.str();
                 }
+                if (n == 0 && esi2412) return std::string("nonuniform List<scalar> 0();\n");
                 if (n == 0) return std::string(wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n");
+                // (v2412 writes a short ASCII list on the entry's line)
+                if (esi2412 && !wo.binary && n <= 10) {
+                    std::string r = "nonuniform List<scalar> ";
+                    io::appendScalarList(r, v.data(), v.size(), 1, wo);
+                    while (!r.empty() && r.back() == '\n') r.pop_back();
+                    return r + ";\n";
+                }
                 std::string r = "nonuniform List<scalar> \n";
                 io::appendScalarList(r, v.data(), v.size(), 1, wo);
                 if (wo.binary) {
@@ -757,8 +770,12 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 }
                 return r + ";\n";
             };
-            std::string s = foamFileHeader("surfaceScalarField", timeName, "meshPhi", wo);
-            s += "dimensions      [0 3 -1 0 0 0 0];\n\n\ninternalField   ";
+            // (v2412: the arch line always, one blank line after the
+            // dimensions, none before the footer)
+            std::string s = esi2412 ? io::fileHeader("surfaceScalarField", timeName, "meshPhi", wo)
+                                    : foamFileHeader("surfaceScalarField", timeName, "meshPhi", wo);
+            s += esi2412 ? "dimensions      [0 3 -1 0 0 0 0];\n\ninternalField   "
+                         : "dimensions      [0 3 -1 0 0 0 0];\n\n\ninternalField   ";
             const std::string internal = valueText(0, mesh.nInternalFaces());
             s += internal;
             s += "\nboundaryField\n{\n";
@@ -772,7 +789,7 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                     s += valueText(p.start, p.size);
                 s += "    }\n";
             }
-            s += "}\n\n\n" + io::fileFooter();
+            s += (esi2412 ? "}\n" : "}\n\n\n") + io::fileFooter();
             io::writeFileContents((fdir / "meshPhi").string(), s, false);
         }
         // runTime.write(): <time>/uniform/time when the advanced time is a
@@ -807,7 +824,7 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 std::string t = io::fileHeader("dictionary", timeName + "/uniform", "time", ascii);
                 t += "value           " + v.str() + ";\n\nname            \"" + timeName + "\";\n\nindex           " +
                      std::to_string(index) + ";\n\ndeltaT          " + dt.str() + ";\n\ndeltaT0         " + dt.str() +
-                     ";\n\n\n" + io::fileFooter();
+                     (esi2412 ? ";\n" : ";\n\n\n") + io::fileFooter();
                 fs::create_directories(fdir / "uniform");
                 io::writeFileContents((fdir / "uniform" / "time").string(), t, false);
             }

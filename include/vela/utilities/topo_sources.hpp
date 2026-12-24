@@ -46,6 +46,11 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
 // The log line of a source applied with action subtract ("Adding ..." ->
 // "Removing ...", with OpenFOAM's wording quirks).
 std::string removingMessage(const std::string& type, std::string line);
+// The OpenFOAM v2412 wording of a source message (one or more lines).
+// Raw lines a source left to print after its message (v2412 warnings).
+std::string takeAfterMessage();
+
+std::string esi2412Message(std::string line);
 
 // Zone-set sources: setToCellZone, setToFaceZone, setsToFaceZone,
 // faceZoneToFaceZone and setToPointZone (dictionary keys as topoSetDict
@@ -60,6 +65,9 @@ std::string applyZoneSource(const std::string& type, const io::Dictionary& dict,
 
 // OpenFOAM's short number format (6 significant digits) for log lines.
 std::string formatNumber(double v);
+// Digits formatNumber prints (OpenFOAM's Info takes the controlDict
+// writePrecision; 6 by default).
+void setFormatNumberPrecision(int digits);
 std::string formatVector(const Vec3& v);
 
 }  // namespace vela::utilities

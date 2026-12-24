@@ -1,0 +1,1 @@
+- `vela reconstructPar` on OpenFOAM 13 cases takes surface field values from both sides of processor faces (fluxes from the neighbour side negated, later processors last), writes surface field values on patches without faces, writes `prghEntrainmentPressure`'s trailing `rho`, and writes binary list entries in OpenFOAM 13's long form.

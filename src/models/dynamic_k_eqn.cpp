@@ -82,7 +82,9 @@ DynamicKEqn::Resolved DynamicKEqn::resolve(const fv::volTensorField& gradU, bool
     r.KK.cells.resize(nc);
     r.KK.boundary.resize(nb);
     {
-        const scalar small = boundKK ? kSmall : -std::numeric_limits<scalar>::max();
+        // KK = max(..., small): SMALL in v1912, DBL_EPSILON in OpenFOAM 13.
+        const scalar kkMin = foundation_ && sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : kSmall;
+        const scalar small = boundKK ? kkMin : -std::numeric_limits<scalar>::max();
         const scalar* f = fm2.cells.data();
         const scalar* fb = fm2.boundary.data();
         const Vec3* fu = r.fU.cells.data();
@@ -197,7 +199,9 @@ Array<scalar> DynamicKEqn::Ce(const Resolved& r) const {
         scalar* nbv = numb.data();
         scalar* dd = den.data();
         scalar* ddb = denb.data();
-        const scalar dB = kSmall;
+        // LESdelta's boundary value: SMALL in v1912, small (DBL_EPSILON) in
+        // OpenFOAM 13.
+        const scalar dB = foundation_ && sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : kSmall;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 n[c] = ne[c] * (f2[c] - magSqr(fd[c]));
@@ -236,7 +240,9 @@ void DynamicKEqn::correctNut() {
     // symm(grad(U)) here.
     U_.correctBoundaryConditions();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
-    correctNut(resolve(gradU, false, false));
+    // OpenFOAM 13 bounds KK here too (its KK() helper); v1912's correctNut
+    // takes the unbounded KK.
+    correctNut(resolve(gradU, false, foundation_));
 }
 
 void DynamicKEqn::correct(bool finalIter) {

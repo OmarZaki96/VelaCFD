@@ -1,0 +1,1 @@
+- `vela subsetMesh -noFields` on OpenFOAM 13 cases: `system/subsetMeshDict` with a zone generator, `-cellZone`, `-cellSet`, overwrite by default and OpenFOAM 13's log and `internal` exposed-face patch (gate `subsetMesh13`).

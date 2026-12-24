@@ -1,0 +1,1 @@
+- `vela decomposePar -fields` on OpenFOAM 13 cases: fields decomposed onto the existing processor meshes as written, `-noFields` with `-allRegions`, and OpenFOAM 13's patch-group clash warning in decomposePar and reconstructPar logs (gate `foundationParRegions`; the rivuletPanel tutorial step is identical).

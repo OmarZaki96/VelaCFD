@@ -13,6 +13,9 @@ applications are small).
 | `vela` (application `surfactantFoam`) | surfactantFoam | surfactant concentration `Cs` carried by a fixed surface velocity `Us` with diffusivity `Ds` |
 | `vela` (application `sphereSurfactantFoam`) | sphereSurfactantFoam | surfactantFoam on a sphere, `Cs` and `Us` set from the face centres |
 | `vela` (application `liquidFilmFoam`) | liquidFilmFoam | thin liquid film: thickness `h` and velocity `Us` driven by gravity, surface tension and Manning friction |
+| `vela slopeMesh` | slopeMesh (avalanche module) | one layer of hex cells over an analytic slope (`SimpleSlope`) |
+| `vela releaseAreaMapping` | releaseAreaMapping (avalanche module) | sets area fields (release and entrainable heights) from polygon, polygonlinear and sphere regions |
+| `vela` (application `faSavageHutterFoam`) | faSavageHutterFoam (avalanche module) | shallow granular flow (Savage-Hutter): height `h`, velocity `Us`, entrainment and deposition |
 
 ## Area mesh
 
@@ -28,6 +31,26 @@ are dropped. Area patch types `patch`, `symmetry` and `empty` are
 supported, and processor patches in decomposed runs (below); cyclic and
 wedge area patches are refused, as are edges shared by more than two area
 faces.
+
+On a case whose controlDict banner says v2412, `vela makeFaMesh [-case
+<dir>] [-dict <file>] [-empty-patch <name>]` follows v2412: the definition
+is read from `system/finite-area/faMeshDefinition` (or
+`system/faMeshDefinition` when `system/faMesh/faMeshDefinition` exists, or
+`-dict`), `polyMeshPatches` may hold regular expressions, a boundary entry
+needs only `neighbourPolyPatch` (a boundary edge goes to the first entry
+whose owner and neighbour patches both match, else to the first whose
+neighbour matches), every entry is written even without edges, then the
+`emptyPatch` (or `-empty-patch`) placeholder, then `defaultPatch` for
+the edges no entry takes (it must be named; v2412 reports unnamed ones as
+non-manifold). The mesh goes to `constant/finite-area/faMesh` in the
+case's write format, with v2412's patch entries (`inGroups` of constraint
+types, `ngbPolyPatchIndex` before `edgeLabels`) and v2412's log (mesh
+information, used poly patches, face area and edge length ranges at the
+case's writePrecision). All 14 v2412 tutorials that run makeFaMesh give
+the same log and files (gate `makeFaMesh2412`, two synthetic cases in ASCII
+and binary, must-fail control with a moved vertex). Solvers and
+checkFaMesh read the area mesh from `constant/finite-area/faMesh` in such
+cases; area fields in `<time>/finite-area` are not read yet.
 
 `vela checkFaMesh [-case <dir>]` prints v1912's report (from `Time = ` on,
 the same lines and numbers).
@@ -102,6 +125,49 @@ the first pass; the boundary values of `faceAreaNormals` are the edge
 normals; the loop's `convergence` dictionary never ends the loop (it looks
 at the volume mesh's solver performance, which finite-area solves never
 fill).
+
+## Avalanche module
+
+OpenFOAM v1912's optional `modules/avalanche` (Rauter's faSavageHutterFoam,
+not built by default) is part of VelaCFD, so its tutorials `simpleslope`
+and `entrainment` run without building the module. (`wolfsgrube` needs an
+external terrain mesh and does not run in v1912 either.)
+
+- `vela slopeMesh`: `constant/slopeMeshDict` (`minX/maxX/minY/maxY`, `h`,
+  `cellCountX/Y`, `elevationModel SimpleSlope` with `alpha`, `alpha2`, `a`,
+  `b`). Points, faces, owner, neighbour and boundary as v1912 writes them:
+  internal faces in the module's order (not sorted by owner, so VelaCFD
+  reads this mesh without the upper-triangular check), points at the case's
+  `writePrecision`, patches `slope`, `minX`, `maxX`, `minY`, `maxY`, `maxZ`.
+- `vela releaseAreaMapping`: `constant/releaseArea`, a `fields` list of
+  `{ default; regions ( name { type polygon|polygonlinear|sphere; ... } ) }`.
+  Polygon tests are Hormann-Agathos with the module's 0.001 tolerance,
+  `polygonlinear` adds `valueAtZero + dfdx (x - x0) + ...`,
+  `projectToNormal` divides by the normal's z component, `sphere` gives
+  `scale` times the sphere's height above the surface. Writes the area field
+  and its volume field (`h` and `H`).
+- faSavageHutterFoam: `transportProperties` with `rho`, `u0`, `h0`, `hmin`,
+  `xi`, `pressureFeedback`, `explicitDryAreas`, `bindHeight`, and the
+  friction models MuI, Voellmy, kt, ManningStrickler, DarcyWeisbach and
+  PoliquenForterre, the entrainment models Erosionenergy, Front, Medina,
+  Ramms and entrainmentOff, the deposition models Stoppingprofile and
+  depositionOff, each with its `<model>Coeffs`. The outer loop
+  (`nOuterCorrectors`, `minCorrectors`, `hResidualMax`, `UsResidualMax`,
+  relaxation of `h` and `Us`), the Courant-limited time step, Euler and
+  backward ddt, and the written fields (`Us`, `h`, `hentrain`, `pb`, `tau`,
+  `phis`, `phi2s`, the `_0` old times, and the volume fields `U`, `H`,
+  `Hentrain`, `Pb`, `Tau`) follow v1912.
+
+v1912 details kept: backward ddt starts each run (restarts included) with
+an old time step of 1e15, so its first step is Euler-like; `pos()` is
+strictly positive; the explicit dry-area treatment fixes rows whose
+diagonal is below 1e-8 (diagonal 1, source 0, the row's column zeroed);
+the purely diagonal `hentrain` equation uses v1912's diagonal solver
+(VelaCFD logs it as a 0-iteration PBiCGStab solve); `fam::div` of a vector
+takes the normal part of the explicit divergence off the source (this
+applies to liquidFilmFoam too).
+Refused: decomposed cases, function objects, and ddt, grad or
+interpolation schemes other than Euler/backward and Gauss linear/linear.
 
 ## Decomposed runs
 
@@ -209,6 +275,17 @@ OpenFOAM v1912 and VelaCFD on the three finiteArea tutorials:
   than two processors) at 1e-10 (they agree to about 1e-13), and 10
   cylinder steps on 2 at 1e-5 (they agree to 4e-7, the same as the serial
   runs after 10 steps).
+
+`tests/finiteArea/avalanche_validation.sh` (CI gate `avalanche`) runs an
+authored slope (40 x 16 cells, all three release-region types) in six
+variants that cover every friction, entrainment and deposition model,
+`pressureFeedback`, `hmin` and both ddt schemes, against stored results of
+the v1912 module: slopeMesh's mesh identical, releaseAreaMapping's fields
+identical, and `h`, `Us`, `pb`, `hentrain` after 0.6 s to 1e-6 (they agree
+to 1e-8 or better; cells at the front with `h` near 1e-6 amplify last-bit
+differences, and v1912 differs from itself by as much with another solver
+tolerance). On the module's own tutorials with tight solvers the two codes
+agree to about 1e-11 in `h` and `pb`.
 
 Each comparison has a must-fail control (a property changed by 0.1%, or the
 mesh scaled by 1.001), a determinism check (binary output, identical bytes

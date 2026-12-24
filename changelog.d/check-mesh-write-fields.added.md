@@ -1,0 +1,1 @@
+- `vela checkMesh -writeFields '(nonOrthoAngle)'` writes the per-cell non-orthogonality field as OpenFOAM v1912 and v2412 do.

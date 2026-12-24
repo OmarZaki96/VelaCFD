@@ -1,0 +1,1 @@
+- `vela setAtmBoundaryLayer` (OpenFOAM 13's setAtmBoundaryLayer): U, k and epsilon set to an atmospheric boundary layer and written in OpenFOAM 13's form, matching OpenFOAM 13 (stackPlume); gate `setAtmBoundaryLayer13`. Include paths now expand nested and unclosed `${...}` as OpenFOAM does.

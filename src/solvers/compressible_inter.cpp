@@ -99,11 +99,12 @@ void copyActiveFaces(const fv::FvView v, const Vec3* src, Vec3* dst) {
 // ============================================================== set-up
 
 CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh,
-                                                 bool isoAdvector)
+                                                 bool isoAdvector, const std::string& region)
     : InterSolver(caseDir, log,
                   [&] {
                       DeferSetup d;
                       d.movingMesh = movingMesh;
+                      d.region = region;
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
                       d.layerChanges = movingMesh;
@@ -165,15 +166,20 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         }
     }
     readThermo();
-    if (foundation_ && (filmApp || vofMelting_ || twoPhaseTransport))
+    if (foundation_ && (filmApp || vofMelting_))
         io::refuse("compressibleVoF",
-                   "OpenFOAM Foundation compressibleVoF cases are supported on static meshes, without surface films, "
-                   "melting sources or a model per phase");
+                   "OpenFOAM Foundation compressibleVoF cases are supported without surface films or melting sources");
+    if (foundation_ && twoPhaseTransport && (dym_ || movingMesh))
+        io::refuse("compressibleVoF",
+                   "OpenFOAM Foundation compressibleVoF with simulationType twoPhaseTransport "
+                   "on a moving mesh is not implemented yet");
+    // With twoPhaseTransport readPhaseTransport takes the phase-limit
+    // stabilisation and refuses any other fvModel.
     bool otherModels = false;
     for (const auto& o : fvOptions_->options())
         otherModels = otherModels ||
                       (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping");
-    if (foundation_ && otherModels)
+    if (foundation_ && !twoPhaseTransport && otherModels)
         io::refuse("compressibleVoF",
                    "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
                    "(except VoFTurbulenceDamping and porosityForce)");
@@ -316,7 +322,7 @@ void CompressibleInterSolver::readThermo() {
         const std::string alphaName = "alpha." + phase1_;
         const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
         vDotResidualAlpha_ = ad.getOrDefault<scalar>("vDotResidualAlpha", 1e-4);
-        const io::FoundationOptions fo = io::foundationFvOptions(case_.dir());
+        const io::FoundationOptions fo = io::foundationFvOptions(case_.dir(), case_.region());
         for (const auto& [field, min] : fo.bounds) {
             hasPBound_ = true;
             pBound_ = static_cast<scalar>(min);
@@ -569,6 +575,18 @@ void CompressibleInterSolver::updateKineticEnergy() {
 
 bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                            Array<scalar>& divU) {
+    // OpenFOAM 13 compressibleVoF::divergent(): without a compressible
+    // phase (or an fvModel adding to a phase density) the phase-fraction
+    // equation has no sources and no divergence term at all.
+    if (foundation_ && cavitation_.model < 0) {
+        const auto incompressible = [](const thermo::FluidThermo& t) {
+            using P = thermo::ThermoProperties;
+            const int e = t.properties().eos;
+            return e == P::rhoConst || e == P::incompressiblePerfectGas || e == P::icoPolynomial ||
+                   e == P::Boussinesq || e == P::liquid;
+        };
+        if (incompressible(*thermo1_) && incompressible(*thermo2_)) return false;
+    }
     const label nc = ctx_->nCells();
     Sp = Array<scalar>(nc);
     Su = Array<scalar>(nc);
@@ -1337,10 +1355,38 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
 // ============================================================== time step
 
 void CompressibleInterSolver::step() {
+    beginStepStage();
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    const label nOuter = d ? std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        prePredictorStage(outer, final);
+        momentumPredictorStage(final);
+        thermophysicalPredictorStage(final);
+        pressureCorrectorStage(final);
+        transportCorrectorStage(final);
+    }
+}
+
+void CompressibleInterSolver::refuseInMultiRun(const std::string& region) const {
+    const std::string where = "region " + region + ": ";
+    if (!foundation_)
+        io::refuse("foundationDialect", where + "compressibleVoF regions need constant/" + region + "/phaseProperties");
+    if (meshMoving() || refinement_)
+        io::refuse("foundationDialect",
+                   where + "compressibleVoF regions on moving or refining meshes are not supported yet");
+    if (isoAdv_ || film_ || lts_)
+        io::refuse("foundationDialect",
+                   where + "this compressibleVoF set-up is not supported in multi-region cases yet");
+}
+
+void CompressibleInterSolver::beginStepStage() {
     clearSolverRecords();
     storeOldTimes();
     ++stepCount_;
     const bool first = stepCount_ == 1;
+    stepFirst_ = first;
     if (dym_ || fdym_) storeDyMDivergences();
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
@@ -1380,102 +1426,119 @@ void CompressibleInterSolver::step() {
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
     if (!d) d = &empty;
-    const label nOuter = std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1));
-    const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
-    const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
-    const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
-    PressureCorrectorOptions o;
-    o.transient = true;
-    o.adjustPhi = false;
-    o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    stepNCorr_ = d->getOrDefault<label>("nCorrectors", 1);
+    stepMomentumPredictor_ = d->getOrDefault<bool>("momentumPredictor", true);
+    stepTurbFinalOnly_ = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    stepOpts_ = PressureCorrectorOptions();
+    stepOpts_.transient = true;
+    stepOpts_.adjustPhi = false;
+    stepOpts_.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
-    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    stepCorrectPhi_ = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    stepMoveMeshOuter_ = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
-        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
-            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
-            // phi = Sf & Uf, CorrectPhi (with divU of the step's start),
-            // made relative, then the mixture.
-            moveMesh(correctPhi, final);
-            makeGh(false);
-            if (correctPhi || fdym_) correctMixture();
-            profileMark("mesh motion");
-        }
-        storePrevIter();
-        if (isoAdv_)
-            solveIsoAlpha(outer == 1, nOuter > 1);
-        else
-            solveAlpha(final);
-        if (!phaseTransport_.empty()) correctPhasePhi();
-        // OpenFOAM keeps the old density, temperature, kinetic energy and
-        // the phases' densities from where they are first asked for: in the
-        // first time step that is after the alpha equation (rho), the
-        // momentum predictor (K) and the temperature equation (rho1, rho2,
-        // alpha2).
-        if (first && outer == 1) rho0_ = rho_->internal().clone();
-        // Without sub-cycles alpha2's old value is first stored after the
-        // phase fraction (OpenFOAM Foundation's continuity error).
-        if (foundation_ && first && outer == 1 && nAlphaSubCycles_ == 1) alpha2Old_ = alpha2_->internal().clone();
-        if (!foundation_) continuityError();
-        if (film_) {
-            // contErr -= posPart(Srho).
-            scalar* ce = contErr_.data();
-            const scalar* sr = filmSrho_.data();
-            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { ce[c] -= sr[c] > 0 ? sr[c] : scalar(0); });
-        }
-        // alphaPhi2 = phi - alphaPhi1 (with this phi).
-        {
-            const label nf = ctx_->nFaces();
-            alphaPhi2_ = Array<scalar>(nf);
-            scalar* o2 = alphaPhi2_.data();
-            const scalar* ph = phi_->values().data();
-            const scalar* a1 = alphaPhiMean_.data();
-            parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = ph[f] - a1[f]; });
-        }
-        if (foundation_) foundationPrePredictor();
-        updateViscosity();
-        auto UEqn = assembleUEqn(final);
-        if (momentumPredictor) {
-            solveMomentumPRgh(*UEqn, final);
-            updateKineticEnergy();
-        }
-        if (first && outer == 1) KEold_ = KE_->internal().clone();
-        if (foundation_)
-            solveTemperatureFoundation(final);
-        else
-            solveTemperature(final);
-        if (isoAdv_) {
-            // TEqn.H's mixture.correct(): mu and the interface from the
-            // advected alpha.
-            muMixI_ = Array<scalar>();
-            updateViscosity();
-            correctInterface();
-        }
-        if (first && outer == 1 && !foundation_) {
-            rho1Old_ = thermo1_->rhoField()->internal().clone();
-            rho2Old_ = thermo2_->rhoField()->internal().clone();
-        }
-        // alpha2 is set inside the alpha sub-cycles, whose time indices
-        // differ from the time step's: OpenFOAM then stores its old value
-        // again when the pressure equation asks for it, so ddt(alpha2) sees
-        // the current alpha2. Without sub-cycles that happens only in the
-        // first time step.
-        if (!foundation_ && ((first && outer == 1) || nAlphaSubCycles_ > 1))
-            alpha2Old_ = alpha2_->internal().clone();
-        o.finalOuter = final;
-        for (label corr = 1; corr <= nCorr; ++corr) {
-            o.finalCorrector = corr == nCorr;
-            correctPressure(*UEqn, o);
-            profileMark("pressure correction");
-        }
-        if (!turbFinalOnly || final) {
-            correctTurbulence(final);
-            profileMark("turbulence");
-        }
+}
+
+void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
+    const bool first = stepFirst_;
+    stepOuter_ = outer;
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    const label nOuter = d ? std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    if (meshMoving() && (outer == 1 || stepMoveMeshOuter_)) {
+        // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+        // phi = Sf & Uf, CorrectPhi (with divU of the step's start),
+        // made relative, then the mixture.
+        moveMesh(stepCorrectPhi_, final);
+        makeGh(false);
+        if (stepCorrectPhi_ || fdym_) correctMixture();
+        profileMark("mesh motion");
     }
+    storePrevIter();
+    if (isoAdv_)
+        solveIsoAlpha(outer == 1, nOuter > 1);
+    else
+        solveAlpha(final);
+    if (!phaseTransport_.empty()) correctPhasePhi();
+    // OpenFOAM keeps the old density, temperature, kinetic energy and
+    // the phases' densities from where they are first asked for: in the
+    // first time step that is after the alpha equation (rho), the
+    // momentum predictor (K) and the temperature equation (rho1, rho2,
+    // alpha2).
+    if (first && outer == 1) rho0_ = rho_->internal().clone();
+    // Without sub-cycles alpha2's old value is first stored after the
+    // phase fraction (OpenFOAM Foundation's continuity error).
+    if (foundation_ && first && outer == 1 && nAlphaSubCycles_ == 1) alpha2Old_ = alpha2_->internal().clone();
+    if (!foundation_) continuityError();
+    if (film_) {
+        // contErr -= posPart(Srho).
+        scalar* ce = contErr_.data();
+        const scalar* sr = filmSrho_.data();
+        parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { ce[c] -= sr[c] > 0 ? sr[c] : scalar(0); });
+    }
+    // alphaPhi2 = phi - alphaPhi1 (with this phi).
+    {
+        const label nf = ctx_->nFaces();
+        alphaPhi2_ = Array<scalar>(nf);
+        scalar* o2 = alphaPhi2_.data();
+        const scalar* ph = phi_->values().data();
+        const scalar* a1 = alphaPhiMean_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = ph[f] - a1[f]; });
+    }
+    if (foundation_) foundationPrePredictor();
+}
+
+void CompressibleInterSolver::momentumPredictorStage(bool final) {
+    updateViscosity();
+    stepUEqn_ = assembleUEqn(final);
+    if (stepMomentumPredictor_) {
+        solveMomentumPRgh(*stepUEqn_, final);
+        updateKineticEnergy();
+    }
+    if (stepFirst_ && stepOuter_ == 1) KEold_ = KE_->internal().clone();
+}
+
+void CompressibleInterSolver::thermophysicalPredictorStage(bool final) {
+    if (beforeEnergy_) beforeEnergy_();
+    if (foundation_)
+        solveTemperatureFoundation(final);
+    else
+        solveTemperature(final);
+    if (isoAdv_) {
+        // TEqn.H's mixture.correct(): mu and the interface from the
+        // advected alpha.
+        muMixI_ = Array<scalar>();
+        updateViscosity();
+        correctInterface();
+    }
+}
+
+void CompressibleInterSolver::pressureCorrectorStage(bool final) {
+    const bool first = stepFirst_;
+    const label outer = stepOuter_;
+    if (first && outer == 1 && !foundation_) {
+        rho1Old_ = thermo1_->rhoField()->internal().clone();
+        rho2Old_ = thermo2_->rhoField()->internal().clone();
+    }
+    // alpha2 is set inside the alpha sub-cycles, whose time indices
+    // differ from the time step's: OpenFOAM then stores its old value
+    // again when the pressure equation asks for it, so ddt(alpha2) sees
+    // the current alpha2. Without sub-cycles that happens only in the
+    // first time step.
+    if (!foundation_ && ((first && outer == 1) || nAlphaSubCycles_ > 1)) alpha2Old_ = alpha2_->internal().clone();
+    stepOpts_.finalOuter = final;
+    for (label corr = 1; corr <= stepNCorr_; ++corr) {
+        stepOpts_.finalCorrector = corr == stepNCorr_;
+        correctPressure(*stepUEqn_, stepOpts_);
+        profileMark("pressure correction");
+    }
+}
+
+void CompressibleInterSolver::transportCorrectorStage(bool final) {
+    if (!stepTurbFinalOnly_ || final) {
+        correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    stepUEqn_.reset();
 }
 
 // ============================================================== Foundation compressibleVoF
@@ -1641,6 +1704,30 @@ void scaleRows(fv::fvScalarMatrix& M, const Array<scalar>& sc) {
 }
 
 }  // namespace
+
+void CompressibleInterSolver::kappaEffBoundary(Array<scalar>& out) const {
+    const label nb = ctx_->nBoundaryFaces();
+    if (out.size() != nb) out = Array<scalar>(nb);
+    scalar* ob = out.data();
+    const scalar* a1b = alpha1_->boundary().data();
+    const scalar* a2b = alpha2_->boundary().data();
+    const scalar* k1b = kappa1B_.data();
+    const scalar* k2b = kappa2B_.data();
+    const fv::volScalarField* nutF = turbulence_ ? turbulence_->findField("nut") : nullptr;
+    if (nutF) {
+        const scalar* ntb = nutF->boundary().data();
+        const scalar* r1b = thermo1_->rhoField()->boundary().data();
+        const scalar* r2b = thermo2_->rhoField()->boundary().data();
+        const scalar* c1b = cp1B_.data();
+        const scalar* c2b = cp2B_.data();
+        parallel_for(
+            nb, VELA_LAMBDA(label i) {
+                ob[i] = a1b[i] * (k1b[i] + r1b[i] * c1b[i] * ntb[i]) + a2b[i] * (k2b[i] + r2b[i] * c2b[i] * ntb[i]);
+            });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = a1b[i] * k1b[i] + a2b[i] * k2b[i]; });
+    }
+}
 
 void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;

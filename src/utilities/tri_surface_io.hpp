@@ -40,7 +40,11 @@ struct StlTriangles {
 StlTriangles readStlTriangles(const std::string& raw, const std::string& file, const char* tool,
                               bool attributeZones = false);
 
-TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool);
+// `longDouble`: coordinates read as long double then rounded to double
+// (v1912); otherwise read straight to double (OpenFOAM 13). `sortByRegion`:
+// faces stably sorted by region (v1912); otherwise in file order.
+TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool,
+                              bool longDouble = true, bool sortByRegion = true);
 // foamNumbering: points numbered as Foam::mergePoints numbers them (by
 // distance from the origin), as triSurface's STL reader does; otherwise by
 // first occurrence.
