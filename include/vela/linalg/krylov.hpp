@@ -84,7 +84,15 @@ public:
 private:
     void gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool forceNatural = false);
+    // Gauss-Seidel solves that stop at maxIter without converging are solved
+    // again from the same initial guess in OpenFOAM's natural cell order
+    // (see gsSolve).
+    void gsSolve(const LduMatrix& A, const std::vector<Span<const scalar>>& diags, const std::vector<Span<scalar>>& xs,
+                 const std::vector<Span<const scalar>>& bs, const std::vector<scalar>& nf,
+                 std::vector<SolverPerformance>& perfs);
+    std::vector<Array<scalar>> guesses_;
+    bool naturalAfterStall_ = false;
     Array<scalar> r_, tmp_;
     Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include "detail.hpp"
@@ -162,6 +163,31 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
     updateHalos(A, C);
     const LduMatrixView M = A.view();
     const label n = A.nCells();
+#if defined(VELA_ENABLE_CUDA)
+    // GPU builds (the smoothSolver's sequential fallback only): the same
+    // sweep on one device thread.
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            bool act[maxComponents] = {};
+            for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
+            for (label i = 0; i < n; ++i) {
+                const label c = forward ? i : n - 1 - i;
+                scalar s[maxComponents];
+                for (int d = 0; d < maxComponents; ++d) s[d] = 0;
+                for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                    const scalar a = M.rowCoeff(k);
+                    const label j = M.addr.rowCols[k];
+                    for (int d = 0; d < C.n; ++d) {
+                        if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                    }
+                }
+                for (int d = 0; d < C.n; ++d) {
+                    if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+                }
+            }
+        });
+    return;
+#endif
     bool act[maxComponents] = {};
     for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
     if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0) {
@@ -1307,7 +1333,7 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
         std::vector<scalar> nfs;
         initComponents(A, {A.diag()}, {x}, {b}, nfs, perfs);
         if (controls_.minIter > 0 || !perfs[0].checkConvergence(controls_.tolerance, controls_.relTol)) {
-            gsIterate(A, {A.diag()}, {x}, {b}, nfs, perfs);
+            gsSolve(A, {A.diag()}, {x}, {b}, nfs, perfs);
         }
         perfs[0].converged = perfs[0].checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs[0];
@@ -1328,7 +1354,7 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         if (!jacobi) {
             std::vector<SolverPerformance> perfs{perf};
-            gsIterate(A, {A.diag()}, {x}, {b}, {nf}, perfs);
+            gsSolve(A, {A.diag()}, {x}, {b}, {nf}, perfs);
             return perfs[0];
         }
         do {
@@ -1367,7 +1393,7 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     if (!dist::active()) {
         initComponents(A, diags, xs, bs, nf, perfs);
         copy(A.diag(), diags[nc - 1]);  // as the per-component loop leaves it
-        gsIterate(A, diags, xs, bs, nf, perfs);
+        gsSolve(A, diags, xs, bs, nf, perfs);
         for (SolverPerformance& perf : perfs)
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs;
@@ -1381,9 +1407,68 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
         perf.initialResidual = residualSumMag(A, r, cspan(xs[d]), bs[d]) / nf[d];
         perf.finalResidual = perf.initialResidual;
     }
-    gsIterate(A, diags, xs, bs, nf, perfs);
+    gsSolve(A, diags, xs, bs, nf, perfs);
     for (SolverPerformance& perf : perfs) perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perfs;
+}
+
+// VelaCFD's Gauss-Seidel sweeps run in colour order (GPU parallel), which
+// on a matrix that is not diagonally dominant (convection at Courant
+// numbers above 1, linear schemes) can diverge where OpenFOAM's natural
+// order converges: the refined rhoPimpleFoam cavity's Ux at step 18 went
+// to 1e25 in 1000 sweeps (OpenFOAM: 15). A solve that converges, or stops
+// at maxIter with a smaller residual than it started with, is unchanged;
+// one that stops at maxIter with a larger (or non-finite) one is solved again
+// from the same initial guess with OpenFOAM's natural-order sweeps (one
+// thread, also on GPUs) and the same controls, with one notice per entry
+// (VELA_DIC_SEQUENTIAL_FALLBACK=0: never). The cost when nothing stalls is
+// one copy of each initial guess; after a stall the entry's later solves
+// go straight to natural order.
+void SmoothSolver::gsSolve(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                           const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                           const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    const int nc = static_cast<int>(xs.size());
+    bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
+    if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
+#if !defined(VELA_ENABLE_CUDA)
+    if (naturalDICRequested()) fallback = false;  // already natural order
+#endif
+    if (!fallback || naturalAfterStall_) {
+        // After a stalled solve this entry keeps natural order: its
+        // matrices are the kind colour order diverges on, and repeating
+        // maxIter colour sweeps first every time would cost more than the
+        // natural sweeps themselves.
+        gsIterate(A, diags, xs, bs, nf, perfs, naturalAfterStall_);
+        return;
+    }
+    if (static_cast<int>(guesses_.size()) < nc) guesses_.resize(nc);
+    std::vector<SolverPerformance> initial = perfs;
+    for (int d = 0; d < nc; ++d) {
+        Array<scalar>& g = guesses_[d];
+        if (g.size() != static_cast<label>(xs[d].size())) g = Array<scalar>(static_cast<label>(xs[d].size()));
+        copy(g.span(), Span<const scalar>(xs[d].data(), xs[d].size()));
+    }
+    gsIterate(A, diags, xs, bs, nf, perfs);
+    for (int d = 0; d < nc; ++d) {
+        SolverPerformance& p = perfs[d];
+        // Diverged: stopped at maxIter with a residual above the initial
+        // one (or not finite). A solve that only converges slowly, as
+        // OpenFOAM's own may, keeps its result.
+        const bool diverged = !(p.finalResidual <= p.initialResidual);
+        if (p.converged || p.singular || p.nIterations < controls_.maxIter || !diverged) continue;
+        copy(xs[d], guesses_[d].cspan());
+        std::vector<SolverPerformance> one{initial[d]};
+        gsIterate(A, {diags[d]}, {xs[d]}, {bs[d]}, {nf[d]}, one, true);
+        io::notices().approximated(
+            controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
+            "smoothSolver " + controls_.smoother + " diverged in " +
+                std::to_string(static_cast<long long>(controls_.maxIter)) +
+                " sweeps (VelaCFD's Gauss-Seidel sweeps run in colour order): such solves are repeated "
+                "in OpenFOAM's natural cell order, and so are this entry's later solves (one thread; "
+                "VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+        p = one[0];
+        naturalAfterStall_ = true;
+    }
 }
 
 // Gauss-Seidel iterations of up to three systems sharing A's off-diagonal
@@ -1392,7 +1477,7 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
 // the device. perfs holds the initial residuals on entry.
 void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                              const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool forceNatural) {
     const int nc = static_cast<int>(xs.size());
     const std::string& sm = controls_.smoother;
     const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
@@ -1428,9 +1513,9 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const Coloring& col = A.addressing().coloring();
     const scalar* ev = A.sweepValues();
 #if defined(VELA_ENABLE_CUDA)
-    const bool natural = false;
+    const bool natural = forceNatural;
 #else
-    const bool natural = naturalDICRequested();
+    const bool natural = forceNatural || naturalDICRequested();
 #endif
     const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
@@ -1456,7 +1541,8 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
                                  M.lower,
                                  ev,
                                  reinterpret_cast<const void*>(std::size_t(nc)),
-                                 permute ? perm_.data() : nullptr};
+                                 permute ? perm_.data() : nullptr,
+                                 reinterpret_cast<const void*>(std::size_t(natural ? 2 : 1))};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         if (natural) {

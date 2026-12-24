@@ -505,6 +505,24 @@ a GPU, but only for these solves. Solves that converge are unchanged (the
 cost is one copy of the initial guess). `VELA_DIC_SEQUENTIAL_FALLBACK=0`
 turns the fallback off. Coupled solves and GAMG are not affected.
 
+### Diverging Gauss-Seidel solves
+
+`smoothSolver` with `GaussSeidel` or `symGaussSeidel` sweeps in colour
+order too. On a matrix that is not diagonally dominant (convection at
+Courant numbers above 1) colour-order sweeps can diverge where OpenFOAM's
+natural order converges: on the `rhoPimpleFoam` RAS cavity refined to 80x80
+cells at `deltaT 0.0025`, `Ux` at step 29 grew without bound in 1000 sweeps,
+and the run stopped on an unphysical temperature, while OpenFOAM's solve
+took a few sweeps. So a Gauss-Seidel solve that reaches `maxIter` with a
+final residual above its initial one (or not finite) is solved again from
+the same initial guess in natural cell order, and that solver entry keeps
+natural order for the rest of the run, with one `approximated` notice. The
+natural sweeps run on one thread (slow on a GPU, but only for such
+equations). Solves that converge, or end at `maxIter` with a smaller
+residual than they started with (as OpenFOAM's own sometimes do), are
+unchanged. `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
+`gaussSeidelFallback`.
+
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)
 
 `preconditioner sequentialDILU;` (and `sequentialDIC`) can also be set in
