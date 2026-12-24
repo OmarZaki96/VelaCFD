@@ -75,6 +75,11 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// A legacy application on an OpenFOAM Foundation case (no foamRun module):
+// OpenFOAM 13's libraries (geometry, number reading, fvModels and
+// fvConstraints files) without the solver modules' forms.
+void setFoundationLegacy(bool on);
+bool foundationLegacy();
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.

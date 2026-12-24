@@ -20,9 +20,7 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
-#include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
-#include "vela/mesh/geometry.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
@@ -978,8 +976,7 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     // banner, no foamRun module; OpenFOAM 13's legacy laplacianFoam, ...)
     // runs on OpenFOAM 13's libraries: its face centres and number reading.
     if (io::isFoundationCase(caseDir)) {
-        vela::setFoundationGeometry(true);
-        io::setStrtodScalars(true);
+        io::setFoundationLegacy(true);
         return;
     }
     const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
